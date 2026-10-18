@@ -1,0 +1,118 @@
+# Clean-room protocol
+
+This protocol governs the entire MoneyKeep project: every phase, every contributor,
+human or AI agent. A change that conflicts with it is rejected in review, whatever its
+technical merit.
+
+## Roles
+
+**Spec writers** may study the target products (Quicken, QuickBooks) and prior-art
+projects by using them, reading their public documentation, and reading published
+format specifications. They write behaviour-only specs in `docs/specs/`: inputs,
+outputs, rules, edge cases. Specs never contain code, pseudo-code transcribed from
+source, internal identifiers, UI text, screenshots or layouts copied from a target.
+
+**Implementers** write MoneyKeep code from `docs/specs/`, public format standards and
+general accounting knowledge only. Implementers never read the source code of the
+target products or of any prior-art project listed below, and never decompile,
+disassemble or inspect target binaries or data files beyond their documented, public
+formats.
+
+One person or agent session does not act in both roles for the same feature area. A
+contributor who has read a prior-art project's source is a spec writer for that area
+and does not implement it.
+
+## Permitted inputs
+
+- Public standards and specs: OFX, QIF, IIF, ISO 20022, BAI2, MT940, NACHA, FDX,
+  ISO 4217, XBRL, Beancount and hledger file-format documentation.
+- Vendor API documentation for integrations (SimpleFIN, SnapTrade, Plaid, Stripe, …).
+- Accounting textbooks, GAAP and IRS publications, public tax-rate data.
+- Observed behaviour of target products used under their normal licence terms,
+  recorded as behaviour, not as code or copied UI.
+- Sample data files the team created, or files whose licence permits use as fixtures.
+
+## Forbidden inputs
+
+- Source code of Quicken, QuickBooks or any proprietary product, including leaked code.
+- Source code of any prior-art project below, whatever its licence. Prior art is studied
+  only through documentation, published formats and behaviour. No code is copied,
+  translated or ported.
+- Decompilation, disassembly or reverse engineering of target binaries or proprietary
+  file formats (QDF, QBW). Migration goes only through the vendors' export formats.
+- Intuit trademarks, icons, artwork, report layouts, help text or UI wording.
+- Browser automation or scraping of bank websites.
+- Any file a contributor cannot trace to a permitted source.
+
+## Prior art (behaviour reference only — never read the source)
+
+| Project | Licence (verified 2026-10-18) |
+|---|---|
+| rustledger/rustledger | GPL-3.0 |
+| DrCr | not verified |
+| ebcrowder/rust_ledger | GPL-3.0 |
+| VonHoltenCodes/SlowBooks-Pro-2026 | Source Available License 2.0 |
+| frappe/books | AGPL-3.0 |
+| bigcapitalhq/bigcapital | AGPL-3.0 |
+| akaunting/akaunting | Business Source License |
+| ledgersmb/LedgerSMB | GPL-2.0 |
+| frappe/erpnext | GPL-3.0 |
+| odoo/odoo | LGPL-3.0 |
+| Gnucash/gnucash | GPL-2.0 or GPL-3.0 |
+| KDE/kmymoney | GPL family (per-file SPDX) |
+| actualbudget/actual | MIT |
+| firefly-iii/firefly-iii | AGPL-3.0 |
+| ghostfolio/ghostfolio | AGPL-3.0 |
+| maybe-finance/maybe | AGPL-3.0 (archived) |
+| beancount/beancount | GPL-2.0 |
+| beancount/fava | MIT |
+| simonmichael/hledger | GPL-3.0 |
+| ledger/ledger | BSD-3-Clause |
+| woob, finance-dl (bank scrapers) | out of scope |
+
+## Third-party crates
+
+Crates are used as dependencies through Cargo only, and only when their licence passes
+the allowlist in `deny.toml` (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0,
+MPL-2.0 unmodified). `cargo xtask ci` enforces this when `cargo-deny` is installed.
+Crates are never vendored with changes copied from forbidden sources.
+
+## AI agents
+
+Agents take the same roles. `AGENTS.md` and `CLAUDE.md` state the protocol first.
+Implementer agents receive only `docs/specs/`, public standards and this repository as
+context; they are never pointed at, given links to, or asked to browse prior-art or
+target source code. A spec-writer agent session that reads prior-art material commits
+only to `docs/specs/`.
+
+## Provenance records
+
+- Every spec lists its sources (template: `docs/specs/TEMPLATE.md`).
+- Every pull request completes `.github/pull_request_template.md`; a "yes" to the
+  forbidden-input question blocks merge.
+- Test fixtures record their origin in `examples/README.md`.
+
+## Role roster
+
+| Area | Spec writer(s) | Implementer(s) |
+|---|---|---|
+| Phase 0 scaffold | n/a (no target behaviour) | Claude session, 2026-10-18 |
+
+Record of the Phase 0 implementer session: it read only prior-art licence files and
+the template project repository layouts and READMEs (the structural template, not a target
+product). It read no finance project's source code.
+
+## Contamination log
+
+| Date | Area | What was found | Action taken |
+|---|---|---|---|
+| — | — | none | — |
+
+If contamination is found: stop work on the area, remove the code, record it here, and
+re-implement from the spec with a different implementer.
+
+## Limits
+
+This protocol reduces legal risk but is not legal advice. Have a lawyer review it,
+along with the Intuit end-user licence terms for any product used to observe
+behaviour, before the first public release.

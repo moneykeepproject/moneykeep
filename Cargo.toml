@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/moneykeep-cli",
+    "crates/mc-core",
+    "crates/mc-store",
+    "crates/mc-commands",
+    "xtask",
+]
+default-members = ["apps/moneykeep-cli"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["MoneyKeep contributors"]
+repository = "https://github.com/OWNER/moneykeep"
+publish = false
+
+[workspace.dependencies]
+mc-core = { path = "crates/mc-core" }
+mc-store = { path = "crates/mc-store" }
+mc-commands = { path = "crates/mc-commands" }
+rust_decimal = { version = "1", features = ["serde-str"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "warn"
+float_arithmetic = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

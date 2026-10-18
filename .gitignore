@@ -1,0 +1,6 @@
+/target
+*.moneykeep
+*.moneykeep-journal
+*.moneykeep-wal
+*.moneykeep-shm
+.DS_Store

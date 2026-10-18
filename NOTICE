@@ -1,0 +1,17 @@
+MoneyKeep
+Copyright (c) 2026 The MoneyKeep contributors
+
+Licensed under either of
+
+  * Apache License, Version 2.0 (LICENSE-APACHE)
+  * MIT license (LICENSE-MIT)
+
+at your option.
+
+MoneyKeep is an independent, clean-room project. It is not affiliated with,
+endorsed by, or sponsored by Intuit Inc., Quicken Inc., or the the template project Team.
+Quicken and QuickBooks are trademarks of their respective owners and are named
+here only to describe file-format compatibility and feature parity goals.
+
+Third-party crates used as dependencies are listed with their licences by
+`cargo deny list`. Third-party assets, if any, are itemised in ATTRIBUTION.md.

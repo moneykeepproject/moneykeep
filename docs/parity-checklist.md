@@ -1,0 +1,89 @@
+# Parity checklist
+
+Feature areas MoneyKeep aims to cover, in MoneyKeep's own words and grouping
+(clean-room: not copied from any target product's feature lists or menus). Each area
+needs a spec in `docs/specs/` before implementation.
+
+Status: `—` not started · `spec` spec written · `wip` in progress · `done` shipped
+
+## Ledger core (Phase 1)
+
+| Area | Module | Status |
+|---|---|---|
+| Chart of accounts (types, subtypes, hierarchy, placeholders) | core | — |
+| Transactions with splits, per-commodity balancing | core | — |
+| Multi-currency values and exchange rates | multi-currency | — |
+| Audit log and compensating-command undo | core | — |
+| Closing date / period lock | core | — |
+
+## Personal finance (Phase 2–3)
+
+| Area | Module | Status |
+|---|---|---|
+| Account registers with running balance | core | — |
+| Payees and categories | core | — |
+| Categorisation rules and memorised transactions | core | — |
+| File import: OFX/QFX/QBO, QIF, CSV profiles | core | — |
+| Watched-folder auto-import | core | — |
+| Duplicate detection and match review | core | — |
+| Statement reconciliation | core | — |
+| Scheduled and recurring transactions, reminders | core | — |
+| Budgets by category and period | budgets | — |
+| Loans and amortisation | core | — |
+| Net worth, spending, cash-flow reports | core | — |
+| Securities, lots, cost-basis methods | investments | — |
+| Corporate actions (splits, spin-offs, reinvested dividends) | investments | — |
+| Realised and unrealised gains, performance | investments | — |
+| Attachments (receipts, statements) | core | — |
+| Encryption at rest | core | — |
+
+## Small business (Phase 4)
+
+| Area | Module | Status |
+|---|---|---|
+| Module framework and Settings page | core | — |
+| Customers, vendors, contacts | business | — |
+| Products and services | items | — |
+| Estimates | estimates | — |
+| Progress invoicing | progress-invoicing | — |
+| Invoices, sales receipts, credit memos, refunds | business | — |
+| Recurring invoices | recurring-invoices | — |
+| Customer payments and application to invoices | business | — |
+| Undeposited funds and bank deposits | business | — |
+| Bills, vendor credits, bill payments | bills | — |
+| Purchase orders | purchase-orders | — |
+| Sales orders | sales-orders | — |
+| AR and AP aging | business | — |
+| Customer statements, late fees | statements | — |
+| Sales tax codes, rates, liability report | sales-tax | — |
+| Classes, locations | classes, locations | — |
+| Funds and restricted net assets (nonprofit) | funds | — |
+| Projects and job costing | projects | — |
+| Time tracking, mileage | time, mileage | — |
+| Inventory (average cost) | inventory | — |
+| 1099 tracking | 1099 | — |
+| P&L, balance sheet, trial balance, general ledger | core | — |
+| Invoice and estimate PDF templates | business | — |
+| IIF import/export | business | — |
+
+## Connectivity (Phase 5)
+
+| Area | Module | Status |
+|---|---|---|
+| Provider trait and plugin interface | bank-feeds | — |
+| SimpleFIN | bank-feeds | — |
+| Brokerage APIs (SnapTrade, exports) | investments | — |
+| Optional aggregator plugin | bank-feeds | — |
+| Payment-processor payouts and fees | payment-processing | — |
+
+## Infrastructure
+
+| Area | Status |
+|---|---|
+| Workspace, CI, layering check, licence policy | done (Phase 0) |
+| Clean-room docs, spec template, PR provenance checklist | done (Phase 0) |
+| SQLite storage with migrations | done (Phase 0) |
+| Command registry, CLI skeleton | done (Phase 0) |
+| MCP server, JSON control channel | — |
+| egui desktop app | — |
+| wasm build | — |

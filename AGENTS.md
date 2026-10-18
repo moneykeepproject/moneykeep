@@ -60,8 +60,10 @@ Run `cargo xtask ci` before every commit. It must pass.
 
 | Path | What |
 |---|---|
-| `apps/moneykeep-cli` | CLI front end (later: `mcp` subcommand) |
-| `crates/mc-core` | Money, ids, dates, errors. Pure data, no IO |
+| `apps/moneykeep-cli` | CLI front end, including the `mcp` subcommand |
+| `crates/mc-core` | Money, ids, dates, ledger types, errors. Pure data, no IO |
+| `crates/mc-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
+| `crates/mc-mcp` | MCP server over stdio (registry commands as tools) |
 | `crates/mc-store` | SQLite schema, migrations, audit log |
 | `crates/mc-commands` | Command registry and built-in commands |
 | `xtask` | CI tasks and the layering check |

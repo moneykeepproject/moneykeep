@@ -3,7 +3,7 @@
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Scaffold: workspace, clean-room setup, CI, layering, SQLite + migrations, command registry, CLI skeleton | In progress |
-| 1 | Ledger core: accounts, transactions, splits, invariants, audit log, reversal undo, MCP server | Planned |
+| 1 | Ledger core: accounts, transactions, splits, invariants, audit log, reversal undo, MCP server | Done (2026-10-18; specs in `docs/specs/ledger-*.md`, `mcp-server.md`) |
 | 2 | Personal parity: register UI (egui), OFX/QFX/QIF/CSV import, rules, reconciliation, budgets, reports, watched-folder import, encryption at rest | Planned |
 | 3 | Investments: securities, lots, cost basis, corporate actions, gains, performance | Planned |
 | 4 | Business parity: module framework + Settings page, customers, vendors, items, estimates, invoices, bills, AR/AP, sales tax, classes/locations/funds, IIF | Planned |

@@ -10,13 +10,13 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 
 | Area | Module | Status |
 |---|---|---|
-| Chart of accounts (types, subtypes, hierarchy, placeholders) | core | spec |
-| Transactions with splits, per-commodity balancing | core | spec |
-| Account balances and trial balance | core | spec |
-| Multi-currency values and exchange rates | multi-currency | — |
-| Audit log and compensating-command undo | core | spec |
-| Closing date / period lock | core | spec |
-| MCP server | core | spec |
+| Chart of accounts (types, subtypes, hierarchy, placeholders) | core | done (Phase 1) |
+| Transactions with splits, per-commodity balancing | core | done (Phase 1) |
+| Account balances and trial balance | core | done (Phase 1) |
+| Multi-currency values and exchange rates | multi-currency | wip (Phase 1: foreign-currency accounts and transactions gated by the module; exchange rates not started) |
+| Audit log and compensating-command undo | core | done (Phase 1) |
+| Closing date / period lock | core | done (Phase 1) |
+| MCP server | core | done (Phase 1) |
 
 ## Personal finance (Phase 2–3)
 
@@ -64,7 +64,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Time tracking, mileage | time, mileage | — |
 | Inventory (average cost) | inventory | — |
 | 1099 tracking | 1099 | — |
-| P&L, balance sheet, trial balance, general ledger | core | — |
+| P&L, balance sheet, trial balance, general ledger | core | wip (trial balance done in Phase 1) |
 | Invoice and estimate PDF templates | business | — |
 | IIF import/export | business | — |
 
@@ -86,6 +86,6 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Clean-room docs, spec template, PR provenance checklist | done (Phase 0) |
 | SQLite storage with migrations | done (Phase 0) |
 | Command registry, CLI skeleton | done (Phase 0) |
-| MCP server, JSON control channel | — |
+| MCP server, JSON control channel | wip (MCP server done in Phase 1; JSON control channel not started) |
 | egui desktop app | — |
 | wasm build | — |

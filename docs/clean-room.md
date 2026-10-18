@@ -97,6 +97,7 @@ only to `docs/specs/`.
 | Area | Spec writer(s) | Implementer(s) |
 |---|---|---|
 | Phase 0 scaffold | n/a (no target behaviour) | Claude session, 2026-10-18 |
+| Phase 1 ledger core (`ledger-accounts`, `ledger-transactions`, `ledger-balances`, `ledger-audit-undo`, `mcp-server`) | Claude session 2026-10-18 (spec-writer; sources: open accounting textbook, ISO 4217, MCP spec; no target observation, no prior-art source) | Must be a different session (see AGENTS.md); not yet assigned |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the template project repository layouts and READMEs (the structural template, not a target

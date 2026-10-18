@@ -10,11 +10,13 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 
 | Area | Module | Status |
 |---|---|---|
-| Chart of accounts (types, subtypes, hierarchy, placeholders) | core | — |
-| Transactions with splits, per-commodity balancing | core | — |
+| Chart of accounts (types, subtypes, hierarchy, placeholders) | core | spec |
+| Transactions with splits, per-commodity balancing | core | spec |
+| Account balances and trial balance | core | spec |
 | Multi-currency values and exchange rates | multi-currency | — |
-| Audit log and compensating-command undo | core | — |
-| Closing date / period lock | core | — |
+| Audit log and compensating-command undo | core | spec |
+| Closing date / period lock | core | spec |
+| MCP server | core | spec |
 
 ## Personal finance (Phase 2–3)
 

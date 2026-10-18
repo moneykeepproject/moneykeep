@@ -4,12 +4,25 @@
 //! MCP server all go through [`Registry::invoke`], so they behave identically:
 //! module gating, argument validation and audit logging happen here, once.
 
+mod accounts;
+mod balances;
 mod builtin;
+mod changes;
+mod history;
 pub mod modules;
+mod txns;
 
-use mc_store::{Store, StoreError, WriteTx};
-use serde::Serialize;
-use serde_json::Value;
+use std::cell::{Cell, RefCell};
+
+use mc_ledger::LedgerError;
+use mc_store::{AuditRecord, Store, StoreError, WriteTx};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+use serde::de::DeserializeOwned;
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
+
+use changes::ChangeLog;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -25,6 +38,13 @@ pub enum CommandError {
     #[error("{0}")]
     Rejected(String),
 
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    /// The book breaks an invariant that validation should have made impossible.
+    #[error("ledger integrity error: {0}")]
+    Integrity(String),
+
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -37,13 +57,37 @@ impl CommandError {
             Self::ModuleDisabled { .. } => "module_disabled",
             Self::InvalidArgs(_) => "invalid_args",
             Self::Rejected(_) => "rejected",
+            Self::NotFound(_) => "not_found",
+            Self::Integrity(_) => "integrity_error",
+            Self::Store(StoreError::Busy) => "busy",
             Self::Store(_) => "store_error",
         }
+    }
+
+    /// The `{"error":{"code","message"}}` body used by the CLI and the MCP server.
+    pub fn to_json(&self) -> Value {
+        json!({ "error": { "code": self.code(), "message": self.to_string() } })
     }
 }
 
 impl From<serde_json::Error> for CommandError {
     fn from(e: serde_json::Error) -> Self {
+        Self::InvalidArgs(e.to_string())
+    }
+}
+
+impl From<LedgerError> for CommandError {
+    fn from(e: LedgerError) -> Self {
+        match e {
+            LedgerError::Invalid(m) => Self::InvalidArgs(m),
+            LedgerError::Rejected(m) => Self::Rejected(m),
+            LedgerError::Overflow => Self::Rejected("arithmetic overflow".into()),
+        }
+    }
+}
+
+impl From<mc_core::CoreError> for CommandError {
+    fn from(e: mc_core::CoreError) -> Self {
         Self::InvalidArgs(e.to_string())
     }
 }
@@ -60,24 +104,102 @@ pub struct CommandSpec {
     pub module: &'static str,
     /// Whether the command changes the book (and is therefore audit-logged).
     pub mutates: bool,
-    /// Human-readable description of the JSON arguments.
-    pub args: &'static str,
+    /// JSON Schema of the command's arguments, generated from the argument type.
+    #[serde(serialize_with = "serialize_schema")]
+    pub args: fn() -> Value,
+}
+
+impl CommandSpec {
+    /// The JSON Schema (2020-12) of the command's arguments.
+    pub fn args_schema(&self) -> Value {
+        (self.args)()
+    }
+}
+
+fn serialize_schema<S: Serializer>(f: &fn() -> Value, s: S) -> Result<S::Ok, S::Error> {
+    f().serialize(s)
+}
+
+/// JSON Schema (2020-12, subschemas inlined, no `$schema`/`title`) for an argument type.
+pub fn args_schema<T: JsonSchema>() -> Value {
+    let generator = SchemaSettings::draft2020_12()
+        .with(|s| {
+            s.inline_subschemas = true;
+            s.meta_schema = None;
+        })
+        .into_generator();
+    let mut v: Value = generator.into_root_schema_for::<T>().into();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("title");
+        o.remove("description");
+    }
+    v
 }
 
 /// Who is acting, recorded in the audit log.
 #[derive(Debug, Clone)]
 pub struct Actor(pub String);
 
+/// Undo/redo links for the audit entry being written.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Links {
+    pub undoes: Option<i64>,
+    pub redoes: Option<i64>,
+}
+
 /// Context a command runs in.
 #[derive(Debug)]
 pub struct Ctx<'a> {
     pub tx: &'a WriteTx<'a>,
     pub actor: &'a Actor,
+    pub(crate) changes: RefCell<ChangeLog>,
+    pub(crate) links: Cell<Links>,
+    /// Set while applying an undo: removed splits do not count as account usage,
+    /// because the undo restores the state in which they never existed.
+    pub(crate) suppress_usage: Cell<bool>,
+    /// Set while undo/redo restores entities to a state they already had: the
+    /// multi-currency gate does not apply (a disabled module hides data, it does not
+    /// forbid restoring it). Every other rule still applies.
+    pub(crate) restoring: Cell<bool>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(tx: &'a WriteTx<'a>, actor: &'a Actor) -> Self {
+        Self {
+            tx,
+            actor,
+            changes: RefCell::new(ChangeLog::default()),
+            links: Cell::new(Links::default()),
+            suppress_usage: Cell::new(false),
+            restoring: Cell::new(false),
+        }
+    }
 }
 
 pub trait Command: Send + Sync {
     fn spec(&self) -> &CommandSpec;
     fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value>;
+}
+
+/// A command implemented by a function over typed arguments. The argument type both
+/// parses the JSON and generates the schema, so the two cannot drift.
+struct FnCommand<A> {
+    spec: CommandSpec,
+    run: fn(&Ctx<'_>, A) -> CommandResult<Value>,
+}
+
+impl<A: DeserializeOwned + 'static> Command for FnCommand<A> {
+    fn spec(&self) -> &CommandSpec {
+        &self.spec
+    }
+    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+        (self.run)(ctx, parse_args(args)?)
+    }
+}
+
+pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> CommandResult<T> {
+    let args = if args.is_null() { json!({}) } else { args };
+    Ok(serde_json::from_value(args)?)
 }
 
 /// The set of available commands.
@@ -100,6 +222,10 @@ impl Registry {
             commands: Vec::new(),
         };
         builtin::register(&mut r);
+        accounts::register(&mut r);
+        txns::register(&mut r);
+        balances::register(&mut r);
+        history::register(&mut r);
         r
     }
 
@@ -107,11 +233,39 @@ impl Registry {
         self.commands.push(command);
     }
 
+    /// Register a function command in `module`.
+    pub(crate) fn add<A: DeserializeOwned + JsonSchema + 'static>(
+        &mut self,
+        name: &'static str,
+        summary: &'static str,
+        mutates: bool,
+        run: fn(&Ctx<'_>, A) -> CommandResult<Value>,
+    ) {
+        self.register(Box::new(FnCommand {
+            spec: CommandSpec {
+                name,
+                summary,
+                module: modules::CORE,
+                mutates,
+                args: args_schema::<A>,
+            },
+            run,
+        }));
+    }
+
     /// All command specs, sorted by name.
     pub fn specs(&self) -> Vec<&CommandSpec> {
         let mut specs: Vec<_> = self.commands.iter().map(|c| c.spec()).collect();
         specs.sort_by_key(|s| s.name);
         specs
+    }
+
+    /// Spec of one command by name.
+    pub fn spec(&self, name: &str) -> Option<&CommandSpec> {
+        self.commands
+            .iter()
+            .map(|c| c.spec())
+            .find(|s| s.name == name)
     }
 
     /// Command specs available in this book (disabled modules filtered out).
@@ -125,7 +279,8 @@ impl Registry {
         Ok(out)
     }
 
-    /// Run a command by name. Mutating commands and their audit entry commit together.
+    /// Run a command by name. Mutating commands and their audit entry commit together;
+    /// non-mutating commands run in a read transaction that is always rolled back.
     pub fn invoke(
         &self,
         store: &mut Store,
@@ -140,20 +295,37 @@ impl Registry {
             .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))?;
         let spec = command.spec();
 
-        store.write(|tx| {
+        let body = |tx: &WriteTx<'_>| -> CommandResult<Value> {
             if !is_module_enabled(tx, spec.module)? {
                 return Err(CommandError::ModuleDisabled {
                     command: spec.name.to_owned(),
                     module: spec.module.to_owned(),
                 });
             }
-            let ctx = Ctx { tx, actor };
+            let ctx = Ctx::new(tx, actor);
             let result = command.run(&ctx, args.clone())?;
             if spec.mutates {
-                tx.append_audit(&actor.0, spec.name, &args, &result)?;
+                let (before, after) = ctx.changes.borrow().to_audit();
+                let links = ctx.links.get();
+                let seq = tx.append_audit_record(&AuditRecord {
+                    actor: &actor.0,
+                    command: spec.name,
+                    args: args.clone(),
+                    result: result.clone(),
+                    before,
+                    after,
+                    undoes: links.undoes,
+                    redoes: links.redoes,
+                })?;
+                tx.stamp_usage(seq)?;
             }
             Ok(result)
-        })
+        };
+        if spec.mutates {
+            store.write(body)
+        } else {
+            store.read(body)
+        }
     }
 }
 
@@ -174,136 +346,4 @@ fn is_module_enabled_store(store: &Store, module: &str) -> CommandResult<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use mc_core::CommodityCode;
-    use serde_json::json;
-
-    fn setup() -> (Registry, Store, Actor) {
-        let store = Store::in_memory("Test", &CommodityCode::new("USD").unwrap()).unwrap();
-        (Registry::with_builtins(), store, Actor("test".into()))
-    }
-
-    #[test]
-    fn command_names_are_unique() {
-        let r = Registry::with_builtins();
-        let mut names: Vec<_> = r.specs().iter().map(|s| s.name).collect();
-        let len = names.len();
-        names.dedup();
-        assert_eq!(names.len(), len);
-    }
-
-    #[test]
-    fn unknown_command_is_an_error() {
-        let (r, mut s, a) = setup();
-        let err = r.invoke(&mut s, &a, "nope", json!({})).unwrap_err();
-        assert_eq!(err.code(), "unknown_command");
-    }
-
-    #[test]
-    fn book_info_reads_without_audit() {
-        let (r, mut s, a) = setup();
-        let info = r.invoke(&mut s, &a, "book.info", json!({})).unwrap();
-        assert_eq!(info["name"], "Test");
-        assert!(s.audit_entries(10).unwrap().is_empty());
-    }
-
-    #[test]
-    fn enable_module_is_audited() {
-        let (r, mut s, a) = setup();
-        r.invoke(&mut s, &a, "module.enable", json!({"module": "estimates"}))
-            .unwrap();
-        let log = s.audit_entries(10).unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].command, "module.enable");
-        assert_eq!(log[0].actor, "test");
-    }
-
-    #[test]
-    fn enabling_a_module_enables_its_requirements() {
-        let (r, mut s, a) = setup();
-        let out = r
-            .invoke(
-                &mut s,
-                &a,
-                "module.enable",
-                json!({"module": "progress-invoicing"}),
-            )
-            .unwrap();
-        assert_eq!(out["enabled"], json!(["estimates", "progress-invoicing"]));
-        assert_eq!(
-            s.get_setting("estimates", ENABLED_KEY).unwrap(),
-            Some(json!(true))
-        );
-    }
-
-    #[test]
-    fn cannot_disable_a_module_another_enabled_module_requires() {
-        let (r, mut s, a) = setup();
-        r.invoke(
-            &mut s,
-            &a,
-            "module.enable",
-            json!({"module": "progress-invoicing"}),
-        )
-        .unwrap();
-        let err = r
-            .invoke(&mut s, &a, "module.disable", json!({"module": "estimates"}))
-            .unwrap_err();
-        assert_eq!(err.code(), "rejected");
-        // Nothing changed, nothing logged for the failed attempt.
-        assert_eq!(s.audit_entries(10).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn settings_require_an_enabled_module() {
-        let (r, mut s, a) = setup();
-        let args = json!({"module": "estimates", "key": "valid_days", "value": 30});
-        let err = r
-            .invoke(&mut s, &a, "setting.set", args.clone())
-            .unwrap_err();
-        assert_eq!(err.code(), "rejected");
-
-        r.invoke(&mut s, &a, "module.enable", json!({"module": "estimates"}))
-            .unwrap();
-        r.invoke(&mut s, &a, "setting.set", args).unwrap();
-        let got = r
-            .invoke(
-                &mut s,
-                &a,
-                "setting.get",
-                json!({"module": "estimates", "key": "valid_days"}),
-            )
-            .unwrap();
-        assert_eq!(got["value"], json!(30));
-    }
-
-    #[test]
-    fn disabling_hides_but_keeps_settings() {
-        let (r, mut s, a) = setup();
-        r.invoke(&mut s, &a, "module.enable", json!({"module": "estimates"}))
-            .unwrap();
-        r.invoke(
-            &mut s,
-            &a,
-            "setting.set",
-            json!({"module": "estimates", "key": "valid_days", "value": 45}),
-        )
-        .unwrap();
-        r.invoke(&mut s, &a, "module.disable", json!({"module": "estimates"}))
-            .unwrap();
-        assert_eq!(
-            s.get_setting("estimates", "valid_days").unwrap(),
-            Some(json!(45))
-        );
-    }
-
-    #[test]
-    fn bad_args_are_rejected() {
-        let (r, mut s, a) = setup();
-        let err = r
-            .invoke(&mut s, &a, "module.enable", json!({"modul": "estimates"}))
-            .unwrap_err();
-        assert_eq!(err.code(), "invalid_args");
-    }
-}
+mod tests;

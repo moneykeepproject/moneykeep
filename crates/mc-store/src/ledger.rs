@@ -1,0 +1,460 @@
+//! Account, transaction and split persistence. Validation lives in `mc-ledger` and
+//! `mc-commands`; this module only reads and writes rows.
+
+use mc_core::{
+    Account, AccountId, CommodityCode, Date, Decimal, Reconcile, Split, Transaction, TransactionId,
+    TxnStatus,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::{StoreError, StoreResult, WriteTx};
+
+const ACCOUNT_COLS: &str = "id, name, type, subtype, parent_id, commodity, code, description, \
+                            placeholder, archived, created_at";
+
+/// Filter for [`WriteTx::transactions`].
+#[derive(Debug, Clone, Default)]
+pub struct TxnFilter {
+    /// Only transactions with a split in one of these accounts (`None`: all).
+    pub accounts: Option<Vec<AccountId>>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
+    pub include_voided: bool,
+    pub limit: Option<u32>,
+    pub offset: u32,
+}
+
+/// One split with the transaction facts balances need.
+#[derive(Debug, Clone)]
+pub struct SplitRow {
+    pub txn_id: TransactionId,
+    pub account: AccountId,
+    pub date: Date,
+    pub status: TxnStatus,
+    pub currency: CommodityCode,
+    pub value: Decimal,
+    pub quantity: Decimal,
+    pub reconcile: Reconcile,
+}
+
+fn corrupt(what: &str, e: impl std::fmt::Display) -> StoreError {
+    StoreError::Corrupt(format!("{what}: {e}"))
+}
+
+fn parse<T: std::str::FromStr>(what: &str, s: &str) -> StoreResult<T>
+where
+    T::Err: std::fmt::Display,
+{
+    s.parse::<T>().map_err(|e| corrupt(what, e))
+}
+
+type RawAccount = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+    String,
+);
+
+fn raw_account(r: &Row<'_>) -> rusqlite::Result<RawAccount> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+    ))
+}
+
+fn to_account(raw: RawAccount) -> StoreResult<Account> {
+    let (id, name, ty, sub, parent, commodity, code, description, placeholder, archived, created) =
+        raw;
+    Ok(Account {
+        id: parse("account id", &id)?,
+        name,
+        account_type: parse("account type", &ty)?,
+        subtype: parse("account subtype", &sub)?,
+        parent: parent.map(|p| parse("parent id", &p)).transpose()?,
+        commodity: parse("commodity", &commodity)?,
+        code,
+        description,
+        placeholder,
+        archived,
+        created_at: created,
+    })
+}
+
+pub(crate) fn read_accounts(conn: &Connection) -> StoreResult<Vec<Account>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ACCOUNT_COLS} FROM account ORDER BY name COLLATE NOCASE, id"
+    ))?;
+    let raws = stmt
+        .query_map([], raw_account)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raws.into_iter().map(to_account).collect()
+}
+
+fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
+    let mut stmt = conn.prepare(
+        "SELECT account_id, value, quantity, memo, reconcile FROM split
+         WHERE txn_id = ?1 ORDER BY idx",
+    )?;
+    let raws = stmt
+        .query_map(params![txn_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    raws.into_iter()
+        .map(|(account, value, quantity, memo, reconcile)| {
+            Ok(Split {
+                account: parse("split account", &account)?,
+                value: parse("split value", &value)?,
+                quantity: parse("split quantity", &quantity)?,
+                memo,
+                reconcile: parse("reconcile", &reconcile)?,
+            })
+        })
+        .collect()
+}
+
+type RawTxn = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
+const TXN_COLS: &str = "t.id, t.date, t.currency, t.payee, t.number, t.memo, t.status, t.void_reason, t.reverses, \
+     t.entered_at";
+
+fn raw_txn(r: &Row<'_>) -> rusqlite::Result<RawTxn> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+    ))
+}
+
+fn to_txn(conn: &Connection, raw: RawTxn) -> StoreResult<Transaction> {
+    let (id, date, currency, payee, number, memo, status, void_reason, reverses, entered_at) = raw;
+    let splits = read_splits(conn, &id)?;
+    Ok(Transaction {
+        id: parse("transaction id", &id)?,
+        date: parse("date", &date)?,
+        currency: parse("currency", &currency)?,
+        payee,
+        number,
+        memo,
+        status: parse("status", &status)?,
+        void_reason,
+        reverses: reverses.map(|r| parse("reverses", &r)).transpose()?,
+        entered_at,
+        splits,
+    })
+}
+
+impl WriteTx<'_> {
+    // ----- accounts ---------------------------------------------------------
+
+    /// Every account, sorted by name (case-insensitive).
+    pub fn accounts(&self) -> StoreResult<Vec<Account>> {
+        read_accounts(self.tx)
+    }
+
+    pub fn account(&self, id: AccountId) -> StoreResult<Option<Account>> {
+        let raw = self
+            .tx
+            .query_row(
+                &format!("SELECT {ACCOUNT_COLS} FROM account WHERE id = ?1"),
+                params![id.to_string()],
+                raw_account,
+            )
+            .optional()?;
+        raw.map(to_account).transpose()
+    }
+
+    /// Insert or fully replace an account row.
+    pub fn put_account(&self, a: &Account) -> StoreResult<()> {
+        self.tx.execute(
+            &format!(
+                "INSERT INTO account ({ACCOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT (id) DO UPDATE SET
+                   name = excluded.name, type = excluded.type, subtype = excluded.subtype,
+                   parent_id = excluded.parent_id, commodity = excluded.commodity,
+                   code = excluded.code, description = excluded.description,
+                   placeholder = excluded.placeholder, archived = excluded.archived,
+                   created_at = excluded.created_at"
+            ),
+            params![
+                a.id.to_string(),
+                a.name,
+                a.account_type.as_str(),
+                a.subtype.as_str(),
+                a.parent.map(|p| p.to_string()),
+                a.commodity.as_str(),
+                a.code,
+                a.description,
+                a.placeholder,
+                a.archived,
+                a.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_account(&self, id: AccountId) -> StoreResult<()> {
+        self.tx.execute(
+            "DELETE FROM account_usage WHERE account_id = ?1",
+            params![id.to_string()],
+        )?;
+        self.tx
+            .execute("DELETE FROM account WHERE id = ?1", params![id.to_string()])?;
+        Ok(())
+    }
+
+    /// Whether the account holds any split now.
+    pub fn account_has_live_splits(&self, id: AccountId) -> StoreResult<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM split WHERE account_id = ?1)",
+            params![id.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether the account has ever held a split (now, or one later edited away or
+    /// deleted).
+    pub fn account_ever_used(&self, id: AccountId) -> StoreResult<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM split WHERE account_id = ?1)
+                 OR EXISTS (SELECT 1 FROM account_usage WHERE account_id = ?1)",
+            params![id.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Remember that `account` held a split of `txn` that is being removed. The row is
+    /// stamped with the command's audit sequence by [`WriteTx::stamp_usage`].
+    pub fn record_usage(&self, account: AccountId, txn: TransactionId) -> StoreResult<()> {
+        self.tx.execute(
+            "INSERT INTO account_usage (account_id, txn_id, seq) VALUES (?1, ?2, NULL)",
+            params![account.to_string(), txn.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Attach unstamped usage rows to the audit entry `seq` written for this command.
+    pub fn stamp_usage(&self, seq: i64) -> StoreResult<()> {
+        self.tx.execute(
+            "UPDATE account_usage SET seq = ?1 WHERE seq IS NULL",
+            params![seq],
+        )?;
+        Ok(())
+    }
+
+    /// Forget usage rows written by audit entry `seq` (its undo restores the splits
+    /// or the state before them).
+    pub fn forget_usage(&self, seq: i64) -> StoreResult<()> {
+        self.tx
+            .execute("DELETE FROM account_usage WHERE seq = ?1", params![seq])?;
+        Ok(())
+    }
+
+    // ----- transactions -----------------------------------------------------
+
+    pub fn transaction(&self, id: TransactionId) -> StoreResult<Option<Transaction>> {
+        let raw = self
+            .tx
+            .query_row(
+                &format!("SELECT {TXN_COLS} FROM txn t WHERE t.id = ?1"),
+                params![id.to_string()],
+                raw_txn,
+            )
+            .optional()?;
+        raw.map(|r| to_txn(self.tx, r)).transpose()
+    }
+
+    /// Insert or fully replace a transaction and its splits.
+    pub fn put_transaction(&self, t: &Transaction) -> StoreResult<()> {
+        let id = t.id.to_string();
+        self.tx.execute(
+            "INSERT INTO txn (id, date, currency, payee, number, memo, status, void_reason,
+                              reverses, entered_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (id) DO UPDATE SET
+               date = excluded.date, currency = excluded.currency, payee = excluded.payee,
+               number = excluded.number, memo = excluded.memo, status = excluded.status,
+               void_reason = excluded.void_reason, reverses = excluded.reverses,
+               entered_at = excluded.entered_at",
+            params![
+                id,
+                t.date.to_string(),
+                t.currency.as_str(),
+                t.payee,
+                t.number,
+                t.memo,
+                t.status.as_str(),
+                t.void_reason,
+                t.reverses.map(|r| r.to_string()),
+                t.entered_at,
+            ],
+        )?;
+        self.tx
+            .execute("DELETE FROM split WHERE txn_id = ?1", params![id])?;
+        let mut stmt = self.tx.prepare(
+            "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for (idx, s) in t.splits.iter().enumerate() {
+            stmt.execute(params![
+                id,
+                i64::try_from(idx).map_err(|e| corrupt("split index", e))?,
+                s.account.to_string(),
+                s.value.to_string(),
+                s.quantity.to_string(),
+                s.memo,
+                s.reconcile.as_str(),
+            ])?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_transaction(&self, id: TransactionId) -> StoreResult<()> {
+        self.tx
+            .execute("DELETE FROM txn WHERE id = ?1", params![id.to_string()])?;
+        Ok(())
+    }
+
+    /// Transactions in register order (date, entered_at, id).
+    pub fn transactions(&self, f: &TxnFilter) -> StoreResult<Vec<Transaction>> {
+        let accounts_json = f
+            .accounts
+            .as_ref()
+            .map(|ids| {
+                serde_json::to_string(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())
+            })
+            .transpose()?;
+        let mut stmt = self.tx.prepare(&format!(
+            "SELECT {TXN_COLS} FROM txn t
+             WHERE (?1 IS NULL OR EXISTS (
+                      SELECT 1 FROM split s WHERE s.txn_id = t.id
+                      AND s.account_id IN (SELECT value FROM json_each(?1))))
+               AND (?2 IS NULL OR t.date >= ?2)
+               AND (?3 IS NULL OR t.date <= ?3)
+               AND (?4 OR t.status = 'posted')
+             ORDER BY t.date, t.entered_at, t.id
+             LIMIT ?5 OFFSET ?6"
+        ))?;
+        let raws = stmt
+            .query_map(
+                params![
+                    accounts_json,
+                    f.from.map(|d| d.to_string()),
+                    f.to.map(|d| d.to_string()),
+                    f.include_voided,
+                    f.limit.map_or(-1, i64::from),
+                    f.offset,
+                ],
+                raw_txn,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(|r| to_txn(self.tx, r)).collect()
+    }
+
+    /// Whether any transaction is dated in `(after, through]`.
+    pub fn any_transaction_between(&self, after: Option<Date>, through: Date) -> StoreResult<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM txn WHERE (?1 IS NULL OR date > ?1) AND date <= ?2)",
+            params![after.map(|d| d.to_string()), through.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Splits of posted transactions dated on or before `as_of` (all dates if `None`).
+    pub fn posted_splits(&self, as_of: Option<Date>) -> StoreResult<Vec<SplitRow>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT s.txn_id, s.account_id, t.date, t.status, t.currency, s.value, s.quantity,
+                    s.reconcile
+             FROM split s JOIN txn t ON t.id = s.txn_id
+             WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1)
+             ORDER BY t.date, t.entered_at, t.id, s.idx",
+        )?;
+        let raws = stmt
+            .query_map(params![as_of.map(|d| d.to_string())], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(txn, acct, date, status, cur, value, qty, rec)| {
+                Ok(SplitRow {
+                    txn_id: parse("transaction id", &txn)?,
+                    account: parse("account id", &acct)?,
+                    date: parse("date", &date)?,
+                    status: parse("status", &status)?,
+                    currency: parse("currency", &cur)?,
+                    value: parse("value", &value)?,
+                    quantity: parse("quantity", &qty)?,
+                    reconcile: parse("reconcile", &rec)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Every setting row as (module, key, value), for snapshots and comparisons.
+    pub fn all_settings(&self) -> StoreResult<Vec<(String, String, serde_json::Value)>> {
+        let mut stmt = self
+            .tx
+            .prepare("SELECT module, key, value_json FROM book_setting ORDER BY module, key")?;
+        let raws = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(m, k, v)| Ok((m, k, serde_json::from_str(&v)?)))
+            .collect()
+    }
+}

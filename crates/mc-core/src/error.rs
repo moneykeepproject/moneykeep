@@ -17,6 +17,12 @@ pub enum CoreError {
 
     #[error("invalid id {0:?}")]
     InvalidId(String),
+
+    #[error("invalid date {0:?}: expected YYYY-MM-DD")]
+    InvalidDate(String),
+
+    #[error("invalid {what} {value:?}")]
+    InvalidValue { what: &'static str, value: String },
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

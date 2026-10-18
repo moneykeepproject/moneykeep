@@ -11,9 +11,16 @@ use serde_json::Value;
 /// (crate, workspace crates it may depend on)
 const RULES: &[(&str, &[&str])] = &[
     ("mc-core", &[]),
+    // Pure ledger rules (validation, balance arithmetic): no storage.
+    ("mc-ledger", &["mc-core"]),
     ("mc-store", &["mc-core"]),
-    ("mc-commands", &["mc-core", "mc-store"]),
-    ("moneykeep-cli", &["mc-core", "mc-store", "mc-commands"]),
+    ("mc-commands", &["mc-core", "mc-ledger", "mc-store"]),
+    // The MCP front end calls the registry; it opens a store but never runs SQL.
+    ("mc-mcp", &["mc-commands", "mc-store"]),
+    (
+        "moneykeep-cli",
+        &["mc-core", "mc-store", "mc-commands", "mc-mcp"],
+    ),
     ("xtask", &[]),
 ];
 

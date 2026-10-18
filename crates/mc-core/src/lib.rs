@@ -4,13 +4,21 @@
 //! The layering check in `xtask` enforces that.
 
 mod commodity;
+pub mod currency;
+mod date;
 mod error;
 mod id;
+pub mod ledger;
 mod money;
+pub mod schema;
 
 pub use commodity::CommodityCode;
+pub use date::Date;
 pub use error::{CoreError, CoreResult};
 pub use id::{AccountId, BookId, Id, TransactionId};
+pub use ledger::{
+    Account, AccountSubtype, AccountType, Basis, Reconcile, Split, Transaction, TxnStatus,
+};
 pub use money::Money;
 
 /// Re-export so dependants use the same decimal type.

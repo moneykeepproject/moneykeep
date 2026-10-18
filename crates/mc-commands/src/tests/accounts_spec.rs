@@ -1,0 +1,347 @@
+//! ledger-accounts.md acceptance tests (AT-n) and edge cases.
+
+use super::*;
+
+#[test]
+fn at1_full_name_of_nested_account() {
+    let mut b = Book::new();
+    b.account(json!({"name": "Assets", "type": "asset", "placeholder": true}));
+    let id = b.account(
+        json!({"name": "Checking", "type": "asset", "subtype": "bank", "parent": "Assets"}),
+    );
+    let got = b.run("account.get", json!({"account": id}));
+    assert_eq!(got["full_name"], "Assets:Checking");
+    // Lookup by full name (any case) and by code also works.
+    let by_name = b.run("account.get", json!({"account": "assets:checking"}));
+    assert_eq!(by_name["id"], json!(id));
+}
+
+#[test]
+fn at2_parent_type_mismatch_rejected() {
+    let mut b = Book::new();
+    b.account(json!({"name": "Assets", "type": "asset"}));
+    let e = b.err(
+        "account.create",
+        json!({"name": "Food", "type": "expense", "parent": "Assets"}),
+    );
+    assert_eq!(e.code(), "invalid_args");
+    assert!(e.to_string().contains("same type"), "{e}");
+}
+
+#[test]
+fn at3_case_insensitive_sibling_clash() {
+    let mut b = Book::new();
+    b.standard();
+    let e = b.err(
+        "account.create",
+        json!({"name": "checking", "type": "asset", "parent": "Assets"}),
+    );
+    assert_eq!(e.code(), "rejected");
+    // Same name under a different parent is fine.
+    b.account(json!({"name": "Checking", "type": "asset"}));
+}
+
+#[test]
+fn at4_posting_to_placeholder_rejected() {
+    let mut b = Book::new();
+    b.standard();
+    let e = b.err(
+        "txn.create",
+        json!({"date": "2026-07-01", "splits": [
+            {"account": "Assets", "value": "5.00"},
+            {"account": "Opening Balances", "value": "-5.00"}]}),
+    );
+    assert_eq!(e.code(), "rejected");
+    assert!(e.to_string().contains("placeholder"), "{e}");
+}
+
+#[test]
+fn at5_credit_card_displays_owed_amount() {
+    let mut b = Book::new();
+    b.standard();
+    b.transfer(
+        "2026-07-01",
+        "Expenses:Groceries",
+        "Liabilities:Visa",
+        "200.00",
+    );
+    let bal = b.run("account.balance", json!({"account": "Liabilities:Visa"}));
+    assert_eq!(bal["raw"]["USD"], "-200");
+    assert_eq!(bal["display"]["USD"], "200");
+}
+
+#[test]
+fn at6_archive_requires_zero_balance_then_blocks_posting() {
+    let mut b = Book::new();
+    b.standard();
+    b.transfer("2026-07-01", "Assets:Checking", "Opening Balances", "10.00");
+    let e = b.err("account.archive", json!({"account": "Assets:Checking"}));
+    assert_eq!(e.code(), "rejected");
+    b.transfer(
+        "2026-07-02",
+        "Expenses:Groceries",
+        "Assets:Checking",
+        "10.00",
+    );
+    b.run("account.archive", json!({"account": "Assets:Checking"}));
+    let e = b.err(
+        "txn.create",
+        json!({"date": "2026-07-03", "splits": [
+            {"account": "Expenses:Groceries", "value": "1.00"},
+            {"account": "Assets:Checking", "value": "-1.00"}]}),
+    );
+    assert_eq!(e.code(), "rejected");
+    assert!(e.to_string().contains("archived"), "{e}");
+    // Hidden from default lists, shown with include_archived; still in history.
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["full_name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let default = b.run("account.list", json!({}));
+    assert!(!names(&default).contains(&"Assets:Checking".to_owned()));
+    let all = b.run("account.list", json!({"include_archived": true}));
+    assert!(names(&all).contains(&"Assets:Checking".to_owned()));
+    let past = b.run(
+        "account.balance",
+        json!({"account": "Assets:Checking", "as_of": "2026-07-01"}),
+    );
+    assert_eq!(past["display"]["USD"], "10");
+    // Unarchiving is always allowed.
+    b.run("account.unarchive", json!({"account": "Assets:Checking"}));
+}
+
+#[test]
+fn at7_delete_only_if_never_used() {
+    let mut b = Book::new();
+    b.standard();
+    let t = b.transfer("2026-07-01", "Assets:Checking", "Opening Balances", "10.00");
+    b.run("txn.delete", json!({"id": t}));
+    // The split is gone, but the account has had one.
+    let e = b.err("account.delete", json!({"account": "Assets:Checking"}));
+    assert_eq!(e.code(), "rejected");
+    assert!(e.to_string().contains("archive"), "{e}");
+    let fresh = b.account(json!({"name": "Savings", "type": "asset", "parent": "Assets"}));
+    b.run("account.delete", json!({"account": fresh}));
+    assert_eq!(
+        b.err("account.get", json!({"account": fresh})).code(),
+        "not_found"
+    );
+    // An account with children cannot be deleted.
+    assert_eq!(
+        b.err("account.delete", json!({"account": "Expenses"}))
+            .code(),
+        "rejected"
+    );
+}
+
+#[test]
+fn at8_new_book_has_only_opening_balances() {
+    let mut b = Book::new();
+    let list = b.run("account.list", json!({"include_archived": true}));
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "Opening Balances");
+    assert_eq!(list[0]["type"], "equity");
+    assert_eq!(list[0]["subtype"], "opening-balances");
+    assert_eq!(list[0]["commodity"], "USD");
+    let id = list[0]["id"].clone();
+    assert_eq!(
+        b.run("book.info", json!({}))["opening_balances_account"],
+        id
+    );
+    // Renamable, not deletable.
+    b.run(
+        "account.update",
+        json!({"account": id, "name": "Starting Balances"}),
+    );
+    assert_eq!(
+        b.err("account.delete", json!({"account": id})).code(),
+        "rejected"
+    );
+}
+
+#[test]
+fn at9_foreign_currency_account_gated_by_module() {
+    let mut b = Book::new();
+    let args = json!({"name": "Euro Cash", "type": "asset", "subtype": "cash", "commodity": "EUR"});
+    let e = b.err("account.create", args.clone());
+    assert_eq!(e.code(), "rejected");
+    assert!(e.to_string().contains("multi-currency"), "{e}");
+    b.run("module.enable", json!({"module": "multi-currency"}));
+    b.account(args);
+}
+
+#[test]
+fn opening_balances_cannot_be_archived_while_holding_splits() {
+    let mut b = Book::new();
+    b.standard();
+    b.transfer("2026-07-01", "Assets:Checking", "Opening Balances", "10.00");
+    b.transfer("2026-07-02", "Opening Balances", "Assets:Checking", "10.00");
+    let e = b.err("account.archive", json!({"account": "Opening Balances"}));
+    assert!(e.to_string().contains("Opening Balances"), "{e}");
+}
+
+#[test]
+fn security_accounts_hold_a_non_base_commodity() {
+    let mut b = Book::new();
+    let e = b.err(
+        "account.create",
+        json!({"name": "VTI", "type": "asset", "subtype": "security", "commodity": "USD"}),
+    );
+    assert_eq!(e.code(), "invalid_args");
+    assert_eq!(
+        b.err(
+            "account.create",
+            json!({"name": "VTI", "type": "asset", "subtype": "security"})
+        )
+        .code(),
+        "invalid_args"
+    );
+    // Allowed without multi-currency: it is a security, not a currency.
+    b.account(json!({"name": "VTI", "type": "asset", "subtype": "security", "commodity": "VTI"}));
+}
+
+#[test]
+fn name_rules() {
+    let mut b = Book::new();
+    let id = b.account(json!({"name": "  Food  ", "type": "expense"}));
+    assert_eq!(b.run("account.get", json!({"account": id}))["name"], "Food");
+    for bad in ["   ", "A:B"] {
+        assert_eq!(
+            b.err("account.create", json!({"name": bad, "type": "expense"}))
+                .code(),
+            "invalid_args",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        b.err(
+            "account.create",
+            json!({"name": "Rent", "type": "expense", "subtype": "bank"})
+        )
+        .code(),
+        "invalid_args"
+    );
+}
+
+#[test]
+fn codes_are_unique_and_resolve() {
+    let mut b = Book::new();
+    let id = b.account(json!({"name": "Cash", "type": "asset", "code": "1000"}));
+    assert_eq!(
+        b.run("account.get", json!({"account": "1000"}))["id"],
+        json!(id)
+    );
+    assert_eq!(
+        b.err(
+            "account.create",
+            json!({"name": "Bank", "type": "asset", "code": "1000"})
+        )
+        .code(),
+        "rejected"
+    );
+    b.run("account.update", json!({"account": id, "code": null}));
+    b.account(json!({"name": "Bank", "type": "asset", "code": "1000"}));
+}
+
+#[test]
+fn moving_rules() {
+    let mut b = Book::new();
+    b.standard();
+    let sub = b.account(json!({"name": "Joint", "type": "asset", "parent": "Assets:Checking"}));
+    // Under its own descendant: rejected.
+    assert_eq!(
+        b.err("account.move", json!({"account": "Assets", "parent": sub}))
+            .code(),
+        "rejected"
+    );
+    // Type mismatch.
+    assert_eq!(
+        b.err(
+            "account.move",
+            json!({"account": sub, "parent": "Expenses"})
+        )
+        .code(),
+        "invalid_args"
+    );
+    let moved = b.run("account.move", json!({"account": sub, "parent": null}));
+    assert_eq!(moved["full_name"], "Joint");
+    b.account(json!({"name": "Joint", "type": "asset", "parent": "Assets"}));
+    // Moving would clash with a sibling.
+    assert_eq!(
+        b.err(
+            "account.move",
+            json!({"account": "Joint", "parent": "Assets"})
+        )
+        .code(),
+        "rejected"
+    );
+}
+
+#[test]
+fn placeholder_and_subtype_rules() {
+    let mut b = Book::new();
+    b.standard();
+    // A placeholder may become a normal account at any time.
+    b.run(
+        "account.update",
+        json!({"account": "Assets", "placeholder": false}),
+    );
+    b.transfer("2026-07-01", "Assets:Checking", "Opening Balances", "10.00");
+    assert_eq!(
+        b.err(
+            "account.update",
+            json!({"account": "Assets:Checking", "placeholder": true})
+        )
+        .code(),
+        "rejected"
+    );
+    assert_eq!(
+        b.err(
+            "account.update",
+            json!({"account": "Assets:Checking", "subtype": "cash"})
+        )
+        .code(),
+        "rejected"
+    );
+    b.run(
+        "account.update",
+        json!({"account": "Assets:Checking", "description": "Main account"}),
+    );
+}
+
+#[test]
+fn list_is_in_tree_order_with_type_filter() {
+    let mut b = Book::new();
+    b.standard();
+    let list = b.run("account.list", json!({"type": "asset"}));
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["full_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Assets", "Assets:Checking"]);
+    let all = b.run("account.list", json!({}));
+    let names: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["full_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Assets",
+            "Assets:Checking",
+            "Expenses",
+            "Expenses:Groceries",
+            "Liabilities",
+            "Liabilities:Visa",
+            "Opening Balances"
+        ]
+    );
+}

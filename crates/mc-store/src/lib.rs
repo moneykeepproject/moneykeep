@@ -4,22 +4,34 @@
 //! one SQLite transaction, so a command and its audit-log entry commit together or
 //! not at all.
 
+mod ledger;
 mod migrations;
 
 use std::path::Path;
 
-use mc_core::{BookId, CommodityCode};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use mc_core::{AccountId, AccountSubtype, AccountType, BookId, CommodityCode, Date};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+
+pub use ledger::{SplitRow, TxnFilter};
 
 use migrations::{MIGRATIONS, latest_version};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
+
+    #[error(
+        "the book is locked by another writer (another MoneyKeep process has it open \
+         for writing); try again when it has finished"
+    )]
+    Busy,
+
+    #[error("stored data is invalid: {0}")]
+    Corrupt(String),
 
     #[error("{0}")]
     Core(#[from] mc_core::CoreError),
@@ -38,6 +50,17 @@ pub enum StoreError {
 
     #[error("file is not a MoneyKeep book (no book record)")]
     NotABook,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Busy
+            }
+            _ => Self::Sqlite(e),
+        }
+    }
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -62,6 +85,34 @@ pub struct AuditEntry {
     pub command: String,
     pub args: serde_json::Value,
     pub result: serde_json::Value,
+    /// Snapshots of the entities the command changed or deleted, as they were before
+    /// (null for pure creations and for entries written before schema v3).
+    pub before: Option<serde_json::Value>,
+    /// Snapshots of the entities created or changed, as they are after (null for
+    /// pure deletions).
+    pub after: Option<serde_json::Value>,
+    /// Sequence number of the entry this one undoes.
+    pub undoes: Option<i64>,
+    /// Sequence number of the undo entry this one re-applies (redo).
+    pub redoes: Option<i64>,
+    /// Latest entry whose `undoes` points at this one (derived, never stored here).
+    pub undone_by: Option<i64>,
+    /// True if an undo of this entry is in effect (it was undone and that undo has not
+    /// been redone). Derived.
+    pub undone: bool,
+}
+
+/// What to write to the audit log for one command.
+#[derive(Debug, Clone, Default)]
+pub struct AuditRecord<'a> {
+    pub actor: &'a str,
+    pub command: &'a str,
+    pub args: serde_json::Value,
+    pub result: serde_json::Value,
+    pub before: Option<serde_json::Value>,
+    pub after: Option<serde_json::Value>,
+    pub undoes: Option<i64>,
+    pub redoes: Option<i64>,
 }
 
 /// An open book file.
@@ -79,11 +130,7 @@ impl Store {
         let conn = Connection::open(path)?;
         let mut store = Self::configure(conn)?;
         store.migrate()?;
-        let now = now_rfc3339()?;
-        store.conn.execute(
-            "INSERT INTO book (id, name, base_currency, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![BookId::new().to_string(), name, base_currency.as_str(), now],
-        )?;
+        store.init_book(name, base_currency)?;
         Ok(store)
     }
 
@@ -100,21 +147,40 @@ impl Store {
     pub fn in_memory(name: &str, base_currency: &CommodityCode) -> StoreResult<Self> {
         let mut store = Self::configure(Connection::open_in_memory()?)?;
         store.migrate()?;
-        store.conn.execute(
+        store.init_book(name, base_currency)?;
+        Ok(store)
+    }
+
+    /// Insert the book row and its one default account, `Opening Balances`.
+    fn init_book(&mut self, name: &str, base_currency: &CommodityCode) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        let now = now_rfc3339()?;
+        let opening = AccountId::new().to_string();
+        tx.execute(
             "INSERT INTO book (id, name, base_currency, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![BookId::new().to_string(), name, base_currency.as_str(), now],
+        )?;
+        tx.execute(
+            "INSERT INTO account (id, name, type, subtype, commodity, created_at)
+             VALUES (?1, 'Opening Balances', ?2, ?3, ?4, ?5)",
             params![
-                BookId::new().to_string(),
-                name,
+                opening,
+                AccountType::Equity.as_str(),
+                AccountSubtype::OpeningBalances.as_str(),
                 base_currency.as_str(),
-                now_rfc3339()?
+                now
             ],
         )?;
-        Ok(store)
+        tx.execute("UPDATE book SET opening_account_id = ?1", params![opening])?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn configure(conn: Connection) -> StoreResult<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Wait briefly for another writer, then fail with `StoreError::Busy`.
+        conn.busy_timeout(std::time::Duration::from_millis(500))?;
         Ok(Self { conn })
     }
 
@@ -154,15 +220,36 @@ impl Store {
         read_audit(&self.conn, limit)
     }
 
-    /// Run `f` inside one SQLite transaction. Committed only if `f` returns `Ok`.
+    /// Run `f` inside one SQLite write transaction. Committed only if `f` returns `Ok`.
+    ///
+    /// The write lock is taken up front, so a second concurrent writer fails at once
+    /// with [`StoreError::Busy`] rather than part-way through.
     pub fn write<T, E>(&mut self, f: impl FnOnce(&WriteTx<'_>) -> Result<T, E>) -> Result<T, E>
     where
         E: From<StoreError>,
     {
-        let tx = self.conn.transaction().map_err(StoreError::from)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
         let value = f(&WriteTx { tx: &tx })?;
         tx.commit().map_err(StoreError::from)?;
         Ok(value)
+    }
+
+    /// Run `f` inside a read transaction (a consistent snapshot). Always rolled back,
+    /// so nothing `f` does can persist.
+    pub fn read<T, E>(&mut self, f: impl FnOnce(&WriteTx<'_>) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::from)?;
+        let value = f(&WriteTx { tx: &tx });
+        tx.rollback().map_err(StoreError::from)?;
+        value
     }
 }
 
@@ -210,6 +297,16 @@ impl WriteTx<'_> {
         Ok(())
     }
 
+    /// Remove a setting row entirely (used when undo restores "never set").
+    pub fn delete_setting(&self, module: &str, key: &str) -> StoreResult<()> {
+        self.tx.execute(
+            "DELETE FROM book_setting WHERE module = ?1 AND key = ?2",
+            params![module, key],
+        )?;
+        Ok(())
+    }
+
+    /// Append an audit entry without snapshots (Phase 0 form).
     pub fn append_audit(
         &self,
         actor: &str,
@@ -217,18 +314,95 @@ impl WriteTx<'_> {
         args: &serde_json::Value,
         result: &serde_json::Value,
     ) -> StoreResult<i64> {
+        self.append_audit_record(&AuditRecord {
+            actor,
+            command,
+            args: args.clone(),
+            result: result.clone(),
+            ..AuditRecord::default()
+        })
+    }
+
+    /// Append a full audit entry, with snapshots and undo/redo links.
+    pub fn append_audit_record(&self, r: &AuditRecord<'_>) -> StoreResult<i64> {
+        let opt = |v: &Option<serde_json::Value>| -> StoreResult<Option<String>> {
+            v.as_ref()
+                .map(|v| serde_json::to_string(v).map_err(StoreError::from))
+                .transpose()
+        };
         self.tx.execute(
-            "INSERT INTO audit_log (at, actor, command, args_json, result_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO audit_log
+               (at, actor, command, args_json, result_json, before_json, after_json, undoes, redoes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 now_rfc3339()?,
-                actor,
-                command,
-                serde_json::to_string(args)?,
-                serde_json::to_string(result)?
+                r.actor,
+                r.command,
+                serde_json::to_string(&r.args)?,
+                serde_json::to_string(&r.result)?,
+                opt(&r.before)?,
+                opt(&r.after)?,
+                r.undoes,
+                r.redoes,
             ],
         )?;
         Ok(self.tx.last_insert_rowid())
+    }
+
+    /// One audit entry by sequence number.
+    pub fn audit_entry(&self, seq: i64) -> StoreResult<Option<AuditEntry>> {
+        Ok(query_audit(self.tx, "WHERE a.seq = ?1", params![seq])?
+            .into_iter()
+            .next())
+    }
+
+    /// Audit entries with sequence greater than `seq`, oldest first.
+    pub fn audit_entries_after(&self, seq: i64) -> StoreResult<Vec<AuditEntry>> {
+        query_audit(self.tx, "WHERE a.seq > ?1 ORDER BY a.seq", params![seq])
+    }
+
+    /// Recent audit entries, newest first, optionally for one actor.
+    pub fn audit_list(&self, actor: Option<&str>, limit: u32) -> StoreResult<Vec<AuditEntry>> {
+        query_audit(
+            self.tx,
+            "WHERE (?1 IS NULL OR a.actor = ?1) ORDER BY a.seq DESC LIMIT ?2",
+            params![actor, limit],
+        )
+    }
+
+    /// All audit entries by one actor, newest first.
+    pub fn audit_entries_by(&self, actor: &str) -> StoreResult<Vec<AuditEntry>> {
+        query_audit(
+            self.tx,
+            "WHERE a.actor = ?1 ORDER BY a.seq DESC",
+            params![actor],
+        )
+    }
+
+    /// The book's closing date, if set.
+    pub fn closing_date(&self) -> StoreResult<Option<Date>> {
+        let raw: Option<String> = self
+            .tx
+            .query_row("SELECT closing_date FROM book", [], |r| r.get(0))?;
+        raw.map(|s| s.parse::<Date>().map_err(StoreError::from))
+            .transpose()
+    }
+
+    pub fn set_closing_date(&self, date: Option<Date>) -> StoreResult<()> {
+        self.tx.execute(
+            "UPDATE book SET closing_date = ?1",
+            params![date.map(|d| d.to_string())],
+        )?;
+        Ok(())
+    }
+
+    /// Id of the book's default `Opening Balances` account.
+    pub fn opening_account_id(&self) -> StoreResult<Option<AccountId>> {
+        let raw: Option<String> =
+            self.tx
+                .query_row("SELECT opening_account_id FROM book", [], |r| r.get(0))?;
+        raw.map(|s| s.parse::<AccountId>().map_err(StoreError::from))
+            .transpose()
     }
 }
 
@@ -269,23 +443,74 @@ fn read_setting(
 }
 
 fn read_audit(conn: &Connection, limit: u32) -> StoreResult<Vec<AuditEntry>> {
-    let mut stmt = conn.prepare(
-        "SELECT seq, at, actor, command, args_json, result_json
-         FROM audit_log ORDER BY seq DESC LIMIT ?1",
-    )?;
-    let rows = stmt.query_map(params![limit], |r| {
+    query_audit(conn, "ORDER BY a.seq DESC LIMIT ?1", params![limit])
+}
+
+type AuditRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    bool,
+);
+
+fn query_audit(
+    conn: &Connection,
+    tail: &str,
+    args: impl rusqlite::Params,
+) -> StoreResult<Vec<AuditEntry>> {
+    let sql = format!(
+        "SELECT a.seq, a.at, a.actor, a.command, a.args_json, a.result_json,
+                a.before_json, a.after_json, a.undoes, a.redoes,
+                (SELECT max(u.seq) FROM audit_log u WHERE u.undoes = a.seq),
+                EXISTS (SELECT 1 FROM audit_log u WHERE u.undoes = a.seq
+                        AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.redoes = u.seq))
+         FROM audit_log a {tail}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(args, |r| -> rusqlite::Result<AuditRow> {
         Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+            r.get(10)?,
+            r.get(11)?,
         ))
     })?;
+    let parse_opt = |s: Option<String>| -> StoreResult<Option<serde_json::Value>> {
+        s.map(|s| serde_json::from_str(&s).map_err(StoreError::from))
+            .transpose()
+    };
     let mut out = Vec::new();
     for row in rows {
-        let (seq, at, actor, command, args, result) = row?;
+        let (
+            seq,
+            at,
+            actor,
+            command,
+            args,
+            result,
+            before,
+            after,
+            undoes,
+            redoes,
+            undone_by,
+            undone,
+        ) = row?;
         out.push(AuditEntry {
             seq,
             at,
@@ -293,13 +518,28 @@ fn read_audit(conn: &Connection, limit: u32) -> StoreResult<Vec<AuditEntry>> {
             command,
             args: serde_json::from_str(&args)?,
             result: serde_json::from_str(&result)?,
+            before: parse_opt(before)?,
+            after: parse_opt(after)?,
+            undoes,
+            redoes,
+            undone_by,
+            undone,
         });
     }
     Ok(out)
 }
 
-fn now_rfc3339() -> StoreResult<String> {
-    Ok(OffsetDateTime::now_utc().format(&Rfc3339)?)
+/// Today's date (UTC).
+pub fn today_utc() -> StoreResult<Date> {
+    Ok(Date::from_time(OffsetDateTime::now_utc().date())?)
+}
+
+/// Current UTC time as fixed-width RFC 3339 (nanosecond precision), so timestamps
+/// compare correctly as text.
+pub fn now_rfc3339() -> StoreResult<String> {
+    let fmt =
+        format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z");
+    Ok(OffsetDateTime::now_utc().format(&fmt)?)
 }
 
 #[cfg(test)]
@@ -377,6 +617,55 @@ mod tests {
                 .is_err()
         );
         assert!(store.conn.execute("DELETE FROM audit_log", []).is_err());
+    }
+
+    #[test]
+    fn new_book_has_opening_balances_account() {
+        let mut store = Store::in_memory("T", &usd()).unwrap();
+        let accounts = store
+            .write(|tx| -> StoreResult<_> { Ok((tx.accounts()?, tx.opening_account_id()?)) })
+            .unwrap();
+        assert_eq!(accounts.0.len(), 1);
+        assert_eq!(accounts.0[0].name, "Opening Balances");
+        assert_eq!(Some(accounts.0[0].id), accounts.1);
+    }
+
+    #[test]
+    fn phase0_book_migrates_and_gets_opening_balances() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.moneykeep");
+        {
+            // Build a v1 (Phase 0) book by hand: migration 1 only.
+            let conn = Connection::open(&path).unwrap();
+            let v1 = &MIGRATIONS[0];
+            conn.execute_batch(v1.sql).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO book (id, name, base_currency, created_at)
+                 VALUES ('b', 'Old', 'EUR', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO audit_log (at, actor, command, args_json, result_json)
+                 VALUES ('2026-01-01T00:00:00Z', 'cli', 'module.enable', '{}', 'null')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.info().unwrap().schema_version, latest_version());
+        let (accounts, opening) = store
+            .write(|tx| -> StoreResult<_> { Ok((tx.accounts()?, tx.opening_account_id()?)) })
+            .unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].name, "Opening Balances");
+        assert_eq!(accounts[0].commodity.as_str(), "EUR");
+        assert_eq!(Some(accounts[0].id), opening);
+        // Old audit rows survive with no snapshots.
+        let log = store.audit_entries(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].before.is_none() && log[0].after.is_none());
     }
 
     #[test]

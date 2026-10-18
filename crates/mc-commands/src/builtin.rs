@@ -1,123 +1,89 @@
-//! Built-in commands available in Phase 0.
+//! Phase 0 built-in commands: book info, modules, settings.
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::modules::{self, CORE};
-use crate::{
-    Command, CommandError, CommandResult, CommandSpec, Ctx, ENABLED_KEY, Registry,
-    is_module_enabled,
-};
+use crate::{CommandError, CommandResult, Ctx, ENABLED_KEY, Registry, is_module_enabled};
 
 pub(crate) fn register(r: &mut Registry) {
-    r.register(Box::new(BookInfo));
-    r.register(Box::new(AuditList));
-    r.register(Box::new(ModuleList));
-    r.register(Box::new(ModuleEnable));
-    r.register(Box::new(ModuleDisable));
-    r.register(Box::new(SettingGet));
-    r.register(Box::new(SettingSet));
+    r.add(
+        "book.info",
+        "Show the book's name, base currency and schema version",
+        false,
+        book_info,
+    );
+    r.add(
+        "module.list",
+        "List feature modules and whether each is enabled for this book",
+        false,
+        module_list,
+    );
+    r.add(
+        "module.enable",
+        "Turn a feature module on, along with any modules it requires",
+        true,
+        module_enable,
+    );
+    r.add(
+        "module.disable",
+        "Turn a feature module off (hides it; never deletes data or settings)",
+        true,
+        module_disable,
+    );
+    r.add(
+        "setting.get",
+        "Read one setting of a module",
+        false,
+        setting_get,
+    );
+    r.add(
+        "setting.set",
+        "Change one setting of an enabled module",
+        true,
+        setting_set,
+    );
 }
 
-fn no_args(args: &Value) -> CommandResult<()> {
-    match args {
-        Value::Null => Ok(()),
-        Value::Object(m) if m.is_empty() => Ok(()),
-        _ => Err(CommandError::InvalidArgs(
-            "this command takes no arguments".into(),
-        )),
-    }
-}
-
-// ---------------------------------------------------------------------------
-
-struct BookInfo;
-static BOOK_INFO: CommandSpec = CommandSpec {
-    name: "book.info",
-    summary: "Show the book's name, base currency and schema version",
-    module: CORE,
-    mutates: false,
-    args: "{}",
-};
-impl Command for BookInfo {
-    fn spec(&self) -> &CommandSpec {
-        &BOOK_INFO
-    }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        no_args(&args)?;
-        Ok(serde_json::to_value(ctx.tx.info()?)?)
-    }
-}
-
-// ---------------------------------------------------------------------------
-
-struct AuditList;
-static AUDIT_LIST: CommandSpec = CommandSpec {
-    name: "audit.list",
-    summary: "List recent audit-log entries, newest first",
-    module: CORE,
-    mutates: false,
-    args: r#"{"limit"?: integer (default 50, max 1000)}"#,
-};
-#[derive(Deserialize)]
+/// Arguments of a command that takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AuditListArgs {
-    #[serde(default = "default_limit")]
-    limit: u32,
-}
-fn default_limit() -> u32 {
-    50
-}
-impl Command for AuditList {
-    fn spec(&self) -> &CommandSpec {
-        &AUDIT_LIST
+pub(crate) struct NoArgs {}
+
+fn book_info(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
+    let info = ctx.tx.info()?;
+    let mut v = serde_json::to_value(&info)?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert(
+            "opening_balances_account".into(),
+            json!(ctx.tx.opening_account_id()?),
+        );
     }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        let a: AuditListArgs = parse_args(args)?;
-        Ok(serde_json::to_value(
-            ctx.tx.audit_entries(a.limit.min(1000))?,
-        )?)
-    }
+    Ok(v)
 }
 
-// ---------------------------------------------------------------------------
-
-struct ModuleList;
-static MODULE_LIST: CommandSpec = CommandSpec {
-    name: "module.list",
-    summary: "List feature modules and whether each is enabled for this book",
-    module: CORE,
-    mutates: false,
-    args: "{}",
-};
-impl Command for ModuleList {
-    fn spec(&self) -> &CommandSpec {
-        &MODULE_LIST
+fn module_list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
+    let mut out = Vec::new();
+    for m in modules::CATALOG {
+        out.push(json!({
+            "name": m.name,
+            "description": m.description,
+            "requires": m.requires,
+            "enabled": is_module_enabled(ctx.tx, m.name)?,
+        }));
     }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        no_args(&args)?;
-        let mut out = Vec::new();
-        for m in modules::CATALOG {
-            out.push(json!({
-                "name": m.name,
-                "description": m.description,
-                "requires": m.requires,
-                "enabled": is_module_enabled(ctx.tx, m.name)?,
-            }));
-        }
-        Ok(Value::Array(out))
-    }
+    Ok(Value::Array(out))
 }
 
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ModuleArgs {
+    /// Module name, as listed by `module.list`.
     module: String,
 }
 
-fn known_module(name: &str) -> CommandResult<&'static modules::ModuleSpec> {
+pub(crate) fn known_module(name: &str) -> CommandResult<&'static modules::ModuleSpec> {
     if name == CORE {
         return Err(CommandError::Rejected(
             "the core module is always on".into(),
@@ -126,34 +92,19 @@ fn known_module(name: &str) -> CommandResult<&'static modules::ModuleSpec> {
     modules::find(name).ok_or_else(|| CommandError::InvalidArgs(format!("unknown module {name:?}")))
 }
 
-struct ModuleEnable;
-static MODULE_ENABLE: CommandSpec = CommandSpec {
-    name: "module.enable",
-    summary: "Turn a feature module on, along with any modules it requires",
-    module: CORE,
-    mutates: true,
-    args: r#"{"module": string}"#,
-};
-impl Command for ModuleEnable {
-    fn spec(&self) -> &CommandSpec {
-        &MODULE_ENABLE
-    }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        let a: ModuleArgs = parse_args(args)?;
-        let target = known_module(&a.module)?;
-        // Requirements first (depth-first), then the module itself.
-        let mut order: Vec<&'static str> = Vec::new();
-        collect_requirements(target, &mut order)?;
-        let mut newly_enabled = Vec::new();
-        for name in &order {
-            if !is_module_enabled(ctx.tx, name)? {
-                ctx.tx
-                    .set_setting(name, ENABLED_KEY, &Value::Bool(true), &ctx.actor.0)?;
-                newly_enabled.push(*name);
-            }
+fn module_enable(ctx: &Ctx<'_>, a: ModuleArgs) -> CommandResult<Value> {
+    let target = known_module(&a.module)?;
+    // Requirements first (depth-first), then the module itself.
+    let mut order: Vec<&'static str> = Vec::new();
+    collect_requirements(target, &mut order)?;
+    let mut newly_enabled = Vec::new();
+    for name in &order {
+        if !is_module_enabled(ctx.tx, name)? {
+            ctx.save_setting(name, ENABLED_KEY, Some(&Value::Bool(true)))?;
+            newly_enabled.push(*name);
         }
-        Ok(json!({ "enabled": order, "newly_enabled": newly_enabled }))
     }
+    Ok(json!({ "enabled": order, "newly_enabled": newly_enabled }))
 }
 
 fn collect_requirements(
@@ -170,58 +121,60 @@ fn collect_requirements(
     Ok(())
 }
 
-struct ModuleDisable;
-static MODULE_DISABLE: CommandSpec = CommandSpec {
-    name: "module.disable",
-    summary: "Turn a feature module off (hides it; never deletes data or settings)",
-    module: CORE,
-    mutates: true,
-    args: r#"{"module": string}"#,
-};
-impl Command for ModuleDisable {
-    fn spec(&self) -> &CommandSpec {
-        &MODULE_DISABLE
-    }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        let a: ModuleArgs = parse_args(args)?;
-        let target = known_module(&a.module)?;
-        let mut blockers = Vec::new();
-        for d in modules::dependants(target.name) {
-            if is_module_enabled(ctx.tx, d.name)? {
-                blockers.push(d.name);
-            }
+fn module_disable(ctx: &Ctx<'_>, a: ModuleArgs) -> CommandResult<Value> {
+    let target = known_module(&a.module)?;
+    let mut blockers = Vec::new();
+    for d in modules::dependants(target.name) {
+        if is_module_enabled(ctx.tx, d.name)? {
+            blockers.push(d.name);
         }
-        if !blockers.is_empty() {
-            return Err(CommandError::Rejected(format!(
-                "{} is required by enabled module(s): {}; disable those first",
-                target.name,
-                blockers.join(", ")
-            )));
-        }
-        ctx.tx
-            .set_setting(target.name, ENABLED_KEY, &Value::Bool(false), &ctx.actor.0)?;
-        Ok(json!({ "disabled": target.name }))
     }
+    if !blockers.is_empty() {
+        return Err(CommandError::Rejected(format!(
+            "{} is required by enabled module(s): {}; disable those first",
+            target.name,
+            blockers.join(", ")
+        )));
+    }
+    ctx.save_setting(target.name, ENABLED_KEY, Some(&Value::Bool(false)))?;
+    Ok(json!({ "disabled": target.name }))
 }
 
-// ---------------------------------------------------------------------------
+/// Every enabled module's requirements are enabled too.
+pub(crate) fn check_module_consistency(ctx: &Ctx<'_>) -> CommandResult<()> {
+    for m in modules::CATALOG {
+        if !is_module_enabled(ctx.tx, m.name)? {
+            continue;
+        }
+        for r in m.requires {
+            if !is_module_enabled(ctx.tx, r)? {
+                return Err(CommandError::Rejected(format!(
+                    "module {} requires {r}, which would be disabled",
+                    m.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SettingKeyArgs {
     module: String,
     key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SettingSetArgs {
     module: String,
     key: String,
+    /// Any JSON value.
     value: Value,
 }
 
-fn check_setting_target(ctx: &Ctx<'_>, module: &str, key: &str) -> CommandResult<()> {
+pub(crate) fn check_setting_target(ctx: &Ctx<'_>, module: &str, key: &str) -> CommandResult<()> {
     if key.is_empty() || key == ENABLED_KEY {
         return Err(CommandError::InvalidArgs(
             "use module.enable / module.disable to toggle a module".into(),
@@ -238,47 +191,13 @@ fn check_setting_target(ctx: &Ctx<'_>, module: &str, key: &str) -> CommandResult
     Ok(())
 }
 
-struct SettingGet;
-static SETTING_GET: CommandSpec = CommandSpec {
-    name: "setting.get",
-    summary: "Read one setting of a module",
-    module: CORE,
-    mutates: false,
-    args: r#"{"module": string, "key": string}"#,
-};
-impl Command for SettingGet {
-    fn spec(&self) -> &CommandSpec {
-        &SETTING_GET
-    }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        let a: SettingKeyArgs = parse_args(args)?;
-        let value = ctx.tx.get_setting(&a.module, &a.key)?;
-        Ok(json!({ "module": a.module, "key": a.key, "value": value }))
-    }
+fn setting_get(ctx: &Ctx<'_>, a: SettingKeyArgs) -> CommandResult<Value> {
+    let value = ctx.tx.get_setting(&a.module, &a.key)?;
+    Ok(json!({ "module": a.module, "key": a.key, "value": value }))
 }
 
-struct SettingSet;
-static SETTING_SET: CommandSpec = CommandSpec {
-    name: "setting.set",
-    summary: "Change one setting of an enabled module",
-    module: CORE,
-    mutates: true,
-    args: r#"{"module": string, "key": string, "value": any JSON}"#,
-};
-impl Command for SettingSet {
-    fn spec(&self) -> &CommandSpec {
-        &SETTING_SET
-    }
-    fn run(&self, ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
-        let a: SettingSetArgs = parse_args(args)?;
-        check_setting_target(ctx, &a.module, &a.key)?;
-        ctx.tx
-            .set_setting(&a.module, &a.key, &a.value, &ctx.actor.0)?;
-        Ok(json!({ "module": a.module, "key": a.key, "value": a.value }))
-    }
-}
-
-fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> CommandResult<T> {
-    let args = if args.is_null() { json!({}) } else { args };
-    Ok(serde_json::from_value(args)?)
+fn setting_set(ctx: &Ctx<'_>, a: SettingSetArgs) -> CommandResult<Value> {
+    check_setting_target(ctx, &a.module, &a.key)?;
+    ctx.save_setting(&a.module, &a.key, Some(&a.value))?;
+    Ok(json!({ "module": a.module, "key": a.key, "value": a.value }))
 }

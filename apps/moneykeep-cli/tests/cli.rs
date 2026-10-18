@@ -72,3 +72,106 @@ fn init_refuses_existing_file() {
             .success()
     );
 }
+
+#[test]
+fn ledger_conveniences_wrap_registry_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    run_ok(&[
+        "run",
+        book,
+        "account.create",
+        r#"{"name":"Checking","type":"asset","subtype":"bank"}"#,
+    ]);
+    run_ok(&[
+        "run",
+        book,
+        "txn.create",
+        r#"{"date":"2026-07-01","splits":[{"account":"Checking","value":"1000.00"},{"account":"Opening Balances","value":"-1000.00"}]}"#,
+    ]);
+    let accounts = run_ok(&["accounts", book]);
+    assert_eq!(accounts.as_array().unwrap().len(), 2);
+    let bal = run_ok(&["balance", book, "Checking"]);
+    assert_eq!(bal["display"]["USD"], "1000");
+    let tb = run_ok(&["trial-balance", book]);
+    assert_eq!(tb["balanced"], true);
+    run_ok(&["undo", book]);
+    assert_eq!(run_ok(&["balance", book, "Checking"])["shown"]["USD"], "0");
+    run_ok(&["redo", book]);
+    let hist = run_ok(&["history", book, "--limit", "1"]);
+    assert_eq!(hist[0]["command"], "history.redo");
+}
+
+#[test]
+fn mcp_subcommand_speaks_json_rpc_over_stdio() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    let mut child = bin()
+        .args(["mcp", book, "--read-only"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","clientInfo":{{"name":"cli-test"}}}}}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let lines: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    let tools = lines[1]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "account_list"));
+    assert!(!tools.iter().any(|t| t["name"] == "txn_create"));
+}
+
+#[test]
+fn second_writer_gets_a_clear_busy_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book_s = book.to_str().unwrap();
+    run_ok(&["init", book_s]);
+    // Hold a write lock from another connection, as a running MCP server mid-write would.
+    let mut holder = mc_store::Store::open(&book).unwrap();
+    let out = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            holder
+                .write(|_| -> mc_store::StoreResult<()> {
+                    tx.send(()).unwrap();
+                    done_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        rx.recv().unwrap();
+        let out = bin()
+            .args(["run", book_s, "module.enable", r#"{"module":"estimates"}"#])
+            .output()
+            .unwrap();
+        done_tx.send(()).unwrap();
+        out
+    });
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "busy", "{err}");
+}

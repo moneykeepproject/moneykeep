@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult};
@@ -53,6 +55,22 @@ impl TryFrom<String> for CommodityCode {
 impl From<CommodityCode> for String {
     fn from(c: CommodityCode) -> Self {
         c.0
+    }
+}
+
+impl JsonSchema for CommodityCode {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> Cow<'static, str> {
+        "CommodityCode".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": r"^[A-Z0-9._-]{1,16}$",
+            "description": "Currency (ISO 4217, e.g. USD) or security symbol (e.g. VTI)"
+        })
     }
 }
 

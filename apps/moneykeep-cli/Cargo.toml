@@ -16,11 +16,13 @@ path = "src/main.rs"
 mc-core.workspace = true
 mc-store.workspace = true
 mc-commands.workspace = true
+mc-mcp.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+mc-store.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

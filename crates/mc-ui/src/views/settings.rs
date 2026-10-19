@@ -71,11 +71,7 @@ fn features(app: &mut App, ui: &mut Ui) {
                     }
                 }
             }
-            ui.label(
-                RichText::new(m.str("description"))
-                    .small()
-                    .color(widgets::muted(ui)),
-            );
+            ui.label(widgets::secondary(ui, m.str("description")));
             if let Some((_, msg)) = app.settings.refusals.iter().find(|(n, _)| *n == name) {
                 widgets::error_text(ui, msg).on_hover_text("Refused");
             }

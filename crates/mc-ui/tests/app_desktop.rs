@@ -171,7 +171,7 @@ fn app_desktop_at5_invalid_entry_shows_error_and_keeps_values() {
     type_into(&mut h, "Entry payee", "Mystery");
     type_into(&mut h, "Entry category", "Nonexistent Category");
     type_into(&mut h, "Entry spent", "12.00");
-    click(&mut h, "Add");
+    click(&mut h, "Add entry");
     assert!(
         has_contains(&h, "no account with id, full name or code"),
         "command's error under the row"
@@ -323,7 +323,7 @@ fn app_desktop_at10_import_review_and_reimport() {
     {
         assert!(has(
             &h,
-            &format!("Row {} {payee}: Choose an account", i + 1)
+            &format!("Row {} {payee}: Choose an account first", i + 1)
         ));
     }
     assert!(disabled(&h, "Add to books"), "disabled while unresolved");
@@ -362,18 +362,16 @@ fn app_desktop_at11_always_use_this_creates_rule() {
     h.run();
     click(&mut h, "Account for section 1");
     click(&mut h, "Assets:Checking");
-    h.get_by_label("Category for row 1").focus();
-    h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Category for row 1")
-        .type_text("Expenses:Groceries");
-    h.run();
+    // Tick "Always" first, then pick: the choice applies at once (no Use button).
     click(&mut h, "Always use this for Corner Bakery");
-    click(&mut h, "Apply category for row 1");
+    click(&mut h, "Category for row 1");
+    type_into(&mut h, "Search categories for row 1", "groc");
+    click(&mut h, "Expenses:Groceries");
     let rules = cmd(&mut h, "rule.list", json!({}));
     assert_eq!(rules.as_array().unwrap().len(), 1, "{rules}");
     assert_eq!(rules[0]["conditions"][0]["value"], "CORNER BAKERY");
     // The row now proposes the chosen category.
+    assert!(!has(&h, "Search categories for row 1"), "picker closed");
     assert_eq!(value(&h, "Category for row 1"), "Expenses:Groceries");
 }
 
@@ -391,7 +389,12 @@ fn app_desktop_at12_reconcile_flow() {
     }
     open_register(&mut h, "Assets:Checking");
     click(&mut h, "Reconcile…");
-    type_into(&mut h, "Statement date", "2026-10-31");
+    // The date defaults to today; replace it.
+    h.get_by_label("Statement date").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Statement date").type_text("2026-10-31");
+    h.run();
     type_into(&mut h, "Statement balance", "925.00");
     click(&mut h, "Start reconciling");
     assert!(
@@ -492,12 +495,12 @@ fn app_desktop_at14_sidebar_groups_and_net_worth() {
     h.state_mut().navigate(mc_ui::View::Home);
     h.run();
     assert!(
-        has(&h, "Cash & bank total 3,500.00"),
+        has(&h, "Cash & bank  3,500.00"),
         "{:?}",
-        labels_containing(&h, "total")
+        labels_containing(&h, "  ")
     );
-    assert!(has(&h, "Credit cards total 300.00"));
-    assert!(has(&h, "Loans & other debts total 2,000.00"));
+    assert!(has(&h, "Credit cards  300.00"));
+    assert!(has(&h, "Loans & other debts  2,000.00"));
     // Assets 3,500.00 − liabilities 2,300.00.
     assert!(
         has(&h, "Net worth 1,200.00 USD"),

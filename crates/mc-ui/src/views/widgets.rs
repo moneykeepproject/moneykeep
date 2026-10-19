@@ -56,16 +56,29 @@ pub(crate) fn form_row(ui: &mut Ui, name: &str, text: &mut String) -> egui::Resp
     .inner
 }
 
-/// A right-aligned monospaced amount with thousands separators; negative amounts
-/// (which lower a displayed balance) in muted red. The sign is always shown.
-pub(crate) fn amount(ui: &mut Ui, text: &str) -> egui::Response {
-    let shown = fmt::group(text);
-    let mut rich = RichText::new(shown).monospace();
-    if fmt::is_negative(text) {
+/// The rich text for an amount: monospaced, thousands separators, decreases in
+/// muted red (the sign is always shown too); voided amounts struck through.
+fn amount_text(ui: &Ui, text: &str, voided: bool) -> RichText {
+    let mut rich = RichText::new(fmt::group(text)).monospace();
+    if voided {
+        rich = rich.strikethrough().color(muted(ui));
+    } else if fmt::is_negative(text) {
         rich = rich.color(theme::decrease_color(ui.visuals().dark_mode));
     }
+    rich
+}
+
+/// A right-aligned amount in its own right-to-left area.
+pub(crate) fn amount(ui: &mut Ui, text: &str) -> egui::Response {
+    let rich = amount_text(ui, text, false);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(rich))
         .inner
+}
+
+/// An amount label for a cell that already lays out right to left.
+pub(crate) fn amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Response {
+    let rich = amount_text(ui, text, voided);
+    ui.add(egui::Label::new(rich).truncate())
 }
 
 /// The reconcile status mark: empty, half-filled or filled circle, with an
@@ -114,14 +127,47 @@ pub(crate) fn error_text(ui: &mut Ui, text: &str) -> egui::Response {
     ui.label(RichText::new(text).color(theme::decrease_color(ui.visuals().dark_mode)))
 }
 
-/// A small chip (rounded tag) with text.
+/// A chip (rounded tag) at the normal text size with a subtle background, one
+/// colour per kind.
 pub(crate) fn chip(ui: &mut Ui, text: &str) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let (light_bg, dark_bg) = match text {
+        "New" => (
+            Color32::from_rgb(0xD9, 0xEE, 0xEC),
+            Color32::from_rgb(0x1F, 0x3F, 0x3D),
+        ),
+        "Matches existing" => (
+            Color32::from_rgb(0xDF, 0xE7, 0xF4),
+            Color32::from_rgb(0x26, 0x33, 0x48),
+        ),
+        "Already imported" => (
+            Color32::from_rgb(0xE6, 0xE3, 0xDE),
+            Color32::from_rgb(0x3A, 0x37, 0x33),
+        ),
+        "Bank correction" => (
+            Color32::from_rgb(0xEE, 0xE2, 0xF2),
+            Color32::from_rgb(0x3D, 0x2C, 0x45),
+        ),
+        "Needs review" => (
+            Color32::from_rgb(0xF7, 0xE6, 0xCC),
+            Color32::from_rgb(0x4A, 0x37, 0x1C),
+        ),
+        _ => (
+            Color32::from_rgb(0xEC, 0xE9, 0xE4),
+            Color32::from_rgb(0x30, 0x2D, 0x2A),
+        ),
+    };
     egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
+        .fill(if dark { dark_bg } else { light_bg })
         .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(6, 1))
-        .show(ui, |ui| ui.label(RichText::new(text).small()))
+        .inner_margin(egui::Margin::symmetric(6, 0))
+        .show(ui, |ui| ui.add(egui::Label::new(text).truncate()))
         .inner
+}
+
+/// Secondary text (descriptions, sub-lines): muted colour, still at least 12 points.
+pub(crate) fn secondary(ui: &Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text.into()).color(muted(ui))
 }
 
 /// Muted text colour (for voided rows and hints).

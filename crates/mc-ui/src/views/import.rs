@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
 use super::{App, View};
+use crate::layout::{Align, Col};
 
 /// A file the app should stage (kept for API symmetry with dialogs).
 #[derive(Debug, Clone, PartialEq)]
@@ -20,8 +21,10 @@ pub(crate) struct ImportState {
     accounts: Vec<Value>,
     /// Per section: chosen account and "remember" flag.
     pub picks: Vec<(String, bool)>,
-    /// Row id → pending category text and "always use this" flag.
-    pub categories: std::collections::HashMap<String, (String, bool)>,
+    /// Row id → search text in its category picker.
+    pub searches: std::collections::HashMap<String, String>,
+    /// Row id → "Always use this for <payee>" ticked.
+    pub always: std::collections::HashMap<String, bool>,
     pub error: Option<String>,
     pub committed: Option<Value>,
     /// CSV profile editor: file name, content, profile JSON text.
@@ -49,7 +52,8 @@ pub(crate) fn stage(app: &mut App, name: &str, bytes: &[u8], profile: Option<&st
         }
         Ok(v) => {
             app.import.picks.clear();
-            app.import.categories.clear();
+            app.import.searches.clear();
+            app.import.always.clear();
             app.import.committed = None;
             app.import.error = None;
             app.navigate(View::Import {
@@ -104,7 +108,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     let Some(b) = load(app, batch) else { return };
     ui.heading(format!("Import review: {}", b.str("source")));
     for w in b.list("warnings") {
-        ui.label(RichText::new(w.as_str().unwrap_or("")).small());
+        ui.label(widgets::secondary(ui, w.as_str().unwrap_or("")));
     }
     if let Some(done) = app.import.committed.clone() {
         ui.label(format!(
@@ -175,27 +179,26 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     }
     ui.separator();
     let rows: Vec<Value> = b.list("rows").to_vec();
+    let resolved_sections: Vec<bool> = b
+        .list("sections")
+        .iter()
+        .map(|s| s.at("resolved").as_bool() == Some(true))
+        .collect();
+    let spans = crate::layout::columns(&IMPORT_COLS, ui.available_width(), IMPORT_GAP);
+    import_header(ui, &spans);
     egui::ScrollArea::vertical()
         .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            egui::Grid::new("import-rows").striped(true).show(ui, |ui| {
-                for t in [
-                    "Date",
-                    "Payee",
-                    "Memo",
-                    "Amount",
-                    "What will happen",
-                    "Category",
-                    "Skip",
-                ] {
-                    ui.label(RichText::new(t).strong());
-                }
-                ui.end_row();
-                for (i, r) in rows.iter().enumerate() {
-                    row(app, ui, &b, i, r, staged);
-                    ui.end_row();
-                }
-            });
+            for (i, r) in rows.iter().enumerate() {
+                let section = r
+                    .at("section")
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0);
+                let resolved = resolved_sections.get(section).copied().unwrap_or(false);
+                row(app, ui, &b, i, r, staged, &spans, resolved);
+            }
         });
     ui.separator();
     let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -237,84 +240,88 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     });
 }
 
-fn row(app: &mut App, ui: &mut Ui, b: &Value, i: usize, r: &Value, staged: bool) {
-    let id = r.str("id").to_owned();
-    ui.label(r.str("date"));
-    ui.label(r.str("payee"));
-    ui.label(r.str("memo"));
-    widgets::amount(ui, r.str("amount"));
-    let chip = chip_text(r);
-    widgets::chip(ui, chip).on_hover_text(
-        r.list("warnings")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("; "),
-    );
-    widgets::a11y_note(ui, &format!("Row {} {}: {chip}", i + 1, r.str("payee")));
-    ui.vertical(|ui| {
-        let others: Vec<String> = r
-            .list("other")
-            .iter()
-            .map(|o| o.str("account_name").to_owned())
-            .collect();
-        let current = others.join(", ");
-        if r.str("class") == "match" {
-            ui.label(match r.at("link").str("kind") {
-                "row" => "Transfer with another row".to_owned(),
-                _ => "Existing transaction".to_owned(),
-            });
-            if staged && ui.small_button("Add as new").clicked() {
-                set_row(app, b, &id, json!({"action": "create"}));
-            }
-            return;
-        }
-        if r.str("class") != "new" || !staged {
-            ui.label(current);
-            return;
-        }
-        let (mut text, mut always) = app
-            .import
-            .categories
-            .get(&id)
-            .cloned()
-            .unwrap_or((current.clone(), false));
-        ui.horizontal(|ui| {
-            let resp = widgets::field(ui, &format!("Category for row {}", i + 1), &mut text, 170.0);
-            let mut apply = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-            if ui
-                .small_button("Use")
-                .on_hover_text("Apply this category")
-                .accessible_name(format!("Apply category for row {}", i + 1))
-                .clicked()
-            {
-                apply = true;
-            }
-            if apply && text != current {
-                let mut args = json!({"other_account": text.trim()});
-                if always {
-                    widgets::set(&mut args, "make_rule", json!(true));
-                }
-                set_row(app, b, &id, args);
-            }
+/// Import-review columns, shared by the header and every row.
+const IMPORT_COLS: [Col; 7] = [
+    Col::fixed("Date", 92.0, Align::Left),
+    Col::flex("Payee", 90.0, 3.0),
+    Col::flex("Memo", 60.0, 2.0),
+    Col::fixed("Amount", 100.0, Align::Right),
+    Col::fixed("What will happen", 168.0, Align::Left),
+    Col::flex("Category", 170.0, 4.0),
+    Col::fixed("Skip", 44.0, Align::Center),
+];
+const IMPORT_GAP: f32 = 6.0;
+const IMPORT_ROW_H: f32 = 28.0;
+
+fn import_header(ui: &mut Ui, spans: &[(f32, f32)]) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    for (c, span) in IMPORT_COLS.iter().zip(spans) {
+        crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
+            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
         });
-        if text != current || always {
-            ui.checkbox(
-                &mut always,
-                format!("Always use this for {}", r.str("payee")),
-            );
+    }
+}
+
+/// One review row, always one line high.
+#[allow(clippy::too_many_arguments)]
+fn row(
+    app: &mut App,
+    ui: &mut Ui,
+    b: &Value,
+    i: usize,
+    r: &Value,
+    staged: bool,
+    spans: &[(f32, f32)],
+    resolved: bool,
+) {
+    let id = r.str("id").to_owned();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), IMPORT_ROW_H),
+        egui::Sense::hover(),
+    );
+    let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
+    let text = |ui: &mut Ui, k: usize, t: &str| {
+        let resp = crate::layout::put(ui, cell(k), Align::Left, |ui| {
+            ui.add(egui::Label::new(t).truncate())
+        });
+        if !t.is_empty() {
+            resp.on_hover_text(t);
         }
-        if r.str("other_source") == "rule" {
-            let names = rule_names(app, r);
-            ui.label(RichText::new(format!("by rule: {names}")).small());
-        }
-        app.import.categories.insert(id.clone(), (text, always));
+    };
+    text(ui, 0, r.str("date"));
+    text(ui, 1, r.str("payee"));
+    text(ui, 2, r.str("memo"));
+    crate::layout::put(ui, cell(3), Align::Right, |ui| {
+        widgets::amount_label(ui, r.str("amount"), false)
     });
-    let mut skip = r.str("action") == "skip";
+    let chip = if resolved {
+        chip_text(r)
+    } else {
+        "Choose an account first"
+    };
+    let warnings = r
+        .list("warnings")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("; ");
+    let chip_resp = crate::layout::put(ui, cell(4), Align::Left, |ui| widgets::chip(ui, chip));
+    if !warnings.is_empty() {
+        chip_resp.on_hover_text(warnings);
+    }
+    widgets::a11y_note(ui, &format!("Row {} {}: {chip}", i + 1, r.str("payee")));
+    let cat = cell(5);
+    crate::layout::put(ui, cat, Align::Left, |ui| {
+        category_cell(app, ui, b, i, r, staged, resolved, cat.width())
+    });
+    // Skip: unticked and disabled until the section's account is chosen.
+    let mut skip = resolved && r.str("action") == "skip";
     let was = skip;
-    ui.add_enabled_ui(staged && r.str("class") != "duplicate", |ui| {
-        ui.checkbox(&mut skip, "")
-            .accessible_name(format!("Skip row {}", i + 1));
+    let enabled = staged && resolved && r.str("class") != "duplicate";
+    crate::layout::put(ui, cell(6), Align::Center, |ui| {
+        ui.add_enabled(enabled, egui::Checkbox::without_text(&mut skip))
+            .accessible_name(format!("Skip row {}", i + 1))
     });
     if skip != was {
         set_row(
@@ -323,6 +330,137 @@ fn row(app: &mut App, ui: &mut Ui, b: &Value, i: usize, r: &Value, staged: bool)
             &id,
             json!({"action": if skip { "skip" } else { "create" }}),
         );
+    }
+}
+
+/// The Category cell: "Matches …" with "Add as new instead" for matched rows, a
+/// searchable account picker (applied immediately) for new rows.
+#[allow(clippy::too_many_arguments)]
+fn category_cell(
+    app: &mut App,
+    ui: &mut Ui,
+    b: &Value,
+    i: usize,
+    r: &Value,
+    staged: bool,
+    resolved: bool,
+    width: f32,
+) -> egui::Response {
+    let id = r.str("id").to_owned();
+    let others: Vec<String> = r
+        .list("other")
+        .iter()
+        .map(|o| o.str("account_name").to_owned())
+        .collect();
+    let current = others.join(", ");
+    if !resolved {
+        return ui.label("");
+    }
+    if r.str("class") == "match" {
+        let what = match_text(app, r);
+        let resp = ui
+            .add(egui::Label::new(&what).truncate())
+            .on_hover_text(&what);
+        if staged && ui.link("Add as new instead").clicked() {
+            set_row(app, b, &id, json!({"action": "create"}));
+        }
+        return resp;
+    }
+    if r.str("class") != "new" || !staged {
+        return ui.add(egui::Label::new(&current).truncate());
+    }
+    let by_rule = (r.str("other_source") == "rule").then(|| rule_names(app, r));
+    let picker_w = crate::layout::remaining(width, 90.0, 80.0);
+    let mut chosen: Option<String> = None;
+    let selected = if current.is_empty() {
+        "Choose…".to_owned()
+    } else {
+        current.clone()
+    };
+    let resp = egui::ComboBox::from_id_salt(("row-category", &id))
+        .width(picker_w)
+        .selected_text(egui::RichText::new(&selected))
+        .show_ui(ui, |ui| {
+            let search = app.import.searches.entry(id.clone()).or_default();
+            ui.add(egui::TextEdit::singleline(search).hint_text("Search accounts"))
+                .accessible_name(format!("Search categories for row {}", i + 1))
+                .request_focus();
+            let q = search.trim().to_lowercase();
+            for a in app
+                .import
+                .accounts
+                .iter()
+                .filter(|a| a.at("placeholder").as_bool() != Some(true))
+            {
+                let name = a.str("full_name");
+                if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                    continue;
+                }
+                if ui.selectable_label(name == current, name).clicked() {
+                    chosen = Some(name.to_owned());
+                }
+            }
+        })
+        .response
+        .accessible_name(format!("Category for row {}", i + 1));
+    if let Some(name) = &by_rule {
+        resp.clone().on_hover_text(format!("by rule: {name}"));
+    }
+    let payee = r.str("payee").to_owned();
+    let always = app.import.always.entry(id.clone()).or_insert(false);
+    let mut always_v = *always;
+    let label = format!("Always use this for {payee}");
+    if ui
+        .add(egui::Checkbox::new(&mut always_v, "Always"))
+        .accessible_name(label.as_str())
+        .on_hover_text(label.as_str())
+        .changed()
+    {
+        app.import.always.insert(id.clone(), always_v);
+        // Ticking after choosing makes the rule for the current choice.
+        if always_v && !current.is_empty() {
+            set_row(
+                app,
+                b,
+                &id,
+                json!({"other_account": current, "make_rule": true}),
+            );
+        }
+    }
+    if let Some(name) = by_rule {
+        ui.add(egui::Label::new(widgets::secondary(ui, format!("by rule: {name}"))).truncate());
+    }
+    if let Some(name) = chosen {
+        if name != current {
+            let mut args = json!({"other_account": name});
+            if always_v {
+                widgets::set(&mut args, "make_rule", json!(true));
+            }
+            set_row(app, b, &id, args);
+        }
+        app.import.searches.remove(&id);
+    }
+    resp
+}
+
+/// "Matches <date> <payee> <amount>" for a matched row.
+fn match_text(app: &mut App, r: &Value) -> String {
+    let link = r.at("link");
+    match link.str("kind") {
+        "row" => "Matches a transfer in this file".to_owned(),
+        _ => {
+            let txn = link.str("txn");
+            let t = app.read("txn.get", json!({"id": txn}));
+            match t {
+                Some(t) => format!(
+                    "Matches {} {} {}",
+                    t.str("date"),
+                    t.str("payee"),
+                    crate::fmt::group(r.str("amount"))
+                ),
+                None => "Matches an existing transaction".to_owned(),
+            }
+        }
     }
 }
 
@@ -349,7 +487,7 @@ fn set_row(app: &mut App, b: &Value, row: &str, mut args: Value) {
     widgets::set(&mut args, "row", json!(row));
     match app.run("import.set_row", args) {
         Ok(_) => {
-            app.import.categories.remove(row);
+            app.import.searches.remove(row);
             app.import.error = None;
         }
         Err(e) => app.import.error = Some(e.display()),
@@ -376,7 +514,7 @@ fn csv_editor(app: &mut App, ui: &mut Ui) {
     let preview = preview_rows(&bytes);
     ui.label(RichText::new("First rows of the file").strong());
     for line in preview {
-        ui.label(RichText::new(line).monospace().small());
+        ui.label(RichText::new(line).monospace());
     }
     if let Some(err) = app.import.error.clone() {
         widgets::error_text(ui, &err);

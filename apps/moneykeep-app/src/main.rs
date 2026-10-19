@@ -26,10 +26,11 @@ impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = config::load();
         mc_ui::theme::apply(&cc.egui_ctx, config.theme);
-        let app = App::new(Box::new(backend::WorkerBackend::start()), config);
+        let mut app = App::new(Box::new(backend::WorkerBackend::start()), config);
+        let book_path = review_start(&mut app);
         Self {
             app,
-            book_path: None,
+            book_path,
             watch_stop: None,
             watch_rx: None,
         }
@@ -125,6 +126,30 @@ impl DesktopApp {
             self.watch_rx = Some(rx);
         }
     }
+}
+
+/// Review aid (no effect unless set): open a book and a view at start-up, e.g.
+/// `MONEYKEEP_OPEN=/path/book.moneykeep MONEYKEEP_VIEW=register:Assets:Checking`
+/// (or `import:/path/file.ofx`). Used for screenshots on a virtual display.
+fn review_start(app: &mut App) -> Option<String> {
+    let path = std::env::var("MONEYKEEP_OPEN").ok()?;
+    app.open_book(&path);
+    if let Ok(view) = std::env::var("MONEYKEEP_VIEW") {
+        match view.strip_prefix("import:") {
+            Some(file) => {
+                let name = std::path::Path::new(file)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_owned();
+                if let Ok(bytes) = std::fs::read(file) {
+                    app.import_file(&name, &bytes);
+                }
+            }
+            None => app.open_view_spec(&view),
+        }
+    }
+    Some(path)
 }
 
 impl eframe::App for DesktopApp {

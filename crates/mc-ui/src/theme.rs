@@ -48,6 +48,7 @@ pub fn decrease_color(dark: bool) -> Color32 {
 
 /// Apply the theme to an egui context.
 pub fn apply(ctx: &egui::Context, theme: Theme) {
+    apply_text_sizes(ctx);
     ctx.set_theme(match theme {
         Theme::System => egui::ThemePreference::System,
         Theme::Light => egui::ThemePreference::Light,
@@ -55,6 +56,38 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
     });
     ctx.style_mut_of(egui::Theme::Light, |s| s.visuals = light());
     ctx.style_mut_of(egui::Theme::Dark, |s| s.visuals = dark());
+}
+
+/// Smallest text size anywhere in the app, in logical points.
+pub const MIN_TEXT: f32 = 12.0;
+
+/// Text sizes: body 14, small 12 (never below [`MIN_TEXT`]), headings 20.
+pub fn apply_text_sizes(ctx: &egui::Context) {
+    use egui::{FontFamily, FontId, TextStyle};
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(theme, |s| {
+            s.text_styles = [
+                (
+                    TextStyle::Small,
+                    FontId::new(MIN_TEXT, FontFamily::Proportional),
+                ),
+                (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+                (
+                    TextStyle::Button,
+                    FontId::new(14.0, FontFamily::Proportional),
+                ),
+                (
+                    TextStyle::Heading,
+                    FontId::new(20.0, FontFamily::Proportional),
+                ),
+                (
+                    TextStyle::Monospace,
+                    FontId::new(14.0, FontFamily::Monospace),
+                ),
+            ]
+            .into();
+        });
+    }
 }
 
 fn light() -> Visuals {

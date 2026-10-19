@@ -22,62 +22,98 @@ impl Default for StartState {
     }
 }
 
+/// Book name and folder from a book path: `/a/b/Household.moneykeep` →
+/// (`Household`, `/a/b`).
+pub(crate) fn book_label(path: &str) -> (String, String) {
+    let p = std::path::Path::new(path);
+    let name = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .to_owned();
+    let folder = p.parent().and_then(|d| d.to_str()).unwrap_or("").to_owned();
+    (name, folder)
+}
+
 pub(crate) fn start_screen(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
-        ui.heading("MoneyKeep");
-        if let Some((text, _)) = app.message.clone() {
-            widgets::error_text(ui, &text);
+        // A centred column, at most 560 points wide.
+        let width = ui.available_width().min(560.0);
+        let margin = crate::layout::remaining(ui.available_width(), width, 0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(crate::layout::half(margin));
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                start_column(app, ui);
+            });
+        });
+    });
+}
+
+fn start_column(app: &mut App, ui: &mut Ui) {
+    ui.add_space(24.0);
+    ui.heading(RichText::new("MoneyKeep").size(28.0));
+    if let Some((text, _)) = app.message.clone() {
+        widgets::error_text(ui, &text);
+    }
+    ui.add_space(16.0);
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Create a new book").strong());
+        widgets::form_row(ui, "Book name", &mut app.start.name);
+        widgets::form_row(ui, "Base currency", &mut app.start.currency);
+        if ui.add(crate::theme::primary("Create book…")).clicked() {
+            let (name, currency) = (
+                app.start.name.trim().to_owned(),
+                app.start.currency.trim().to_uppercase(),
+            );
+            if name.is_empty() {
+                app.notify("Give the book a name.");
+            } else {
+                app.emit(AppEvent::ChooseNewBookPath { name, currency });
+            }
         }
-        ui.add_space(12.0);
-        ui.group(|ui| {
-            ui.label(RichText::new("Create a new book").strong());
-            widgets::form_row(ui, "Book name", &mut app.start.name);
-            widgets::form_row(ui, "Base currency", &mut app.start.currency);
-            if ui.add(crate::theme::primary("Create book…")).clicked() {
-                let (name, currency) = (
-                    app.start.name.trim().to_owned(),
-                    app.start.currency.trim().to_uppercase(),
-                );
-                if name.is_empty() {
-                    app.notify("Give the book a name.");
-                } else {
-                    app.emit(AppEvent::ChooseNewBookPath { name, currency });
+    });
+    ui.add_space(8.0);
+    if ui.button("Open a book…").clicked() {
+        app.emit(AppEvent::ChooseBookToOpen);
+    }
+    ui.add_space(16.0);
+    ui.label(RichText::new("Recent books").strong());
+    if app.config.recent.is_empty() {
+        ui.label(widgets::secondary(ui, "None yet."));
+    }
+    let mut remove = None;
+    let mut open = None;
+    for path in app.config.recent.clone() {
+        let (name, folder) = book_label(&path);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            if ui
+                .link(RichText::new(&name).strong())
+                .on_hover_text(&path)
+                .accessible_name(format!("Open {name}"))
+                .clicked()
+            {
+                open = Some(path.clone());
+            }
+            ui.label(widgets::secondary(ui, &folder));
+            if let Some((_, err)) = app.open_errors.iter().find(|(p, _)| *p == path) {
+                widgets::error_text(ui, err);
+                if ui.button("Remove from list").clicked() {
+                    remove = Some(path.clone());
                 }
             }
         });
-        ui.add_space(8.0);
-        if ui.button("Open a book…").clicked() {
-            app.emit(AppEvent::ChooseBookToOpen);
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("Recent books").strong());
-        if app.config.recent.is_empty() {
-            ui.label("None yet.");
-        }
-        let mut remove = None;
-        let mut open = None;
-        for path in app.config.recent.clone() {
-            ui.horizontal(|ui| {
-                if ui.link(&path).on_hover_text("Open this book").clicked() {
-                    open = Some(path.clone());
-                }
-                if let Some((_, err)) = app.open_errors.iter().find(|(p, _)| *p == path) {
-                    widgets::error_text(ui, err);
-                    if ui.button("Remove from list").clicked() {
-                        remove = Some(path.clone());
-                    }
-                }
-            });
-        }
-        if let Some(p) = open {
-            app.open_book(&p);
-        }
-        if let Some(p) = remove {
-            app.config.recent.retain(|x| *x != p);
-            app.open_errors.retain(|(x, _)| *x != p);
-            app.emit(AppEvent::ConfigChanged);
-        }
-    });
+    }
+    if let Some(p) = open {
+        app.open_book(&p);
+    }
+    if let Some(p) = remove {
+        app.config.recent.retain(|x| *x != p);
+        app.open_errors.retain(|(x, _)| *x != p);
+        app.emit(AppEvent::ConfigChanged);
+    }
 }
 
 // ----- sidebar -----------------------------------------------------------------
@@ -160,61 +196,126 @@ pub(crate) fn first_amount(map: &Value, commodity: &str) -> String {
         .unwrap_or_else(|| "0.00".into())
 }
 
-/// Group totals: the sum of each non-placeholder account's own display balance
-/// (every balance comes from `account.balance`; this only adds them for display).
-fn group_totals(list: &[Value], balances: &[(String, String)]) -> Vec<mc_core::Decimal> {
-    let mut totals = vec![mc_core::Decimal::ZERO; GROUPS.len()];
-    for a in list {
-        if a.at("placeholder").as_bool() == Some(true) {
-            continue;
-        }
-        let bal = balances
+/// Total of the given accounts' own display balances, at the currency's scale.
+fn sum_of(accounts: &[&Value], balances: &[(String, String)]) -> String {
+    let commodity = accounts
+        .iter()
+        .find(|a| a.at("placeholder").as_bool() != Some(true))
+        .map_or("USD", |a| a.str("commodity"));
+    let dp = mc_core::currency::minor_units(commodity);
+    let mut t = mc_core::Decimal::ZERO;
+    for a in accounts
+        .iter()
+        .filter(|a| a.at("placeholder").as_bool() != Some(true))
+    {
+        if let Some(v) = balances
             .iter()
             .find(|(id, _)| id == a.str("id"))
-            .map_or("0", |(_, b)| b.as_str());
-        if let (Some(t), Ok(v)) = (totals.get_mut(group_of(a)), bal.parse::<mc_core::Decimal>()) {
-            *t = t.checked_add(v).unwrap_or(*t);
+            .and_then(|(_, b)| b.parse::<mc_core::Decimal>().ok())
+        {
+            t = t.checked_add(v).unwrap_or(t);
         }
     }
-    totals
+    mc_core::currency::format_amount(t, Some(dp))
+}
+
+/// A group's accounts: its non-placeholder members, plus placeholder headings that
+/// have a descendant in the group (in tree order).
+fn group_members(list: &[Value], gi: usize) -> Vec<&Value> {
+    let in_group: Vec<&Value> = list
+        .iter()
+        .filter(|a| a.at("placeholder").as_bool() != Some(true) && group_of(a) == gi)
+        .collect();
+    let is_ancestor = |p: &Value, a: &Value| {
+        a.str("full_name")
+            .starts_with(&format!("{}:", p.str("full_name")))
+    };
+    list.iter()
+        .filter(|a| {
+            if a.at("placeholder").as_bool() == Some(true) {
+                in_group.iter().any(|m| is_ancestor(a, m))
+            } else {
+                group_of(a) == gi
+            }
+        })
+        .collect()
+}
+
+fn account_line(app: &mut App, ui: &mut Ui, a: &Value, balances: &[(String, String)]) {
+    let depth = a.at("depth").as_u64().unwrap_or(0);
+    let id = a.str("id").to_owned();
+    let bal = balances
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map_or("0.00".to_owned(), |(_, b)| b.clone());
+    ui.horizontal(|ui| {
+        ui.add_space(crate::layout::indent(depth, 12.0));
+        let name = a.str("name");
+        if a.at("placeholder").as_bool() == Some(true) {
+            ui.label(RichText::new(name).strong());
+        } else {
+            let selected = matches!(&app.view, View::Register { account } if *account == id);
+            let resp = ui
+                .selectable_label(selected, name)
+                .accessible_name(format!("Account {}", a.str("full_name")));
+            if resp.clicked() {
+                app.navigate(View::Register {
+                    account: id.clone(),
+                });
+            }
+        }
+        widgets::amount(ui, &bal).on_hover_text(format!("{} balance", a.str("full_name")));
+    });
 }
 
 pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
     let (list, balances) = accounts_with_balances(app);
-    let totals = group_totals(&list, &balances);
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (gi, group) in GROUPS.iter().enumerate() {
-            let members: Vec<&Value> = list.iter().filter(|a| group_of(a) == gi).collect();
-            if members.is_empty() {
+            let members = group_members(&list, gi);
+            if members
+                .iter()
+                .all(|a| a.at("placeholder").as_bool() == Some(true))
+            {
                 continue;
             }
-            let total = totals.get(gi).map(|t| t.to_string()).unwrap_or_default();
-            let title = format!("{group}  {}", fmt::group(&total));
+            let categories = gi == GROUPS.len() - 1;
+            // The heading carries the total; Categories has none (income plus
+            // expenses means nothing), only its Income and Expenses sub-totals.
+            let title = if categories {
+                (*group).to_owned()
+            } else {
+                format!("{group}  {}", fmt::group(&sum_of(&members, &balances)))
+            };
             egui::CollapsingHeader::new(RichText::new(title).strong())
                 .id_salt(group)
-                .default_open(gi != 6)
+                .default_open(!categories)
                 .show(ui, |ui| {
-                    ui.label(RichText::new(format!("{group} total {}", fmt::group(&total))).small())
-                        .on_hover_text("Group total");
-                    for a in members {
-                        let depth = a.at("depth").as_u64().unwrap_or(0);
-                        let id = a.str("id").to_owned();
-                        let bal = balances.iter().find(|(i, _)| *i == id).map_or("0.00".to_owned(), |(_, b)| b.clone());
-                        ui.horizontal(|ui| {
-                            ui.add_space(crate::layout::indent(depth, 12.0));
-                            let name = a.str("name");
-                            if a.at("placeholder").as_bool() == Some(true) {
-                                ui.label(RichText::new(name).strong());
-                            } else {
-                                let selected = matches!(&app.view, View::Register { account } if *account == id);
-                                let resp = ui.selectable_label(selected, name);
-                                let resp = resp.accessible_name(format!("Account {}", a.str("full_name")));
-                                if resp.clicked() {
-                                    app.navigate(View::Register { account: id.clone() });
-                                }
+                    if categories {
+                        for (sub, ty) in [("Income", "income"), ("Expenses", "expense")] {
+                            let part: Vec<&Value> = members
+                                .iter()
+                                .copied()
+                                .filter(|a| a.str("type") == ty)
+                                .collect();
+                            if part.is_empty() {
+                                continue;
                             }
-                            widgets::amount(ui, &bal).on_hover_text(format!("{} balance", a.str("full_name")));
-                        });
+                            ui.label(
+                                RichText::new(format!(
+                                    "{sub}  {}",
+                                    fmt::group(&sum_of(&part, &balances))
+                                ))
+                                .strong(),
+                            );
+                            for a in part {
+                                account_line(app, ui, a, &balances);
+                            }
+                        }
+                    } else {
+                        for a in members {
+                            account_line(app, ui, a, &balances);
+                        }
                     }
                 });
         }

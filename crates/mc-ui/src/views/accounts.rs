@@ -64,11 +64,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     name = name.color(widgets::muted(ui)).italics();
                 }
                 ui.label(name);
-                ui.label(
-                    RichText::new(a.str("subtype"))
-                        .small()
-                        .color(widgets::muted(ui)),
-                );
+                ui.label(widgets::secondary(ui, a.str("subtype")));
                 actions(app, ui, a);
             });
         }

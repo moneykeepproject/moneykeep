@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::widgets::{self, Json};
 use super::{App, View};
 use crate::fmt;
+use crate::layout::{Align, Col};
 
 const PAGE: usize = 200;
 const FILTER_LIMIT: usize = 5000;
@@ -51,6 +52,9 @@ pub(crate) struct Entry {
     /// The entry field that last had focus: its suggestion list stays open until
     /// another entry field takes focus, so clicking a suggestion works.
     pub last_focus: Option<Field>,
+    /// Text for which the user closed the list with Esc (reopens on new typing).
+    pub payee_closed: String,
+    pub cat_closed: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -87,7 +91,7 @@ pub(crate) struct RegisterState {
     pub focus_filter: bool,
 }
 
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -300,12 +304,14 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     });
     keys(app, ui);
     ui.separator();
-    columns(ui, dec_title, inc_title);
+    let cols = cols(dec_title, inc_title);
+    let spans = spans(ui, &cols);
+    header_row(ui, &cols, &spans);
     let row_h = app.config.density.row_height();
     let n = total(&app.register);
     let entry_first = app.register.desc;
     if entry_first {
-        entry_row(app, ui, &header);
+        entry_row(app, ui, &header, &cols, &spans);
     }
     egui::ScrollArea::vertical()
         .id_salt(("register", account))
@@ -318,12 +324,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         .show_rows(ui, row_h, n, |ui, range| {
             for i in range {
                 if let Some(r) = row(app, i) {
-                    row_ui(app, ui, i, &r, row_h, dec_title, inc_title);
+                    row_ui(app, ui, i, &r, row_h, &cols, &spans);
                 }
             }
         });
     if !entry_first {
-        entry_row(app, ui, &header);
+        entry_row(app, ui, &header, &cols, &spans);
     }
     ui.separator();
     ui.horizontal(|ui| {
@@ -341,26 +347,48 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     confirm_dialogs(app, ui);
 }
 
-fn columns(ui: &mut Ui, dec: &str, inc: &str) {
-    ui.horizontal(|ui| {
-        for (t, w) in [
-            ("Date", 90.0),
-            ("No.", 50.0),
-            ("Payee", 170.0),
-            ("Category", 170.0),
-            ("Memo", 140.0),
-            ("Status", 50.0),
-            (dec, 90.0),
-            (inc, 90.0),
-            ("Balance", 100.0),
-        ] {
-            ui.add_sized([w, 18.0], egui::Label::new(RichText::new(t).strong()));
-        }
-    });
+/// Register columns, shared by the header, every row and the entry row.
+/// Date, No., Status and amounts keep their width; Payee, Category and Memo share
+/// the rest and truncate.
+fn cols(dec: &'static str, inc: &'static str) -> [Col; 9] {
+    [
+        Col::fixed("Date", 92.0, Align::Left),
+        Col::fixed("No.", 52.0, Align::Left),
+        Col::flex("Payee", 90.0, 3.0),
+        Col::flex("Category", 90.0, 3.0),
+        Col::flex("Memo", 60.0, 2.0),
+        Col::fixed("Status", 48.0, Align::Center),
+        Col::fixed(dec, 96.0, Align::Right),
+        Col::fixed(inc, 96.0, Align::Right),
+        Col::fixed("Balance", 108.0, Align::Right),
+    ]
 }
 
-fn cell(ui: &mut Ui, w: f32, text: RichText) {
-    ui.add_sized([w, 18.0], egui::Label::new(text).truncate());
+const GAP: f32 = 6.0;
+
+/// The register's column spans for the current width.
+fn spans(ui: &Ui, cols: &[Col]) -> Vec<(f32, f32)> {
+    crate::layout::columns(cols, ui.available_width(), GAP)
+}
+
+fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    for (c, span) in cols.iter().zip(spans) {
+        let cell = crate::layout::cell(rect, *span);
+        crate::layout::put(ui, cell, c.align, |ui| {
+            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+        });
+    }
+}
+
+/// A truncating text cell with the full text as a tooltip.
+fn text_cell(ui: &mut Ui, rect: egui::Rect, align: Align, text: RichText, full: &str) {
+    let resp = crate::layout::put(ui, rect, align, |ui| {
+        ui.add(egui::Label::new(text).truncate())
+    });
+    if !full.is_empty() {
+        resp.on_hover_text(full);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,12 +398,16 @@ fn row_ui(
     i: usize,
     r: &Value,
     h: f32,
-    dec_title: &str,
-    inc_title: &str,
+    cols: &[Col],
+    spans: &[(f32, f32)],
 ) {
+    let (dec_title, inc_title) = (
+        cols.get(6).map_or("", |c| c.title),
+        cols.get(7).map_or("", |c| c.title),
+    );
     let voided = r.str("status") == "voided";
     let muted = widgets::muted(ui);
-    let style = move |t: String| {
+    let style = move |t: &str| {
         let rt = RichText::new(t);
         if voided {
             rt.strikethrough().color(muted)
@@ -387,52 +419,54 @@ fn row_ui(
     let amount = r.str("amount").to_owned();
     let increase = r.at("increase").as_bool() == Some(true);
     let selected = app.register.selected == Some(i);
-    let resp = ui
-        .horizontal(|ui| {
-            ui.set_height(h);
-            if selected {
-                ui.painter()
-                    .rect_filled(ui.max_rect(), 2.0, ui.visuals().selection.bg_fill);
-            }
-            cell(ui, 90.0, style(r.str("date").to_owned()));
-            cell(ui, 50.0, style(r.str("number").to_owned()));
-            ui.horizontal(|ui| {
-                ui.set_width(170.0);
-                ui.label(style(r.str("payee").to_owned()));
-                if r.at("imported").as_bool() == Some(true) {
-                    ui.label(RichText::new("imported").small().color(widgets::muted(ui)))
-                        .on_hover_text("Added from a bank file");
-                }
-            });
-            cell(ui, 170.0, style(category.clone()));
-            cell(ui, 140.0, style(r.str("memo").to_owned()));
-            ui.horizontal(|ui| {
-                ui.set_width(50.0);
-                if voided {
-                    ui.label(style("Void".into()));
-                } else {
-                    widgets::status_mark(ui, r.str("reconcile"));
-                }
-            });
-            for (show, w) in [(!increase, 90.0), (increase, 90.0)] {
-                ui.horizontal(|ui| {
-                    ui.set_width(w);
-                    if show {
-                        widgets::amount(ui, &amount);
-                    }
-                });
-            }
-            ui.horizontal(|ui| {
-                ui.set_width(100.0);
-                widgets::amount(ui, r.str("balance"));
-            });
-        })
-        .response;
-    let resp = ui.interact(
-        resp.rect,
-        Id::unique(("reg-row", r.str("split"))),
-        Sense::click(),
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
+    }
+    let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
+    text_cell(ui, cell(0), Align::Left, style(r.str("date")), "");
+    text_cell(
+        ui,
+        cell(1),
+        Align::Left,
+        style(r.str("number")),
+        r.str("number"),
     );
+    let payee = r.str("payee");
+    let payee_text = if r.at("imported").as_bool() == Some(true) {
+        format!("{payee}  · imported")
+    } else {
+        payee.to_owned()
+    };
+    let tip = if r.at("imported").as_bool() == Some(true) {
+        format!("{payee} (added from a bank file)")
+    } else {
+        payee.to_owned()
+    };
+    text_cell(ui, cell(2), Align::Left, style(&payee_text), &tip);
+    text_cell(ui, cell(3), Align::Left, style(&category), &category);
+    text_cell(
+        ui,
+        cell(4),
+        Align::Left,
+        style(r.str("memo")),
+        r.str("memo"),
+    );
+    crate::layout::put(ui, cell(5), Align::Center, |ui| {
+        if voided {
+            ui.label(style("Void"))
+        } else {
+            widgets::status_mark(ui, r.str("reconcile"))
+        }
+    });
+    let amount_cell = if increase { cell(7) } else { cell(6) };
+    crate::layout::put(ui, amount_cell, Align::Right, |ui| {
+        widgets::amount_label(ui, &amount, voided)
+    });
+    crate::layout::put(ui, cell(8), Align::Right, |ui| {
+        widgets::amount_label(ui, r.str("balance"), voided)
+    });
     let status = if voided {
         "void"
     } else {
@@ -447,7 +481,7 @@ fn row_ui(
         "Row {}: {} {} {}, {money}, status {status}, balance {}",
         i + 1,
         r.str("date"),
-        r.str("payee"),
+        payee,
         category,
         r.str("balance")
     );
@@ -668,93 +702,112 @@ fn entry_amount(e: &Entry) -> Result<Option<Decimal>, String> {
     })
 }
 
-fn entry_row(app: &mut App, ui: &mut Ui, header: &Value) {
-    let (dec_title, inc_title) = titles(header);
+fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[(f32, f32)]) {
     let account = app.register.account.clone();
     let focus = app.register.entry.focus.take();
     let mut save = false;
     let mut cancel = false;
-    ui.horizontal(|ui| {
-        // Date: + and - change by a day while focused.
-        let date_id = field_id(&account, Field::Date);
-        if ui.memory(|m| m.has_focus(date_id)) {
-            let step = ui.ctx().input_mut(|i| {
-                let mut step = 0;
-                i.events.retain(|ev| match ev {
-                    egui::Event::Text(t) if t == "+" || t == "=" => {
-                        step += 1;
-                        false
-                    }
-                    egui::Event::Text(t) if t == "-" => {
-                        step -= 1;
-                        false
-                    }
-                    _ => true,
-                });
-                step
+    // Date: + and - change by a day while focused.
+    let date_id = field_id(&account, Field::Date);
+    if ui.memory(|m| m.has_focus(date_id)) {
+        let step = ui.ctx().input_mut(|i| {
+            let mut step = 0;
+            i.events.retain(|ev| match ev {
+                egui::Event::Text(t) if t == "+" || t == "=" => {
+                    step += 1;
+                    false
+                }
+                egui::Event::Text(t) if t == "-" => {
+                    step -= 1;
+                    false
+                }
+                _ => true,
             });
-            if step != 0 {
-                if let Some(d) = app
-                    .register
-                    .entry
-                    .date
-                    .trim()
-                    .parse::<Date>()
-                    .ok()
-                    .and_then(|d| d.add_days(step))
-                {
-                    app.register.entry.date = d.to_string();
-                    app.register.entry.dirty = true;
+            step
+        });
+        if step != 0 {
+            if let Some(d) = app
+                .register
+                .entry
+                .date
+                .trim()
+                .parse::<Date>()
+                .ok()
+                .and_then(|d| d.add_days(step))
+            {
+                app.register.entry.date = d.to_string();
+                app.register.entry.dirty = true;
+            }
+        }
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
+    let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
+    let title = |k: usize| cols.get(k).map_or("", |c| c.title);
+    let fields = [
+        (Field::Date, 0, title(0)),
+        (Field::Number, 1, title(1)),
+        (Field::Payee, 2, title(2)),
+        (Field::Category, 3, title(3)),
+        (Field::Memo, 4, title(4)),
+        (Field::Decrease, 6, title(6)),
+        (Field::Increase, 7, title(7)),
+    ];
+    let mut rects = Vec::new();
+    for (f, k, name) in fields {
+        let r = cell(k);
+        let resp = crate::layout::put(ui, r, Align::Left, |ui| {
+            entry_field(app, ui, &account, f, name, r.width())
+        });
+        rects.push((f, resp.rect));
+        if focus == Some(f) {
+            resp.request_focus();
+        }
+        if resp.changed() {
+            // Typing in one amount clears the other.
+            match f {
+                Field::Decrease if !app.register.entry.decrease.is_empty() => {
+                    app.register.entry.increase.clear()
                 }
-            }
-        }
-        let fields = [
-            (Field::Date, "Date", 90.0),
-            (Field::Number, "No.", 50.0),
-            (Field::Payee, "Payee", 170.0),
-            (Field::Category, "Category", 170.0),
-            (Field::Memo, "Memo", 140.0),
-        ];
-        for (f, name, w) in fields {
-            let resp = entry_field(app, ui, &account, f, name, w);
-            if focus == Some(f) {
-                resp.request_focus();
-            }
-            after_field(app, ui, f, &resp, &mut save, &mut cancel);
-        }
-        ui.add_space(crate::layout::column(50.0, ui.spacing().item_spacing.x));
-        for (f, name) in [(Field::Decrease, dec_title), (Field::Increase, inc_title)] {
-            let resp = entry_field(app, ui, &account, f, name, 90.0);
-            if focus == Some(f) {
-                resp.request_focus();
-            }
-            if resp.changed() {
-                // Typing in one clears the other.
-                match f {
-                    Field::Decrease if !app.register.entry.decrease.is_empty() => {
-                        app.register.entry.increase.clear()
-                    }
-                    Field::Increase if !app.register.entry.increase.is_empty() => {
-                        app.register.entry.decrease.clear()
-                    }
-                    _ => {}
+                Field::Increase if !app.register.entry.increase.is_empty() => {
+                    app.register.entry.decrease.clear()
                 }
+                _ => {}
             }
-            after_field(app, ui, f, &resp, &mut save, &mut cancel);
         }
-        let label = if app.register.entry.editing.is_some() {
-            "Save changes"
-        } else {
-            "Add"
-        };
-        if ui.button(label).clicked() {
-            save = true;
+        after_field(app, ui, f, &resp, &mut save, &mut cancel);
+    }
+    // Split and Save sit in the Balance column, so they are always inside the window.
+    let label = if app.register.entry.editing.is_some() {
+        "Save"
+    } else {
+        "Add"
+    };
+    let mut split = false;
+    let save_btn = crate::layout::put(ui, cell(8), Align::Right, |ui| {
+        let add = ui
+            .add(crate::theme::primary(label))
+            .on_hover_text("Save this entry (Enter)")
+            .accessible_name(if label == "Add" {
+                "Add entry"
+            } else {
+                "Save entry"
+            });
+        if ui
+            .small_button("Split…")
+            .on_hover_text("Split this transaction")
+            .clicked()
+        {
+            split = true;
         }
-        if ui.button("Split…").clicked() {
-            open_split_editor(app);
-        }
+        add
     });
-    suggestions(app, ui);
+    if split {
+        open_split_editor(app);
+    }
+    if save_btn.clicked() {
+        save = true;
+    }
+    suggestions(app, ui, &rects);
     if let Some(err) = app.register.entry.error.clone() {
         widgets::error_text(ui, &err).on_hover_text("Entry error");
     }
@@ -857,16 +910,25 @@ fn after_field(
             _ => {}
         }
     }
-    if resp.changed() {
-        match f {
-            Field::Payee => e.payee_hl = None,
-            Field::Category => e.cat_hl = None,
-            _ => {}
-        }
-    }
-    if resp.lost_focus() || (resp.has_focus() && esc) {
-        if esc {
+    if resp.has_focus() && esc {
+        // Esc first closes an open suggestion list, then cancels the edit.
+        let list_open = match f {
+            Field::Payee => !e.payee_sugg.is_empty(),
+            Field::Category => !e.cat_sugg.is_empty(),
+            _ => false,
+        };
+        if list_open {
+            e.payee_sugg.clear();
+            e.cat_sugg.clear();
+            e.payee_closed = e.payee.clone();
+            e.cat_closed = e.category.clone();
+        } else {
             *cancel = true;
+        }
+        return;
+    }
+    if resp.lost_focus() {
+        if esc {
             return;
         }
         let accepted = match f {
@@ -876,13 +938,12 @@ fn after_field(
                 .map(|s| accept_payee(app, &s))
                 .is_some(),
             Field::Category if tab || enter => {
-                let pick = e.cat_hl.or_else(|| {
-                    let exact = e
-                        .cat_sugg
-                        .iter()
-                        .any(|s| s.str("full_name").eq_ignore_ascii_case(e.category.trim()));
-                    (tab && !exact && !e.category.trim().is_empty()).then_some(0)
-                });
+                // An exact typed name wins over the highlight.
+                let exact = e
+                    .cat_sugg
+                    .iter()
+                    .any(|s| s.str("full_name").eq_ignore_ascii_case(e.category.trim()));
+                let pick = e.cat_hl.filter(|_| !exact);
                 pick.and_then(|i| e.cat_sugg.get(i).cloned())
                     .map(|s| {
                         app.register.entry.category = s.str("full_name").to_owned();
@@ -909,7 +970,7 @@ fn move_hl(hl: &mut Option<usize>, n: usize, down: bool, up: bool) {
     if down {
         *hl = Some(hl.map_or(0, |i| (i + 1).min(n - 1)));
     } else if up {
-        *hl = hl.and_then(|i| i.checked_sub(1));
+        *hl = Some(hl.map_or(0, |i| i.saturating_sub(1)));
     }
 }
 
@@ -937,14 +998,19 @@ fn accept_payee(app: &mut App, s: &Value) {
     e.dirty = true;
 }
 
-/// Refresh and draw autocomplete lists for the focused field.
-fn suggestions(app: &mut App, ui: &mut Ui) {
+/// Refresh and draw autocomplete dropdowns directly under the Payee and Category
+/// fields (up to 8 entries).
+fn suggestions(app: &mut App, ui: &mut Ui, rects: &[(Field, egui::Rect)]) {
     let account = app.register.account.clone();
     let last = app.register.entry.last_focus;
     let payee_focused = last == Some(Field::Payee);
     let cat_focused = last == Some(Field::Category);
-    if payee_focused && app.register.entry.payee_query != app.register.entry.payee {
-        let q = app.register.entry.payee.clone();
+    let e = &app.register.entry;
+    let payee_query = (payee_focused && e.payee_query != e.payee && e.payee != e.payee_closed)
+        .then(|| e.payee.clone());
+    let cat_query = (cat_focused && e.cat_query != e.category && e.category != e.cat_closed)
+        .then(|| e.category.clone());
+    if let Some(q) = payee_query {
         app.register.entry.payee_sugg = if q.trim().is_empty() {
             Vec::new()
         } else {
@@ -955,10 +1021,10 @@ fn suggestions(app: &mut App, ui: &mut Ui) {
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
         };
+        app.register.entry.payee_hl = (!app.register.entry.payee_sugg.is_empty()).then_some(0);
         app.register.entry.payee_query = q;
     }
-    if cat_focused && app.register.entry.cat_query != app.register.entry.category {
-        let q = app.register.entry.category.clone();
+    if let Some(q) = cat_query {
         app.register.entry.cat_sugg = if q.trim().is_empty() {
             Vec::new()
         } else {
@@ -966,39 +1032,53 @@ fn suggestions(app: &mut App, ui: &mut Ui) {
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
         };
+        app.register.entry.cat_hl = (!app.register.entry.cat_sugg.is_empty()).then_some(0);
         app.register.entry.cat_query = q;
     }
+    let rect_of = |f: Field| rects.iter().find(|(x, _)| *x == f).map(|(_, r)| *r);
     let mut picked_payee = None;
     let mut picked_cat = None;
     if payee_focused && !app.register.entry.payee_sugg.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Payees:");
-            for (i, s) in app.register.entry.payee_sugg.iter().enumerate() {
-                let hl = app.register.entry.payee_hl == Some(i);
-                if ui
-                    .selectable_label(hl, s.str("payee"))
-                    .accessible_name(format!("Payee suggestion {}", s.str("payee")))
-                    .clicked()
-                {
-                    picked_payee = Some(s.clone());
-                }
+        if let Some(r) = rect_of(Field::Payee) {
+            let items: Vec<String> = app
+                .register
+                .entry
+                .payee_sugg
+                .iter()
+                .map(|s| s.str("payee").to_owned())
+                .collect();
+            if let Some(i) = dropdown(
+                ui,
+                "payee-suggestions",
+                r,
+                &items,
+                app.register.entry.payee_hl,
+                "Payee suggestion",
+            ) {
+                picked_payee = app.register.entry.payee_sugg.get(i).cloned();
             }
-        });
+        }
     }
     if cat_focused && !app.register.entry.cat_sugg.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Categories:");
-            for (i, s) in app.register.entry.cat_sugg.iter().enumerate() {
-                let hl = app.register.entry.cat_hl == Some(i);
-                if ui
-                    .selectable_label(hl, s.str("full_name"))
-                    .accessible_name(format!("Category suggestion {}", s.str("full_name")))
-                    .clicked()
-                {
-                    picked_cat = Some(s.str("full_name").to_owned());
-                }
+        if let Some(r) = rect_of(Field::Category) {
+            let items: Vec<String> = app
+                .register
+                .entry
+                .cat_sugg
+                .iter()
+                .map(|s| s.str("full_name").to_owned())
+                .collect();
+            if let Some(i) = dropdown(
+                ui,
+                "category-suggestions",
+                r,
+                &items,
+                app.register.entry.cat_hl,
+                "Category suggestion",
+            ) {
+                picked_cat = items.get(i).cloned();
             }
-        });
+        }
     }
     if let Some(s) = picked_payee {
         accept_payee(app, &s);
@@ -1009,6 +1089,35 @@ fn suggestions(app: &mut App, ui: &mut Ui) {
         app.register.entry.cat_sugg.clear();
         app.register.entry.focus = Some(Field::Memo);
     }
+}
+
+/// A list floating directly under `anchor`; returns the clicked index.
+fn dropdown(
+    ui: &Ui,
+    id: &str,
+    anchor: egui::Rect,
+    items: &[String],
+    hl: Option<usize>,
+    name: &str,
+) -> Option<usize> {
+    let mut picked = None;
+    egui::Area::new(egui::Id::unique(("dropdown", id)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(anchor.width());
+                for (i, text) in items.iter().take(8).enumerate() {
+                    let resp = ui
+                        .selectable_label(hl == Some(i), text)
+                        .accessible_name(format!("{name} {text}"));
+                    if resp.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+    picked
 }
 
 /// Save the entry row (`txn.create` / `txn.update`). With split lines, the other side

@@ -50,12 +50,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
 }
 
 fn start(app: &mut App, ui: &mut Ui, account: &str) {
-    ui.label(
-        "Enter the statement's closing date and balance, or use a statement from an imported file.",
-    );
-    widgets::form_row(ui, "Statement date", &mut app.reconcile.date);
-    widgets::form_row(ui, "Statement balance", &mut app.reconcile.balance);
-    // Captured statements of this account, from imports.
+    // Captured statements for this account come first.
     let batches = app
         .read("import.list", json!({"status": "committed"}))
         .and_then(|v| v.as_array().cloned())
@@ -65,8 +60,13 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
             for s in full.list("sections") {
                 if s.str("account") == account && !s.at("statement").is_null() {
                     let c = s.at("closing");
+                    let file = if b.str("source").is_empty() {
+                        "an imported file"
+                    } else {
+                        b.str("source")
+                    };
                     let label = format!(
-                        "Use statement of {} ({})",
+                        "Use statement from {file} ({}, {})",
                         c.str("date"),
                         fmt::group(c.str("amount"))
                     );
@@ -77,6 +77,17 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
             }
         }
     }
+    ui.label("Or enter the statement's closing date and balance:");
+    if app.reconcile.date.is_empty() {
+        app.reconcile.date = super::register::today();
+    }
+    hinted_row(ui, "Statement date", "YYYY-MM-DD", &mut app.reconcile.date);
+    hinted_row(
+        ui,
+        "Statement balance",
+        "e.g. 1,234.56",
+        &mut app.reconcile.balance,
+    );
     if let Some(e) = app.reconcile.error.clone() {
         widgets::error_text(ui, &e);
     }
@@ -87,6 +98,19 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
             Err(e) => app.reconcile.error = Some(e.display()),
         }
     }
+}
+
+/// A labelled field with a format hint.
+fn hinted_row(ui: &mut Ui, name: &str, hint: &str, text: &mut String) {
+    ui.horizontal(|ui| {
+        let l = ui.label(name);
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(160.0)
+                .hint_text(hint),
+        )
+        .labelled_by(l.id);
+    });
 }
 
 fn candidate_list(app: &mut App, ui: &mut Ui, account: &str, title: &str, items: &[Value]) {

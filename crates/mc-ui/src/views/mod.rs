@@ -147,6 +147,33 @@ impl App {
         self.run(command, args)
     }
 
+    /// Open a view from a short text form (review aid and screenshots):
+    /// `home`, `accounts`, `settings`, `history`, `register:<account>`,
+    /// `reconcile:<account>`.
+    pub fn open_view_spec(&mut self, spec: &str) {
+        let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
+        let id = |app: &mut Self, r: &str| {
+            app.read("account.get", json!({"account": r}))
+                .map(|a| a.str("id").to_owned())
+        };
+        match kind {
+            "accounts" => self.navigate(View::Accounts),
+            "settings" => self.navigate(View::Settings),
+            "history" => self.navigate(View::History),
+            "register" => {
+                if let Some(account) = id(self, arg) {
+                    self.navigate(View::Register { account });
+                }
+            }
+            "reconcile" => {
+                if let Some(account) = id(self, arg) {
+                    self.navigate(View::Reconcile { account });
+                }
+            }
+            _ => self.navigate(View::Home),
+        }
+    }
+
     /// Drop keyboard focus from every widget (tests use this to leave a text field).
     pub fn blur_for_tests(&mut self) {
         self.blur = true;
@@ -404,7 +431,7 @@ impl App {
                         rich
                     };
                     ui.label(rich);
-                    if ui.small_button("Dismiss").clicked() {
+                    if ui.button("Dismiss").clicked() {
                         self.message = None;
                     }
                 });
@@ -470,21 +497,42 @@ impl App {
                 }
             }
             ui.separator();
-            for (label, view) in [
-                ("Home", View::Home),
+            // Navigation: the current view is highlighted (rule 5). Register,
+            // Reconcile and Import review appear while open.
+            let current = self.view.clone();
+            let mut items: Vec<(&str, View)> = vec![("Home", View::Home)];
+            match &current {
+                View::Register { .. } => items.push(("Register", current.clone())),
+                View::Reconcile { .. } => items.push(("Reconcile", current.clone())),
+                View::Import { .. } => items.push(("Import review", current.clone())),
+                _ => {}
+            }
+            items.extend([
                 ("Accounts", View::Accounts),
                 ("History", View::History),
                 ("Settings", View::Settings),
-            ] {
-                if ui.selectable_label(self.view == view, label).clicked() {
+            ]);
+            for (label, view) in items {
+                let selected = same_kind(&current, &view);
+                let resp = ui.selectable_label(selected, label);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label)
+                });
+                if resp.clicked() && !selected {
                     self.navigate(view);
                 }
             }
+            ui.separator();
             if ui.button("Close book").clicked() {
                 self.close_book();
             }
         });
     }
+}
+
+/// Whether two views are the same screen (for the navigation highlight).
+fn same_kind(a: &View, b: &View) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 /// Commands that change the book.

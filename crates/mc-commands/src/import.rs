@@ -85,6 +85,11 @@ pub(crate) struct SectionDoc {
     pub account_hint: Option<String>,
     pub currency: Option<CommodityCode>,
     pub closing: Option<ClosingBalance>,
+    /// Available balance (information only; never used for reconciliation).
+    #[serde(default)]
+    pub available: Option<ClosingBalance>,
+    #[serde(default)]
+    pub period: Option<(Date, Date)>,
     pub account: Option<AccountId>,
     pub statement: Option<String>,
 }
@@ -138,6 +143,10 @@ pub(crate) enum Class {
     Duplicate,
     Match,
     New,
+    /// OFX correction that replaces a committed transaction.
+    Correction,
+    /// OFX correction that deletes (voids) a committed transaction.
+    CorrectionDelete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -159,6 +168,10 @@ pub(crate) enum Link {
     /// An existing imported transfer counterpart: replace that transaction's
     /// categorisation split with a split in our account.
     Transfer { txn: TransactionId, split: usize },
+    /// OFX REPLACE correction of the committed transaction carrying the old FITID.
+    Correct { txn: TransactionId, split: usize },
+    /// OFX DELETE correction: void that transaction.
+    Void { txn: TransactionId },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -374,9 +387,10 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
             .map_err(invalid)?;
             Ok(Parsed::Statement(st, Some(profile)))
         }
-        "ofx" => Err(CommandError::InvalidArgs(
-            "OFX/QFX/QBO import is not available yet (its spec is pending)".into(),
-        )),
+        "ofx" | "qfx" | "qbo" => {
+            let st = mc_import::OfxParser.parse(bytes).map_err(invalid)?;
+            Ok(Parsed::Statement(st, None))
+        }
         other => Err(CommandError::InvalidArgs(format!(
             "unsupported import format {other:?} (qif, csv or ofx)"
         ))),
@@ -408,6 +422,11 @@ fn stage(ctx: &Ctx<'_>, a: StageArgs) -> CommandResult<Value> {
         .or_else(|| infer_format(name.as_deref()).map(str::to_owned))
         .ok_or_else(|| CommandError::InvalidArgs("give format (qif, csv or ofx)".into()))?
         .to_lowercase();
+    let format = if matches!(format.as_str(), "qfx" | "qbo") {
+        "ofx".to_owned()
+    } else {
+        format
+    };
     let (statement, profile) = match parse_input(ctx, &a, &format, &bytes)? {
         Parsed::NeedsProfile(v) => return Ok(v),
         Parsed::Statement(s, p) => (s, p),
@@ -464,6 +483,8 @@ pub(crate) fn stage_statement(
             account_hint: s.account_hint.clone(),
             currency: s.currency.clone(),
             closing: s.closing.clone(),
+            available: s.available.clone(),
+            period: s.period,
             account: None,
             statement: None,
         });
@@ -780,8 +801,17 @@ fn classify_row(
         row.action = RowAction::Skip;
         return Ok(row);
     }
-    seen.insert(fp);
+    seen.insert(fp.clone());
     let amount = row.raw.amount;
+    // OFX corrections of a committed FITID.
+    if let (Some(old_id), Some(action)) = (
+        row.raw.correct_fitid.clone(),
+        row.raw.correct_action.clone(),
+    ) {
+        if let Some(done) = classify_correction(env, &mut row, target, &old_id, &action)? {
+            return Ok(done);
+        }
+    }
     // User-chosen match.
     if row.overrides.action == Some(RowAction::Match) {
         if let Some(txn) = row.overrides.match_txn {
@@ -811,6 +841,10 @@ fn classify_row(
         RowAction::Create
     };
     propose_other(env, &mut row, target, section_name)?;
+    if let Some(reason) = row.raw.review.clone() {
+        row.needs_review = true;
+        row.warnings.push(reason);
+    }
     if row.overrides.action == Some(RowAction::Skip) {
         row.action = RowAction::Skip;
     } else if row.overrides.action == Some(RowAction::Create) {
@@ -820,6 +854,82 @@ fn classify_row(
         link_transfer(env, &mut row, target, used, rows, batch)?;
     }
     Ok(row)
+}
+
+/// Classify an OFX correction whose earlier FITID may be committed. Returns `None`
+/// when the row should be classified normally (REPLACE of an unknown FITID).
+fn classify_correction(
+    env: &Env<'_>,
+    row: &mut RowDoc,
+    target: AccountId,
+    old_id: &str,
+    action: &str,
+) -> CommandResult<Option<RowDoc>> {
+    let ctx = env.ctx;
+    let old_fp = external_fingerprint(target, old_id);
+    let found = ctx.tx.fingerprint_split(target, &old_fp)?;
+    let Some((txn, split)) = found else {
+        if action == "DELETE" {
+            row.class = Class::New;
+            row.action = RowAction::Skip;
+            row.warnings.push(format!(
+                "correction deletes FITID {old_id}, which was never imported; ignored"
+            ));
+            return Ok(Some(row.clone()));
+        }
+        return Ok(None);
+    };
+    let t = ctx
+        .tx
+        .transaction(txn)?
+        .ok_or_else(|| CommandError::Integrity("fingerprinted transaction missing".into()))?;
+    let reconciled = t
+        .splits
+        .iter()
+        .any(|s| s.reconcile == Reconcile::Reconciled);
+    if action == "DELETE" {
+        if t.status == TxnStatus::Voided {
+            row.class = Class::Duplicate;
+            row.action = RowAction::Skip;
+            return Ok(Some(row.clone()));
+        }
+        row.class = Class::CorrectionDelete;
+        row.link = Some(Link::Void { txn });
+        if reconciled {
+            row.needs_review = true;
+            row.action = RowAction::Skip;
+            row.warnings.push(
+                "the transaction to delete has a reconciled split; nothing changes automatically"
+                    .into(),
+            );
+        } else {
+            row.action = RowAction::Match;
+        }
+        return Ok(Some(row.clone()));
+    }
+    row.class = Class::Correction;
+    row.link = Some(Link::Correct { txn, split });
+    let amount_changes = t
+        .splits
+        .get(split)
+        .is_some_and(|s| s.quantity != row.raw.amount);
+    let other_ok = t.splits.len() == 2
+        && t.splits
+            .iter()
+            .enumerate()
+            .all(|(i, s)| i == split || s.value == s.quantity);
+    if reconciled || (amount_changes && !other_ok) {
+        row.needs_review = true;
+        row.action = RowAction::Skip;
+        row.warnings.push(if reconciled {
+            "the corrected transaction has a reconciled split; nothing changes automatically".into()
+        } else {
+            "the amount changes on a transaction with more than two splits; nothing changes automatically".into()
+        });
+    } else {
+        row.action = RowAction::Match;
+    }
+    Ok(Some(row.clone()))
 }
 
 fn user_match_split(
@@ -948,6 +1058,7 @@ fn propose_other(
         memo: row.raw.memo.clone(),
         number: row.raw.number.clone(),
         category_hint: row.raw.category_hint.clone(),
+        trntype: row.raw.trntype.clone(),
     };
     let ok = |id: &str| {
         id.parse::<AccountId>()
@@ -1179,6 +1290,8 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
             Class::Duplicate => "duplicate",
             Class::Match => "match",
             Class::New => "new",
+            Class::Correction => "correction",
+            Class::CorrectionDelete => "correction_delete",
         };
         *counts.entry(k).or_default() += 1;
     }
@@ -1568,6 +1681,53 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                 matched += 1;
                 row.result = Some(json!({ "linked": txn }));
             }
+            (RowAction::Match, Some(Link::Correct { txn, split })) => {
+                let old = ctx.tx.transaction(*txn)?.ok_or_else(|| {
+                    CommandError::Rejected(
+                        "the corrected transaction no longer exists; re-stage".into(),
+                    )
+                })?;
+                let mut new = old.clone();
+                let clean = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+                new.date = row.raw.date;
+                new.payee = clean(&row.payee);
+                new.memo = clean(&row.memo);
+                new.number = clean(&row.raw.number);
+                let amount = row.raw.amount;
+                for (i, s) in new.splits.iter_mut().enumerate() {
+                    if i == *split {
+                        s.value = amount;
+                        s.quantity = amount;
+                        s.fingerprint = Some(fp.clone());
+                    } else if new_len_two(&old) {
+                        s.value = -amount;
+                        s.quantity = -amount;
+                    }
+                }
+                sort_splits(&mut new.splits);
+                validate_change(ctx, Some(&old), Some(&new))
+                    .map_err(|e| prefix_line(e, row.raw.line))?;
+                ctx.save_txn(Some(&old), &new)?;
+                matched += 1;
+                row.result = Some(json!({ "corrected": txn }));
+            }
+            (RowAction::Match, Some(Link::Void { txn })) => {
+                let old = ctx.tx.transaction(*txn)?.ok_or_else(|| {
+                    CommandError::Rejected(
+                        "the transaction to delete no longer exists; re-stage".into(),
+                    )
+                })?;
+                if old.status == TxnStatus::Posted {
+                    let mut new = old.clone();
+                    new.status = TxnStatus::Voided;
+                    new.void_reason = Some("correction from bank".into());
+                    validate_change(ctx, Some(&old), Some(&new))
+                        .map_err(|e| prefix_line(e, row.raw.line))?;
+                    ctx.save_txn(Some(&old), &new)?;
+                }
+                matched += 1;
+                row.result = Some(json!({ "voided": txn }));
+            }
             (RowAction::Match, None) => {
                 return Err(CommandError::Integrity(format!(
                     "match row {} has no link",
@@ -1647,6 +1807,10 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     )
 }
 
+fn new_len_two(t: &Transaction) -> bool {
+    t.splits.len() == 2
+}
+
 fn prefix_line(e: CommandError, line: usize) -> CommandError {
     match e {
         CommandError::InvalidArgs(m) => {
@@ -1681,11 +1845,10 @@ pub fn auto_committable(batch: &Value) -> bool {
         .is_some_and(|s| s.iter().all(|x| x["resolved"] == true));
     let rows_ok = batch["rows"].as_array().is_some_and(|rows| {
         rows.iter().all(|r| {
-            matches!(r["class"].as_str(), Some("duplicate" | "match"))
-                || (r["class"] == "new"
-                    && r["other_source"] == "rule"
-                    && r["needs_review"] == false)
-                || r["action"] == "skip"
+            r["needs_review"] == false
+                && (matches!(r["class"].as_str(), Some("duplicate" | "match"))
+                    || (r["class"] == "new" && r["other_source"] == "rule")
+                    || r["action"] == "skip")
         })
     });
     resolved && rows_ok

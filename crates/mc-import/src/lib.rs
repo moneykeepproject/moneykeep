@@ -9,6 +9,7 @@ mod csv;
 mod decode;
 mod error;
 mod fingerprint;
+mod ofx;
 mod qif;
 mod rules;
 mod statement;
@@ -18,9 +19,10 @@ pub use csv::{
     AmountMode, ColumnRef, CsvParser, CsvProfile, DateFormat, NeedsProfile, SkipIf, detect_profile,
     parse_records, suggest_profile,
 };
-pub use decode::decode_text;
+pub use decode::{decode_cp1252, decode_latin1, decode_text};
 pub use error::{ImportError, ImportResult};
 pub use fingerprint::{content_fingerprint, external_fingerprint, normalise_payee, occurrences};
+pub use ofx::OfxParser;
 pub use qif::{DateOrder, QifOptions, QifParser};
 pub use rules::{
     Action, Condition, ConditionField, ConditionOp, Rule, RuleKind, RuleOutcome, RuleRow,

@@ -593,6 +593,29 @@ impl WriteTx<'_> {
             .collect()
     }
 
+    /// The transaction and split index in `account` carrying `fingerprint`, if any.
+    pub fn fingerprint_split(
+        &self,
+        account: AccountId,
+        fingerprint: &str,
+    ) -> StoreResult<Option<(TransactionId, usize)>> {
+        let row = self
+            .tx
+            .query_row(
+                "SELECT txn_id, idx FROM split WHERE account_id = ?1 AND import_fingerprint = ?2 LIMIT 1",
+                params![account.to_string(), fingerprint],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        row.map(|(t, i)| {
+            Ok((
+                parse("transaction id", &t)?,
+                usize::try_from(i).map_err(|e| corrupt("split index", e))?,
+            ))
+        })
+        .transpose()
+    }
+
     /// Whether a split in `account` carries `fingerprint`.
     pub fn fingerprint_exists(&self, account: AccountId, fingerprint: &str) -> StoreResult<bool> {
         Ok(self.tx.query_row(

@@ -11,6 +11,7 @@ mod audit_spec;
 mod balances_spec;
 mod import_props;
 mod import_spec;
+mod ofx_spec;
 mod phase0;
 mod props;
 mod reconcile_spec;

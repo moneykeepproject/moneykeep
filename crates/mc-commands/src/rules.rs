@@ -344,6 +344,9 @@ struct TestArgs {
     number: String,
     #[serde(default)]
     category_hint: String,
+    /// OFX transaction type, e.g. FEE.
+    #[serde(default)]
+    trntype: Option<String>,
 }
 
 fn test(ctx: &Ctx<'_>, a: TestArgs) -> CommandResult<Value> {
@@ -360,6 +363,7 @@ fn test(ctx: &Ctx<'_>, a: TestArgs) -> CommandResult<Value> {
         memo: a.memo.clone(),
         number: a.number,
         category_hint: a.category_hint,
+        trntype: a.trntype,
     };
     let usable = |id: &str| {
         id.parse::<AccountId>().is_ok_and(|x| {

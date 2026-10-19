@@ -341,6 +341,10 @@ fn bank_row(r: &Record, checks: &mut DateCheck, opts: QifOptions) -> ImportResul
         category_hint: category,
         cleared,
         splits,
+        trntype: None,
+        review: None,
+        correct_fitid: None,
+        correct_action: None,
         line: r.first_line,
         raw: r.raw.join("\n"),
     })

@@ -28,3 +28,25 @@ nothing was downloaded or copied from any bank, product or other project.
 | `fixtures/csv/preamble-split-balance.csv` | created by the MoneyKeep implementer, synthetic | import-csv AT3, AT6, AT9 |
 | `fixtures/csv/type-column.csv` | created by the MoneyKeep implementer, synthetic | import-csv AT4 |
 | `fixtures/csv/decimal-comma.csv` | created by the MoneyKeep implementer, synthetic | import-csv AT5 |
+
+## OFX/QFX fixtures
+
+All created by the MoneyKeep implementer, synthetic: hand-written OFX documents with
+invented institutions, account numbers, payees and amounts, built to the structure
+described in `docs/specs/import-ofx.md`. Nothing was downloaded or copied from any bank,
+product or other project.
+
+| File | Origin | Used by |
+|---|---|---|
+| `fixtures/ofx/checking-v1.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT1, AT2, AT4, AT11 |
+| `fixtures/ofx/checking-v2.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT2, AT4 |
+| `fixtures/ofx/creditcard-v1.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT3 |
+| `fixtures/ofx/dates-amounts.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT5, AT6 |
+| `fixtures/ofx/charset1252.ofx` | created by the MoneyKeep implementer, synthetic (Windows-1252 bytes) | import-ofx AT7 |
+| `fixtures/ofx/utf8-v2.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT7 |
+| `fixtures/ofx/pending.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT8 |
+| `fixtures/ofx/correction-original.ofx`, `correction-replace.ofx`, `correction-delete.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT9 |
+| `fixtures/ofx/status-error.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT10 |
+| `fixtures/ofx/intuit.qfx` | created by the MoneyKeep implementer, synthetic | import-ofx AT12 |
+| `fixtures/ofx/doctype-xxe.ofx` | created by the MoneyKeep implementer, synthetic (hostile input) | import-ofx AT13 |
+| `fixtures/ofx/foreign-and-fee.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT14, AT15 |

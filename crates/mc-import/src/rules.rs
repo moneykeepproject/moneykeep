@@ -24,6 +24,8 @@ pub enum ConditionField {
     Amount,
     Direction,
     CategoryHint,
+    /// OFX transaction type (`FEE`, `INT`, `CHECK`, …); rows without one never match.
+    Trntype,
 }
 
 /// Comparison operators.
@@ -97,6 +99,7 @@ pub struct RuleRow {
     pub memo: String,
     pub number: String,
     pub category_hint: String,
+    pub trntype: Option<String>,
 }
 
 /// The combined effect of the rules that matched.
@@ -158,6 +161,7 @@ pub fn validate_rule(name: &str, conditions: &[Condition], actions: &[Action]) -
             F::Amount => matches!(c.op, O::Eq | O::Lt | O::Le | O::Gt | O::Ge | O::Between),
             F::Direction => c.op == O::Eq,
             F::CategoryHint => matches!(c.op, O::Equals | O::Contains),
+            F::Trntype => c.op == O::Equals,
         };
         if !ok {
             return Err(ImportError::Invalid(format!(
@@ -274,6 +278,12 @@ fn condition_holds(c: &Condition, row: &RuleRow) -> bool {
                 O::Contains => h.contains(v.trim()),
                 _ => false,
             }
+        }
+        F::Trntype => {
+            let v = text_value(c).unwrap_or_default();
+            row.trntype
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(v.trim()))
         }
         F::Direction => {
             let v = text_value(c).unwrap_or_default();

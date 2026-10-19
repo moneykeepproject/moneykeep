@@ -553,6 +553,10 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
             category_hint: cols.get("category", rec).to_owned(),
             cleared: None,
             splits: Vec::new(),
+            trntype: None,
+            review: None,
+            correct_fitid: None,
+            correct_action: None,
             line: rec.line,
             raw: rec.raw.clone(),
         });

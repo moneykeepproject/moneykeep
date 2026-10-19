@@ -1,4 +1,5 @@
-//! `moneykeep watch <book>`: the watched-folder importer (desktop/server only).
+//! The watched-folder importer (desktop/server only, not part of the wasm build),
+//! used by `moneykeep watch <book>` and the desktop app.
 //!
 //! Every new or changed file with a supported extension in the watch folder that has
 //! been unchanged for the settle time is staged with actor `watch`, then moved to the

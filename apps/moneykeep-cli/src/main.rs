@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-mod watch;
+use mc_watch as watch;
 
 use clap::{Parser, Subcommand};
 use mc_commands::{Actor, FileReader, Registry};

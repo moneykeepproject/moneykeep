@@ -8,6 +8,7 @@ members = [
     "crates/mc-import",
     "crates/mc-ledger",
     "crates/mc-mcp",
+    "crates/mc-watch",
     "xtask",
 ]
 default-members = ["apps/moneykeep-cli"]
@@ -28,6 +29,7 @@ mc-commands = { path = "crates/mc-commands" }
 mc-import = { path = "crates/mc-import" }
 mc-ledger = { path = "crates/mc-ledger" }
 mc-mcp = { path = "crates/mc-mcp" }
+mc-watch = { path = "crates/mc-watch" }
 rust_decimal = { version = "1", features = ["serde-str"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

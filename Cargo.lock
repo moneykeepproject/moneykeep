@@ -698,6 +698,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-watch"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "mc-commands",
+ "mc-store",
+ "serde_json",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -713,12 +723,12 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 name = "moneykeep-cli"
 version = "0.0.1"
 dependencies = [
- "base64",
  "clap",
  "mc-commands",
  "mc-core",
  "mc-mcp",
  "mc-store",
+ "mc-watch",
  "serde_json",
  "tempfile",
 ]

@@ -22,9 +22,11 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     // The MCP front end calls the registry; it opens a store but never runs SQL.
     ("mc-mcp", &["mc-commands", "mc-store"]),
+    // Watched-folder loop: file IO plus registry commands; no UI.
+    ("mc-watch", &["mc-commands", "mc-store"]),
     (
         "moneykeep-cli",
-        &["mc-core", "mc-store", "mc-commands", "mc-mcp"],
+        &["mc-core", "mc-store", "mc-commands", "mc-mcp", "mc-watch"],
     ),
     ("xtask", &[]),
 ];

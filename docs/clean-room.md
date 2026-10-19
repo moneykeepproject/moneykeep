@@ -102,6 +102,7 @@ only to `docs/specs/`.
 | Phase 2c desktop app (`ledger-register`, `app-desktop`) | Claude session 2026-10-18 (spec-writer; sources: egui/eframe/egui_kittest documentation, open accounting textbook, MoneyKeep's own design; no target product screens, screenshots or terminology consulted) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Phase 2b scheduling, budgets, reports (`scheduled-transactions`, `budgets`, `reports`, `app-desktop` rev. 4) | Claude session 2026-10-19 (spec-writer; sources: ISO 8601 calendar, OpenStax accounting and managerial accounting textbooks, RFC 4180, MoneyKeep's own design; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Phase 2d encryption at rest (`book-encryption`, `app-desktop` rev. 6) | Claude session 2026-10-19 (spec-writer; sources: RFC 8439, XChaCha CFRG draft, RFC 9106, OWASP Password Storage Cheat Sheet, SQLite serialize docs, libsqlite3-sys docs; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
+| Display customisation (`app-desktop` rev. 7) | Claude session 2026-10-19 (spec-writer; sources: egui/eframe docs, fontdb docs, WCAG 2.2 SC 1.4.4; owner request) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the template project repository layouts and READMEs (the structural template, not a target

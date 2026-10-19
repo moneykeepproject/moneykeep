@@ -624,3 +624,78 @@ nobody — including MoneyKeep — can open the book.
 51. Net worth "This year": the Oct 19 column is fully visible at 1200×800 without
     scrolling, a horizontal scroll bar is present, and chart axis labels do not
     overlap (bounding boxes disjoint).
+
+## Revision 7 — text size and fonts (2026-10-19, owner request)
+
+Owner request: keep the text size between sessions, add a control for it, and let
+users choose fonts. Sources: egui/eframe documentation (zoom factor, font
+definitions; https://docs.rs/egui), `fontdb` crate documentation
+(https://docs.rs/fontdb) for finding installed fonts, WCAG 2.2 success criterion
+1.4.4 "Resize Text" (text resizable to 200 % without loss of content or function).
+
+All settings here are **per user** (app config), never stored in a book.
+
+### Text size
+
+- Settings → Display gains **Text size**: a "−" button, the current size as a
+  percentage, a "+" button and **Reset**, with steps 90, 100, 115, 130, 150, 175,
+  200 %. The tooltip names the shortcuts.
+- Keyboard: Ctrl + "+" / Ctrl + "=" larger, Ctrl + "−" smaller, Ctrl + 0 reset (Cmd on
+  macOS), moving through the same steps. Whatever changes the size (keys or buttons),
+  the Settings control and the saved value follow it.
+- The size is saved to the app config when it changes and restored at start-up
+  before the first frame (no visible jump). Default 100 %. Values outside 90–200 %
+  in the config are clamped.
+- Size scales the whole interface (egui zoom), so layout rules keep working.
+
+### Fonts
+
+- Settings → Display gains **Interface font** and **Number font**, each a searchable
+  list: "Built-in" first, then the font families installed on this computer (found
+  at runtime with `fontdb` from the system font folders), alphabetically, each name
+  drawn in its own font when it loads.
+  - Number font lists only monospaced families (plus "Built-in monospace").
+  - Only regular weight/upright faces are loaded (one face per family; TrueType or
+    OpenType, including collections).
+- A choice applies immediately and is saved as the family name. At start-up the
+  saved family is looked up; if it is missing or fails to load, the built-in font
+  is used and the message line says "The font <name> isn't available, so the
+  built-in font is used." once per start-up. The setting is kept, so the font comes
+  back if it is reinstalled.
+- The built-in fonts stay as fallback for characters the chosen font lacks (e.g.
+  symbols), so no text turns into boxes.
+- Fonts are read from the user's machine and never bundled or copied, so no new font
+  licences enter the project.
+- **Reset display settings** restores theme, density, text size and both fonts to
+  their defaults.
+
+### Settings sections
+
+Settings is now long, and Security ended up below the full module list. Settings
+gets a section list on the left: **Display**, **Security**, **Import**,
+**Features** (the modules). Display is first; the last section shown is remembered
+per user.
+
+### Layout at large sizes
+
+Layout rule 1 ("everything fits") now applies at 100 % and 150 % from 1000×700, and
+at 200 % from 1400×900. At larger sizes the sidebar may collapse to a toggle button,
+and tables may scroll horizontally, but no text overlaps, no control is
+unreachable, and amounts are never truncated (WCAG 1.4.4).
+
+### Additional acceptance tests
+
+52. Setting 150 % in Settings, closing and reopening the app (config round trip)
+    starts at 150 %; Ctrl + "+" then moves to 175 % and the Settings control shows
+    175 %; Ctrl + 0 returns to 100 %.
+53. Choosing a font available in the test environment (tests provide a font file
+    via an injected font list) applies it and saves its family name; with the
+    saved family removed from the list, start-up uses the built-in font and shows
+    the message once.
+54. The Number font list contains only monospaced families.
+55. At 200 % and 1400×900, the register's Balance header, the entry row's save button
+    and the Reports table's Total column are inside the window and no amount ends in
+    "…"; at 150 % the same holds at 1000×700.
+56. Settings shows the four sections; selecting Security shows the Security controls
+    without scrolling.
+57. Reset display settings restores all five defaults.

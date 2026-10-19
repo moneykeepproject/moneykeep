@@ -366,3 +366,147 @@ items below remain. Where they differ from the text above, this section wins.
 30. Starting with `MONEYKEEP_VIEW=reconcile` shows no error banner.
 31. Typing "Co" in the entry payee, Enter, then Tab leaves exactly one widget focused,
     and a pre-filled Category shows no open suggestion list.
+
+## Revision 4 — Phase 2b screens (2026-10-19)
+
+Adds the screens for `scheduled-transactions.md`, `budgets.md` and `reports.md`, and
+one fix found on Windows. The layout rules of revision 2 apply to every new screen
+(everything fits from 1000×700, one shared column layout per table, amounts
+right-aligned, no text under 12 points, one focus ring, top-bar highlight).
+
+### Top bar
+
+Order: Home, **Scheduled**, **Budget** (only while the `budgets` module is on),
+**Reports**, Accounts, History, Settings; Import review / Reconcile / Register appear
+when open, as now.
+
+### Scheduled
+
+- A list from `schedule.upcoming` (from: none, so overdue items always show; to: today
+  + 30 days) in three groups with headings: *Overdue*, *Due in the next N days* (per
+  schedule `remind_days`, shown as "Due soon" when they differ) and *Later this month*.
+  Columns: Due, Payee, Account, Category, Amount (as seen from the account), Repeats
+  (the schedule's `summary`), and actions **Enter**, **Skip**, **Edit**. Estimated
+  amounts show "about" before the number.
+- **Enter** on a fixed-amount occurrence calls `schedule.enter` directly; on an
+  estimate it first opens a small form with date, amount (pre-filled, selected) and
+  memo. **Skip** asks nothing and is undoable (the message after it says "Skipped —
+  Undo").
+- A second tab or toggle, **All schedules**, lists every schedule (`schedule.list`)
+  with name, account, amount, Repeats, Next due, status, and Pause/Resume, Edit,
+  Delete (Delete confirms).
+- **New schedule…** and Edit open one form: payee (with `payee.suggest`), account
+  (money account), category or Split…, amount with Spent/Received choice (or
+  Charge/Payment etc. per account kind), memo; **Repeats** picker offering Once, Every
+  week, Every 2 weeks, Twice a month, Every month, Every 3 months, Every year, Custom…
+  (custom exposes frequency, interval, day/weekday/week); start date; ends Never / After
+  N times / On date; "If it falls on a weekend" None / Friday before / Monday after;
+  "Amount changes each time"; "Enter automatically"; "Remind me N days before". The
+  form shows the live `summary` text and the next three due dates as the user edits.
+  Save calls `schedule.create`/`schedule.update`; command errors appear in the form.
+- Register row menu gains **Repeat this…**, opening the same form pre-filled via
+  `schedule.from_txn` semantics (the form saves with `schedule.from_txn` or
+  `schedule.create`).
+- Register gains a toggle **Show scheduled** (default on): pending occurrences for the
+  account in the next 30 days (and overdue ones) appear after the last real row, in
+  italic muted text with a clock marker, with projected balances from
+  `schedule.forecast`; they cannot be edited in place, and selecting one offers Enter
+  and Skip.
+
+### Home additions
+
+- On opening a book the app calls `schedule.run_due` (actor `schedule`). If anything
+  was entered, the message line says "Entered N scheduled transactions" with a
+  "Show" link to History; failures are listed in the Attention list with the error.
+- Attention gains "N scheduled transactions overdue" and "N due in the next 7 days",
+  opening the Scheduled view.
+- Home gains a small **Coming up** list: the next five occurrences (date, payee,
+  amount).
+
+### Budget
+
+- With the module off, the Budget item is hidden and nothing else changes. Settings is
+  where it is turned on. (No other screen nags about it.)
+- With no budget yet: a short explanation and two buttons, **Start from my spending**
+  (opens the suggestion dialog) and **Start empty** (creates "Budget" with the current
+  month as start).
+- The view: month switcher (‹ October 2026 ›, plus "This month"), a Month / Year
+  toggle, and a budget picker when more than one exists. Table sections *Income* and
+  *Expenses*, rows in tree order (indented), columns Category, Budget, Spent (Received
+  for income), Remaining, and a progress bar (actual ÷ available; over 100 % drawn in
+  the muted red with the overspent amount; never colour alone — Remaining shows the
+  sign). Rollover lines show "incl. carried" with the carried amount in a tooltip.
+  Section totals, then **Net** (income − expenses: budget and actual).
+- **Budget** cells are editable in Month view: typing a number and pressing Enter or
+  Tab calls `budget.set_month` when the row already has a different default, otherwise
+  `budget.set_line`. A row menu offers "Use this amount every month", "Roll over
+  unspent", "Remove from budget".
+- *Not in budget* section below: accounts from `unbudgeted` with their actual and an
+  **Add** button (adds a line with amount = the suggestion for that account).
+- **Add category…** button: an account picker restricted to income and expense.
+- **Fill from history…** opens the suggestion dialog: range (last 3, 6 or 12 months),
+  method (average or last month), and a table of proposed amounts with a checkbox and
+  editable amount per row; **Apply** calls `budget.apply_suggestion` once.
+- Year view: one column per month (Jan…Dec, horizontally scrolling is allowed here and
+  only here, with Category frozen on the left) showing actual over budget; read-only.
+
+### Reports
+
+- Left column: the report list — **Spending**, **Income & expenses**, **Net worth**,
+  **Cash flow**, **Payees**. Right: the selected report.
+- Controls above every report: period preset (This month, Last month, This quarter,
+  This year, Year to date, Last 12 months, Last year, All, Custom… with two date
+  fields), interval where it applies (Month / Quarter / Year), a depth control
+  ("Top-level only" / "All levels"), accounts filter where it applies, and **Export
+  CSV…** (calls `report.export`, then a save dialog with the suggested file name).
+- A chart above the table, drawn with egui painting or an MIT/Apache-licensed plot
+  crate (checked by `cargo deny`):
+  - Spending: horizontal bars, largest first, top 10 with the rest as "Other".
+  - Income & expenses: paired bars per period (income, expenses) and a net line.
+  - Net worth: a line of net worth per period end, with assets and liabilities as
+    lighter lines.
+  - Cash flow and Payees: no chart.
+  Charts use the accent colour and neutral greys, label axes with amounts at whole
+  currency units, show the exact value in a tooltip on hover, and have an accessible
+  description summarising the series. The table below always holds the exact numbers.
+- Tables follow the command's rows exactly (totals rows bold). Clicking a category or
+  payee row opens a filtered transaction list (`txn.list` with that account and the
+  report's dates) in a modal with Date, Account, Payee, Memo, Amount.
+
+### Book file errors (found on Windows, 2026-10-19)
+
+When creating or opening a book fails because the file or folder cannot be written or
+read, the message names the path and the likely cause in plain words, e.g. "Couldn't
+create the book at C:\Users\…\Documents\Home.moneykeep. Windows or another program may
+be blocking MoneyKeep from writing to this folder (for example Controlled folder
+access). Choose another folder, or allow MoneyKeep in your security settings." On
+other platforms the second sentence is "Check that you can write to this folder." The
+underlying error text is available under a "Details" disclosure. The store layer
+reports such failures as a distinct `io` error code carrying the path, rather than a
+generic SQLite or not-found error.
+
+### Additional acceptance tests
+
+32. Scheduled view with `today` = 2026-10-20 (injected) shows overdue, due-soon and
+    later groups as in `scheduled-transactions.md` AT10; Enter on a fixed occurrence
+    adds the transaction (visible in the register) and removes the row; Undo restores
+    it.
+33. Enter on an estimate opens the amount form; confirming 63.18 creates that amount.
+34. The schedule form shows "Every 2 weeks on Friday" and the next three dates for an
+    every-2-weeks schedule starting 2026-10-02.
+35. Opening a book with an auto-enter schedule due calls `run_due` once and shows
+    "Entered 1 scheduled transaction"; reopening the same day enters nothing.
+36. Register "Show scheduled" lists an upcoming occurrence after the last real row with
+    a projected balance equal to the forecast's.
+37. With `budgets` off, no Budget item in the top bar; turning it on in Settings shows
+    it; "Start empty" creates a budget.
+38. Typing 450 in Groceries' Budget cell and pressing Enter updates Budget, Remaining
+    and the progress bar from `budget.report`.
+39. "Fill from history…" → Apply creates one audit entry (one `history.list` item).
+40. Reports: Income & expenses for the `reports.md` test book shows the numbers of its
+    AT2 in the table; Export CSV produces the file content from `report.export`.
+41. Every new view meets AT18/AT19/AT25 rules (Skip-style right-edge check on the last
+    column of each new table, header/cell overlap, text size).
+42. Creating a book in a read-only folder (tests use a temp dir without write
+    permission on Unix) shows a message containing the path and "Choose another
+    folder", and no error banner with raw SQLite text.

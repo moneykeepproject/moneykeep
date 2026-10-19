@@ -99,6 +99,7 @@ only to `docs/specs/`.
 | Phase 0 scaffold | n/a (no target behaviour) | Claude session, 2026-10-18 |
 | Phase 1 ledger core (`ledger-accounts`, `ledger-transactions`, `ledger-balances`, `ledger-audit-undo`, `mcp-server`) | Claude session 2026-10-18 (spec-writer; sources: open accounting textbook, ISO 4217, MCP spec; no target observation, no prior-art source) | Claude implementer subagent session, 2026-10-18 (inputs: docs/specs only + public standards) |
 | Phase 2a import (`import-pipeline`, `import-qif`, `import-csv`, `import-rules`, `reconciliation`, `import-ofx`) | Claude session 2026-10-18 (spec-writer; sources: QIF public descriptions (Wikipedia, Intuit 1997 FAQ), RFC 4180, OFX 2.2 specification (FDX), open accounting textbook; no product observed, no implementation source read) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
+| Phase 2c desktop app (`ledger-register`, `app-desktop`) | Claude session 2026-10-18 (spec-writer; sources: egui/eframe/egui_kittest documentation, open accounting textbook, MoneyKeep's own design; no target product screens, screenshots or terminology consulted) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the template project repository layouts and READMEs (the structural template, not a target

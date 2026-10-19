@@ -751,6 +751,26 @@ fn account_combo(ui: &mut Ui, name: &str, value: &mut String, choices: &[String]
         .accessible_name(name);
 }
 
+/// A combo box named by a visible label (so the name is not duplicated).
+fn combo_by(ui: &mut Ui, salt: &str, label: Id, selected: &mut usize, items: &[&str]) {
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(items.get(*selected).copied().unwrap_or(""))
+        .show_ui(ui, |ui| {
+            for (i, item) in items.iter().enumerate() {
+                ui.selectable_value(selected, i, *item);
+            }
+        })
+        .response
+        .labelled_by(label);
+}
+
+/// A grid row whose widget is named by the row's label.
+fn named_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, Id)) {
+    let l = ui.label(label);
+    add(ui, l.id);
+    ui.end_row();
+}
+
 fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(label);
     add(ui);
@@ -877,10 +897,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     labelled(ui, "Memo", |ui| {
                         widgets::field(ui, "Schedule memo", &mut f.memo, 220.0);
                     });
-                    labelled(ui, "Repeats", |ui| combo(ui, "Repeats", &mut f.repeats, &REPEATS));
+                    named_row(ui, "Repeats", |ui, l| combo_by(ui, "repeats", l, &mut f.repeats, &REPEATS));
                     if f.repeats == 7 {
                         let names: Vec<&str> = FREQUENCIES.iter().map(|x| x.1).collect();
-                        labelled(ui, "Frequency", |ui| combo(ui, "Frequency", &mut f.frequency, &names));
+                        named_row(ui, "Frequency", |ui, l| combo_by(ui, "frequency", l, &mut f.frequency, &names));
                         let freq = FREQUENCIES.get(f.frequency).map_or("monthly", |x| x.0);
                         if freq != "semi_monthly" {
                             labelled(ui, "Every", |ui| {
@@ -920,12 +940,13 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                             _ => {}
                         }
                     }
-                    labelled(ui, "Start date", |ui| {
-                        widgets::field(ui, "Start date", &mut f.start, 110.0);
+                    named_row(ui, "Start date", |ui, l| {
+                        ui.add(egui::TextEdit::singleline(&mut f.start).desired_width(110.0).hint_text("YYYY-MM-DD"))
+                            .labelled_by(l);
                     });
-                    labelled(ui, "Ends", |ui| {
+                    named_row(ui, "Ends", |ui, l| {
                         ui.horizontal(|ui| {
-                            combo(ui, "Ends", &mut f.end_kind, &ENDS);
+                            combo_by(ui, "ends", l, &mut f.end_kind, &ENDS);
                             match f.end_kind {
                                 1 => {
                                     widgets::field(ui, "End after times", &mut f.end_after, 50.0);
@@ -938,8 +959,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         });
                     });
                     let names: Vec<&str> = WEEKEND.iter().map(|x| x.1).collect();
-                    labelled(ui, "If it falls on a weekend", |ui| {
-                        combo(ui, "If it falls on a weekend", &mut f.weekend, &names);
+                    named_row(ui, "If it falls on a weekend", |ui, l| {
+                        combo_by(ui, "weekend", l, &mut f.weekend, &names);
                     });
                     labelled(ui, "", |ui| {
                         ui.checkbox(&mut f.estimate, "Amount changes each time");

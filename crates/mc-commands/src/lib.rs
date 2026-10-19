@@ -14,6 +14,7 @@ pub use import::auto_committable;
 pub mod modules;
 mod profiles;
 mod reconcile;
+mod register;
 mod rules;
 mod txns;
 
@@ -257,6 +258,7 @@ impl Registry {
         rules::register(&mut r);
         profiles::register(&mut r);
         reconcile::register(&mut r);
+        register::register(&mut r);
         r
     }
 

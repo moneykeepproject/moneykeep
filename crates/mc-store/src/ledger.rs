@@ -678,3 +678,188 @@ impl WriteTx<'_> {
             .collect()
     }
 }
+
+// ----- register --------------------------------------------------------------
+
+/// One split of a register, with what the register view needs of its transaction.
+#[derive(Debug, Clone)]
+pub struct RegisterSplit {
+    pub txn_id: TransactionId,
+    pub index: usize,
+    pub account: AccountId,
+    pub date: Date,
+    pub entered_at: String,
+    pub number: Option<String>,
+    pub payee: Option<String>,
+    pub txn_memo: Option<String>,
+    pub split_memo: Option<String>,
+    pub quantity: Decimal,
+    pub reconcile: Reconcile,
+    pub status: TxnStatus,
+    pub imported: bool,
+    /// Splits of the transaction outside the account set.
+    pub other_count: usize,
+    /// The single other split's account when `other_count` is 1.
+    pub other_account: Option<AccountId>,
+}
+
+/// A transaction's payee and when it was last used, newest first.
+#[derive(Debug, Clone)]
+pub struct PayeeUse {
+    pub txn_id: TransactionId,
+    pub payee: String,
+}
+
+impl WriteTx<'_> {
+    /// Every split in `accounts` of transactions dated on or before `to`, in register
+    /// order (date, entered time, id, split index). One query, so large registers stay
+    /// fast.
+    pub fn register_splits(
+        &self,
+        accounts: &[AccountId],
+        to: Option<Date>,
+    ) -> StoreResult<Vec<RegisterSplit>> {
+        let set =
+            serde_json::to_string(&accounts.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        let mut stmt = self.tx.prepare(
+            "WITH acc(id) AS (SELECT value FROM json_each(?1)),
+                  mine AS (SELECT s.* FROM split s JOIN txn t ON t.id = s.txn_id
+                           WHERE s.account_id IN (SELECT id FROM acc)
+                             AND (?2 IS NULL OR t.date <= ?2)),
+                  others AS (SELECT o.txn_id, count(*) AS n, min(o.account_id) AS a
+                             FROM split o
+                             WHERE o.txn_id IN (SELECT txn_id FROM mine)
+                               AND o.account_id NOT IN (SELECT id FROM acc)
+                             GROUP BY o.txn_id)
+             SELECT s.txn_id, s.idx, s.account_id, t.date, t.entered_at, t.number, t.payee, t.memo,
+                    s.memo, s.quantity, s.reconcile, t.status, s.import_fingerprint IS NOT NULL,
+                    coalesce(x.n, 0), x.a
+             FROM mine s JOIN txn t ON t.id = s.txn_id LEFT JOIN others x ON x.txn_id = s.txn_id
+             ORDER BY t.date, t.entered_at, t.id, s.idx",
+        )?;
+        type Raw = (
+            String,
+            i64,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            String,
+            bool,
+            i64,
+            Option<String>,
+        );
+        let raws = stmt
+            .query_map(
+                params![set, to.map(|d| d.to_string())],
+                |r| -> rusqlite::Result<Raw> {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                        r.get(13)?,
+                        r.get(14)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(
+                |(
+                    txn,
+                    idx,
+                    acc,
+                    date,
+                    entered_at,
+                    number,
+                    payee,
+                    tmemo,
+                    smemo,
+                    qty,
+                    rec,
+                    status,
+                    imported,
+                    count,
+                    other,
+                )| {
+                    let other_count = usize::try_from(count).map_err(|e| corrupt("count", e))?;
+                    Ok(RegisterSplit {
+                        txn_id: parse("transaction id", &txn)?,
+                        index: usize::try_from(idx).map_err(|e| corrupt("split index", e))?,
+                        account: parse("account id", &acc)?,
+                        date: parse("date", &date)?,
+                        entered_at,
+                        number,
+                        payee,
+                        txn_memo: tmemo,
+                        split_memo: smemo,
+                        quantity: parse("quantity", &qty)?,
+                        reconcile: parse("reconcile", &rec)?,
+                        status: parse("status", &status)?,
+                        imported,
+                        other_count,
+                        other_account: if other_count == 1 {
+                            other.map(|o| parse("account id", &o)).transpose()?
+                        } else {
+                            None
+                        },
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Posted transactions with a payee, newest first, optionally only those touching
+    /// `account`.
+    pub fn payee_uses(&self, account: Option<AccountId>) -> StoreResult<Vec<PayeeUse>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT t.id, t.payee FROM txn t
+             WHERE t.status = 'posted' AND t.payee IS NOT NULL AND t.payee <> ''
+               AND (?1 IS NULL OR EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id AND s.account_id = ?1))
+             ORDER BY t.date DESC, t.entered_at DESC, t.id DESC",
+        )?;
+        let raws = stmt
+            .query_map(params![account.map(|a| a.to_string())], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(id, payee)| {
+                Ok(PayeeUse {
+                    txn_id: parse("transaction id", &id)?,
+                    payee,
+                })
+            })
+            .collect()
+    }
+
+    /// Most recent use of each account (latest date, then entered time) by a posted
+    /// transaction.
+    pub fn account_last_used(&self) -> StoreResult<std::collections::HashMap<AccountId, String>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT s.account_id, max(t.date || ' ' || t.entered_at) FROM split s
+             JOIN txn t ON t.id = s.txn_id WHERE t.status = 'posted' GROUP BY s.account_id",
+        )?;
+        let raws = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(a, when)| Ok((parse("account id", &a)?, when)))
+            .collect()
+    }
+}

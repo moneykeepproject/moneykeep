@@ -15,7 +15,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use time::macros::format_description;
 
-pub use ledger::{AccountSplit, Doc, DocTable, SplitRow, TxnFilter};
+pub use ledger::{AccountSplit, Doc, DocTable, PayeeUse, RegisterSplit, SplitRow, TxnFilter};
 
 use migrations::{MIGRATIONS, latest_version};
 

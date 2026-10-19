@@ -16,6 +16,7 @@ mod ofx_spec;
 mod phase0;
 mod props;
 mod reconcile_spec;
+mod register_spec;
 mod rules_spec;
 mod txns_spec;
 

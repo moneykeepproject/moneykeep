@@ -235,6 +235,43 @@ fn ledger_register_at8_suggestions() {
     assert_eq!(names, ["Assets:Checking"]);
 }
 
+/// Revision 2: with `account`, payees from other accounts fill the remaining slots.
+#[test]
+fn ledger_register_payee_suggest_falls_back_to_other_accounts() {
+    let mut b = Book::new();
+    b.standard();
+    b.run("txn.create", json!({"date": "2026-10-01", "payee": "Corner Cafe", "splits": [
+        {"account": "Expenses:Groceries", "value": "4.50"}, {"account": "Assets:Checking", "value": "-4.50"}]}));
+    // Costco used only on the card.
+    b.run("txn.create", json!({"date": "2026-10-03", "payee": "Costco", "splits": [
+        {"account": "Expenses:Groceries", "value": "80.00"}, {"account": "Liabilities:Visa", "value": "-80.00"}]}));
+    let s = b.run(
+        "payee.suggest",
+        json!({"prefix": "co", "account": "Assets:Checking"}),
+    );
+    let names: Vec<&str> = s
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["payee"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["Corner Cafe", "Costco"],
+        "own account's payees first"
+    );
+    assert_eq!(s[0]["from_account"], true);
+    assert_eq!(s[1]["from_account"], false);
+    assert_eq!(s[1]["other"]["full_name"], "Expenses:Groceries");
+    assert_eq!(s[1]["amount"], "-80.00", "pre-filled as money out");
+    // The limit still applies across both passes.
+    let one = b.run(
+        "payee.suggest",
+        json!({"prefix": "co", "account": "Assets:Checking", "limit": 1}),
+    );
+    assert_eq!(one.as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn ledger_register_at9_mixed_commodity_children_rejected() {
     let mut b = Book::new();

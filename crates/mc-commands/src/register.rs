@@ -221,38 +221,74 @@ fn payee_suggest(ctx: &Ctx<'_>, a: PayeeArgs) -> CommandResult<Value> {
     let prefix = normalise_payee(&a.prefix);
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for u in ctx.tx.payee_uses(filter)? {
-        if out.len() >= a.limit {
-            break;
-        }
-        let norm = normalise_payee(&u.payee);
-        if !payee_matches(&norm, &prefix) || !seen.insert(norm) {
-            continue;
-        }
-        let t = ctx
-            .tx
-            .transaction(u.txn_id)?
-            .ok_or_else(|| CommandError::Integrity("payee transaction missing".into()))?;
-        // From the side of `account` when given, else the first split.
-        let base = filter
-            .and_then(|f| t.splits.iter().position(|s| s.account == f))
-            .unwrap_or(0);
-        let (mut other, mut amount) = (Value::Null, Value::Null);
-        if t.splits.len() == 2 {
-            if let (Some(b), Some(o)) = (t.splits.get(base), t.splits.get(1 - base.min(1))) {
-                let acc = chart.get(b.account);
-                other = json!({ "account": o.account, "full_name": chart.full_name(o.account) });
-                if let Some(acc) = acc {
-                    amount = json!(format_amount(
-                        acc.account_type.display(b.quantity),
-                        chart.scale_of(&acc.commodity)
-                    ));
-                }
+    // With `account`: its own payees first, then payees from other accounts fill the
+    // rest (a payee used only on a card is still suggested in checking).
+    let mut passes = vec![filter];
+    if filter.is_some() {
+        passes.push(None);
+    }
+    for pass in passes {
+        for u in ctx.tx.payee_uses(pass)? {
+            if out.len() >= a.limit {
+                break;
             }
+            let norm = normalise_payee(&u.payee);
+            if !payee_matches(&norm, &prefix) || !seen.insert(norm) {
+                continue;
+            }
+            let t = ctx
+                .tx
+                .transaction(u.txn_id)?
+                .ok_or_else(|| CommandError::Integrity("payee transaction missing".into()))?;
+            out.push(suggestion(&chart, &t, filter, pass.is_some(), &u.payee));
         }
-        out.push(json!({ "payee": u.payee, "last_txn": t.id, "last_date": t.date, "other": other, "amount": amount }));
     }
     Ok(Value::Array(out))
+}
+
+/// One payee suggestion: its last other-side account and amount, from `account`'s
+/// view when the transaction touched it. A transaction from another account (the
+/// fallback) is shown as if paid from an asset: category debited means money out.
+fn suggestion(
+    chart: &Chart,
+    t: &mc_core::Transaction,
+    filter: Option<AccountId>,
+    own: bool,
+    payee: &str,
+) -> Value {
+    let (mut other, mut amount) = (Value::Null, Value::Null);
+    if t.splits.len() == 2 {
+        let base = if own {
+            filter
+                .and_then(|f| t.splits.iter().position(|s| s.account == f))
+                .unwrap_or(0)
+        } else {
+            // The money side is the asset/liability split; the other is the category.
+            t.splits
+                .iter()
+                .position(|s| {
+                    chart.get(s.account).is_some_and(|a| {
+                        matches!(a.account_type, AccountType::Asset | AccountType::Liability)
+                    })
+                })
+                .unwrap_or(0)
+        };
+        if let (Some(b), Some(o)) = (t.splits.get(base), t.splits.get(1 - base.min(1))) {
+            other = json!({ "account": o.account, "full_name": chart.full_name(o.account) });
+            if let Some(acc) = chart.get(b.account) {
+                let shown = if own {
+                    acc.account_type.display(b.quantity)
+                } else {
+                    -o.value
+                };
+                amount = json!(format_amount(shown, chart.scale_of(&acc.commodity)));
+            }
+        }
+    }
+    json!({
+        "payee": payee, "last_txn": t.id, "last_date": t.date, "other": other,
+        "amount": amount, "from_account": own || filter.is_none(),
+    })
 }
 
 // ----- account.suggest ---------------------------------------------------------

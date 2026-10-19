@@ -204,7 +204,10 @@ fn apply(
         | Kind::Statement
         | Kind::CsvProfile
         | Kind::Rule
-        | Kind::Reconciliation => 0,
+        | Kind::Reconciliation
+        | Kind::Schedule
+        | Kind::ScheduleOccurrence
+        | Kind::Budget => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -278,14 +281,17 @@ fn apply(
             | Kind::Statement
             | Kind::CsvProfile
             | Kind::Rule
-            | Kind::Reconciliation) => {
+            | Kind::Reconciliation
+            | Kind::Schedule
+            | Kind::ScheduleOccurrence
+            | Kind::Budget) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };
                 let exp: Option<Doc> = decode(exp)?;
                 let tgt: Option<Doc> = decode(tgt)?;
                 if ctx.tx.get_doc(table, id)? != exp {
-                    return Err(stale(entry, "an import, rule or reconciliation record"));
+                    return Err(stale(entry, "a stored record"));
                 }
                 ctx.save_doc(table, id, tgt.as_ref())?;
             }

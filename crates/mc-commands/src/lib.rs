@@ -11,11 +11,14 @@ mod changes;
 mod history;
 mod import;
 pub use import::auto_committable;
+mod budgets;
 pub mod modules;
 mod profiles;
 mod reconcile;
 mod register;
+mod reports;
 mod rules;
+mod schedules;
 mod session;
 mod txns;
 
@@ -50,6 +53,10 @@ pub enum CommandError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    /// The change clashes with the current state (e.g. an occurrence already entered).
+    #[error("{0}")]
+    Conflict(String),
+
     /// The book breaks an invariant that validation should have made impossible.
     #[error("ledger integrity error: {0}")]
     Integrity(String),
@@ -67,8 +74,10 @@ impl CommandError {
             Self::InvalidArgs(_) => "invalid_args",
             Self::Rejected(_) => "rejected",
             Self::NotFound(_) => "not_found",
+            Self::Conflict(_) => "conflict",
             Self::Integrity(_) => "integrity_error",
             Self::Store(StoreError::Busy) => "busy",
+            Self::Store(StoreError::Io { .. }) => "io",
             Self::Store(_) => "store_error",
         }
     }
@@ -183,6 +192,12 @@ pub struct Ctx<'a> {
     /// Set while undoing a reconciliation: its splits leave the reconciled state and
     /// its adjustment transaction (with a reconciled split) is removed.
     pub(crate) unreconciling: Cell<bool>,
+    /// Records the audit entry under this actor instead of the caller's (the
+    /// scheduler enters due occurrences as `schedule`).
+    pub(crate) actor_as: RefCell<Option<String>>,
+    /// When set and the command changed nothing, no audit entry is written (a
+    /// scheduler run that found nothing due leaves no trace).
+    pub(crate) quiet_noop: Cell<bool>,
 }
 
 impl std::fmt::Debug for dyn FileReader + '_ {
@@ -203,6 +218,8 @@ impl<'a> Ctx<'a> {
             audit_args: RefCell::new(None),
             files: None,
             unreconciling: Cell::new(false),
+            actor_as: RefCell::new(None),
+            quiet_noop: Cell::new(false),
         }
     }
 }
@@ -262,6 +279,9 @@ impl Registry {
         profiles::register(&mut r);
         reconcile::register(&mut r);
         register::register(&mut r);
+        schedules::register(&mut r);
+        budgets::register(&mut r);
+        reports::register(&mut r);
         r
     }
 
@@ -269,9 +289,21 @@ impl Registry {
         self.commands.push(command);
     }
 
-    /// Register a function command in `module`.
+    /// Register a function command in the `core` module.
     pub(crate) fn add<A: DeserializeOwned + JsonSchema + 'static>(
         &mut self,
+        name: &'static str,
+        summary: &'static str,
+        mutates: bool,
+        run: fn(&Ctx<'_>, A) -> CommandResult<Value>,
+    ) {
+        self.add_in(modules::CORE, name, summary, mutates, run);
+    }
+
+    /// Register a function command in `module`.
+    pub(crate) fn add_in<A: DeserializeOwned + JsonSchema + 'static>(
+        &mut self,
+        module: &'static str,
         name: &'static str,
         summary: &'static str,
         mutates: bool,
@@ -281,7 +313,7 @@ impl Registry {
             spec: CommandSpec {
                 name,
                 summary,
-                module: modules::CORE,
+                module,
                 mutates,
                 args: args_schema::<A>,
             },
@@ -353,12 +385,18 @@ impl Registry {
             let mut ctx = Ctx::new(tx, actor);
             ctx.files = files;
             let result = command.run(&ctx, args.clone())?;
-            if spec.mutates {
+            let unchanged = ctx.changes.borrow().is_empty();
+            if spec.mutates && !(unchanged && ctx.quiet_noop.get()) {
                 let (before, after) = ctx.changes.borrow().to_audit();
                 let links = ctx.links.get();
                 let audit_args = ctx.audit_args.borrow_mut().take();
+                let actor_name = ctx
+                    .actor_as
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| actor.0.clone());
                 let seq = tx.append_audit_record(&AuditRecord {
-                    actor: &actor.0,
+                    actor: &actor_name,
                     command: spec.name,
                     args: audit_args.unwrap_or_else(|| args.clone()),
                     result: result.clone(),

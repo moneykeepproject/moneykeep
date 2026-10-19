@@ -13,7 +13,7 @@ use mc_ledger::{
 };
 use mc_store::{TxnFilter, now_rfc3339, today_utc};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::{Chart, MULTI_CURRENCY};
@@ -74,38 +74,38 @@ pub(crate) fn register(r: &mut Registry) {
 
 // ----- input ---------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SplitInput {
+pub(crate) struct SplitInput {
     /// Account id, full name or code.
-    account: String,
+    pub account: String,
     /// Signed amount in the transaction currency: debit positive, credit negative.
     #[schemars(schema_with = "mc_core::schema::decimal_string")]
-    value: Decimal,
+    pub value: Decimal,
     /// Signed amount in the account's commodity. May be omitted when the account's
     /// commodity is the transaction currency (it then equals value).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
-    quantity: Option<Decimal>,
-    #[serde(default)]
-    memo: Option<String>,
+    pub quantity: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TxnInput {
-    date: Date,
+pub(crate) struct TxnInput {
+    pub date: Date,
     /// Defaults to the book's base currency.
     #[serde(default)]
-    currency: Option<CommodityCode>,
+    pub currency: Option<CommodityCode>,
     #[serde(default)]
-    payee: Option<String>,
+    pub payee: Option<String>,
     #[serde(default)]
-    number: Option<String>,
+    pub number: Option<String>,
     #[serde(default)]
-    memo: Option<String>,
+    pub memo: Option<String>,
     /// 2 to 1000 splits whose values sum to exactly zero.
-    splits: Vec<SplitInput>,
+    pub splits: Vec<SplitInput>,
 }
 
 fn clean(s: Option<String>) -> Option<String> {
@@ -114,7 +114,7 @@ fn clean(s: Option<String>) -> Option<String> {
 
 /// Build a transaction from client input: resolve accounts, fill omitted quantities,
 /// canonicalise amounts and split order.
-fn build(
+pub(crate) fn build(
     ctx: &Ctx<'_>,
     chart: &Chart,
     input: TxnInput,
@@ -263,11 +263,28 @@ fn respond(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<Value> {
 // ----- commands ------------------------------------------------------------
 
 fn create(ctx: &Ctx<'_>, input: TxnInput) -> CommandResult<Value> {
+    let t = create_txn(ctx, input)?;
+    respond(ctx, &t)
+}
+
+/// Build, validate and save a new transaction (shared with `schedule.enter`).
+pub(crate) fn create_txn(ctx: &Ctx<'_>, input: TxnInput) -> CommandResult<Transaction> {
     let chart = Chart::load(ctx)?;
     let t = build(ctx, &chart, input, TransactionId::new(), now_rfc3339()?)?;
     validate_change(ctx, None, Some(&t))?;
     ctx.save_txn(None, &t)?;
-    respond(ctx, &t)
+    Ok(t)
+}
+
+/// The rules a schedule template must satisfy when saved: everything a new
+/// transaction must satisfy except the closing date (it has no real date yet).
+pub(crate) fn check_template(ctx: &Ctx<'_>, input: TxnInput) -> CommandResult<Transaction> {
+    let chart = Chart::load(ctx)?;
+    let t = build(ctx, &chart, input, TransactionId::new(), String::new())?;
+    let facts = facts(&chart);
+    check_transaction(&t, &facts, &rules(ctx)?, true)?;
+    check_archived_untouched(None, Some(&t), &facts)?;
+    Ok(t)
 }
 
 /// `txn.update` arguments: the transaction id plus the full new content.
@@ -372,6 +389,8 @@ fn delete(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let content = txn_json(&chart, &old)?;
     ctx.remove_txn(&old)?;
+    // An occurrence entered as this transaction becomes pending again.
+    crate::schedules::unlink_txn(ctx, old.id)?;
     Ok(json!({ "deleted": old.id, "transaction": content }))
 }
 
@@ -477,7 +496,14 @@ fn set_reconcile(ctx: &Ctx<'_>, a: SetReconcileArgs) -> CommandResult<Value> {
 }
 
 fn get(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
-    respond(ctx, &load(ctx, a.id)?)
+    let mut v = respond(ctx, &load(ctx, a.id)?)?;
+    if let (Some((schedule, occurrence)), Some(o)) =
+        (crate::schedules::link_of(ctx, a.id)?, v.as_object_mut())
+    {
+        o.insert("schedule".into(), json!(schedule));
+        o.insert("occurrence".into(), json!(occurrence));
+    }
+    Ok(v)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

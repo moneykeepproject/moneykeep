@@ -18,6 +18,7 @@ mod props;
 mod reconcile_spec;
 mod register_spec;
 mod rules_spec;
+mod schedules_spec;
 mod txns_spec;
 
 /// Test harness: a fresh in-memory book plus helpers.

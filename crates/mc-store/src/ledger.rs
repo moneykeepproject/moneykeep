@@ -476,6 +476,9 @@ pub enum DocTable {
     CsvProfile,
     Rule,
     Reconciliation,
+    Schedule,
+    ScheduleOccurrence,
+    Budget,
 }
 
 impl DocTable {
@@ -488,6 +491,9 @@ impl DocTable {
             DocTable::CsvProfile => "csv_profile",
             DocTable::Rule => "rule",
             DocTable::Reconciliation => "reconciliation",
+            DocTable::Schedule => "schedule",
+            DocTable::ScheduleOccurrence => "schedule_occurrence",
+            DocTable::Budget => "budget",
         }
     }
 }

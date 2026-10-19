@@ -28,6 +28,9 @@ pub(crate) enum Kind {
     CsvProfile,
     Rule,
     Reconciliation,
+    Schedule,
+    ScheduleOccurrence,
+    Budget,
 }
 
 impl Kind {
@@ -41,6 +44,9 @@ impl Kind {
             Kind::CsvProfile => DocTable::CsvProfile,
             Kind::Rule => DocTable::Rule,
             Kind::Reconciliation => DocTable::Reconciliation,
+            Kind::Schedule => DocTable::Schedule,
+            Kind::ScheduleOccurrence => DocTable::ScheduleOccurrence,
+            Kind::Budget => DocTable::Budget,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -54,6 +60,9 @@ impl Kind {
             DocTable::CsvProfile => Kind::CsvProfile,
             DocTable::Rule => Kind::Rule,
             DocTable::Reconciliation => Kind::Reconciliation,
+            DocTable::Schedule => Kind::Schedule,
+            DocTable::ScheduleOccurrence => Kind::ScheduleOccurrence,
+            DocTable::Budget => Kind::Budget,
         }
     }
 }
@@ -91,6 +100,11 @@ impl ChangeLog {
                 self.changes.insert(key, Change { before, after });
             }
         }
+    }
+
+    /// True when no entity actually changed.
+    pub fn is_empty(&self) -> bool {
+        self.changes.values().all(|c| c.before == c.after)
     }
 
     /// `(before, after)` for the audit entry. `before` is null when nothing existed

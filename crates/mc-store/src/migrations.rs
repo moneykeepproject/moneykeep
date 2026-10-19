@@ -165,6 +165,18 @@ CREATE INDEX statement_grp ON statement (grp, ord);
 CREATE INDEX reconciliation_grp ON reconciliation (grp, ord);
 "#,
     },
+    Migration {
+        version: 5,
+        name: "schedules, schedule occurrences, budgets",
+        sql: r#"
+-- JSON documents like the import tables. Occurrences are grouped by schedule id;
+-- only entered and skipped occurrences are stored.
+CREATE TABLE schedule (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE schedule_occurrence (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE budget (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX schedule_occurrence_grp ON schedule_occurrence (grp, ord);
+"#,
+    },
 ];
 
 /// Latest schema version this build understands.

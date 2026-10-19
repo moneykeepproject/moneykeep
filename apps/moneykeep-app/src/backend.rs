@@ -196,6 +196,9 @@ mod tests {
         let e = b
             .open_book(dir.path().join("missing.moneykeep").to_str().unwrap())
             .unwrap_err();
-        assert_eq!(e.code, "store_error");
+        assert_eq!(
+            e.code, "io",
+            "app-desktop revision 4: file failures are `io`"
+        );
     }
 }

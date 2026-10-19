@@ -50,6 +50,45 @@ pub enum StoreError {
 
     #[error("file is not a MoneyKeep book (no book record)")]
     NotABook,
+
+    /// The file or its folder cannot be read or written (permissions, missing
+    /// folder, disk full, another program blocking access).
+    #[error("cannot {action} the book file at {path}: {message}")]
+    Io {
+        /// "create" or "open".
+        action: &'static str,
+        path: String,
+        message: String,
+    },
+}
+
+impl StoreError {
+    /// Turn an SQLite failure to open, read or write the file itself into `Io`.
+    fn file_level(self, action: &'static str, path: &Path) -> Self {
+        use rusqlite::ErrorCode as C;
+        let io = match &self {
+            Self::Sqlite(e) => matches!(
+                e.sqlite_error_code(),
+                Some(
+                    C::CannotOpen
+                        | C::ReadOnly
+                        | C::PermissionDenied
+                        | C::SystemIoFailure
+                        | C::DiskFull
+                )
+            ),
+            _ => false,
+        };
+        if io {
+            Self::Io {
+                action,
+                path: path.display().to_string(),
+                message: self.to_string(),
+            }
+        } else {
+            self
+        }
+    }
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -127,20 +166,34 @@ impl Store {
         if path.exists() {
             return Err(StoreError::AlreadyExists(path.display().to_string()));
         }
-        let conn = Connection::open(path)?;
-        let mut store = Self::configure(conn)?;
-        store.migrate()?;
-        store.init_book(name, base_currency)?;
-        Ok(store)
+        let made = || -> StoreResult<Self> {
+            let conn = Connection::open(path)?;
+            let mut store = Self::configure(conn)?;
+            store.migrate()?;
+            store.init_book(name, base_currency)?;
+            Ok(store)
+        };
+        made().map_err(|e| {
+            // Leave nothing half-made behind (best effort).
+            for suffix in ["", "-wal", "-shm"] {
+                let mut p = path.as_os_str().to_owned();
+                p.push(suffix);
+                let _ = std::fs::remove_file(p);
+            }
+            e.file_level("create", path)
+        })
     }
 
     /// Open an existing book file, applying any pending migrations.
     pub fn open(path: &Path) -> StoreResult<Self> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let mut store = Self::configure(conn)?;
-        store.migrate()?;
-        store.info()?;
-        Ok(store)
+        let opened = || -> StoreResult<Self> {
+            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let mut store = Self::configure(conn)?;
+            store.migrate()?;
+            store.info()?;
+            Ok(store)
+        };
+        opened().map_err(|e| e.file_level("open", path))
     }
 
     /// In-memory book, for tests and previews.
@@ -561,6 +614,29 @@ mod tests {
         assert_eq!(info.name, "Household");
         assert_eq!(info.base_currency, "USD");
         assert_eq!(info.schema_version, latest_version());
+    }
+
+    #[test]
+    fn unwritable_or_missing_files_are_io_errors_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder that does not exist (a regular file stands where the folder should be).
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("book.moneykeep");
+        match Store::create(&path, "A", &usd()) {
+            Err(StoreError::Io {
+                action, path: p, ..
+            }) => {
+                assert_eq!(action, "create");
+                assert_eq!(p, path.display().to_string());
+            }
+            other => panic!("expected an io error, got {other:?}"),
+        }
+        let missing = dir.path().join("missing.moneykeep");
+        match Store::open(&missing) {
+            Err(StoreError::Io { action, .. }) => assert_eq!(action, "open"),
+            other => panic!("expected an io error, got {other:?}"),
+        }
     }
 
     #[test]

@@ -929,6 +929,20 @@ fn after_field(
     }
     if resp.lost_focus() {
         if esc {
+            // egui drops focus on Esc; with a list open, Esc only closes the list
+            // and the field keeps focus.
+            let list_open = match f {
+                Field::Payee => !e.payee_sugg.is_empty(),
+                Field::Category => !e.cat_sugg.is_empty(),
+                _ => false,
+            };
+            if list_open {
+                e.payee_sugg.clear();
+                e.cat_sugg.clear();
+                e.payee_closed = e.payee.clone();
+                e.cat_closed = e.category.clone();
+                resp.request_focus();
+            }
             return;
         }
         let accepted = match f {

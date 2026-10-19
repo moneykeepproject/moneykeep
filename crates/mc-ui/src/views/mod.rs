@@ -94,6 +94,8 @@ pub struct App {
     open_errors: Vec<(String, String)>,
     pub watching: bool,
     blur: bool,
+    /// Theme and text sizes applied (done on the first frame).
+    themed: bool,
 }
 
 impl std::fmt::Debug for App {
@@ -134,6 +136,7 @@ impl App {
             open_errors: Vec::new(),
             watching: false,
             blur: false,
+            themed: false,
         };
         if app.screen == Screen::Main {
             app.after_open();
@@ -354,6 +357,9 @@ impl App {
 
     /// Draw one frame.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if !std::mem::replace(&mut self.themed, true) {
+            theme::apply(ui.ctx(), self.config.theme);
+        }
         if std::mem::take(&mut self.blur) {
             ui.memory_mut(|m| {
                 if let Some(id) = m.focused() {

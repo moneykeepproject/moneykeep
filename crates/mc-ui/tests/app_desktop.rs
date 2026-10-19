@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use egui::Key;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use mc_ui::{App, AppEvent, Screen, UserConfig};
 use serde_json::json;
 
@@ -574,4 +574,391 @@ fn app_desktop_at17_watch_cli_uses_mc_watch() {
     ))
     .unwrap();
     assert!(app.contains("mc_watch::watch_book"));
+}
+
+// ----- Revision 2 -----------------------------------------------------------------
+
+fn spend(h: &mut egui_kittest::Harness<'static, App>, date: &str, payee: &str, amt: &str) {
+    cmd(
+        h,
+        "txn.create",
+        json!({"date": date, "payee": payee, "splits": [
+        {"account": "Expenses:Groceries", "value": amt}, {"account": "Assets:Checking", "value": format!("-{amt}")}]}),
+    );
+}
+
+fn inside(h: &egui_kittest::Harness<'static, App>, label: &str, size: egui::Vec2) {
+    let r = h.get_by_label(label).rect();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(
+        window.contains_rect(r),
+        "{label} at {r:?} is outside the {size:?} window"
+    );
+}
+
+fn stage_checking_import(h: &mut egui_kittest::Harness<'static, App>) {
+    let bytes = fixture("ofx/checking-v1.ofx");
+    h.state_mut().import_file("checking-v1.ofx", &bytes);
+    h.run();
+}
+
+#[test]
+fn app_desktop_at18_everything_fits_from_1000x700() {
+    for size in [egui::vec2(1000.0, 700.0), egui::vec2(1200.0, 800.0)] {
+        let (mut h, _book) = harness_with_chart();
+        h.set_size(size);
+        opening(&mut h, "1000.00");
+        spend(
+            &mut h,
+            "2026-10-05",
+            "A payee with a rather long name that must shrink",
+            "50.00",
+        );
+        open_register(&mut h, "Assets:Checking");
+        h.run();
+        inside(&h, "Balance", size);
+        inside(&h, "Add entry", size);
+        stage_checking_import(&mut h);
+        click(&mut h, "Account for section 1");
+        click(&mut h, "Assets:Checking");
+        inside(&h, "Skip", size);
+        inside(&h, "Skip row 1", size);
+    }
+}
+
+/// The left/right edges of a node.
+fn xs(h: &egui_kittest::Harness<'static, App>, label: &str) -> egui::Rect {
+    h.get_by_label(label).rect()
+}
+
+fn overlaps(a: egui::Rect, b: egui::Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x
+}
+
+#[test]
+fn app_desktop_at19_headers_share_the_cell_columns() {
+    let (mut h, _book) = harness_with_chart();
+    cmd(
+        &mut h,
+        "txn.create",
+        json!({"date": "2026-10-05", "number": "1001", "payee": "Hardware Store", "memo": "Nails", "splits": [
+        {"account": "Expenses:Groceries", "value": "50.00"}, {"account": "Assets:Checking", "value": "-50.00"}]}),
+    );
+    open_register(&mut h, "Assets:Checking");
+    let pairs = [
+        ("Date", "2026-10-05"),
+        ("No.", "1001"),
+        ("Payee", "Hardware Store"),
+        ("Category", "Expenses:Groceries"),
+        ("Memo", "Nails"),
+        ("Status", "uncleared"),
+    ];
+    for (header, cell) in pairs {
+        assert!(
+            overlaps(xs(&h, header), xs(&h, cell)),
+            "{header} {:?} / {cell} {:?}",
+            xs(&h, header),
+            xs(&h, cell)
+        );
+    }
+    // Spent and Balance both read -50.00: one cell sits under each header, and
+    // amounts are right-aligned, ending where their right-aligned header ends.
+    let amounts: Vec<egui::Rect> = h.query_all_by_label("-50.00").map(|n| n.rect()).collect();
+    for header in ["Spent", "Balance"] {
+        let hr = xs(&h, header);
+        let cr = amounts
+            .iter()
+            .find(|c| overlaps(hr, **c))
+            .unwrap_or_else(|| panic!("no amount under {header} {hr:?}: {amounts:?}"));
+        assert!(
+            (hr.max.x - cr.max.x).abs() < 1.5,
+            "{header} {hr:?} / {cr:?}"
+        );
+    }
+    // Text is left-aligned: it starts where its header starts.
+    for (header, cell) in [("Date", "2026-10-05"), ("Payee", "Hardware Store")] {
+        let (hr, cr) = (xs(&h, header), xs(&h, cell));
+        assert!(
+            (hr.min.x - cr.min.x).abs() < 1.5,
+            "{header} {hr:?} / {cell} {cr:?}"
+        );
+    }
+
+    // The import table follows the same rules.
+    stage_checking_import(&mut h);
+    click(&mut h, "Account for section 1");
+    click(&mut h, "Assets:Checking");
+    for (header, cell) in [
+        ("Date", "2026-10-01"),
+        ("Payee", "Employer Payroll"),
+        ("Memo", "October salary"),
+        ("Amount", "1,500.00"),
+        ("Skip", "Skip row 1"),
+        ("Category", "Category for row 1"),
+    ] {
+        assert!(
+            overlaps(xs(&h, header), xs(&h, cell)),
+            "{header} {:?} / {cell} {:?}",
+            xs(&h, header),
+            xs(&h, cell)
+        );
+    }
+    let (hr, cr) = (xs(&h, "Amount"), xs(&h, "1,500.00"));
+    assert!((hr.max.x - cr.max.x).abs() < 1.5, "Amount {hr:?} / {cr:?}");
+}
+
+#[test]
+fn app_desktop_at20_sidebar_totals() {
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    spend(&mut h, "2026-10-03", "Shop", "300.00");
+    cmd(
+        &mut h,
+        "txn.create",
+        json!({"date": "2026-10-04", "payee": "Pay", "splits": [
+        {"account": "Assets:Checking", "value": "2000.00"}, {"account": "Salary", "value": "-2000.00"}]}),
+    );
+    h.run();
+    assert!(
+        labels_containing(&h, " total").is_empty(),
+        "{:?}",
+        labels_containing(&h, " total")
+    );
+    assert!(
+        has(&h, "Cash & bank  2,700.00"),
+        "{:?}",
+        labels_containing(&h, "  ")
+    );
+    assert!(has(&h, "Categories"), "Categories heading without a total");
+    click(&mut h, "Categories");
+    assert!(
+        has(&h, "Income  2,000.00"),
+        "{:?}",
+        labels_containing(&h, "Income")
+    );
+    assert!(
+        has(&h, "Expenses  300.00"),
+        "{:?}",
+        labels_containing(&h, "Expenses")
+    );
+    assert!(labels_containing(&h, " total").is_empty());
+}
+
+#[test]
+fn app_desktop_at21_suggestion_dropdown_keyboard() {
+    let (mut h, _book) = harness_with_chart();
+    // Most recent first: Corner Cafe, then Costco.
+    spend(&mut h, "2026-10-02", "Costco", "80.00");
+    spend(&mut h, "2026-10-03", "Corner Cafe", "4.50");
+    open_register(&mut h, "Assets:Checking");
+    type_into(&mut h, "Entry payee", "Co");
+    h.run();
+    let shown = labels_containing(&h, "Payee suggestion ");
+    assert_eq!(
+        shown,
+        ["Payee suggestion Corner Cafe", "Payee suggestion Costco"],
+        "dropdown under the field"
+    );
+    let below = xs(&h, "Payee suggestion Corner Cafe").min.y >= xs(&h, "Entry payee").max.y - 1.0;
+    assert!(below, "the list opens under the field");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(value(&h, "Entry payee"), "Costco");
+    assert!(
+        labels_containing(&h, "Payee suggestion ").is_empty(),
+        "closed"
+    );
+    // A fresh "Co": Tab accepts the first (highlighted by default) suggestion.
+    h.get_by_label("Entry payee").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Entry payee").type_text("Co");
+    h.run();
+    h.run();
+    assert!(has(&h, "Payee suggestion Corner Cafe"));
+    key(&mut h, Key::Tab);
+    assert_eq!(value(&h, "Entry payee"), "Corner Cafe");
+    assert_eq!(value(&h, "Entry category"), "Expenses:Groceries");
+    // Esc closes the list and keeps the text.
+    h.get_by_label("Entry payee").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Entry payee").type_text("Cos");
+    h.run();
+    h.run();
+    assert!(has(&h, "Payee suggestion Costco"));
+    key(&mut h, Key::Escape);
+    assert!(labels_containing(&h, "Payee suggestion ").is_empty());
+    assert_eq!(value(&h, "Entry payee"), "Cos");
+}
+
+#[test]
+fn app_desktop_at22_matched_import_row_is_one_line() {
+    let (mut h, _book) = harness_with_chart();
+    spend(&mut h, "2026-10-03", "City Water", "42.10");
+    stage_checking_import(&mut h);
+    click(&mut h, "Account for section 1");
+    click(&mut h, "Assets:Checking");
+    assert!(
+        has(&h, "Row 2 City Water: Matches existing"),
+        "{:?}",
+        labels_containing(&h, "Row 2")
+    );
+    assert!(has_contains(&h, "Matches 2026-10-03 City Water -42.10"));
+    let y: Vec<f32> = ["2026-10-01", "2026-10-03", "2026-10-05"]
+        .iter()
+        .map(|d| xs(&h, d).center().y)
+        .collect();
+    let (pitch1, pitch2) = (y[1] - y[0], y[2] - y[1]);
+    assert!(
+        (pitch1 - pitch2).abs() < 0.5,
+        "row pitches {pitch1} / {pitch2}"
+    );
+    let link = xs(&h, "Add as new instead");
+    assert!(
+        (link.center().y - y[1]).abs() < pitch1 / 2.0,
+        "the link sits in its row"
+    );
+    click(&mut h, "Add as new instead");
+    assert!(
+        has(&h, "Row 2 City Water: New"),
+        "{:?}",
+        labels_containing(&h, "Row 2")
+    );
+}
+
+fn focused_count(h: &egui_kittest::Harness<'static, App>) -> usize {
+    h.query_all_by(|n| n.is_focused()).count()
+}
+
+#[test]
+fn app_desktop_at23_one_focus_after_save() {
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    open_register(&mut h, "Assets:Checking");
+    // Save with Enter.
+    enter_keyboard(&mut h, "2026-10-05", "Corner Grocery", "groc", "50.00");
+    h.run();
+    assert_eq!(focused_count(&h), 1);
+    assert!(h.get_by_label("Entry date").is_focused());
+    // Save with the button.
+    type_into(&mut h, "Entry payee", "Bakery");
+    type_into(&mut h, "Entry category", "Expenses:Groceries");
+    type_into(&mut h, "Entry spent", "5.00");
+    click(&mut h, "Add entry");
+    h.run();
+    assert!(has(&h, "Closing balance 945.00"));
+    assert_eq!(focused_count(&h), 1);
+    assert!(h.get_by_label("Entry date").is_focused());
+    assert!(!h.get_by_label("Add entry").is_focused());
+}
+
+fn tab_selected(h: &egui_kittest::Harness<'static, App>, label: &str) -> Option<bool> {
+    h.query_all_by_label(label)
+        .find_map(|n| n.accesskit_node().toggled())
+        .map(|t| t == egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn app_desktop_at24_top_bar_highlights_current_view() {
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    assert_eq!(tab_selected(&h, "Home"), Some(true));
+    open_register(&mut h, "Assets:Checking");
+    assert_eq!(tab_selected(&h, "Register"), Some(true));
+    assert_eq!(tab_selected(&h, "Home"), Some(false));
+    click(&mut h, "Reconcile…");
+    assert_eq!(tab_selected(&h, "Reconcile"), Some(true));
+    assert_eq!(tab_selected(&h, "Home"), Some(false));
+    assert_eq!(
+        tab_selected(&h, "Register"),
+        None,
+        "only the current view's item"
+    );
+    for item in ["Accounts", "History", "Settings"] {
+        click(&mut h, item);
+        assert_eq!(tab_selected(&h, item), Some(true), "{item}");
+        assert_eq!(tab_selected(&h, "Home"), Some(false));
+    }
+    stage_checking_import(&mut h);
+    assert_eq!(tab_selected(&h, "Import review"), Some(true));
+    assert_eq!(tab_selected(&h, "Home"), Some(false));
+}
+
+/// Every text shape of the last frame, with its smallest font size.
+fn smallest_text(h: &egui_kittest::Harness<'static, App>) -> Vec<(String, f32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) if !t.galley.job.text.trim().is_empty() => {
+                for s in &t.galley.job.sections {
+                    out.push((t.galley.job.text.clone(), s.format.font_id.size));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+fn assert_min_text(h: &egui_kittest::Harness<'static, App>, view: &str) {
+    let all = smallest_text(h);
+    assert!(!all.is_empty(), "{view}: no text drawn");
+    let small: Vec<_> = all
+        .iter()
+        .filter(|(_, s)| *s < mc_ui::theme::MIN_TEXT)
+        .collect();
+    assert!(small.is_empty(), "{view}: text under 12 pt: {small:?}");
+}
+
+#[test]
+fn app_desktop_at25_no_text_under_12pt() {
+    let start = App::new(
+        Box::new(LocalBackend {
+            session: None,
+            name: None,
+        }),
+        UserConfig {
+            recent: vec!["/home/someone/books/household.moneykeep".into()],
+            ..UserConfig::default()
+        },
+    );
+    let mut s = harness(start);
+    s.run();
+    assert_min_text(&s, "start");
+
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    spend(&mut h, "2026-10-03", "Costco", "80.00");
+    h.run();
+    click(&mut h, "Categories");
+    assert_min_text(&h, "home");
+    open_register(&mut h, "Assets:Checking");
+    type_into(&mut h, "Entry payee", "Co");
+    h.run();
+    assert_min_text(&h, "register with suggestions");
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+    click(&mut h, "Reconcile…");
+    assert_min_text(&h, "reconcile start");
+    type_into(&mut h, "Statement balance", "920.00");
+    click(&mut h, "Start reconciling");
+    assert_min_text(&h, "reconcile");
+    for view in ["Accounts", "History", "Settings"] {
+        click(&mut h, view);
+        assert_min_text(&h, view);
+    }
+    click(&mut h, "Accounts");
+    click(&mut h, "New account…");
+    assert_min_text(&h, "new account dialog");
+    key(&mut h, Key::Escape);
+    stage_checking_import(&mut h);
+    assert_min_text(&h, "import review (no account)");
+    click(&mut h, "Account for section 1");
+    click(&mut h, "Assets:Checking");
+    assert_min_text(&h, "import review");
 }

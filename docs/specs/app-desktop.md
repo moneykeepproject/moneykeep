@@ -250,3 +250,78 @@ and not required in CI.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 — review findings (2026-10-19)
+
+The spec writer ran the release build on a virtual display (Xvfb, software OpenGL)
+against a demo book and found layout problems the behaviour tests did not catch. These
+rules are added; where they differ from the text above, this section wins.
+
+### Layout rules
+
+1. **Everything fits.** At every window size from 1000×700 logical pixels up, the
+   register's Balance column, the entry row's save button and every import-review
+   column are fully inside the window without horizontal scrolling. Payee, Category and
+   Memo columns shrink first and truncate with an ellipsis; the full text is in a
+   tooltip and in the row's accessible name. Date, No., Status and the amount columns
+   never shrink below their content.
+2. **Alignment.** Text cells are left-aligned, amounts and balances right-aligned,
+   status centred. Each column header is aligned the same way as its cells and spans
+   exactly its column (one shared column layout for header, rows and entry row).
+3. **Readable sizes.** No text smaller than 12 logical points anywhere (chips, setting
+   descriptions, sidebar subtotals included).
+4. **One focus ring.** Exactly one widget shows keyboard focus at a time.
+5. **Navigation highlight.** The top bar highlights the current view (Register,
+   Reconcile, Import review, Accounts, History, Settings, Home); views not in the top
+   bar highlight nothing.
+
+### Screen changes
+
+- **Start screen:** a centred column (max 560 px wide): the app name, "Create a new
+  book", "Open a book…", then recent books shown as book name (from the file name,
+  without extension) with the folder in smaller text beneath, not the raw full path.
+- **Sidebar:** remove the second, smaller "… total" line under each group heading (the
+  heading already shows the total). The *Categories* group shows **no** total (adding
+  income and expenses together is meaningless); it lists *Income* and *Expenses*
+  sub-headings, each with its own total.
+- **Register entry, payee suggestions:** suggestions appear as a dropdown list directly
+  under the Payee field (up to 8). Down/Up move the highlight, Enter or Tab accepts the
+  highlighted suggestion (the first one by default), Esc closes the list. Same pattern
+  for Category suggestions.
+- **Import review:**
+  - One table with columns Date, Payee, Memo, Amount, **What will happen**,
+    **Category**, **Skip**. Every row is one line high.
+  - A *Matches existing* row shows, in the Category column, "Matches <date> <payee>
+    <amount>" (truncated as needed) and a small "Add as new instead" link. Nothing is
+    stacked.
+  - The Category cell is a single searchable account picker; the separate "Use"
+    button is removed. Choosing a category is applied immediately (`import.set_row`)
+    and offers "Always use this for <payee>" as a small checkbox next to it.
+  - Before the section's account is chosen, rows show "Choose an account first" in
+    *What will happen*, and the Skip boxes are shown unticked and disabled.
+  - Chips use the normal text size with a subtle background, one colour per kind.
+- **Reconcile start:** statement date defaults to today; fields show their format as
+  hint text ("YYYY-MM-DD", "e.g. 1,234.56"); if captured statements exist for the
+  account, a "Use statement from <file> (<date>, <balance>)" choice appears above the
+  fields.
+
+### Additional acceptance tests
+
+18. At 1000×700 and 1200×800, the register's "Balance" header, the entry row's save
+    button and the import review's "Skip" header have bounding boxes fully inside the
+    window (kittest node bounds).
+19. For each register and import-review column, the header's horizontal span overlaps
+    its first data cell's span, and amount cells are right-aligned within their column.
+20. The sidebar has no "… total" sub-line, the Categories group has no total, and it
+    shows Income and Expenses sub-totals.
+21. Typing "Co" in the entry payee shows a suggestion list; Down then Enter fills
+    "Costco"; Tab on a fresh "Co" accepts the first suggestion.
+22. A matched import row is the same height as other rows and offers "Add as new
+    instead".
+23. After saving an entry, exactly one widget has focus.
+24. With Reconcile open, the top bar's Reconcile item (or no item) is highlighted, not
+    Home.
+25. No rendered text in any view is smaller than 12 points (walk all text shapes in a
+    frame for each view).
+26. Optional, not in CI: a screenshot of each main view at 1200×800 in light and dark
+    themes, stored as test artefacts for human review.

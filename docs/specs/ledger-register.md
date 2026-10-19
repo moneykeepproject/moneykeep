@@ -72,8 +72,9 @@ Returns distinct payees from posted transactions whose normalised payee
 (`import-pipeline.md` normalisation) starts with the normalised prefix, or contains
 it as a word start, ordered by most recent use. Each suggestion carries the most
 recent transaction's other-side account (only when it had exactly one other split) and
-amount, so a front end can pre-fill them. With `account`, only transactions touching
-that account are considered.
+amount, so a front end can pre-fill them. With `account`, transactions touching
+that account come first; if fewer than `limit` match, payees from other accounts fill the
+rest (revision 2: a payee used only on a card should still be suggested in checking).
 
 ### `account.suggest` (non-mutating)
 

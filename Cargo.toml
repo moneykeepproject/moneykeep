@@ -1,9 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/moneykeep-app",
     "apps/moneykeep-cli",
     "crates/mc-core",
     "crates/mc-store",
+    "crates/mc-ui",
     "crates/mc-commands",
     "crates/mc-import",
     "crates/mc-ledger",
@@ -30,6 +32,7 @@ mc-import = { path = "crates/mc-import" }
 mc-ledger = { path = "crates/mc-ledger" }
 mc-mcp = { path = "crates/mc-mcp" }
 mc-watch = { path = "crates/mc-watch" }
+mc-ui = { path = "crates/mc-ui" }
 rust_decimal = { version = "1", features = ["serde-str"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,6 +44,11 @@ schemars = "1.2"
 regex = { version = "1.12", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 sha2 = "0.10"
 base64 = "0.22"
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
+egui_kittest = "0.37"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+directories = "6"
 proptest = "1.11"
 tempfile = "3"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }

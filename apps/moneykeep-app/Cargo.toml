@@ -1,0 +1,30 @@
+[package]
+name = "moneykeep-app"
+description = "MoneyKeep desktop app (eframe): window, file dialogs, drag and drop, per-user config, worker thread."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "moneykeep-app"
+path = "src/main.rs"
+
+[dependencies]
+directories.workspace = true
+eframe.workspace = true
+egui.workspace = true
+mc-commands.workspace = true
+mc-core.workspace = true
+mc-ui.workspace = true
+mc-watch.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

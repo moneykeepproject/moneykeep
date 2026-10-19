@@ -215,3 +215,24 @@ fn base64_encode(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
+
+/// Watch the book at `path` until `stop` is set: open it (as actor `watch`), scan the
+/// watch folder every half second, and report each outcome. Errors that end the loop
+/// (the book cannot be opened, the folder setting is missing) are returned.
+pub fn watch_book(
+    path: &Path,
+    settle: Duration,
+    stop: &std::sync::atomic::AtomicBool,
+    mut report: impl FnMut(&Outcome),
+) -> Result<(), String> {
+    let registry = Registry::with_builtins();
+    let mut store = Store::open(path).map_err(|e| e.to_string())?;
+    let mut watcher = Watcher::new(settle);
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        for outcome in watcher.pass(&registry, &mut store)? {
+            report(&outcome);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Ok(())
+}

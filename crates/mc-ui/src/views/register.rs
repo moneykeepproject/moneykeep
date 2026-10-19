@@ -1,0 +1,1218 @@
+//! Register: one account's transactions with running balances, a keyboard-first
+//! entry row, row menu and split editor. Balances always come from
+//! `account.register`; the UI only maps typed amounts to signed split values.
+
+use std::collections::HashMap;
+
+use egui::{Id, Key, Modifiers, RichText, Sense, Ui};
+use mc_core::{Date, Decimal};
+use serde_json::{Value, json};
+
+use super::widgets::{self, Json};
+use super::{App, View};
+use crate::fmt;
+
+const PAGE: usize = 200;
+const FILTER_LIMIT: usize = 5000;
+
+/// Entry fields, in Tab order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    Date,
+    Number,
+    Payee,
+    Category,
+    Memo,
+    Decrease,
+    Increase,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Entry {
+    pub date: String,
+    pub number: String,
+    pub payee: String,
+    pub category: String,
+    pub memo: String,
+    pub decrease: String,
+    pub increase: String,
+    /// Editing an existing transaction (id) instead of creating one.
+    pub editing: Option<String>,
+    pub error: Option<String>,
+    pub error_field: Option<Field>,
+    pub payee_sugg: Vec<Value>,
+    pub payee_hl: Option<usize>,
+    pub payee_query: String,
+    pub cat_sugg: Vec<Value>,
+    pub cat_hl: Option<usize>,
+    pub cat_query: String,
+    pub focus: Option<Field>,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SplitLine {
+    pub category: String,
+    pub memo: String,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SplitEditor {
+    pub lines: Vec<SplitLine>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RegisterState {
+    account: String,
+    key: String,
+    header: Value,
+    pages: HashMap<usize, Vec<Value>>,
+    filtered: Option<Vec<Value>>,
+    accounts: Vec<Value>,
+    pub filter: String,
+    pub from: String,
+    pub to: String,
+    pub desc: bool,
+    pub selected: Option<usize>,
+    pub entry: Entry,
+    pub last_date: Option<String>,
+    pub split: Option<SplitEditor>,
+    pub confirm_delete: Option<String>,
+    pub reverse: Option<(String, String)>,
+    pub focus_filter: bool,
+}
+
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = i32::try_from(secs / 86_400).unwrap_or(0);
+    "1970-01-01"
+        .parse::<Date>()
+        .ok()
+        .and_then(|d| d.add_days(days))
+        .map(|d| d.to_string())
+        .unwrap_or_default()
+}
+
+fn field_id(account: &str, f: Field) -> Id {
+    Id::unique(("entry", account, f as u8))
+}
+
+/// Column titles for decreases and increases by account kind.
+fn titles(header: &Value) -> (&'static str, &'static str) {
+    match header.at("account").str("subtype") {
+        "bank" | "cash" => ("Spent", "Received"),
+        "credit-card" => ("Charge", "Payment"),
+        _ => ("Decrease", "Increase"),
+    }
+}
+
+fn debit_normal(header: &Value) -> bool {
+    matches!(header.at("account").str("type"), "asset" | "expense")
+}
+
+/// Map a display-signed change of this account to its stored (debit-positive) value.
+fn to_raw(header: &Value, display: Decimal) -> Decimal {
+    if debit_normal(header) {
+        display
+    } else {
+        -display
+    }
+}
+
+fn scale(header: &Value) -> u32 {
+    mc_core::currency::minor_units(header.at("account").str("commodity"))
+}
+
+// ----- data ----------------------------------------------------------------------
+
+fn args(st: &RegisterState, offset: usize, limit: usize) -> Value {
+    let mut a = json!({
+        "account": st.account, "offset": offset, "limit": limit,
+        "order": if st.desc { "desc" } else { "asc" },
+    });
+    if !st.from.trim().is_empty() {
+        widgets::set(&mut a, "from", json!(st.from.trim()));
+    }
+    if !st.to.trim().is_empty() {
+        widgets::set(&mut a, "to", json!(st.to.trim()));
+    }
+    a
+}
+
+/// Reload when the book, account or arguments changed.
+fn sync(app: &mut App, account: &str) {
+    let key = format!(
+        "{}|{account}|{}|{}|{}|{}",
+        app.generation, app.register.filter, app.register.from, app.register.to, app.register.desc
+    );
+    if app.register.key == key {
+        return;
+    }
+    if app.register.account != account {
+        app.register.selected = None;
+        app.register.entry = Entry::default();
+        app.register.split = None;
+    }
+    app.register.account = account.to_owned();
+    app.register.key = key;
+    app.register.pages.clear();
+    app.register.filtered = None;
+    let filter = app.register.filter.trim().to_lowercase();
+    let limit = if filter.is_empty() {
+        PAGE
+    } else {
+        FILTER_LIMIT
+    };
+    let a = args(&app.register, 0, limit);
+    let Some(h) = app.read("account.register", a) else {
+        app.register.header = Value::Null;
+        return;
+    };
+    let rows = h.list("rows").to_vec();
+    if filter.is_empty() {
+        app.register.pages.insert(0, rows);
+    } else {
+        let names = |r: &Value| {
+            format!(
+                "{} {} {}",
+                r.str("payee"),
+                r.str("memo"),
+                category_text(&app.register.accounts, r)
+            )
+            .to_lowercase()
+        };
+        app.register.filtered = Some(
+            rows.into_iter()
+                .filter(|r| names(r).contains(&filter))
+                .collect(),
+        );
+    }
+    app.register.header = h;
+    app.register.accounts = app
+        .read("account.list", json!({"include_archived": true}))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    if app.register.entry.date.is_empty() {
+        app.register.entry.date = app.register.last_date.clone().unwrap_or_else(today);
+    }
+}
+
+fn total(st: &RegisterState) -> usize {
+    match &st.filtered {
+        Some(f) => f.len(),
+        None => st
+            .header
+            .at("total_rows")
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
+    }
+}
+
+fn row(app: &mut App, i: usize) -> Option<Value> {
+    if let Some(f) = &app.register.filtered {
+        return f.get(i).cloned();
+    }
+    let page = i / PAGE * PAGE;
+    if !app.register.pages.contains_key(&page) {
+        let a = args(&app.register, page, PAGE);
+        let rows = app
+            .read("account.register", a)
+            .map(|h| h.list("rows").to_vec())
+            .unwrap_or_default();
+        app.register.pages.insert(page, rows);
+    }
+    app.register
+        .pages
+        .get(&page)
+        .and_then(|p| p.get(i - page))
+        .cloned()
+}
+
+fn account_type(accounts: &[Value], id: &str) -> String {
+    accounts
+        .iter()
+        .find(|a| a.str("id") == id)
+        .map(|a| a.str("type").to_owned())
+        .unwrap_or_default()
+}
+
+/// What the Category column shows for a row.
+fn category_text(accounts: &[Value], r: &Value) -> String {
+    let other = r.at("other");
+    match other.str("kind") {
+        "account" => {
+            let name = other.str("full_name");
+            if matches!(
+                account_type(accounts, other.str("account")).as_str(),
+                "asset" | "liability"
+            ) {
+                format!("Transfer: {name}")
+            } else {
+                name.to_owned()
+            }
+        }
+        "split" => format!("Split ({})", other.at("count")),
+        _ => String::new(),
+    }
+}
+
+fn split_index(r: &Value) -> Option<(String, usize)> {
+    let (t, i) = r.str("split").rsplit_once(':')?;
+    Some((t.to_owned(), i.parse().ok()?))
+}
+
+// ----- view ---------------------------------------------------------------------
+
+pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
+    sync(app, account);
+    if app.register.header.is_null() {
+        ui.label("This account cannot be shown.");
+        return;
+    }
+    let header = app.register.header.clone();
+    let (dec_title, inc_title) = titles(&header);
+    ui.horizontal(|ui| {
+        ui.heading(header.at("account").str("full_name"));
+        ui.separator();
+        let f = ui
+            .add(
+                egui::TextEdit::singleline(&mut app.register.filter)
+                    .desired_width(160.0)
+                    .hint_text("Filter"),
+            )
+            .accessible_name("Filter");
+        if app.register.focus_filter {
+            f.request_focus();
+            app.register.focus_filter = false;
+        }
+        widgets::field(ui, "From date", &mut app.register.from, 90.0);
+        widgets::field(ui, "To date", &mut app.register.to, 90.0);
+        ui.checkbox(&mut app.register.desc, "Newest first");
+    });
+    keys(app, ui);
+    ui.separator();
+    columns(ui, dec_title, inc_title);
+    let row_h = app.config.density.row_height();
+    let n = total(&app.register);
+    let entry_first = app.register.desc;
+    if entry_first {
+        entry_row(app, ui, &header);
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(("register", account))
+        .max_height(crate::layout::remaining(
+            ui.available_height(),
+            120.0,
+            crate::layout::rows(row_h, 3.0),
+        ))
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, n, |ui, range| {
+            for i in range {
+                if let Some(r) = row(app, i) {
+                    row_ui(app, ui, i, &r, row_h, dec_title, inc_title);
+                }
+            }
+        });
+    if !entry_first {
+        entry_row(app, ui, &header);
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        for (label, key) in [
+            ("Closing balance", "closing_balance"),
+            ("Cleared balance", "cleared_balance"),
+            ("Reconciled balance", "reconciled_balance"),
+        ] {
+            let v = header.str(key);
+            ui.label(format!("{label} {}", fmt::group(v)))
+                .accessible_name(format!("{label} {v}"));
+            ui.separator();
+        }
+    });
+    split_editor(app, ui, &header);
+    confirm_dialogs(app, ui);
+}
+
+fn columns(ui: &mut Ui, dec: &str, inc: &str) {
+    ui.horizontal(|ui| {
+        for (t, w) in [
+            ("Date", 90.0),
+            ("No.", 50.0),
+            ("Payee", 170.0),
+            ("Category", 170.0),
+            ("Memo", 140.0),
+            ("Status", 50.0),
+            (dec, 90.0),
+            (inc, 90.0),
+            ("Balance", 100.0),
+        ] {
+            ui.add_sized([w, 18.0], egui::Label::new(RichText::new(t).strong()));
+        }
+    });
+}
+
+fn cell(ui: &mut Ui, w: f32, text: RichText) {
+    ui.add_sized([w, 18.0], egui::Label::new(text).truncate());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row_ui(
+    app: &mut App,
+    ui: &mut Ui,
+    i: usize,
+    r: &Value,
+    h: f32,
+    dec_title: &str,
+    inc_title: &str,
+) {
+    let voided = r.str("status") == "voided";
+    let muted = widgets::muted(ui);
+    let style = move |t: String| {
+        let rt = RichText::new(t);
+        if voided {
+            rt.strikethrough().color(muted)
+        } else {
+            rt
+        }
+    };
+    let category = category_text(&app.register.accounts, r);
+    let amount = r.str("amount").to_owned();
+    let increase = r.at("increase").as_bool() == Some(true);
+    let selected = app.register.selected == Some(i);
+    let resp = ui
+        .horizontal(|ui| {
+            ui.set_height(h);
+            if selected {
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 2.0, ui.visuals().selection.bg_fill);
+            }
+            cell(ui, 90.0, style(r.str("date").to_owned()));
+            cell(ui, 50.0, style(r.str("number").to_owned()));
+            ui.horizontal(|ui| {
+                ui.set_width(170.0);
+                ui.label(style(r.str("payee").to_owned()));
+                if r.at("imported").as_bool() == Some(true) {
+                    ui.label(RichText::new("imported").small().color(widgets::muted(ui)))
+                        .on_hover_text("Added from a bank file");
+                }
+            });
+            cell(ui, 170.0, style(category.clone()));
+            cell(ui, 140.0, style(r.str("memo").to_owned()));
+            ui.horizontal(|ui| {
+                ui.set_width(50.0);
+                if voided {
+                    ui.label(style("Void".into()));
+                } else {
+                    widgets::status_mark(ui, r.str("reconcile"));
+                }
+            });
+            for (show, w) in [(!increase, 90.0), (increase, 90.0)] {
+                ui.horizontal(|ui| {
+                    ui.set_width(w);
+                    if show {
+                        widgets::amount(ui, &amount);
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.set_width(100.0);
+                widgets::amount(ui, r.str("balance"));
+            });
+        })
+        .response;
+    let resp = ui.interact(
+        resp.rect,
+        Id::unique(("reg-row", r.str("split"))),
+        Sense::click(),
+    );
+    let status = if voided {
+        "void"
+    } else {
+        widgets::status_word(r.str("reconcile"))
+    };
+    let money = if increase {
+        format!("{inc_title} {amount}")
+    } else {
+        format!("{dec_title} {amount}")
+    };
+    let summary = format!(
+        "Row {}: {} {} {}, {money}, status {status}, balance {}",
+        i + 1,
+        r.str("date"),
+        r.str("payee"),
+        category,
+        r.str("balance")
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+    if resp.clicked() {
+        app.register.selected = Some(i);
+    }
+    if resp.double_clicked() {
+        start_edit(app, r);
+    }
+    resp.context_menu(|ui| row_menu(app, ui, i, r));
+}
+
+fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
+    app.register.selected = Some(i);
+    let voided = r.str("status") == "voided";
+    let txn = r.str("txn").to_owned();
+    if ui.button("Edit").clicked() {
+        start_edit(app, r);
+        ui.close();
+    }
+    if ui.button("Split…").clicked() {
+        start_edit(app, r);
+        open_split_editor(app);
+        ui.close();
+    }
+    let mark = if r.str("reconcile") == "n" {
+        "Mark cleared"
+    } else {
+        "Mark uncleared"
+    };
+    if ui.button(mark).clicked() {
+        toggle_status(app, r);
+        ui.close();
+    }
+    let (label, cmd) = if voided {
+        ("Unvoid", "txn.unvoid")
+    } else {
+        ("Void", "txn.void")
+    };
+    if ui.button(label).clicked() {
+        if let Err(e) = app.run(cmd, json!({"id": txn})) {
+            app.notify_error(&e);
+        }
+        ui.close();
+    }
+    if ui.button("Reverse…").clicked() {
+        app.register.reverse = Some((txn.clone(), today()));
+        ui.close();
+    }
+    if ui.button("Delete").clicked() {
+        app.register.confirm_delete = Some(txn.clone());
+        ui.close();
+    }
+    if ui.button("Copy as text").clicked() {
+        let text = format!(
+            "{}\t{}\t{}\t{}\t{}",
+            r.str("date"),
+            r.str("payee"),
+            category_text(&app.register.accounts, r),
+            r.str("amount"),
+            r.str("balance")
+        );
+        ui.ctx().copy_text(text);
+        ui.close();
+    }
+    let other = r.at("other");
+    if other.str("kind") == "account" && ui.button("Open other account").clicked() {
+        app.navigate(View::Register {
+            account: other.str("account").to_owned(),
+        });
+        ui.close();
+    }
+}
+
+fn toggle_status(app: &mut App, r: &Value) {
+    match r.str("reconcile") {
+        "r" => app.notify(
+            "Reconciled transactions keep their status here; undo the reconciliation to change it.",
+        ),
+        state => {
+            let Some((txn, idx)) = split_index(r) else {
+                return;
+            };
+            let next = if state == "c" { "n" } else { "c" };
+            if let Err(e) = app.run(
+                "txn.set_reconcile",
+                json!({"splits": [{"id": txn, "split": idx, "state": next}]}),
+            ) {
+                app.notify_error(&e);
+            }
+        }
+    }
+}
+
+/// Register keys when no text field is being edited.
+fn keys(app: &mut App, ui: &Ui) {
+    let ctx = ui.ctx().clone();
+    let account = app.register.account.clone();
+    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+        app.register.entry = Entry {
+            date: app.register.last_date.clone().unwrap_or_else(today),
+            ..Entry::default()
+        };
+        app.register.entry.focus = Some(Field::Date);
+    }
+    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        app.register.focus_filter = true;
+    }
+    if ctx.text_edit_focused()
+        || app.register.split.is_some()
+        || app.register.confirm_delete.is_some()
+    {
+        return;
+    }
+    let n = total(&app.register);
+    let (up, down, enter, space, delete) = ctx.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+            i.consume_key(Modifiers::NONE, Key::Space),
+            i.consume_key(Modifiers::NONE, Key::Delete),
+        )
+    });
+    if n > 0 && (up || down) {
+        let cur = app
+            .register
+            .selected
+            .unwrap_or(if down { usize::MAX } else { n });
+        app.register.selected = Some(if down {
+            cur.wrapping_add(1).min(n - 1)
+        } else {
+            cur.saturating_sub(1)
+        });
+    }
+    let Some(sel) = app.register.selected else {
+        return;
+    };
+    let Some(r) = row(app, sel) else { return };
+    if enter {
+        start_edit(app, &r);
+        let _ = &account;
+    }
+    if space {
+        toggle_status(app, &r);
+    }
+    if delete {
+        app.register.confirm_delete = Some(r.str("txn").to_owned());
+    }
+}
+
+/// Load a row's transaction into the entry row (two splits) or the split editor.
+fn start_edit(app: &mut App, r: &Value) {
+    let Some(t) = app.read("txn.get", json!({"id": r.str("txn")})) else {
+        return;
+    };
+    let header = app.register.header.clone();
+    let account = app.register.account.clone();
+    let splits = t.list("splits").to_vec();
+    let mine = splits.iter().find(|s| {
+        s.str("account") == account || header.at("account").str("id") == s.str("account")
+    });
+    let Some(mine) = mine else { return };
+    let raw: Decimal = mine.str("value").parse().unwrap_or_default();
+    let display = to_raw(&header, raw);
+    let mut e = Entry {
+        date: t.str("date").to_owned(),
+        number: t.str("number").to_owned(),
+        payee: t.str("payee").to_owned(),
+        memo: t.str("memo").to_owned(),
+        editing: Some(t.str("id").to_owned()),
+        dirty: true,
+        focus: Some(Field::Payee),
+        ..Entry::default()
+    };
+    if display.is_sign_negative() {
+        e.decrease = (-display).to_string();
+    } else {
+        e.increase = display.to_string();
+    }
+    let others: Vec<&Value> = splits.iter().filter(|s| !std::ptr::eq(*s, mine)).collect();
+    if let [one] = others.as_slice() {
+        e.category = one.str("account_name").to_owned();
+        app.register.entry = e;
+    } else {
+        let sign = if display.is_sign_negative() {
+            -Decimal::ONE
+        } else {
+            Decimal::ONE
+        };
+        let lines = others
+            .iter()
+            .map(|s| {
+                let v: Decimal = s.str("value").parse().unwrap_or_default();
+                let line = to_raw(&header, -v) * sign;
+                SplitLine {
+                    category: s.str("account_name").to_owned(),
+                    memo: s.str("memo").to_owned(),
+                    amount: line.to_string(),
+                }
+            })
+            .collect();
+        app.register.entry = e;
+        app.register.split = Some(SplitEditor { lines, error: None });
+    }
+}
+
+// ----- entry row ----------------------------------------------------------------
+
+fn entry_amount(e: &Entry) -> Result<Option<Decimal>, String> {
+    let dec = fmt::parse_entry(&e.decrease)?;
+    let inc = fmt::parse_entry(&e.increase)?;
+    Ok(match (dec, inc) {
+        (Some(d), _) => Some(-d.abs()),
+        (None, Some(i)) => Some(i.abs()),
+        (None, None) => None,
+    })
+}
+
+fn entry_row(app: &mut App, ui: &mut Ui, header: &Value) {
+    let (dec_title, inc_title) = titles(header);
+    let account = app.register.account.clone();
+    let focus = app.register.entry.focus.take();
+    let mut save = false;
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        // Date: + and - change by a day while focused.
+        let date_id = field_id(&account, Field::Date);
+        if ui.memory(|m| m.has_focus(date_id)) {
+            let step = ui.ctx().input_mut(|i| {
+                let mut step = 0;
+                i.events.retain(|ev| match ev {
+                    egui::Event::Text(t) if t == "+" || t == "=" => {
+                        step += 1;
+                        false
+                    }
+                    egui::Event::Text(t) if t == "-" => {
+                        step -= 1;
+                        false
+                    }
+                    _ => true,
+                });
+                step
+            });
+            if step != 0 {
+                if let Some(d) = app
+                    .register
+                    .entry
+                    .date
+                    .trim()
+                    .parse::<Date>()
+                    .ok()
+                    .and_then(|d| d.add_days(step))
+                {
+                    app.register.entry.date = d.to_string();
+                    app.register.entry.dirty = true;
+                }
+            }
+        }
+        let fields = [
+            (Field::Date, "Date", 90.0),
+            (Field::Number, "No.", 50.0),
+            (Field::Payee, "Payee", 170.0),
+            (Field::Category, "Category", 170.0),
+            (Field::Memo, "Memo", 140.0),
+        ];
+        for (f, name, w) in fields {
+            let resp = entry_field(app, ui, &account, f, name, w);
+            if focus == Some(f) {
+                resp.request_focus();
+            }
+            after_field(app, ui, f, &resp, &mut save, &mut cancel);
+        }
+        ui.add_space(crate::layout::column(50.0, ui.spacing().item_spacing.x));
+        for (f, name) in [(Field::Decrease, dec_title), (Field::Increase, inc_title)] {
+            let resp = entry_field(app, ui, &account, f, name, 90.0);
+            if focus == Some(f) {
+                resp.request_focus();
+            }
+            if resp.changed() {
+                // Typing in one clears the other.
+                match f {
+                    Field::Decrease if !app.register.entry.decrease.is_empty() => {
+                        app.register.entry.increase.clear()
+                    }
+                    Field::Increase if !app.register.entry.increase.is_empty() => {
+                        app.register.entry.decrease.clear()
+                    }
+                    _ => {}
+                }
+            }
+            after_field(app, ui, f, &resp, &mut save, &mut cancel);
+        }
+        let label = if app.register.entry.editing.is_some() {
+            "Save changes"
+        } else {
+            "Add"
+        };
+        if ui.button(label).clicked() {
+            save = true;
+        }
+        if ui.button("Split…").clicked() {
+            open_split_editor(app);
+        }
+    });
+    suggestions(app, ui);
+    if let Some(err) = app.register.entry.error.clone() {
+        widgets::error_text(ui, &err).on_hover_text("Entry error");
+    }
+    if cancel {
+        let date = app.register.entry.date.clone();
+        app.register.entry = Entry {
+            date,
+            ..Entry::default()
+        };
+    }
+    if save {
+        save_entry(app, header, None);
+    }
+}
+
+fn entry_text(e: &mut Entry, f: Field) -> &mut String {
+    match f {
+        Field::Date => &mut e.date,
+        Field::Number => &mut e.number,
+        Field::Payee => &mut e.payee,
+        Field::Category => &mut e.category,
+        Field::Memo => &mut e.memo,
+        Field::Decrease => &mut e.decrease,
+        Field::Increase => &mut e.increase,
+    }
+}
+
+fn entry_field(
+    app: &mut App,
+    ui: &mut Ui,
+    account: &str,
+    f: Field,
+    name: &str,
+    w: f32,
+) -> egui::Response {
+    let highlighted = app.register.entry.error_field == Some(f);
+    let mut edit = egui::TextEdit::singleline(entry_text(&mut app.register.entry, f))
+        .id(field_id(account, f))
+        .desired_width(w)
+        .hint_text(name);
+    if matches!(f, Field::Decrease | Field::Increase) {
+        edit = edit
+            .align(egui::Align2::RIGHT_CENTER)
+            .font(egui::TextStyle::Monospace);
+    }
+    if highlighted {
+        edit = edit.text_color(crate::theme::decrease_color(ui.visuals().dark_mode));
+    }
+    let resp = ui.add(edit).accessible_name(name);
+    if resp.changed() {
+        app.register.entry.dirty = true;
+    }
+    if resp.gained_focus() && matches!(f, Field::Date | Field::Decrease | Field::Increase) {
+        // Select everything so typing replaces the value.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+            let n = entry_text(&mut app.register.entry, f).chars().count();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(n),
+                )));
+            state.store(ui.ctx(), resp.id);
+        }
+    }
+    resp
+}
+
+fn after_field(
+    app: &mut App,
+    ui: &Ui,
+    f: Field,
+    resp: &egui::Response,
+    save: &mut bool,
+    cancel: &mut bool,
+) {
+    let (enter, tab, esc, down, up) = ui.input(|i| {
+        (
+            i.key_pressed(Key::Enter),
+            i.key_pressed(Key::Tab) && !i.modifiers.shift,
+            i.key_pressed(Key::Escape),
+            i.key_pressed(Key::ArrowDown),
+            i.key_pressed(Key::ArrowUp),
+        )
+    });
+    let e = &mut app.register.entry;
+    if resp.has_focus() {
+        match f {
+            Field::Payee if !e.payee_sugg.is_empty() => {
+                move_hl(&mut e.payee_hl, e.payee_sugg.len(), down, up)
+            }
+            Field::Category if !e.cat_sugg.is_empty() => {
+                move_hl(&mut e.cat_hl, e.cat_sugg.len(), down, up)
+            }
+            _ => {}
+        }
+    }
+    if resp.changed() {
+        match f {
+            Field::Payee => e.payee_hl = None,
+            Field::Category => e.cat_hl = None,
+            _ => {}
+        }
+    }
+    if resp.lost_focus() || (resp.has_focus() && esc) {
+        if esc {
+            *cancel = true;
+            return;
+        }
+        let accepted = match f {
+            Field::Payee if tab || enter => e
+                .payee_hl
+                .and_then(|i| e.payee_sugg.get(i).cloned())
+                .map(|s| accept_payee(app, &s))
+                .is_some(),
+            Field::Category if tab || enter => {
+                let pick = e.cat_hl.or_else(|| {
+                    let exact = e
+                        .cat_sugg
+                        .iter()
+                        .any(|s| s.str("full_name").eq_ignore_ascii_case(e.category.trim()));
+                    (tab && !exact && !e.category.trim().is_empty()).then_some(0)
+                });
+                pick.and_then(|i| e.cat_sugg.get(i).cloned())
+                    .map(|s| {
+                        app.register.entry.category = s.str("full_name").to_owned();
+                        app.register.entry.cat_sugg.clear();
+                        app.register.entry.cat_hl = None;
+                    })
+                    .is_some()
+            }
+            _ => false,
+        };
+        if enter && !accepted {
+            *save = true;
+        } else if enter && accepted {
+            app.register.entry.focus = Some(if f == Field::Payee {
+                Field::Category
+            } else {
+                Field::Memo
+            });
+        }
+    }
+}
+
+fn move_hl(hl: &mut Option<usize>, n: usize, down: bool, up: bool) {
+    if down {
+        *hl = Some(hl.map_or(0, |i| (i + 1).min(n - 1)));
+    } else if up {
+        *hl = hl.and_then(|i| i.checked_sub(1));
+    }
+}
+
+fn accept_payee(app: &mut App, s: &Value) {
+    let e = &mut app.register.entry;
+    e.payee = s.str("payee").to_owned();
+    if !s.at("other").is_null() {
+        e.category = s.at("other").str("full_name").to_owned();
+    }
+    if let Some(amount) = s
+        .at("amount")
+        .as_str()
+        .and_then(|a| a.parse::<Decimal>().ok())
+    {
+        if amount.is_sign_negative() {
+            e.decrease = (-amount).to_string();
+            e.increase.clear();
+        } else {
+            e.increase = amount.to_string();
+            e.decrease.clear();
+        }
+    }
+    e.payee_sugg.clear();
+    e.payee_hl = None;
+    e.dirty = true;
+}
+
+/// Refresh and draw autocomplete lists for the focused field.
+fn suggestions(app: &mut App, ui: &mut Ui) {
+    let account = app.register.account.clone();
+    let payee_focused = ui.memory(|m| m.has_focus(field_id(&account, Field::Payee)));
+    let cat_focused = ui.memory(|m| m.has_focus(field_id(&account, Field::Category)));
+    if payee_focused && app.register.entry.payee_query != app.register.entry.payee {
+        let q = app.register.entry.payee.clone();
+        app.register.entry.payee_sugg = if q.trim().is_empty() {
+            Vec::new()
+        } else {
+            app.read(
+                "payee.suggest",
+                json!({"prefix": q, "account": account, "limit": 8}),
+            )
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+        };
+        app.register.entry.payee_query = q;
+    }
+    if cat_focused && app.register.entry.cat_query != app.register.entry.category {
+        let q = app.register.entry.category.clone();
+        app.register.entry.cat_sugg = if q.trim().is_empty() {
+            Vec::new()
+        } else {
+            app.read("account.suggest", json!({"prefix": q.trim(), "limit": 8}))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+        };
+        app.register.entry.cat_query = q;
+    }
+    let mut picked_payee = None;
+    let mut picked_cat = None;
+    if payee_focused && !app.register.entry.payee_sugg.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Payees:");
+            for (i, s) in app.register.entry.payee_sugg.iter().enumerate() {
+                let hl = app.register.entry.payee_hl == Some(i);
+                if ui
+                    .selectable_label(hl, s.str("payee"))
+                    .accessible_name(format!("Payee suggestion {}", s.str("payee")))
+                    .clicked()
+                {
+                    picked_payee = Some(s.clone());
+                }
+            }
+        });
+    }
+    if cat_focused && !app.register.entry.cat_sugg.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Categories:");
+            for (i, s) in app.register.entry.cat_sugg.iter().enumerate() {
+                let hl = app.register.entry.cat_hl == Some(i);
+                if ui
+                    .selectable_label(hl, s.str("full_name"))
+                    .accessible_name(format!("Category suggestion {}", s.str("full_name")))
+                    .clicked()
+                {
+                    picked_cat = Some(s.str("full_name").to_owned());
+                }
+            }
+        });
+    }
+    if let Some(s) = picked_payee {
+        accept_payee(app, &s);
+        app.register.entry.focus = Some(Field::Category);
+    }
+    if let Some(c) = picked_cat {
+        app.register.entry.category = c;
+        app.register.entry.cat_sugg.clear();
+        app.register.entry.focus = Some(Field::Memo);
+    }
+}
+
+/// Save the entry row (`txn.create` / `txn.update`). With split lines, the other side
+/// is those lines.
+fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> bool {
+    let e = app.register.entry.clone();
+    let account = header.at("account").str("id").to_owned();
+    let fail = |app: &mut App, msg: String, field: Option<Field>| {
+        app.register.entry.error = Some(msg);
+        app.register.entry.error_field = field;
+        false
+    };
+    let display = match entry_amount(&e) {
+        Ok(Some(d)) => d,
+        Ok(None) => return fail(app, "Enter an amount.".into(), Some(Field::Decrease)),
+        Err(m) => return fail(app, m, Some(Field::Decrease)),
+    };
+    let raw = to_raw(header, display);
+    let mut splits = vec![json!({"account": account, "value": raw.to_string()})];
+    match lines {
+        Some(lines) => {
+            let sign = if display.is_sign_negative() {
+                -Decimal::ONE
+            } else {
+                Decimal::ONE
+            };
+            for l in lines
+                .iter()
+                .filter(|l| !l.amount.trim().is_empty() || !l.category.trim().is_empty())
+            {
+                let amt = match fmt::parse_entry(&l.amount) {
+                    Ok(Some(a)) => a,
+                    Ok(None) => Decimal::ZERO,
+                    Err(m) => return fail(app, m, None),
+                };
+                splits.push(json!({"account": l.category.trim(), "value": (-to_raw(header, amt * sign)).to_string(), "memo": l.memo}));
+            }
+        }
+        None => {
+            if e.category.trim().is_empty() {
+                return fail(app, "Choose a category.".into(), Some(Field::Category));
+            }
+            splits.push(json!({"account": e.category.trim(), "value": (-raw).to_string()}));
+        }
+    }
+    let mut args = json!({"date": e.date.trim(), "number": e.number, "payee": e.payee, "memo": e.memo, "splits": splits});
+    let cmd = match &e.editing {
+        Some(id) => {
+            widgets::set(&mut args, "id", json!(id));
+            "txn.update"
+        }
+        None => "txn.create",
+    };
+    match app.run(cmd, args) {
+        Ok(_) => {
+            app.register.last_date = Some(e.date.trim().to_owned());
+            app.register.entry = Entry {
+                date: e.date.trim().to_owned(),
+                focus: Some(Field::Date),
+                ..Entry::default()
+            };
+            true
+        }
+        Err(err) => {
+            let msg = err.display();
+            let field = if msg.contains("date") {
+                Some(Field::Date)
+            } else if msg.contains("split 1") || msg.contains("account") {
+                Some(Field::Category)
+            } else {
+                None
+            };
+            fail(app, msg, field)
+        }
+    }
+}
+
+// ----- split editor and dialogs -------------------------------------------------
+
+fn open_split_editor(app: &mut App) {
+    if app.register.split.is_some() {
+        return;
+    }
+    let e = &app.register.entry;
+    let first = SplitLine {
+        category: e.category.clone(),
+        memo: String::new(),
+        amount: if e.decrease.is_empty() {
+            e.increase.clone()
+        } else {
+            e.decrease.clone()
+        },
+    };
+    app.register.split = Some(SplitEditor {
+        lines: vec![first, SplitLine::default()],
+        error: None,
+    });
+}
+
+fn split_editor(app: &mut App, ui: &mut Ui, header: &Value) {
+    let Some(mut ed) = app.register.split.take() else {
+        return;
+    };
+    let total = entry_amount(&app.register.entry)
+        .ok()
+        .flatten()
+        .map(|d| d.abs());
+    let mut sum = Decimal::ZERO;
+    let mut bad = false;
+    for l in &ed.lines {
+        match fmt::parse_entry(&l.amount) {
+            Ok(Some(a)) => sum += a,
+            Ok(None) => {}
+            Err(_) => bad = true,
+        }
+    }
+    let left = total.map(|t| t - sum);
+    let left_text = left.map_or_else(
+        || "enter the total first".into(),
+        |l| mc_core::currency::format_amount(l, Some(scale(header))),
+    );
+    let balanced = !bad && left.is_some_and(|l| l.is_zero());
+    let (dec_title, inc_title) = titles(header);
+    let mut keep = true;
+    let mut do_save = false;
+    egui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
+        ui.heading("Split transaction");
+        ui.horizontal(|ui| {
+            widgets::field(ui, dec_title, &mut app.register.entry.decrease, 90.0);
+            widgets::field(ui, inc_title, &mut app.register.entry.increase, 90.0);
+        });
+        for (i, l) in ed.lines.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                widgets::field(
+                    ui,
+                    &format!("Line {} category", i + 1),
+                    &mut l.category,
+                    180.0,
+                );
+                widgets::field(ui, &format!("Line {} memo", i + 1), &mut l.memo, 140.0);
+                widgets::field(ui, &format!("Line {} amount", i + 1), &mut l.amount, 90.0);
+            });
+        }
+        if ui.button("Add line").clicked() {
+            ed.lines.push(SplitLine::default());
+        }
+        ui.label(format!("Left to assign {left_text}"))
+            .accessible_name(format!("Left to assign {left_text}"));
+        if let Some(err) = &ed.error {
+            widgets::error_text(ui, err);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(balanced, crate::theme::primary("Save split"))
+                .clicked()
+            {
+                do_save = true;
+            }
+            if ui.button("Cancel").clicked() {
+                keep = false;
+            }
+        });
+    });
+    if do_save {
+        let lines = ed.lines.clone();
+        if save_entry(app, header, Some(&lines)) {
+            keep = false;
+        } else {
+            ed.error = app.register.entry.error.clone();
+        }
+    }
+    if keep {
+        app.register.split = Some(ed);
+    }
+}
+
+fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
+    if let Some(txn) = app.register.confirm_delete.clone() {
+        egui::Modal::new(Id::unique("confirm-delete")).show(ui.ctx(), |ui| {
+            ui.label("Delete this transaction? You can undo it afterwards.");
+            ui.horizontal(|ui| {
+                if ui.button("Delete transaction").clicked() {
+                    if let Err(e) = app.run("txn.delete", json!({"id": txn})) {
+                        app.notify_error(&e);
+                    }
+                    app.register.confirm_delete = None;
+                    app.register.selected = None;
+                }
+                if ui.button("Keep it").clicked() {
+                    app.register.confirm_delete = None;
+                }
+            });
+        });
+    }
+    if let Some((txn, mut date)) = app.register.reverse.clone() {
+        let mut close = false;
+        egui::Modal::new(Id::unique("reverse")).show(ui.ctx(), |ui| {
+            ui.label("Create a reversing transaction dated:");
+            widgets::field(ui, "Reversal date", &mut date, 100.0);
+            ui.horizontal(|ui| {
+                if ui.button("Reverse").clicked() {
+                    if let Err(e) = app.run("txn.reverse", json!({"id": txn, "date": date.trim()}))
+                    {
+                        app.notify_error(&e);
+                    }
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        app.register.reverse = if close { None } else { Some((txn, date)) };
+    }
+}

@@ -24,6 +24,13 @@ const RULES: &[(&str, &[&str])] = &[
     ("mc-mcp", &["mc-commands", "mc-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mc-watch", &["mc-commands", "mc-store"]),
+    // Desktop UI: views and widgets over registry commands; no storage, no file IO.
+    ("mc-ui", &["mc-core"]),
+    // Desktop app: window, dialogs, config, worker thread.
+    (
+        "moneykeep-app",
+        &["mc-core", "mc-commands", "mc-ui", "mc-watch"],
+    ),
     (
         "moneykeep-cli",
         &["mc-core", "mc-store", "mc-commands", "mc-mcp", "mc-watch"],

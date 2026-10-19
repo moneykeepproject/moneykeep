@@ -16,7 +16,10 @@ mod profiles;
 mod reconcile;
 mod register;
 mod rules;
+mod session;
 mod txns;
+
+pub use session::Session;
 
 use std::cell::{Cell, RefCell};
 

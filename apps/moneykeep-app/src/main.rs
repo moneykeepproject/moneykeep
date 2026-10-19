@@ -1,0 +1,168 @@
+//! `moneykeep-app`: the MoneyKeep desktop app.
+//!
+//! This crate owns everything platform-specific: the window, native file dialogs,
+//! dropped files, the per-user config file and threads. All book logic is in
+//! registry commands, run on the backend's worker thread.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod backend;
+mod config;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+
+use mc_ui::{App, AppEvent};
+
+struct DesktopApp {
+    app: App,
+    book_path: Option<String>,
+    watch_stop: Option<Arc<AtomicBool>>,
+    watch_rx: Option<Receiver<String>>,
+}
+
+impl DesktopApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let config = config::load();
+        mc_ui::theme::apply(&cc.egui_ctx, config.theme);
+        let app = App::new(Box::new(backend::WorkerBackend::start()), config);
+        Self {
+            app,
+            book_path: None,
+            watch_stop: None,
+            watch_rx: None,
+        }
+    }
+
+    fn handle(&mut self, ev: AppEvent) {
+        match ev {
+            AppEvent::ChooseNewBookPath { name, currency } => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("MoneyKeep book", &["moneykeep"])
+                    .set_file_name(format!("{name}.moneykeep"))
+                    .save_file();
+                if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
+                    self.app.create_book(&p, &name, &currency);
+                    self.book_path = Some(p);
+                }
+            }
+            AppEvent::ChooseBookToOpen => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("MoneyKeep book", &["moneykeep"])
+                    .pick_file();
+                if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
+                    self.app.open_book(&p);
+                    self.book_path = Some(p);
+                }
+            }
+            AppEvent::ChooseImportFile => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("Bank files", &["ofx", "qfx", "qbo", "qif", "csv"])
+                    .pick_file();
+                if let Some(p) = file {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    match std::fs::read(&p) {
+                        Ok(bytes) => self.app.import_file(&name, &bytes),
+                        Err(e) => self.app.watch_reported(&format!("Cannot read {name}: {e}")),
+                    }
+                }
+            }
+            AppEvent::ChooseWatchFolder => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .pick_folder()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                {
+                    self.app.set_watch_folder(&p);
+                }
+            }
+            AppEvent::Watch(on) => self.watch(on),
+            AppEvent::ConfigChanged => config::save(&self.app.config),
+        }
+    }
+
+    /// Run the shared watch loop on a background thread (actor `watch`).
+    fn watch(&mut self, on: bool) {
+        if let Some(stop) = self.watch_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.watch_rx = None;
+        let Some(path) = self.book_path.clone().filter(|_| on) else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let flag = Arc::clone(&stop);
+        let spawned = std::thread::Builder::new()
+            .name("moneykeep-watch".into())
+            .spawn(move || {
+                let result = mc_watch::watch_book(
+                    std::path::Path::new(&path),
+                    std::time::Duration::from_secs(2),
+                    &flag,
+                    |o| {
+                        let text = match o {
+                            mc_watch::Outcome::Staged { file, .. } => {
+                                format!("Imported {} for review.", file.display())
+                            }
+                            mc_watch::Outcome::Failed { file, error } => {
+                                format!("Could not import {}: {error}", file.display())
+                            }
+                        };
+                        let _ = tx.send(text);
+                    },
+                );
+                if let Err(e) = result {
+                    let _ = tx.send(format!("Watching stopped: {e}"));
+                }
+            });
+        if spawned.is_ok() {
+            self.watch_stop = Some(stop);
+            self.watch_rx = Some(rx);
+        }
+    }
+}
+
+impl eframe::App for DesktopApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.watch_rx {
+            let msgs: Vec<String> = rx.try_iter().collect();
+            for m in msgs {
+                self.app.watch_reported(&m);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        self.app.ui(ui);
+        for ev in self.app.take_events() {
+            self.handle(ev);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(stop) = self.watch_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        config::save(&self.app.config);
+    }
+}
+
+fn main() -> eframe::Result {
+    let size = config::load().window.unwrap_or((1200.0, 800.0));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("MoneyKeep")
+            .with_inner_size([size.0, size.1])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MoneyKeep",
+        options,
+        Box::new(|cc| Ok(Box::new(DesktopApp::new(cc)))),
+    )
+}

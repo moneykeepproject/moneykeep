@@ -63,8 +63,12 @@ One file, same `.moneykeep` extension. Layout, in order (all integers little-end
   the file, so later versions may strengthen defaults for new files.
 - The **recovery key** is 32 random bytes; its slot wraps the data key with the
   recovery key directly (no KDF — it is already full-entropy).
-- Each slot is XChaCha20-Poly1305(wrapping key, slot nonce, data key) with associated
-  data = magic ‖ version ‖ KDF block ‖ slot kind.
+- Each slot is XChaCha20-Poly1305(wrapping key, slot nonce, data key). Associated
+  data: for the password slot, magic ‖ version ‖ KDF block ‖ slot kind; for the
+  recovery slot, magic ‖ version ‖ slot kind (it does not depend on the KDF block, so
+  changing the password — which changes the salt — leaves the recovery slot valid
+  without needing the recovery key). The payload's associated data still covers the
+  whole header, so any header change is detected.
 - The payload's associated data is every byte before the payload (magic through
   payload nonce), so any change to the header is detected.
 
@@ -129,8 +133,9 @@ available from the CLI and the app. Each writes an audit entry with no secrets
 | **Save unencrypted copy** (`path`) | Writes a plain SQLite copy to a different path (refuses the book's own path) |
 | **Remove encryption** (`current` secret) | Replaces the encrypted file with a plain book in place (after confirmation in front ends) and deletes `<file>.prev` |
 
-Password rules: at least 8 characters after trimming outer whitespace (inner
-whitespace kept); at most 1,024. No composition rules. Front ends show a short note
+Password rules: outer whitespace is trimmed and the result normalised to NFC, both
+when setting a password and when opening (so "  secret phrase " opens a book whose
+password is "secret phrase"); then at least 8 and at most 1,024 characters. No composition rules. Front ends show a short note
 that a long passphrase of several words is best.
 
 Recovery key display form: `MCRK-` followed by the 32 bytes in Crockford base32
@@ -207,3 +212,19 @@ choices 5, 15, 30, 60).
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-19) — implementer questions answered
+
+- Recovery-slot associated data excludes the KDF block (see "Encrypted book file").
+- `history.undo` / `history.redo` skip `book.*` session audit entries; they are
+  records, not undoable changes.
+- **Encrypt** replaces the plain file directly (temp file, sync, rename over the
+  plain file); it never creates `.prev` (which would be a plaintext copy) and deletes
+  `-wal`/`-shm`. **Remove encryption** likewise replaces the file and deletes
+  `.prev`. The normal save steps (with `.prev`) apply only to an already-encrypted
+  book.
+- Exclusive lock: use the `fs4` crate (MIT/Apache) so the workspace MSRV stays 1.85.
+  The temp file is locked before it is renamed into place; on Windows files are
+  opened with delete sharing so a locked file can be renamed. No separate lock file.
+- Rollback after a failed save reloads the in-memory database from the last saved
+  ciphertext held in memory.

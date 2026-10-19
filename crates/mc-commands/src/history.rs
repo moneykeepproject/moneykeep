@@ -68,16 +68,26 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
 }
 
 /// The entry `history.undo` would reverse for this actor.
+/// Session records (`book.encrypted`, `book.password_changed`, …) are not
+/// undoable changes; undo and redo pass over them.
+fn is_session_record(e: &AuditEntry) -> bool {
+    matches!(
+        e.command.as_str(),
+        "book.encrypted" | "book.password_changed" | "book.recovery_key_changed" | "book.decrypted"
+    )
+}
+
 fn undo_target(entries: &[AuditEntry]) -> Option<&AuditEntry> {
     entries
         .iter()
+        .filter(|e| !is_session_record(e))
         .find(|e| e.undoes.is_none() && e.undone_by.is_none())
 }
 
 /// The undo entry `history.redo` would re-apply for this actor.
 fn redo_target(entries: &[AuditEntry]) -> Option<&AuditEntry> {
     let mut redone: HashSet<i64> = HashSet::new();
-    for e in entries {
+    for e in entries.iter().filter(|e| !is_session_record(e)) {
         if let Some(u) = e.redoes {
             redone.insert(u);
             continue;

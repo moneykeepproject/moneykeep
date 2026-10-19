@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use mc_core::CommodityCode;
-use mc_store::Store;
+use mc_store::{BookKind, KdfParams, Secret, Store};
 use serde_json::Value;
 
 use crate::{Actor, CommandError, CommandResult, FileReader, Registry};
@@ -15,6 +15,13 @@ pub struct Session {
     registry: Registry,
     store: Store,
     actor: Actor,
+    /// Key-derivation parameters for passwords set in this session.
+    kdf: KdfParams,
+}
+
+/// Whether the file at `path` is a plain or an encrypted book.
+pub fn book_kind(path: &Path) -> CommandResult<BookKind> {
+    Ok(mc_store::book_kind(path)?)
 }
 
 impl std::fmt::Debug for Session {
@@ -32,9 +39,107 @@ impl Session {
         Ok(Self::wrap(Store::create(path, name, &code)?, actor))
     }
 
-    /// Open an existing book file.
+    /// Open an existing book file (a plain book; an encrypted one fails with
+    /// `password_required`).
     pub fn open(path: &Path, actor: &str) -> CommandResult<Self> {
         Ok(Self::wrap(Store::open(path)?, actor))
+    }
+
+    /// Open a book; the secret is used when the book is encrypted.
+    pub fn open_with(path: &Path, actor: &str, secret: Option<&Secret>) -> CommandResult<Self> {
+        Ok(Self::wrap(Store::open_with(path, secret)?, actor))
+    }
+
+    /// Create a new encrypted book. Returns the recovery key (display form) when one
+    /// was asked for. The creation is recorded as `book.encrypted`.
+    pub fn create_encrypted(
+        path: &Path,
+        name: &str,
+        currency: &str,
+        actor: &str,
+        password: &str,
+        recovery: bool,
+        kdf: KdfParams,
+    ) -> CommandResult<(Self, Option<String>)> {
+        let code = CommodityCode::new(currency.trim())?;
+        let (store, key) = Store::create_encrypted(path, name, &code, password, recovery, kdf)?;
+        let mut s = Self::wrap(store, actor);
+        s.kdf = kdf;
+        s.record(
+            "book.encrypted",
+            serde_json::json!({"recovery_key": recovery}),
+        )?;
+        Ok((s, key))
+    }
+
+    /// Use these key-derivation parameters for passwords set from now on (tests use
+    /// cheap ones; the default is [`KdfParams::DEFAULT`]).
+    pub fn set_kdf(&mut self, kdf: KdfParams) {
+        self.kdf = kdf;
+    }
+
+    fn record(&mut self, command: &str, args: Value) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        let command = command.to_owned();
+        self.store.write(|tx| -> CommandResult<()> {
+            tx.append_audit_record(&mc_store::AuditRecord {
+                actor: &actor,
+                command: &command,
+                args,
+                result: serde_json::json!({}),
+                before: None,
+                after: None,
+                undoes: None,
+                redoes: None,
+            })?;
+            Ok(())
+        })
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.store.is_encrypted()
+    }
+
+    pub fn has_recovery_key(&self) -> bool {
+        self.store.has_recovery_key()
+    }
+
+    /// Encrypt the open plain book in place; returns the recovery key once.
+    pub fn encrypt(&mut self, password: &str, recovery: bool) -> CommandResult<Option<String>> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.encrypt(password, recovery, self.kdf, &actor)?)
+    }
+
+    pub fn change_password(&mut self, current: &Secret, new: &str) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.change_password(current, new, self.kdf, &actor)?)
+    }
+
+    /// Replace (or add) the recovery key; returns the new key once.
+    pub fn new_recovery_key(&mut self, current: &Secret) -> CommandResult<String> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.new_recovery_key(current, &actor)?)
+    }
+
+    pub fn remove_recovery_key(&mut self, current: &Secret) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.remove_recovery_key(current, &actor)?)
+    }
+
+    /// Write a plain copy of the book to another path.
+    pub fn save_unencrypted_copy(&mut self, path: &Path) -> CommandResult<()> {
+        Ok(self.store.save_unencrypted_copy(path)?)
+    }
+
+    /// Turn the encrypted book back into a plain one in place.
+    pub fn remove_encryption(&mut self, current: &Secret) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.remove_encryption(current, &actor)?)
+    }
+
+    /// Make the next save of an encrypted book fail (tests).
+    pub fn fail_next_save_for_tests(&mut self) {
+        self.store.fail_next_save_for_tests();
     }
 
     /// A book held in memory (tests and previews).
@@ -48,6 +153,7 @@ impl Session {
             registry: Registry::with_builtins(),
             store,
             actor: Actor(actor.to_owned()),
+            kdf: KdfParams::DEFAULT,
         }
     }
 

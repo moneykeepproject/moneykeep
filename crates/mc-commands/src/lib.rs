@@ -22,7 +22,8 @@ mod schedules;
 mod session;
 mod txns;
 
-pub use session::Session;
+pub use mc_store::{BookKind, KdfParams, Secret};
+pub use session::{Session, book_kind};
 
 use std::cell::{Cell, RefCell};
 
@@ -78,6 +79,14 @@ impl CommandError {
             Self::Integrity(_) => "integrity_error",
             Self::Store(StoreError::Busy) => "busy",
             Self::Store(StoreError::Io { .. }) => "io",
+            Self::Store(StoreError::PasswordRequired) => "password_required",
+            Self::Store(StoreError::WrongPassword) => "wrong_password",
+            Self::Store(StoreError::BookDamaged(_)) => "book_damaged",
+            Self::Store(StoreError::BookInUse) => "book_in_use",
+            Self::Store(StoreError::NotABook) => "not_a_book",
+            Self::Store(StoreError::InvalidPassword(_) | StoreError::NotEncrypted) => {
+                "invalid_args"
+            }
             Self::Store(_) => "store_error",
         }
     }

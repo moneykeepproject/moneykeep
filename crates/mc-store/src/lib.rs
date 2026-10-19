@@ -4,10 +4,17 @@
 //! one SQLite transaction, so a command and its audit-log entry commit together or
 //! not at all.
 
+pub mod crypt;
+mod encrypted;
 mod ledger;
 mod migrations;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub use crypt::{
+    KdfParams, Secret, check_password_rules, format_recovery_key, parse_recovery_key, payload_nonce,
+};
+pub use encrypted::{BookKind, book_kind, prev_path};
 
 use mc_core::{AccountId, AccountSubtype, AccountType, BookId, CommodityCode, Date};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -48,8 +55,28 @@ pub enum StoreError {
     #[error("book file schema v{found} is newer than this build supports (v{supported})")]
     TooNew { found: i64, supported: i64 },
 
-    #[error("file is not a MoneyKeep book (no book record)")]
+    #[error("the file is not a MoneyKeep book")]
     NotABook,
+
+    #[error("this book is password protected; give its password or recovery key")]
+    PasswordRequired,
+
+    #[error("that password or recovery key does not open this book")]
+    WrongPassword,
+
+    /// A slot unwrapped but the payload failed authentication, or the file is
+    /// truncated or of an unknown version. The text names `<file>.prev` if it exists.
+    #[error("the book file is damaged or was changed outside MoneyKeep.{0}")]
+    BookDamaged(String),
+
+    #[error("the book is open in another MoneyKeep window or process")]
+    BookInUse,
+
+    #[error("{0}")]
+    InvalidPassword(String),
+
+    #[error("the book is not password protected")]
+    NotEncrypted,
 
     /// The file or its folder cannot be read or written (permissions, missing
     /// folder, disk full, another program blocking access).
@@ -158,6 +185,10 @@ pub struct AuditRecord<'a> {
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// Key material and locked file of an encrypted book.
+    enc: Option<encrypted::Encrypted>,
+    /// The book file (None for an in-memory book).
+    path: Option<PathBuf>,
 }
 
 impl Store {
@@ -171,6 +202,7 @@ impl Store {
             let mut store = Self::configure(conn)?;
             store.migrate()?;
             store.init_book(name, base_currency)?;
+            store.path = Some(path.to_path_buf());
             Ok(store)
         };
         made().map_err(|e| {
@@ -184,13 +216,32 @@ impl Store {
         })
     }
 
-    /// Open an existing book file, applying any pending migrations.
+    /// Open an existing plain book file, applying any pending migrations. An
+    /// encrypted book needs [`Store::open_with`] and a secret.
     pub fn open(path: &Path) -> StoreResult<Self> {
+        Self::open_with(path, None)
+    }
+
+    /// Open a book file; `secret` is needed (and only used) for an encrypted book.
+    pub fn open_with(path: &Path, secret: Option<&Secret>) -> StoreResult<Self> {
+        match book_kind(path) {
+            Ok(BookKind::Encrypted) => {
+                let secret = secret.ok_or(StoreError::PasswordRequired)?;
+                return Self::open_encrypted(path, secret);
+            }
+            Ok(BookKind::Plain) => {}
+            // An empty or unreadable file falls through to SQLite's own error.
+            Err(StoreError::NotABook) if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) => {
+                return Err(StoreError::NotABook);
+            }
+            Err(_) => {}
+        }
         let opened = || -> StoreResult<Self> {
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let mut store = Self::configure(conn)?;
             store.migrate()?;
             store.info()?;
+            store.path = Some(path.to_path_buf());
             Ok(store)
         };
         opened().map_err(|e| e.file_level("open", path))
@@ -234,10 +285,15 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Wait briefly for another writer, then fail with `StoreError::Busy`.
         conn.busy_timeout(std::time::Duration::from_millis(500))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            enc: None,
+            path: None,
+        })
     }
 
-    fn migrate(&mut self) -> StoreResult<()> {
+    /// Apply pending migrations; true when any ran.
+    fn migrate(&mut self) -> StoreResult<bool> {
         let current: i64 = self
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -258,7 +314,7 @@ impl Store {
             tx.pragma_update(None, "user_version", m.version)?;
             tx.commit()?;
         }
-        Ok(())
+        Ok(current < supported)
     }
 
     pub fn info(&self) -> StoreResult<BookInfo> {
@@ -287,6 +343,14 @@ impl Store {
             .map_err(StoreError::from)?;
         let value = f(&WriteTx { tx: &tx })?;
         tx.commit().map_err(StoreError::from)?;
+        // An encrypted book is saved before the change reports success; if saving
+        // fails the in-memory book goes back to the last saved state.
+        if self.enc.is_some() {
+            if let Err(e) = self.save() {
+                let _ = self.roll_back();
+                return Err(e.into());
+            }
+        }
         Ok(value)
     }
 

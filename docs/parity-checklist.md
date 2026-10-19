@@ -29,10 +29,10 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Watched-folder auto-import | core | done (Phase 2a) |
 | Duplicate detection and match review | core | done (Phase 2a) |
 | Statement reconciliation | core | done (Phase 2a) |
-| Scheduled and recurring transactions, reminders | core | — |
-| Budgets by category and period | budgets | — |
+| Scheduled and recurring transactions, reminders | core | done (Phase 2b: `schedule.*`, run_due, forecast; Scheduled view, register scheduled rows, Home reminders) |
+| Budgets by category and period | budgets | done (Phase 2b: monthly budgets with overrides and rollover, suggestions, report; Budget view) |
 | Loans and amortisation | core | — |
-| Net worth, spending, cash-flow reports | core | — |
+| Net worth, spending, cash-flow reports | core | done (Phase 2b: spending, income & expenses, net worth, cash flow, payees, CSV export; Reports view with charts) |
 | Securities, lots, cost-basis methods | investments | — |
 | Corporate actions (splits, spin-offs, reinvested dividends) | investments | — |
 | Realised and unrealised gains, performance | investments | — |

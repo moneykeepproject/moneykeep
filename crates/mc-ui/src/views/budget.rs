@@ -368,10 +368,20 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, spans: &[(f32, f32)], incom
     let depth = acc.at("depth").as_u64().unwrap_or(0);
     // Category, indented by tree depth.
     let cat = cell(0);
+    let rollover = row.at("rollover").as_bool() == Some(true);
     crate::layout::put(ui, cat, Align::Left, |ui| {
         ui.add_space(crate::layout::indent(depth, 14.0));
-        ui.add(egui::Label::new(name.as_str()).truncate())
-            .on_hover_text(&full)
+        let r = ui
+            .add(egui::Label::new(name.as_str()).truncate())
+            .on_hover_text(&full);
+        if rollover {
+            ui.label(widgets::secondary(ui, "incl. carried"))
+                .on_hover_text(format!(
+                    "Carried from earlier months: {}",
+                    fmt::group(row.str("carried"))
+                ));
+        }
+        r
     });
     // Budget: editable.
     budget_cell(app, ui, cell(1), row, &id, &full);
@@ -385,7 +395,7 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, spans: &[(f32, f32)], incom
         }
         ui.add(egui::Label::new(t).truncate())
     });
-    if row.at("rollover").as_bool() == Some(true) {
+    if rollover {
         rem_resp.on_hover_text(format!("incl. carried {}", fmt::group(row.str("carried"))));
     }
     progress(ui, cell(4), row, income);

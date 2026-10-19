@@ -1476,11 +1476,8 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
     crate::layout::put(ui, cell(5), Align::Center, widgets::clock_mark);
     let amount = o.str("amount");
     let increase = !amount.starts_with('-');
-    let shown = if increase {
-        amount.to_owned()
-    } else {
-        amount.trim_start_matches('-').to_owned()
-    };
+    // Signed like real rows (a decrease shows its minus sign).
+    let shown = amount.to_owned();
     let prefix = if o.str("amount_kind") == "estimate" {
         "about "
     } else {

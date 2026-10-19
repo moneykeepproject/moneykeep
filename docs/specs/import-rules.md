@@ -44,6 +44,7 @@ Each is `{field, op, value}`:
 | `amount` | `eq`, `lt`, `le`, `gt`, `ge`, `between` | decimal string(s), signed (money out negative) |
 | `direction` | `eq` | `in` or `out` |
 | `category_hint` | `equals`, `contains` | string |
+| `trntype` | `equals` | OFX transaction type (`import-ofx.md`), e.g. `FEE`, `INT`, `CHECK`; rows from other formats have none and never match |
 
 ### Actions
 

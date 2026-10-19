@@ -4,3 +4,7 @@
 *.moneykeep-wal
 *.moneykeep-shm
 .DS_Store
+
+# Reference documents (third-party copyright; never commit)
+/OFX-*.pdf
+/references/

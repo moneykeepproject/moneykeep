@@ -197,3 +197,14 @@ None. (The app may store per-user display preferences, not in the book.)
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-19) — decisions confirmed after implementation
+
+- `schedule.preview` (non-mutating): given a recurrence, `start`, `end` and `weekend`,
+  returns the `summary` and the next N due dates (default 3). Used by the schedule
+  form so no date logic lives in the UI.
+- An occurrence due exactly today is included in forecasts, dated today.
+- `schedule.upcoming` rows also carry `money`: the money-account split (account,
+  amount, category) for display.
+- `schedule.run_due` writes one audit entry when it enters anything, and none when
+  nothing was due.

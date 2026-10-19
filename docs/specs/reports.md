@@ -196,3 +196,12 @@ Groceries refund (10.00 into Visa) is an inflow, and Groceries outflows are 63.4
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-19) — decisions confirmed after implementation
+
+- `report.spending` counts each category in proportion to the share of the
+  transaction's money-account side that went through the selected accounts.
+- `report.net_worth` default depth 1 means top-level accounts.
+- CSV section-heading rows keep the full field count (empty fields after the name).
+- When `to` is after `today`, `report.net_worth` drops period ends after today and
+  adds `today` as the final date (see `app-desktop.md` revision 5).

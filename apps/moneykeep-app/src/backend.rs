@@ -166,3 +166,36 @@ impl Backend for WorkerBackend {
         self.book = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn worker_runs_commands_one_at_a_time_as_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.moneykeep");
+        let mut b = WorkerBackend::start();
+        assert_eq!(
+            b.invoke("book.info", json!({})).unwrap_err().code,
+            "no_book"
+        );
+        b.create_book(path.to_str().unwrap(), "Worker", "USD")
+            .unwrap();
+        assert_eq!(b.book_name().as_deref(), Some("Worker"));
+        b.invoke("account.create", json!({"name": "Cash", "type": "asset"}))
+            .unwrap();
+        let log = b.invoke("history.list", json!({"limit": 1})).unwrap();
+        assert_eq!(log[0]["actor"], "app");
+        b.close_book();
+        assert!(b.book_name().is_none());
+        b.open_book(path.to_str().unwrap()).unwrap();
+        assert_eq!(b.book_name().as_deref(), Some("Worker"));
+        let e = b
+            .open_book(dir.path().join("missing.moneykeep").to_str().unwrap())
+            .unwrap_err();
+        assert_eq!(e.code, "store_error");
+    }
+}

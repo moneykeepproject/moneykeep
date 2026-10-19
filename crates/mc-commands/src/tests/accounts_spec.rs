@@ -66,8 +66,8 @@ fn at5_credit_card_displays_owed_amount() {
         "200.00",
     );
     let bal = b.run("account.balance", json!({"account": "Liabilities:Visa"}));
-    assert_eq!(bal["raw"]["USD"], "-200");
-    assert_eq!(bal["display"]["USD"], "200");
+    assert_eq!(bal["raw"]["USD"], "-200.00");
+    assert_eq!(bal["display"]["USD"], "200.00");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn at6_archive_requires_zero_balance_then_blocks_posting() {
         "account.balance",
         json!({"account": "Assets:Checking", "as_of": "2026-07-01"}),
     );
-    assert_eq!(past["display"]["USD"], "10");
+    assert_eq!(past["display"]["USD"], "10.00");
     // Unarchiving is always allowed.
     b.run("account.unarchive", json!({"account": "Assets:Checking"}));
 }

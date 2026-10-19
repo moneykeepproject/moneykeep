@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use mc_core::currency::{format_amount, minor_units};
 use mc_core::{AccountId, AccountType, Basis, CommodityCode, Date, Decimal};
 use mc_ledger::{Balances, add_to};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::accounts::{Chart, zero_balance};
+use crate::accounts::Chart;
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
 pub(crate) fn register(r: &mut Registry) {
@@ -51,11 +52,12 @@ pub(crate) fn raw_balances(
     Ok(totals)
 }
 
-fn amounts_json(totals: &Balances, account_type: Option<AccountType>) -> Value {
+/// Amounts per commodity, each at its output scale (see [`Chart::scale_of`]).
+fn amounts_json(chart: &Chart, totals: &Balances, account_type: Option<AccountType>) -> Value {
     let mut m = Map::new();
     for (c, v) in totals {
         let v = account_type.map_or(*v, |t| t.display(*v));
-        m.insert(c.to_string(), json!(v.normalize().to_string()));
+        m.insert(c.to_string(), json!(format_amount(v, chart.scale_of(c))));
     }
     Value::Object(m)
 }
@@ -84,11 +86,13 @@ fn balance(ctx: &Ctx<'_>, a: BalanceArgs) -> CommandResult<Value> {
         vec![acc.id]
     };
     let totals = raw_balances(ctx, &ids, a.as_of, a.basis)?;
-    let (zero_code, zero) = zero_balance(acc);
-    let shown = if totals.is_empty() {
-        json!({ zero_code: zero.to_string() })
+    // `raw` is the map the spec defines (empty when there is no activity); `display`
+    // shows no activity as zero in the account's own commodity.
+    let display = if totals.is_empty() {
+        let zero = format_amount(Decimal::ZERO, chart.scale_of(&acc.commodity));
+        json!({ acc.commodity.to_string(): zero })
     } else {
-        amounts_json(&totals, Some(acc.account_type))
+        amounts_json(&chart, &totals, Some(acc.account_type))
     };
     Ok(json!({
         "account": acc.id,
@@ -97,9 +101,8 @@ fn balance(ctx: &Ctx<'_>, a: BalanceArgs) -> CommandResult<Value> {
         "as_of": a.as_of,
         "include_children": a.include_children,
         "basis": a.basis,
-        "raw": amounts_json(&totals, None),
-        "display": amounts_json(&totals, Some(acc.account_type)),
-        "shown": shown,
+        "raw": amounts_json(&chart, &totals, None),
+        "display": display,
     }))
 }
 
@@ -168,13 +171,16 @@ fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
             "account": acc.id,
             "full_name": chart.full_name(acc.id),
             "type": acc.account_type,
-            "raw": amounts_json(b, None),
+            "raw": amounts_json(&chart, b, None),
         }));
     }
     let totals: BTreeMap<String, Value> = trial
         .value_totals
         .keys()
-        .map(|c| (c.to_string(), json!("0")))
+        .map(|c| {
+            let zero = format_amount(Decimal::ZERO, Some(minor_units(c.as_str())));
+            (c.to_string(), json!(zero))
+        })
         .collect();
 
     // Accounting-equation diagnostic, base-currency accounts only, display balances.
@@ -197,6 +203,7 @@ fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
         .and_then(|v| v.checked_add(get(AccountType::Income)))
         .and_then(|v| v.checked_sub(get(AccountType::Expense)))
         .ok_or_else(overflow)?;
+    let fmt = |v: Decimal| format_amount(v, Some(minor_units(base.as_str())));
     Ok(json!({
         "as_of": a.as_of,
         "accounts": rows,
@@ -204,11 +211,11 @@ fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
         "balanced": true,
         "equation": {
             "currency": base,
-            "assets": assets.normalize().to_string(),
-            "liabilities": get(AccountType::Liability).normalize().to_string(),
-            "equity": get(AccountType::Equity).normalize().to_string(),
-            "income": get(AccountType::Income).normalize().to_string(),
-            "expenses": get(AccountType::Expense).normalize().to_string(),
+            "assets": fmt(assets),
+            "liabilities": fmt(get(AccountType::Liability)),
+            "equity": fmt(get(AccountType::Equity)),
+            "income": fmt(get(AccountType::Income)),
+            "expenses": fmt(get(AccountType::Expense)),
             "holds": assets == rhs,
         },
     }))

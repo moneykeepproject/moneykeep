@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use mc_core::currency::{MAX_QUANTITY_DP, decimal_places, minor_units};
+use mc_core::currency::{MAX_QUANTITY_DP, decimal_places, format_amount, minor_units};
 use mc_core::{AccountId, CommodityCode, Date, Decimal, Reconcile, Split, Transaction, TxnStatus};
 
 use crate::{LedgerError, LedgerResult};
@@ -149,8 +149,8 @@ pub fn check_transaction(
     if !total.is_zero() {
         return Err(LedgerError::invalid(format!(
             "transaction does not balance: split values sum to {total} {cur} (difference {diff} {cur})",
-            total = total.normalize(),
-            diff = total.abs().normalize(),
+            total = format_amount(total, Some(value_dp)),
+            diff = format_amount(total.abs(), Some(value_dp)),
             cur = txn.currency
         )));
     }

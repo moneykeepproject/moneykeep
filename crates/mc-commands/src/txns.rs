@@ -142,10 +142,14 @@ fn build(
                 )));
             }
         };
+        // Values are in the transaction currency. Quantities of a currency account are
+        // at that currency's minor units; security quantities are not padded.
         let qty_dp = if acc.commodity == currency {
             value_dp
+        } else if acc.subtype == AccountSubtype::Security {
+            0
         } else {
-            minor_units(acc.commodity.as_str()).min(value_dp)
+            minor_units(acc.commodity.as_str())
         };
         splits.push(Split {
             account: acc.id,

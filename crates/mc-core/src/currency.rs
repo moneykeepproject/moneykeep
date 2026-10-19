@@ -21,6 +21,22 @@ pub fn minor_units(code: &str) -> u32 {
 /// Maximum decimal places of a split quantity.
 pub const MAX_QUANTITY_DP: u32 = 9;
 
+/// Format an amount for output.
+///
+/// With `Some(dp)` (a currency's minor units) the amount is written with at least `dp`
+/// decimal places, e.g. `1000.00` or `0.00` for USD and `1000` for JPY. Significant
+/// digits beyond `dp` are never dropped. With `None` (a security quantity) trailing
+/// zeros are removed and nothing is padded.
+pub fn format_amount(d: Decimal, scale: Option<u32>) -> String {
+    let mut n = d.normalize();
+    if let Some(dp) = scale {
+        if n.scale() < dp {
+            n.rescale(dp);
+        }
+    }
+    n.to_string()
+}
+
 /// Significant decimal places of `d` (trailing zeros do not count).
 pub fn decimal_places(d: Decimal) -> u32 {
     d.normalize().scale()
@@ -45,6 +61,22 @@ mod tests {
         ] {
             assert_eq!(minor_units(code), dp, "{code}");
         }
+    }
+
+    #[test]
+    fn formats_at_currency_scale() {
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        assert_eq!(format_amount(d("1000"), Some(2)), "1000.00");
+        assert_eq!(format_amount(d("0"), Some(2)), "0.00");
+        assert_eq!(format_amount(d("-0.5"), Some(2)), "-0.50");
+        assert_eq!(format_amount(d("1000.00"), Some(0)), "1000");
+        assert_eq!(
+            format_amount(d("1.2345"), Some(2)),
+            "1.2345",
+            "never drops digits"
+        );
+        assert_eq!(format_amount(d("10.000"), None), "10");
+        assert_eq!(format_amount(d("0.125000"), None), "0.125");
     }
 
     #[test]

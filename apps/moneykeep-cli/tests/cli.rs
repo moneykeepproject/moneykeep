@@ -94,11 +94,14 @@ fn ledger_conveniences_wrap_registry_commands() {
     let accounts = run_ok(&["accounts", book]);
     assert_eq!(accounts.as_array().unwrap().len(), 2);
     let bal = run_ok(&["balance", book, "Checking"]);
-    assert_eq!(bal["display"]["USD"], "1000");
+    assert_eq!(bal["display"]["USD"], "1000.00");
     let tb = run_ok(&["trial-balance", book]);
     assert_eq!(tb["balanced"], true);
     run_ok(&["undo", book]);
-    assert_eq!(run_ok(&["balance", book, "Checking"])["shown"]["USD"], "0");
+    let after_undo = run_ok(&["balance", book, "Checking"]);
+    assert_eq!(after_undo["raw"], serde_json::json!({}));
+    assert_eq!(after_undo["display"]["USD"], "0.00");
+    assert!(after_undo.get("shown").is_none());
     run_ok(&["redo", book]);
     let hist = run_ok(&["history", book, "--limit", "1"]);
     assert_eq!(hist[0]["command"], "history.redo");

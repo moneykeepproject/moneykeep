@@ -26,8 +26,8 @@ fn at1_purchase_is_debit_expense_credit_asset_any_order() {
     assert_eq!(one["splits"][0]["account_name"], "Expenses:Groceries");
     assert_eq!(one["splits"][0]["value"], "50.00");
     assert_eq!(one["splits"][1]["value"], "-50.00");
-    assert_eq!(b.shown("Expenses:Groceries", "USD"), "100");
-    assert_eq!(b.shown("Assets:Checking", "USD"), "-100");
+    assert_eq!(b.shown("Expenses:Groceries", "USD"), "100.00");
+    assert_eq!(b.shown("Assets:Checking", "USD"), "-100.00");
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn at4_security_purchase() {
         "account.balance",
         json!({"account": "Brokerage", "include_children": true}),
     );
-    assert_eq!(all["display"], json!({"USD": "500", "VTI": "10"}));
+    assert_eq!(all["display"], json!({"USD": "500.00", "VTI": "10"}));
 }
 
 #[test]
@@ -193,11 +193,11 @@ fn at7_void_and_unvoid() {
     let mut b = Book::new();
     b.standard();
     let id = grocery(&mut b, "2026-07-01", "50.00");
-    assert_eq!(b.shown("Expenses:Groceries", "USD"), "50");
+    assert_eq!(b.shown("Expenses:Groceries", "USD"), "50.00");
     let v = b.run("txn.void", json!({"id": id, "reason": "duplicate"}));
     assert_eq!(v["status"], "voided");
     assert_eq!(v["void_reason"], "duplicate");
-    assert_eq!(b.shown("Expenses:Groceries", "USD"), "0");
+    assert_eq!(b.shown("Expenses:Groceries", "USD"), "0.00");
     // Still visible with include_voided.
     assert_eq!(b.run("txn.list", json!({})).as_array().unwrap().len(), 0);
     assert_eq!(
@@ -208,7 +208,7 @@ fn at7_void_and_unvoid() {
         1
     );
     b.run("txn.unvoid", json!({"id": id}));
-    assert_eq!(b.shown("Expenses:Groceries", "USD"), "50");
+    assert_eq!(b.shown("Expenses:Groceries", "USD"), "50.00");
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn at9_reverse_negates_every_split() {
     assert_eq!(rev["reverses"], orig["id"]);
     assert_eq!(rev["date"], "2026-07-05");
     for acc in ["Expenses:Groceries", "Liabilities:Visa", "Assets:Checking"] {
-        assert_eq!(b.shown(acc, "USD"), "0", "{acc}");
+        assert_eq!(b.shown(acc, "USD"), "0.00", "{acc}");
     }
 }
 
@@ -317,7 +317,7 @@ fn foreign_transaction_gated_but_security_purchase_allowed() {
         {"account": "Assets:Checking", "value": "-10.00", "quantity": "-11.00"}]}),
     );
     let tb = b.run("report.trial_balance", json!({}));
-    assert_eq!(tb["value_totals"], json!({"EUR": "0"}));
+    assert_eq!(tb["value_totals"], json!({"EUR": "0.00"}));
 }
 
 #[test]
@@ -335,8 +335,8 @@ fn compound_paycheck_and_duplicate_account_splits() {
         {"account": "Assets:Checking", "value": "400.00", "memo": "bonus"}]}),
     );
     assert_eq!(t["splits"].as_array().unwrap().len(), 4);
-    assert_eq!(b.shown("Salary", "USD"), "3000");
-    assert_eq!(b.shown("Assets:Checking", "USD"), "2400");
+    assert_eq!(b.shown("Salary", "USD"), "3000.00");
+    assert_eq!(b.shown("Assets:Checking", "USD"), "2400.00");
 }
 
 #[test]

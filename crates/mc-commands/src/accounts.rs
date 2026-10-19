@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use mc_core::{Account, AccountId, AccountSubtype, AccountType, CommodityCode, Decimal};
+use mc_core::{Account, AccountId, AccountSubtype, AccountType, CommodityCode};
 use mc_ledger::{check_code, check_description, check_subtype, normalise_name, would_create_cycle};
 use mc_store::now_rfc3339;
 use schemars::JsonSchema;
@@ -107,6 +107,16 @@ impl Chart {
             }
         }
         out
+    }
+
+    /// Output scale for amounts of `commodity`: the currency's minor units, or `None`
+    /// for a security (held by a `security` account), whose quantities are not padded.
+    pub fn scale_of(&self, commodity: &CommodityCode) -> Option<u32> {
+        let is_security = self
+            .accounts
+            .iter()
+            .any(|a| a.subtype == AccountSubtype::Security && a.commodity == *commodity);
+        (!is_security).then(|| mc_core::currency::minor_units(commodity.as_str()))
     }
 
     pub fn parents(&self) -> HashMap<AccountId, Option<AccountId>> {
@@ -683,9 +693,4 @@ pub(crate) fn check_account_transition(
             Ok(())
         }
     }
-}
-
-/// Zero in an account's commodity, for display when it has no activity.
-pub(crate) fn zero_balance(acc: &Account) -> (String, Decimal) {
-    (acc.commodity.to_string(), Decimal::ZERO)
 }

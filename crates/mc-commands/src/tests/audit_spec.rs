@@ -17,7 +17,7 @@ fn at1_undo_create() {
     let t = b.run("txn.create", grocery_args("50.00"));
     b.run("history.undo", json!({}));
     assert_eq!(b.err("txn.get", json!({"id": t["id"]})).code(), "not_found");
-    assert_eq!(b.shown("Assets:Checking", "USD"), "0");
+    assert_eq!(b.shown("Assets:Checking", "USD"), "0.00");
     let log = b.s.audit_entries(10).unwrap();
     assert_eq!(b.audit_len(), n0 + 2);
     assert_eq!(log[0].command, "history.undo");
@@ -38,7 +38,7 @@ fn at2_redo_restores_same_id() {
     b.run("history.redo", json!({}));
     let back = b.run("txn.get", json!({"id": t["id"]}));
     assert_eq!(back, t);
-    assert_eq!(b.shown("Assets:Checking", "USD"), "-50");
+    assert_eq!(b.shown("Assets:Checking", "USD"), "-50.00");
     assert_eq!(
         b.err("history.redo", json!({})).to_string(),
         "nothing to redo"

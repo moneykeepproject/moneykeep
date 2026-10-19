@@ -97,10 +97,13 @@ impl Book {
             .to_owned()
     }
 
-    /// Display balance of an account in one commodity ("0" if none).
+    /// Display balance of an account in one commodity (missing commodity: "absent").
     pub fn shown(&mut self, account: &str, commodity: &str) -> String {
         let b = self.run("account.balance", json!({"account": account}));
-        b["shown"][commodity].as_str().unwrap_or("0").to_owned()
+        b["display"][commodity]
+            .as_str()
+            .unwrap_or("absent")
+            .to_owned()
     }
 
     pub fn audit_len(&self) -> usize {

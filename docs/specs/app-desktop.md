@@ -699,3 +699,16 @@ unreachable, and amounts are never truncated (WCAG 1.4.4).
 56. Settings shows the four sections; selecting Security shows the Security controls
     without scrolling.
 57. Reset display settings restores all five defaults.
+
+### Revision 7a — review finding (2026-10-19)
+
+At 130 % in a 1200×800 window the Scheduled table shrinks Payee, Account and
+Category to a bare "…" (headers included) so that Repeats stays whole. Revision 5's
+"Repeats gets priority" is limited: every text column keeps a minimum width of 8
+average characters (its header always readable); once Payee, Account and Category
+reach that minimum, Repeats truncates with an ellipsis (full text in the tooltip).
+This minimum applies to every table's text columns.
+
+58. Scheduled table at 130 % and 1200×800: the Payee, Account and Category headers
+    are drawn in full and each cell shows at least its first 6 characters; Repeats
+    may truncate.

@@ -322,6 +322,7 @@ fn app_desktop_at37_budget_item_follows_module_and_start_empty() {
     h.state_mut().set_today("2026-10-20");
     assert!(!has(&h, "Budget"), "no Budget item while the module is off");
     click(&mut h, "Settings");
+    click(&mut h, "Features");
     click(&mut h, "Budgets");
     assert!(has(&h, "Budget"), "Budget item appears");
     click(&mut h, "Budget");

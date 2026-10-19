@@ -4,6 +4,7 @@
 mod accounts;
 mod budget;
 mod charts;
+mod display;
 mod history;
 mod home;
 mod import;
@@ -82,7 +83,7 @@ pub enum AppEvent {
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserConfig {
     #[serde(default)]
     pub recent: Vec<String>,
@@ -96,6 +97,38 @@ pub struct UserConfig {
     /// (0 = never).
     #[serde(default)]
     pub lock_after_minutes: u32,
+    /// Text size in percent (90–200; values outside are clamped).
+    #[serde(default = "default_text_size")]
+    pub text_size: u32,
+    /// Interface font family (None = built-in).
+    #[serde(default)]
+    pub ui_font: Option<String>,
+    /// Number (monospace) font family (None = built-in).
+    #[serde(default)]
+    pub number_font: Option<String>,
+    /// The Settings section shown last.
+    #[serde(default)]
+    pub settings_section: String,
+}
+
+fn default_text_size() -> u32 {
+    display::DEFAULT_SIZE
+}
+
+impl Default for UserConfig {
+    fn default() -> Self {
+        Self {
+            recent: Vec::new(),
+            theme: Theme::default(),
+            density: Density::default(),
+            window: None,
+            lock_after_minutes: 0,
+            text_size: display::DEFAULT_SIZE,
+            ui_font: None,
+            number_font: None,
+            settings_section: String::new(),
+        }
+    }
 }
 
 /// The whole UI. The app crate owns one and calls [`App::ui`] every frame.
@@ -124,6 +157,9 @@ pub struct App {
     budget: budget::BudgetState,
     reports: reports::ReportsState,
     security: security::SecurityState,
+    fonts: display::FontState,
+    /// The sidebar is shown in a narrow window (it collapses to a toggle there).
+    sidebar_open: bool,
     /// Failures from the last `schedule.run_due`, listed under Attention.
     schedule_failures: Vec<String>,
     /// The current date for views and commands; tests inject one.
@@ -180,6 +216,8 @@ impl App {
             budget: budget::BudgetState::default(),
             reports: reports::ReportsState::default(),
             security: security::SecurityState::default(),
+            fonts: display::FontState::default(),
+            sidebar_open: false,
             schedule_failures: Vec::new(),
             today_override: None,
             budgets_on: (0, false),
@@ -579,7 +617,10 @@ impl App {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if !std::mem::replace(&mut self.themed, true) {
             theme::apply(ui.ctx(), self.config.theme);
+            self.apply_startup_display(ui.ctx());
         }
+        self.display_shortcuts(ui.ctx());
+        self.rebuild_fonts(ui.ctx());
         if std::mem::take(&mut self.blur) {
             ui.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -681,12 +722,16 @@ impl App {
                 }
             });
         }
-        egui::Panel::left("sidebar")
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| {
-                home::sidebar(self, ui);
-            });
+        // In a narrow window (large text) the sidebar collapses to a toggle.
+        let narrow = crate::layout::narrow(ui.ctx().content_rect().width());
+        if !narrow || self.sidebar_open {
+            egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(260.0)
+                .show(ui, |ui| {
+                    home::sidebar(self, ui);
+                });
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
             View::Home => home::home(self, ui),
             View::Register { account } | View::Reconcile { account }
@@ -712,6 +757,21 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         // Wraps onto a second line rather than pushing the window wider.
         ui.horizontal_wrapped(|ui| {
+            if crate::layout::narrow(ui.ctx().content_rect().width()) {
+                let label = if self.sidebar_open {
+                    "Hide account list"
+                } else {
+                    "Show account list"
+                };
+                if ui
+                    .button("Account list")
+                    .on_hover_text(label)
+                    .accessible_name(label)
+                    .clicked()
+                {
+                    self.sidebar_open = !self.sidebar_open;
+                }
+            }
             if ui
                 .add_enabled(!self.back.is_empty(), egui::Button::new("<"))
                 .accessible_name("Back")

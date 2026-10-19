@@ -14,6 +14,41 @@ mod views;
 pub use theme::{Density, Theme};
 pub use views::{App, AppEvent, FileRequest, Screen, UserConfig, View};
 
+/// An installed font family offered in Settings → Display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontInfo {
+    pub family: String,
+    pub monospace: bool,
+}
+
+/// The bytes of one font face (a TrueType/OpenType file or collection) and which
+/// face in it to use.
+#[derive(Clone)]
+pub struct FontBytes {
+    pub data: Vec<u8>,
+    pub index: u32,
+}
+
+impl std::fmt::Debug for FontBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "FontBytes({} bytes, face {})",
+            self.data.len(),
+            self.index
+        )
+    }
+}
+
+/// Finds installed fonts and reads their files. The app crate supplies one (it
+/// owns file access); tests inject a list. The UI never reads font files itself.
+pub trait FontProvider {
+    /// Installed families with a regular, upright face, alphabetically.
+    fn families(&self) -> Vec<FontInfo>;
+    /// The regular face of `family`, or `None` when it is missing or unreadable.
+    fn load(&self, family: &str) -> Option<FontBytes>;
+}
+
 /// A password or recovery key typed by the user. Its text is never shown in debug
 /// output.
 #[derive(Clone, PartialEq, Eq)]

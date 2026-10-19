@@ -233,6 +233,17 @@ pub fn edge_fades(
     }
 }
 
+/// egui zoom factor for a text size in percent.
+pub fn zoom(percent: u32) -> f32 {
+    f32::from(u16::try_from(percent).unwrap_or(100)) / 100.0
+}
+
+/// Whether the window is too narrow (in points) to show the sidebar beside the
+/// main area.
+pub fn narrow(width: f32) -> bool {
+    width < 860.0
+}
+
 /// Place a widget into a cell with the column's alignment.
 pub fn put(
     ui: &mut egui::Ui,

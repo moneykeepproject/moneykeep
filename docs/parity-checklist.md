@@ -23,6 +23,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Area | Module | Status |
 |---|---|---|
 | Account registers with running balance | core | done (Phase 2c: `account.register`, register view) |
+| Display customisation: saved text size (90–200 %), interface and number fonts from installed system fonts, Settings sections | core | done (Phase 2e) |
 | Payees and categories | core | — |
 | Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
 | File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements; investment statements in Phase 3) |

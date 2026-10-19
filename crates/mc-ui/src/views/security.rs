@@ -366,8 +366,6 @@ fn recovery_dialog(app: &mut App, ui: &mut Ui) {
 // ----- Settings → Security ---------------------------------------------------------
 
 pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
-    ui.add_space(12.0);
-    ui.label(RichText::new("Security").strong());
     let (protected, has_key) = app.backend.protection();
     if protected {
         ui.label("This book is password protected.");

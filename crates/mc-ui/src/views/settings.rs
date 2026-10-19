@@ -1,11 +1,10 @@
 //! Settings: feature modules, import options, display preferences.
 
-use egui::{RichText, Ui};
+use egui::Ui;
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
 use super::{App, AppEvent};
-use crate::theme::{self, Density, Theme};
 
 #[derive(Debug, Default)]
 pub(crate) struct SettingsState {
@@ -34,21 +33,45 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
     set(app, "import.watch_folder", json!(path));
 }
 
+/// Settings sections, in order.
+const SECTIONS: [&str; 4] = ["Display", "Security", "Import", "Features"];
+
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Settings");
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        features(app, ui);
+    let current = if SECTIONS.contains(&app.config.settings_section.as_str()) {
+        app.config.settings_section.clone()
+    } else {
+        "Display".to_owned()
+    };
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(120.0);
+            for s in SECTIONS {
+                let selected = current == s;
+                let resp = ui.selectable_label(selected, s);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, s));
+                if resp.clicked() && !selected {
+                    app.config.settings_section = s.to_owned();
+                    app.emit(AppEvent::ConfigChanged);
+                }
+            }
+        });
         ui.separator();
-        import(app, ui);
-        ui.separator();
-        display(app, ui);
-        ui.separator();
-        super::security::settings_section(app, ui);
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("settings", current.as_str()))
+                .auto_shrink([false, true])
+                .show(ui, |ui| match current.as_str() {
+                    "Security" => super::security::settings_section(app, ui),
+                    "Import" => import(app, ui),
+                    "Features" => features(app, ui),
+                    _ => display(app, ui),
+                });
+        });
     });
 }
 
 fn features(app: &mut App, ui: &mut Ui) {
-    ui.label(RichText::new("Features").strong());
     ui.label("Turning a feature off hides it. It never deletes data.");
     let modules = app
         .read("module.list", json!({}))
@@ -92,7 +115,6 @@ fn display_name(module: &str) -> String {
 }
 
 fn import(app: &mut App, ui: &mut Ui) {
-    ui.label(RichText::new("Import").strong());
     if app.settings.loaded != app.generation {
         app.settings.window = setting(app, "import.match_window_days")
             .as_i64()
@@ -143,29 +165,5 @@ fn import(app: &mut App, ui: &mut Ui) {
 }
 
 fn display(app: &mut App, ui: &mut Ui) {
-    ui.label(RichText::new("Display").strong());
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label("Theme");
-        for (t, label) in [
-            (Theme::System, "Follow system"),
-            (Theme::Light, "Light"),
-            (Theme::Dark, "Dark"),
-        ] {
-            changed |= ui.radio_value(&mut app.config.theme, t, label).changed();
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Density");
-        for (d, label) in [
-            (Density::Comfortable, "Comfortable"),
-            (Density::Compact, "Compact"),
-        ] {
-            changed |= ui.radio_value(&mut app.config.density, d, label).changed();
-        }
-    });
-    if changed {
-        theme::apply(ui.ctx(), app.config.theme);
-        app.emit(AppEvent::ConfigChanged);
-    }
+    super::display::section(app, ui);
 }

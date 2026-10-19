@@ -8,6 +8,7 @@
 
 mod backend;
 mod config;
+mod fonts;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,9 @@ impl DesktopApp {
         let worker = backend::WorkerBackend::start();
         let watch_handle = worker.watch_handle();
         let mut app = App::new(Box::new(worker), config);
+        app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
+        // Text size and fonts before the first frame (no visible jump).
+        app.apply_startup_display(&cc.egui_ctx);
         let book_path = review_start(&mut app);
         Self {
             app,

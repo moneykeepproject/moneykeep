@@ -129,9 +129,8 @@ fn app_desktop_at49_protect_from_settings() {
     let (app, book) = new_book_app();
     let mut h = harness(app);
     click(&mut h, "Settings");
+    click(&mut h, "Security");
     assert!(has(&h, "This book is not password protected."));
-    h.get_by_label("Protect with a password…").scroll_to_me();
-    h.run();
     click(&mut h, "Protect with a password…");
     assert!(has_contains(
         &h,
@@ -155,9 +154,6 @@ fn app_desktop_at49_protect_from_settings() {
         assert!(has(&h, action), "{action}");
     }
     // Change the password through its dialog.
-    // The Security section is below the fold of Settings.
-    h.get_by_label("Change password…").scroll_to_me();
-    h.run();
     click(&mut h, "Change password…");
     type_secret(&mut h, "Current password", "wrong wrong wrong");
     type_secret(&mut h, "New password", "a second passphrase");
@@ -208,6 +204,7 @@ fn app_desktop_at50_lock_after_idle() {
     click(&mut h, "Open");
     h.run();
     click(&mut h, "Settings");
+    click(&mut h, "Security");
     assert!(has(&h, "Lock after"));
     assert_eq!(h.state().config.lock_after_minutes, 5);
 }

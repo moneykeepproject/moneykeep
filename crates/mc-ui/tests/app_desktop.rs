@@ -423,6 +423,7 @@ fn app_desktop_at13_settings_features() {
     let (app, _book) = new_book_app();
     let mut h = harness(app);
     click(&mut h, "Settings");
+    click(&mut h, "Features");
     click(&mut h, "Estimates");
     assert_eq!(
         cmd(
@@ -526,6 +527,7 @@ fn app_desktop_at15_busy_book_message() {
         });
         locked_rx.recv().unwrap();
         click(&mut h, "Settings");
+        click(&mut h, "Features");
         click(&mut h, "Estimates");
         done_tx.send(()).unwrap();
     });

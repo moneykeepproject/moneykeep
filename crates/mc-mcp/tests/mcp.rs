@@ -1,247 +1,679 @@
-//! mcp-server.md acceptance tests (AT-n), driven through `Server::handle_line`.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+//! mcp-server.md (revision 2) acceptance tests AT-1..AT-15, driven through
+//! `Server::handle_line` and `Server::serve`.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use mc_commands::{Command, CommandResult, CommandSpec, Ctx, Registry};
 use mc_core::CommodityCode;
 use mc_mcp::Server;
 use mc_store::Store;
 use serde_json::{Value, json};
 
-struct Session {
-    server: Server,
-    next: i64,
+const MODERN: &str = "2026-07-28";
+
+// ----- test-only module command (never in the shipped registry) ---------------
+
+fn estimate_args() -> Value {
+    json!({"type": "object", "additionalProperties": false})
 }
 
-impl Session {
-    fn new(read_only: bool) -> Self {
-        let store = Store::in_memory("T", &CommodityCode::new("USD").unwrap()).unwrap();
-        let mut s = Self {
-            server: Server::new(store, read_only),
-            next: 1,
-        };
-        let init = s.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "claude-test", "version": "1"}
-            }),
-        );
-        assert_eq!(init[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(
-            init[0]["result"]["capabilities"]["tools"]["listChanged"],
-            true
-        );
-        assert!(s.notify("notifications/initialized").is_empty());
-        s
-    }
+static ESTIMATE_PING: CommandSpec = CommandSpec {
+    name: "estimate.ping",
+    summary: "Test-only command in the estimates module",
+    module: "estimates",
+    mutates: false,
+    args: estimate_args,
+};
 
-    fn request(&mut self, method: &str, params: Value) -> Vec<Value> {
-        let id = self.next;
-        self.next += 1;
-        let line =
-            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-        let out = self.server.handle_line(&line);
-        assert_eq!(out[0]["id"], json!(id));
-        out
+struct EstimatePing;
+impl Command for EstimatePing {
+    fn spec(&self) -> &CommandSpec {
+        &ESTIMATE_PING
     }
-
-    fn notify(&mut self, method: &str) -> Vec<Value> {
-        self.server
-            .handle_line(&json!({"jsonrpc": "2.0", "method": method}).to_string())
+    fn run(&self, _: &Ctx<'_>, _: Value) -> CommandResult<Value> {
+        Ok(json!({"pong": true}))
     }
+}
 
-    fn tools(&mut self) -> Vec<Value> {
-        self.request("tools/list", json!({}))[0]["result"]["tools"]
+fn store() -> Store {
+    Store::in_memory("T", &CommodityCode::new("USD").unwrap()).unwrap()
+}
+
+fn server(read_only: bool) -> Server {
+    Server::new(store(), read_only)
+}
+
+/// A server whose registry also has a command in the `estimates` module.
+fn server_with_module_command() -> Server {
+    let mut r = Registry::with_builtins();
+    r.register(Box::new(EstimatePing));
+    Server::with_registry(r, store(), false)
+}
+
+// ----- message helpers ---------------------------------------------------------
+
+fn meta(client: Option<&str>) -> Value {
+    let mut m = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    if let Some(name) = client {
+        m["io.modelcontextprotocol/clientInfo"] = json!({"name": name, "version": "1"});
+    }
+    m
+}
+
+fn send(s: &mut Server, msg: Value) -> Vec<Value> {
+    s.handle_line(&msg.to_string())
+}
+
+/// Modern request from client `agent`.
+fn modern(s: &mut Server, id: i64, method: &str, mut params: Value) -> Vec<Value> {
+    params["_meta"] = meta(Some("agent"));
+    send(
+        s,
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    )
+}
+
+fn modern_call(s: &mut Server, id: i64, tool: &str, args: Value) -> Vec<Value> {
+    modern(
+        s,
+        id,
+        "tools/call",
+        json!({"name": tool, "arguments": args}),
+    )
+}
+
+fn legacy(s: &mut Server, id: i64, method: &str, params: Value) -> Vec<Value> {
+    send(
+        s,
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    )
+}
+
+fn legacy_init(s: &mut Server, version: &str, client: &str) -> Value {
+    let out = legacy(
+        s,
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": {"name": client, "version": "1"},
+        }),
+    );
+    assert_eq!(out.len(), 1);
+    assert!(
+        send(
+            s,
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .is_empty()
+    );
+    out[0]["result"].clone()
+}
+
+fn error_code(msg: &Value) -> i64 {
+    msg["error"]["code"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("not an error: {msg}"))
+}
+
+fn tool_names(result: &Value) -> Vec<String> {
+    result["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn audit(s: &mut Server) -> Value {
+    let out = modern_call(s, 900, "history_list", json!({"limit": 1}));
+    out[0]["result"]["structuredContent"]["result"].clone()
+}
+
+// ----- acceptance tests --------------------------------------------------------
+
+#[test]
+fn at1_modern_discover() {
+    let mut s = server(false);
+    let out = modern(&mut s, 1, "server/discover", json!({}));
+    assert_eq!(out.len(), 1);
+    let r = &out[0]["result"];
+    let versions: Vec<&str> = r["supportedVersions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(versions[0], MODERN);
+    assert!(versions.contains(&"2025-11-25"));
+    assert_eq!(r["capabilities"]["tools"]["listChanged"], true);
+    assert_eq!(r["resultType"], "complete");
+    assert_eq!(
+        r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "moneykeep"
+    );
+    assert!(r["_meta"]["io.modelcontextprotocol/serverInfo"]["version"].is_string());
+    assert_eq!(r["ttlMs"], 3_600_000);
+    assert_eq!(r["cacheScope"], "private");
+    let instructions = r["instructions"].as_str().unwrap();
+    assert!(instructions.contains("decimal strings") && instructions.contains("undone"));
+}
+
+#[test]
+fn at2_modern_without_handshake() {
+    let mut s = server(false);
+    let out = modern(&mut s, 1, "tools/list", json!({}));
+    let r = &out[0]["result"];
+    let names = tool_names(r);
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    assert!(names.contains(&"txn_create".to_owned()));
+    assert!(r.get("nextCursor").is_none());
+    assert_eq!(r["resultType"], "complete");
+    assert_eq!(r["ttlMs"], 60_000);
+    assert_eq!(r["cacheScope"], "private");
+}
+
+#[test]
+fn at3_missing_metadata() {
+    let mut s = server(false);
+    let out = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN}}}),
+    );
+    assert_eq!(error_code(&out[0]), -32602);
+    let out = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    );
+    assert_eq!(error_code(&out[0]), -32602);
+    let message = out[0]["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(MODERN) && message.contains("initialize"),
+        "{message}"
+    );
+}
+
+#[test]
+fn at4_unsupported_version() {
+    let mut s = server(false);
+    let out = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+            "io.modelcontextprotocol/clientCapabilities": {}}}}),
+    );
+    let e = &out[0]["error"];
+    assert_eq!(e["code"], -32022);
+    assert_eq!(e["message"], "Unsupported protocol version");
+    assert_eq!(e["data"]["supported"][0], MODERN);
+    assert!(
+        e["data"]["supported"]
             .as_array()
             .unwrap()
-            .clone()
-    }
-
-    fn names(&mut self) -> Vec<String> {
-        self.tools()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
-            .collect()
-    }
-
-    fn call(&mut self, tool: &str, args: Value) -> (Value, Vec<Value>) {
-        let mut out = self.request("tools/call", json!({"name": tool, "arguments": args}));
-        let result = out.remove(0)["result"].clone();
-        (result, out)
-    }
-
-    fn ok(&mut self, tool: &str, args: Value) -> Value {
-        let (r, _) = self.call(tool, args.clone());
-        assert_eq!(r["isError"], false, "{tool} {args}: {r}");
-        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
-    }
-}
-
-fn error_body(result: &Value) -> Value {
-    assert_eq!(result["isError"], true, "{result}");
-    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+            .contains(&json!("2025-11-25"))
+    );
+    assert_eq!(e["data"]["requested"], "1900-01-01");
 }
 
 #[test]
-fn at1_core_tools_then_list_changed_on_module_toggle() {
-    let mut s = Session::new(false);
-    let names = s.names();
-    assert!(names.contains(&"txn_create".to_owned()));
-    assert!(names.contains(&"module_enable".to_owned()));
-    assert!(names.iter().all(|n| {
-        n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    }));
-    // All Phase 1 commands are core; each has a description.
+fn at5_unknown_tool_is_protocol_error_in_both_eras() {
+    // Modern.
+    let mut s = server(false);
+    let out = modern_call(&mut s, 1, "no_such_tool", json!({}));
+    assert_eq!(error_code(&out[0]), -32602);
     assert!(
-        s.tools()
+        out[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no_such_tool")
+    );
+    let mut ro = server(true);
+    let out = modern_call(&mut ro, 1, "txn_create", json!({}));
+    assert_eq!(error_code(&out[0]), -32602);
+    assert!(
+        out[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("txn_create")
+    );
+    let out = modern(&mut ro, 2, "tools/list", json!({}));
+    let names = tool_names(&out[0]["result"]);
+    assert!(
+        !names
             .iter()
-            .all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty()))
+            .any(|n| n == "txn_create" || n == "module_enable")
     );
-    let (r, extra) = s.call("module_enable", json!({"module": "estimates"}));
-    assert_eq!(r["isError"], false);
+    assert!(names.contains(&"account_list".to_owned()));
+    // A tool hidden by a disabled module.
+    let mut m = server_with_module_command();
     assert_eq!(
-        extra.len(),
-        1,
-        "a tools-changed notification follows the result"
+        error_code(&modern_call(&mut m, 1, "estimate_ping", json!({}))[0]),
+        -32602
     );
-    assert_eq!(extra[0]["method"], "notifications/tools/list_changed");
-    assert!(extra[0].get("id").is_none());
-    // A call that changes nothing about the tool list sends no notification.
-    let (_, extra) = s.call("account_list", json!({}));
-    assert!(extra.is_empty());
+    // Legacy.
+    let mut s = server(false);
+    legacy_init(&mut s, "2025-06-18", "old");
+    assert_eq!(
+        error_code(&legacy(&mut s, 2, "tools/call", json!({"name": "no_such_tool"}))[0]),
+        -32602
+    );
+    let mut ro = server(true);
+    legacy_init(&mut ro, "2025-06-18", "old");
+    assert_eq!(
+        error_code(
+            &legacy(
+                &mut ro,
+                2,
+                "tools/call",
+                json!({"name": "txn_create", "arguments": {}})
+            )[0]
+        ),
+        -32602
+    );
 }
 
 #[test]
-fn read_only_toggle_reported_too() {
-    // Disabling sends the notification as well.
-    let mut s = Session::new(false);
-    s.call("module_enable", json!({"module": "estimates"}));
-    let (_, extra) = s.call("module_disable", json!({"module": "estimates"}));
-    assert_eq!(extra[0]["method"], "notifications/tools/list_changed");
-}
-
-#[test]
-fn at2_unbalanced_txn_is_error_and_book_unchanged() {
-    let mut s = Session::new(false);
-    s.ok(
+fn at6_tool_execution_error() {
+    let mut s = server(false);
+    modern_call(
+        &mut s,
+        1,
         "account_create",
         json!({"name": "Checking", "type": "asset"}),
     );
-    let before = s.ok("history_list", json!({}));
-    let (r, _) = s.call(
+    let before = audit(&mut s);
+    let out = modern_call(
+        &mut s,
+        2,
         "txn_create",
         json!({"date": "2026-07-01", "splits": [
         {"account": "Checking", "value": "100.00"},
         {"account": "Opening Balances", "value": "-99.99"}]}),
     );
-    let body = error_body(&r);
-    let code = body["error"]["code"].as_str().unwrap();
-    assert!(code == "invalid_args" || code == "rejected", "{code}");
-    assert!(body["error"]["message"].as_str().unwrap().contains("0.01"));
-    assert_eq!(s.ok("txn_list", json!({})), json!([]));
-    assert_eq!(s.ok("history_list", json!({})), before);
+    assert_eq!(out.len(), 1);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true);
+    assert_eq!(r["structuredContent"]["error"]["code"], "invalid_args");
+    let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, r["structuredContent"]);
+    let list = modern_call(&mut s, 3, "txn_list", json!({}));
+    assert_eq!(list[0]["result"]["structuredContent"]["result"], json!([]));
+    assert_eq!(audit(&mut s), before);
 }
 
 #[test]
-fn at3_read_only_hides_and_refuses_mutating_tools() {
-    let mut s = Session::new(true);
-    let names = s.names();
-    for n in [
-        "txn_create",
-        "account_create",
-        "module_enable",
-        "history_undo",
-        "book_set_closing_date",
-    ] {
-        assert!(!names.contains(&n.to_owned()), "{n}");
-    }
-    assert!(names.contains(&"account_list".to_owned()));
-    assert!(names.contains(&"report_trial_balance".to_owned()));
-    let (r, _) = s.call("account_create", json!({"name": "X", "type": "asset"}));
-    let body = error_body(&r);
-    assert_eq!(body["error"]["code"], "unknown_command");
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("read-only")
+fn at7_subscriptions() {
+    let mut s = server_with_module_command();
+    let out = modern(
+        &mut s,
+        7,
+        "subscriptions/listen",
+        json!({"notifications": {"toolsListChanged": true, "resourcesListChanged": true}}),
     );
-    assert_eq!(s.ok("account_list", json!({})).as_array().unwrap().len(), 1);
+    assert_eq!(
+        out.len(),
+        1,
+        "no immediate response, only the acknowledgment"
+    );
+    assert_eq!(out[0]["method"], "notifications/subscriptions/acknowledged");
+    assert_eq!(
+        out[0]["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        7
+    );
+    assert_eq!(
+        out[0]["params"]["notifications"],
+        json!({"toolsListChanged": true})
+    );
+    assert!(out[0].get("id").is_none());
+
+    // Enabling estimates adds estimate_ping: tagged list_changed after the result.
+    let out = modern_call(&mut s, 8, "module_enable", json!({"module": "estimates"}));
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0]["id"], 8);
+    assert_eq!(out[1]["method"], "notifications/tools/list_changed");
+    assert_eq!(
+        out[1]["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        7
+    );
+    let names = tool_names(&modern(&mut s, 9, "tools/list", json!({}))[0]["result"]);
+    assert!(names.contains(&"estimate_ping".to_owned()));
+
+    // A toggle that does not change the tool set sends nothing.
+    let out = modern_call(&mut s, 10, "module_enable", json!({"module": "funds"}));
+    assert_eq!(out.len(), 1);
+
+    // Undo of the funds toggle changes nothing either; undo of estimates does.
+    assert_eq!(modern_call(&mut s, 11, "history_undo", json!({})).len(), 1);
+    let out = modern_call(&mut s, 12, "history_undo", json!({}));
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        out[1]["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        7
+    );
+
+    // After cancellation, nothing more for id 7.
+    assert!(send(&mut s, json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}})).is_empty());
+    assert_eq!(
+        modern_call(&mut s, 13, "module_enable", json!({"module": "estimates"})).len(),
+        1
+    );
+    assert!(
+        s.shutdown().is_empty(),
+        "a cancelled subscription gets no closure result"
+    );
+
+    // Graceful closure on EOF, through serve().
+    let mut s = server_with_module_command();
+    let listen = json!({"jsonrpc": "2.0", "id": 7, "method": "subscriptions/listen",
+        "params": {"notifications": {"toolsListChanged": true}, "_meta": meta(Some("agent"))}});
+    let enable = json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "module_enable", "arguments": {"module": "estimates"}, "_meta": meta(Some("agent"))}});
+    let input = format!("{listen}\n{enable}\n");
+    let mut output = Vec::new();
+    s.serve(input.as_bytes(), &mut output).unwrap();
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        lines[0]["method"],
+        "notifications/subscriptions/acknowledged"
+    );
+    assert_eq!(lines[1]["id"], 8);
+    assert_eq!(lines[2]["method"], "notifications/tools/list_changed");
+    assert_eq!(lines[3]["id"], 7);
+    assert_eq!(
+        lines[3]["result"],
+        json!({"resultType": "complete",
+        "_meta": {"io.modelcontextprotocol/subscriptionId": 7}})
+    );
 }
 
 #[test]
-fn at4_every_input_schema_is_valid_json_schema() {
-    let mut s = Session::new(false);
-    let tools = s.tools();
+fn at7_concurrent_subscriptions_each_get_a_tagged_copy() {
+    let mut s = server_with_module_command();
+    modern(
+        &mut s,
+        7,
+        "subscriptions/listen",
+        json!({"notifications": {"toolsListChanged": true}}),
+    );
+    modern(
+        &mut s,
+        21,
+        "subscriptions/listen",
+        json!({"notifications": {"toolsListChanged": true}}),
+    );
+    let out = modern_call(&mut s, 30, "module_enable", json!({"module": "estimates"}));
+    let tags: Vec<&Value> = out[1..]
+        .iter()
+        .map(|n| &n["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"])
+        .collect();
+    assert_eq!(tags, [&json!(7), &json!(21)]);
+    assert_eq!(s.shutdown().len(), 2);
+}
+
+#[test]
+fn at8_no_unsolicited_modern_notifications() {
+    let mut s = server_with_module_command();
+    let out = modern_call(&mut s, 1, "module_enable", json!({"module": "estimates"}));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["result"]["isError"], false);
+}
+
+#[test]
+fn at9_legacy_client() {
+    let mut s = server_with_module_command();
+    let init = legacy_init(&mut s, "2025-06-18", "old-client");
+    assert_eq!(init["protocolVersion"], "2025-06-18");
+    assert_eq!(init["capabilities"]["tools"]["listChanged"], true);
+    assert_eq!(init["serverInfo"]["name"], "moneykeep");
+    assert_eq!(legacy(&mut s, 2, "ping", json!({}))[0]["result"], json!({}));
+    let tools = legacy(&mut s, 3, "tools/list", json!({}));
+    assert!(tool_names(&tools[0]["result"]).contains(&"txn_create".to_owned()));
+    let out = legacy(
+        &mut s,
+        4,
+        "tools/call",
+        json!({"name": "module_enable", "arguments": {"module": "estimates"}}),
+    );
+    assert_eq!(out[0]["result"]["isError"], false);
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        out[1],
+        json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    );
+    let out = legacy(
+        &mut s,
+        5,
+        "tools/call",
+        json!({"name": "history_list", "arguments": {"limit": 1}}),
+    );
+    assert_eq!(
+        out[0]["result"]["structuredContent"]["result"][0]["actor"],
+        "mcp:old-client"
+    );
+    // An unsupported legacy version is answered with the latest legacy version.
+    let mut t = server(false);
+    assert_eq!(
+        legacy_init(&mut t, "2023-01-01", "x")["protocolVersion"],
+        "2025-11-25"
+    );
+}
+
+#[test]
+fn at10_modern_ping_is_method_not_found() {
+    let mut s = server(false);
+    assert_eq!(error_code(&modern(&mut s, 1, "ping", json!({}))[0]), -32601);
+    assert_eq!(
+        error_code(&modern(&mut s, 2, "logging/setLevel", json!({"level": "info"}))[0]),
+        -32601
+    );
+    assert_eq!(
+        error_code(&modern(&mut s, 3, "initialize", json!({}))[0]),
+        -32601
+    );
+}
+
+#[test]
+fn at11_dual_era_in_one_process() {
+    let mut s = server(false);
+    legacy_init(&mut s, "2025-06-18", "legacy-client");
+    let mut params =
+        json!({"name": "account_create", "arguments": {"name": "Cash", "type": "asset"}});
+    params["_meta"] = meta(Some("modern-client"));
+    let out = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}),
+    );
+    assert_eq!(out[0]["result"]["isError"], false);
+    assert_eq!(out[0]["result"]["resultType"], "complete");
+    let log = legacy(
+        &mut s,
+        3,
+        "tools/call",
+        json!({"name": "history_list", "arguments": {"limit": 1}}),
+    );
+    assert_eq!(
+        log[0]["result"]["structuredContent"]["result"][0]["actor"],
+        "mcp:modern-client"
+    );
+    // Legacy calls in the same process keep the legacy actor.
+    legacy(
+        &mut s,
+        4,
+        "tools/call",
+        json!({"name": "account_create", "arguments": {"name": "Bank", "type": "asset"}}),
+    );
+    let log = legacy(
+        &mut s,
+        5,
+        "tools/call",
+        json!({"name": "history_list", "arguments": {"limit": 1}}),
+    );
+    assert_eq!(
+        log[0]["result"]["structuredContent"]["result"][0]["actor"],
+        "mcp:legacy-client"
+    );
+}
+
+#[test]
+fn at12_audit_actor() {
+    let mut s = server(false);
+    modern_call(
+        &mut s,
+        1,
+        "account_create",
+        json!({"name": "Cash", "type": "asset"}),
+    );
+    assert_eq!(audit(&mut s)[0]["actor"], "mcp:agent");
+    let mut params =
+        json!({"name": "account_create", "arguments": {"name": "Bank", "type": "asset"}});
+    params["_meta"] = meta(None);
+    let out = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}),
+    );
+    assert_eq!(out[0]["result"]["isError"], false);
+    assert_eq!(audit(&mut s)[0]["actor"], "mcp:unknown");
+}
+
+fn has_network_ref(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| {
+            (k == "$ref" && v.as_str().is_some_and(|r| !r.starts_with('#'))) || has_network_ref(v)
+        }),
+        Value::Array(a) => a.iter().any(has_network_ref),
+        _ => false,
+    }
+}
+
+#[test]
+fn at13_schemas() {
+    let mut s = server(false);
+    let tools = modern(&mut s, 1, "tools/list", json!({}))[0]["result"]["tools"].clone();
+    let meta_validator = jsonschema::draft202012::meta::validator();
+    let tools = tools.as_array().unwrap();
     assert!(tools.len() >= 30);
     for t in tools {
         let schema = &t["inputSchema"];
         assert_eq!(schema["type"], "object", "{}", t["name"]);
-        assert!(
-            jsonschema::meta::is_valid(schema),
-            "{}: {schema}",
-            t["name"]
+        assert!(meta_validator.is_valid(schema), "{}: {schema}", t["name"]);
+        assert!(!has_network_ref(schema), "{}", t["name"]);
+    }
+    for no_args in ["book_info", "module_list", "history_undo", "history_redo"] {
+        let t = tools.iter().find(|t| t["name"] == no_args).unwrap();
+        assert_eq!(
+            t["inputSchema"],
+            json!({"type": "object", "additionalProperties": false}),
+            "{no_args}"
         );
     }
 }
 
 #[test]
-fn at5_audit_actor_is_client_name() {
-    let mut s = Session::new(false);
-    assert_eq!(s.server.actor(), "mcp:claude-test");
-    s.ok(
-        "account_create",
-        json!({"name": "Checking", "type": "asset"}),
-    );
-    let log = s.ok("history_list", json!({"limit": 1}));
-    assert_eq!(log[0]["actor"], "mcp:claude-test");
-    assert_eq!(log[0]["command"], "account.create");
+fn at14_success_shape() {
+    let mut s = server(false);
+    let out = modern_call(&mut s, 1, "book_info", json!({}));
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], false);
+    let content = r["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "text");
+    let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, r["structuredContent"]);
+    assert_eq!(text["name"], "T");
+    // Non-object results are wrapped in structuredContent, and the text is the raw JSON.
+    let out = modern_call(&mut s, 2, "account_list", json!({}));
+    let r = &out[0]["result"];
+    let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r["structuredContent"], json!({"result": text}));
 }
 
 #[test]
-fn actor_defaults_to_unknown() {
-    let store = Store::in_memory("T", &CommodityCode::new("USD").unwrap()).unwrap();
-    let mut server = Server::new(store, false);
-    server.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#);
-    assert_eq!(server.actor(), "mcp:unknown");
-}
+fn at15_error_code_hygiene() {
+    let mut codes: Vec<i64> = Vec::new();
+    let mut collect = |msgs: Vec<Value>| {
+        for m in msgs {
+            if let Some(c) = m["error"]["code"].as_i64() {
+                codes.push(c);
+            }
+        }
+    };
+    let mut s = server(false);
+    collect(s.handle_line("{not json"));
+    collect(s.handle_line("[1, 2]"));
+    collect(send(&mut s, json!({"jsonrpc": "2.0", "id": 1})));
+    collect(send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+    ));
+    collect(send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": [1]}),
+    ));
+    collect(send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN}}}),
+    ));
+    collect(send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01",
+                  "io.modelcontextprotocol/clientCapabilities": {}}}}),
+    ));
+    collect(modern(&mut s, 1, "ping", json!({})));
+    collect(modern(&mut s, 1, "no/such", json!({})));
+    collect(modern(&mut s, 1, "tools/call", json!({})));
+    collect(modern(
+        &mut s,
+        1,
+        "tools/call",
+        json!({"name": "book_info", "arguments": [1]}),
+    ));
+    collect(modern_call(&mut s, 1, "no_such_tool", json!({})));
+    collect(modern(&mut s, 1, "subscriptions/listen", json!({})));
+    collect(modern_call(
+        &mut s,
+        1,
+        "txn_create",
+        json!({"date": "bad", "splits": []}),
+    ));
+    let mut ro = server(true);
+    collect(modern_call(&mut ro, 1, "txn_create", json!({})));
+    legacy_init(&mut ro, "2025-06-18", "x");
+    collect(legacy(&mut ro, 2, "no/such", json!({})));
+    collect(legacy(
+        &mut ro,
+        3,
+        "tools/call",
+        json!({"name": "txn_create"}),
+    ));
 
-#[test]
-fn protocol_errors() {
-    let mut s = Session::new(false);
-    let out = s.server.handle_line("{not json");
-    assert_eq!(out[0]["error"]["code"], -32700);
-    let out = s.request("no/such", json!({}));
-    assert_eq!(out[0]["error"]["code"], -32601);
-    let out = s.request("tools/call", json!({}));
-    assert_eq!(out[0]["error"]["code"], -32602);
-    let out = s.request("ping", json!({}));
-    assert_eq!(out[0]["result"], json!({}));
-    let (r, _) = s.call("no_such_tool", json!({}));
-    assert_eq!(error_body(&r)["error"]["code"], "unknown_command");
-}
-
-#[test]
-fn serve_over_streams() {
-    let store = Store::in_memory("T", &CommodityCode::new("USD").unwrap()).unwrap();
-    let mut server = Server::new(store, false);
-    let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"x"}}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        "\n",
-        "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"book_info","arguments":{}}}"#,
-        "\n",
-    );
-    let mut out = Vec::new();
-    server.serve(input.as_bytes(), &mut out).unwrap();
-    let lines: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[1]["result"]["structuredContent"]["name"], "T");
+    assert!(codes.len() >= 14, "{codes:?}");
+    for c in &codes {
+        assert!(
+            !(-32019..=-32000).contains(c),
+            "reserved implementation code {c}"
+        );
+        assert_ne!(*c, -32002);
+        if (-32099..=-32020).contains(c) {
+            assert_eq!(*c, -32022, "only -32022 from the MCP range");
+        }
+        assert!(
+            [-32700, -32600, -32601, -32602, -32603, -32022].contains(c),
+            "unexpected code {c}"
+        );
+    }
+    assert!(codes.contains(&-32022));
 }

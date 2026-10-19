@@ -147,6 +147,49 @@ fn mcp_subcommand_speaks_json_rpc_over_stdio() {
 }
 
 #[test]
+fn mcp_subcommand_modern_request_and_eof_closure() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    let mut child = bin()
+        .args(["mcp", book])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"subscriptions/listen","params":{{"notifications":{{"toolsListChanged":true}},{meta}}}}}"#).unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let lines: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["result"]["resultType"], "complete");
+    assert_eq!(
+        lines[1]["method"],
+        "notifications/subscriptions/acknowledged"
+    );
+    assert_eq!(lines[2]["id"], 2);
+    assert_eq!(lines[2]["result"]["resultType"], "complete");
+}
+
+#[test]
 fn second_writer_gets_a_clear_busy_error() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("t.moneykeep");

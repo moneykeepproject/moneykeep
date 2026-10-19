@@ -16,7 +16,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Multi-currency values and exchange rates | multi-currency | wip (Phase 1: foreign-currency accounts and transactions gated by the module; exchange rates not started) |
 | Audit log and compensating-command undo | core | done (Phase 1) |
 | Closing date / period lock | core | done (Phase 1) |
-| MCP server | core | done (Phase 1) |
+| MCP server (dual-era: MCP 2026-07-28 stateless requests, subscriptions; legacy `initialize` 2024-11-05 to 2025-11-25) | core | done (Phase 1, spec revision 2) |
 
 ## Personal finance (Phase 2–3)
 
@@ -86,6 +86,6 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Clean-room docs, spec template, PR provenance checklist | done (Phase 0) |
 | SQLite storage with migrations | done (Phase 0) |
 | Command registry, CLI skeleton | done (Phase 0) |
-| MCP server, JSON control channel | wip (MCP server done in Phase 1; JSON control channel not started) |
+| MCP server, JSON control channel | wip (MCP server done in Phase 1 for MCP 2026-07-28 and legacy revisions; JSON control channel not started) |
 | egui desktop app | — |
 | wasm build | — |

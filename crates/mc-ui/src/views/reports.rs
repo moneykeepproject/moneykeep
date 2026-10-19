@@ -386,45 +386,59 @@ fn income_expense(app: &mut App, ui: &mut Ui, d: &Value) {
         [("Income", &inc), ("Expenses", &exp), ("Net", &net)],
         &desc,
     );
-    let mut cols = vec![Col::flex("Category", 110.0, 2.0)];
-    let mut titles = vec!["Category".to_owned()];
-    for l in &labels {
-        let mut c = Col::flex("", 64.0, 1.0);
-        c.align = Align::Right;
-        cols.push(c);
-        titles.push(l.clone());
-    }
-    cols.push(Col::fixed("Total", 104.0, Align::Right));
-    titles.push("Total".into());
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
-    widgets::header_titles(ui, &cols, &titles, &spans);
+    use super::period_table::{Kind, Row};
+    let mut rows: Vec<Row> = Vec::new();
+    let mut ids: Vec<Option<String>> = Vec::new();
     for (key, title) in [("income", "Income"), ("expenses", "Expenses")] {
-        heading_row(ui, title);
+        rows.push(Row {
+            name: title.into(),
+            indent: 0,
+            cells: Vec::new(),
+            total: None,
+            kind: Kind::Heading,
+        });
+        ids.push(None);
         let section = d.at(key);
         for r in section.list("rows") {
-            let mut amounts = strs(r.at("amounts"));
-            amounts.push(r.str("total").to_owned());
-            let name = r.str("full_name");
-            let depth = r.at("depth").as_u64().unwrap_or(0);
-            if table_row(ui, &spans, name, depth, &amounts, false, true) {
-                drill_account(app, r.str("id"), name, d);
-            }
+            rows.push(Row {
+                name: r.str("full_name").to_owned(),
+                indent: r.at("depth").as_u64().unwrap_or(0),
+                cells: strs(r.at("amounts")),
+                total: Some(r.str("total").to_owned()),
+                kind: Kind::Account,
+            });
+            ids.push(Some(r.str("id").to_owned()));
         }
-        let mut totals = strs(section.at("totals"));
-        totals.push(section.str("total").to_owned());
-        table_row(
-            ui,
-            &spans,
-            &format!("Total {}", title.to_lowercase()),
-            0,
-            &totals,
-            true,
-            false,
-        );
+        rows.push(Row {
+            name: format!("Total {}", title.to_lowercase()),
+            indent: 0,
+            cells: strs(section.at("totals")),
+            total: Some(section.str("total").to_owned()),
+            kind: Kind::Total,
+        });
+        ids.push(None);
     }
-    let mut net_row = strs(d.at("net").at("amounts"));
-    net_row.push(d.at("net").str("total").to_owned());
-    table_row(ui, &spans, "Net", 0, &net_row, true, false);
+    rows.push(Row {
+        name: "Net".into(),
+        indent: 0,
+        cells: strs(d.at("net").at("amounts")),
+        total: Some(d.at("net").str("total").to_owned()),
+        kind: Kind::Total,
+    });
+    ids.push(None);
+    if let Some(i) = super::period_table::show(
+        ui,
+        "income-expense",
+        "Category",
+        &labels,
+        &rows,
+        Some("Total"),
+    ) {
+        if let (Some(Some(id)), Some(row)) = (ids.get(i), rows.get(i)) {
+            let name = row.name.clone();
+            drill_account(app, id, &name, d);
+        }
+    }
     excluded(ui, d);
 }
 
@@ -458,49 +472,46 @@ fn net_worth(ui: &mut Ui, d: &Value) {
         ],
         &desc,
     );
-    let mut cols = vec![Col::flex("Account", 110.0, 2.0)];
-    let mut titles = vec!["Account".to_owned()];
-    for l in &labels {
-        let mut c = Col::flex("", 80.0, 1.0);
-        c.align = Align::Right;
-        cols.push(c);
-        titles.push(l.clone());
-    }
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
-    widgets::header_titles(ui, &cols, &titles, &spans);
+    use super::period_table::{Kind, Row};
+    let period_labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
+    let mut rows: Vec<Row> = Vec::new();
     for (key, title) in [("assets", "Assets"), ("liabilities", "Liabilities")] {
-        heading_row(ui, title);
+        rows.push(Row {
+            name: title.into(),
+            indent: 0,
+            cells: Vec::new(),
+            total: None,
+            kind: Kind::Heading,
+        });
         for r in d.at(key).list("rows") {
-            let depth = r.at("depth").as_u64().unwrap_or(0);
-            table_row(
-                ui,
-                &spans,
-                r.str("full_name"),
-                depth,
-                &strs(r.at("amounts")),
-                false,
-                false,
-            );
+            rows.push(Row {
+                name: r.str("full_name").to_owned(),
+                indent: r.at("depth").as_u64().unwrap_or(0),
+                cells: strs(r.at("amounts")),
+                total: None,
+                kind: Kind::Plain,
+            });
         }
-        table_row(
-            ui,
-            &spans,
-            &format!("Total {}", title.to_lowercase()),
-            0,
-            &strs(d.at(key).at("totals")),
-            true,
-            false,
-        );
+        rows.push(Row {
+            name: format!("Total {}", title.to_lowercase()),
+            indent: 0,
+            cells: strs(d.at(key).at("totals")),
+            total: None,
+            kind: Kind::Total,
+        });
     }
-    table_row(
-        ui,
-        &spans,
-        "Net worth",
-        0,
-        &strs(d.at("net_worth")),
-        true,
-        false,
-    );
+    rows.push(Row {
+        name: "Net worth".into(),
+        indent: 0,
+        cells: strs(d.at("net_worth")),
+        total: None,
+        kind: Kind::Total,
+    });
+    super::period_table::show(ui, "net-worth", "Account", &period_labels, &rows, None);
     ui.label(format!("Change {}", fmt::group(d.str("change"))));
     excluded(ui, d);
 }

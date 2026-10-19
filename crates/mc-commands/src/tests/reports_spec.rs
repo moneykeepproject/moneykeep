@@ -112,7 +112,7 @@ fn reports_at3_net_worth() {
     let (mut b, _) = test_book();
     let r = b.run(
         "report.net_worth",
-        json!({"from": "2026-09-01", "to": "2026-10-31", "interval": "month"}),
+        json!({"from": "2026-09-01", "to": "2026-10-31", "interval": "month", "today": "2026-11-05"}),
     );
     assert_eq!(r["dates"], json!(["2026-09-30", "2026-10-31"]));
     assert_eq!(r["assets"]["totals"], json!(["958.93", "3371.87"]));
@@ -236,7 +236,7 @@ fn reports_at6_voided_leaves_every_report() {
     assert_eq!(ie["expenses"]["totals"], json!(["153.41"]));
     let nw = b.run(
         "report.net_worth",
-        json!({"from": "2026-10-31", "to": "2026-10-31"}),
+        json!({"from": "2026-10-31", "to": "2026-10-31", "today": "2026-11-05"}),
     );
     assert_eq!(nw["liabilities"]["totals"], json!(["66.35"]));
     let cf = b.run("report.cash_flow", october());
@@ -347,4 +347,36 @@ fn reports_edge_cases() {
         json!({"from": "2026-10-01", "to": "2026-10-31", "depth": 1}),
     );
     assert_eq!(r["total"], "13.00");
+}
+
+#[test]
+fn reports_net_worth_stops_at_today() {
+    // app-desktop.md AT45 / reports.md revision 2.
+    let (mut b, _) = test_book();
+    let r = b.run(
+        "report.net_worth",
+        json!({"from": "2026-01-01", "to": "2026-12-31", "today": "2026-10-19", "interval": "month"}),
+    );
+    let dates: Vec<&str> = r["dates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap())
+        .collect();
+    assert_eq!(dates.len(), 10);
+    assert_eq!(&dates[8..], ["2026-09-30", "2026-10-19"]);
+    assert_eq!(r["periods"][9]["label"], "2026-10-19");
+    assert_eq!(r["net_worth"].as_array().unwrap().len(), 10);
+    // A range entirely in the past is unchanged.
+    let r = b.run(
+        "report.net_worth",
+        json!({"from": "2026-09-01", "to": "2026-10-31", "today": "2026-11-05"}),
+    );
+    assert_eq!(r["dates"], json!(["2026-09-30", "2026-10-31"]));
+    // Today on a period end: no duplicate.
+    let r = b.run(
+        "report.net_worth",
+        json!({"from": "2026-09-01", "to": "2026-12-31", "today": "2026-10-31"}),
+    );
+    assert_eq!(r["dates"], json!(["2026-09-30", "2026-10-31"]));
 }

@@ -16,6 +16,8 @@ pub(crate) struct ScheduledState {
     pub estimate: Option<EstimateForm>,
     pub confirm_delete: Option<(String, String)>,
     pub error: Option<String>,
+    /// (generation|today, rows) for Home's Coming up.
+    pub coming: Option<(String, Vec<Value>)>,
 }
 
 /// The Repeats choices, in order.
@@ -151,9 +153,26 @@ const UPCOMING_COLS: [Col; 7] = [
     Col::flex("Account", 60.0, 2.0),
     Col::flex("Category", 60.0, 2.0),
     Col::fixed("Amount", 110.0, Align::Right),
-    Col::flex("Repeats", 60.0, 2.0),
+    Col::fixed("Repeats", 110.0, Align::Left),
     Col::fixed("Actions", 168.0, Align::Center),
 ];
+
+/// Repeats gets priority over Payee, Account and Category: it is as wide as its
+/// longest summary (within limits), and the other text columns shrink first.
+fn with_repeats_width<const N: usize>(ui: &Ui, cols: &[Col; N], summaries: &[&str]) -> [Col; N] {
+    let widest = summaries
+        .iter()
+        .map(|t| crate::layout::text_width(ui, t, 12.0))
+        .fold(110.0, f32::max)
+        .min(300.0);
+    let mut out = *cols;
+    for c in &mut out {
+        if c.title == "Repeats" {
+            *c = Col::fixed("Repeats", widest, Align::Left);
+        }
+    }
+    out
+}
 
 fn shift_days(date: &str, days: i32) -> String {
     date.parse::<mc_core::Date>()
@@ -170,6 +189,29 @@ pub(crate) fn upcoming_rows(app: &mut App) -> Vec<Value> {
     app.read("schedule.upcoming", json!({"today": today, "to": to}))
         .map(|v| v.list("occurrences").to_vec())
         .unwrap_or_default()
+}
+
+/// The next five pending occurrences that are not overdue, however far ahead
+/// (Home's Coming up). Looks up to two years ahead; cached per book change.
+pub(crate) fn coming_up(app: &mut App) -> Vec<Value> {
+    let today = app.today();
+    let key = format!("{}|{today}", app.generation);
+    if let Some((k, rows)) = &app.scheduled.coming {
+        if *k == key {
+            return rows.clone();
+        }
+    }
+    let to = shift_days(&today, 731);
+    let rows: Vec<Value> = app
+        .read("schedule.upcoming", json!({"today": today, "to": to}))
+        .map(|v| v.list("occurrences").to_vec())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| o.str("when") != "overdue")
+        .take(5)
+        .collect();
+    app.scheduled.coming = Some((key, rows.clone()));
+    rows
 }
 
 fn amount_text(o: &Value) -> String {
@@ -192,8 +234,10 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         ui.label("Nothing is scheduled in the next 30 days.");
         return;
     }
-    let spans = crate::layout::columns(&UPCOMING_COLS, ui.available_width(), GAP);
-    widgets::header_row(ui, &UPCOMING_COLS, &spans);
+    let summaries: Vec<&str> = rows.iter().map(|r| r.str("summary")).collect();
+    let cols = with_repeats_width(ui, &UPCOMING_COLS, &summaries);
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_row(ui, &cols, &spans);
     let soon_days: Vec<u64> = rows
         .iter()
         .filter(|r| r.str("when") == "due_soon")
@@ -333,7 +377,7 @@ const ALL_COLS: [Col; 7] = [
     Col::flex("Name", 80.0, 3.0),
     Col::flex("Account", 60.0, 2.0),
     Col::fixed("Amount", 110.0, Align::Right),
-    Col::flex("Repeats", 60.0, 3.0),
+    Col::fixed("Repeats", 110.0, Align::Left),
     Col::fixed("Next due", 92.0, Align::Left),
     Col::fixed("Status", 64.0, Align::Left),
     Col::fixed("Actions", 190.0, Align::Center),
@@ -348,8 +392,10 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
         ui.label("No schedules yet. Use New schedule… or Repeat this… on a register row.");
         return;
     }
-    let spans = crate::layout::columns(&ALL_COLS, ui.available_width(), GAP);
-    widgets::header_row(ui, &ALL_COLS, &spans);
+    let summaries: Vec<&str> = list.iter().map(|r| r.str("summary")).collect();
+    let cols = with_repeats_width(ui, &ALL_COLS, &summaries);
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_row(ui, &cols, &spans);
     egui::ScrollArea::vertical()
         .id_salt("all-schedules")
         .auto_shrink([false, true])

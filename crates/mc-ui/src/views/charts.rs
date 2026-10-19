@@ -11,7 +11,7 @@ use crate::theme;
 
 const HEIGHT: f32 = 190.0;
 const LEFT: f32 = 76.0;
-const BOTTOM: f32 = 20.0;
+const BOTTOM: f32 = 36.0;
 
 fn to_f(d: Decimal) -> f32 {
     d.to_string().parse().unwrap_or(0.0)
@@ -41,33 +41,74 @@ fn area(ui: &mut Ui, height: f32, desc: &str) -> (Rect, egui::Response) {
     (rect, resp)
 }
 
-/// Value axis from `lo` to `hi` (both inclusive of 0) mapped onto `plot` vertically.
+/// A round tick step (1, 2 or 5 × a power of ten) giving about four intervals.
+pub(crate) fn nice_step(span: f64) -> f64 {
+    if span <= 0.0 || !span.is_finite() {
+        return 1.0;
+    }
+    let raw = span / 4.0;
+    let pow = 10f64.powf(raw.log10().floor());
+    let unit = raw / pow;
+    let m = if unit <= 1.0 {
+        1.0
+    } else if unit <= 2.0 {
+        2.0
+    } else if unit <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    (m * pow).max(1.0)
+}
+
+/// Round ticks covering `lo..=hi` (which include zero), zero among them.
+pub(crate) fn ticks(lo: f64, hi: f64) -> Vec<f64> {
+    let step = nice_step(hi - lo);
+    let first = (lo / step).floor() as i64;
+    let last = (hi / step).ceil() as i64;
+    let last = if last == first { first + 1 } else { last };
+    (first..=last).map(|k| k as f64 * step).collect()
+}
+
+/// Value axis on round ticks, mapped onto `plot` vertically.
 struct Axis {
     lo: f32,
     hi: f32,
+    ticks: Vec<f64>,
     plot: Rect,
 }
 
 impl Axis {
     fn new(values: impl Iterator<Item = f32>, plot: Rect) -> Self {
-        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+        let (mut lo, mut hi) = (0.0f64, 0.0f64);
         for v in values {
-            lo = lo.min(v);
-            hi = hi.max(v);
+            lo = lo.min(f64::from(v));
+            hi = hi.max(f64::from(v));
         }
-        if (hi - lo).abs() < f32::EPSILON {
-            hi = lo + 1.0;
+        let ticks = ticks(lo, hi);
+        let lo = ticks.first().copied().unwrap_or(0.0) as f32;
+        let hi = ticks.last().copied().unwrap_or(1.0) as f32;
+        Self {
+            lo,
+            hi,
+            ticks,
+            plot,
         }
-        Self { lo, hi, plot }
     }
 
     fn y(&self, v: f32) -> f32 {
         self.plot.bottom() - (v - self.lo) / (self.hi - self.lo) * self.plot.height()
     }
 
+    /// The tick labels, for the accessible description.
+    fn labels(&self) -> Vec<String> {
+        self.ticks.iter().map(|t| whole(*t as f32)).collect()
+    }
+
     fn draw(&self, ui: &Ui, painter: &egui::Painter) {
         let font = egui::TextStyle::Small.resolve(ui.style());
-        for v in [self.lo, (self.lo + self.hi) / 2.0, self.hi] {
+        for t in &self.ticks {
+            let v = *t as f32;
             let y = self.y(v);
             painter.line_segment(
                 [pos2(self.plot.left(), y), pos2(self.plot.right(), y)],
@@ -87,6 +128,11 @@ impl Axis {
             Stroke::new(1.0, grey(ui)),
         );
     }
+}
+
+/// Note the axis ticks for assistive technology (and tests).
+fn note_ticks(ui: &mut Ui, axis: &Axis) {
+    super::widgets::a11y_note(ui, &format!("Axis ticks: {}", axis.labels().join("; ")));
 }
 
 /// Horizontal bars, largest first (the caller passes them in order).
@@ -146,16 +192,27 @@ fn plot_rect(rect: Rect) -> Rect {
 
 fn x_labels(ui: &Ui, painter: &egui::Painter, plot: Rect, labels: &[String], centers: &[f32]) {
     let font = egui::TextStyle::Small.resolve(ui.style());
+    // The table's short labels: "Oct" with the year under the first month of a year.
+    let heads = super::period_table::headers(labels);
     // Thin out labels that would overlap.
     let step = (labels.len() as f32 * 64.0 / plot.width().max(1.0))
         .ceil()
         .max(1.0) as usize;
-    for (i, (l, x)) in labels.iter().zip(centers).enumerate() {
-        if i % step == 0 {
+    for (i, ((year, short), x)) in heads.iter().zip(centers).enumerate() {
+        if i % step == 0 || year.is_some() {
             painter.text(
                 pos2(*x, plot.bottom() + 3.0),
                 egui::Align2::CENTER_TOP,
-                l,
+                short,
+                font.clone(),
+                grey(ui),
+            );
+        }
+        if let Some(y) = year {
+            painter.text(
+                pos2(*x, plot.bottom() + 18.0),
+                egui::Align2::CENTER_TOP,
+                y,
                 font.clone(),
                 grey(ui),
             );
@@ -175,6 +232,7 @@ pub(crate) fn paired(ui: &mut Ui, labels: &[String], series: [(&str, &[Decimal])
     let all = series.iter().flat_map(|(_, v)| v.iter().map(|d| to_f(*d)));
     let axis = Axis::new(all.collect::<Vec<_>>().into_iter(), plot);
     axis.draw(ui, &painter);
+    note_ticks(ui, &axis);
     let n = labels.len() as f32;
     let slot = plot.width() / n;
     let bar_w = (slot * 0.32).min(28.0);
@@ -241,6 +299,7 @@ pub(crate) fn lines(ui: &mut Ui, labels: &[String], series: &[(&str, Vec<Decimal
         .collect();
     let axis = Axis::new(all.into_iter(), plot);
     axis.draw(ui, &painter);
+    note_ticks(ui, &axis);
     let n = labels.len().max(1) as f32;
     let x = |i: usize| {
         if labels.len() <= 1 {

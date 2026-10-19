@@ -1,6 +1,11 @@
-//! app-desktop.md revision 4 acceptance tests (32–42): Scheduled, Budget, Reports,
-//! Home additions and book-file errors.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+//! app-desktop.md revision 4 and 5 acceptance tests (32–46): Scheduled, Budget,
+//! Reports, Home additions, book-file errors, period tables and chart axes.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_arithmetic
+)]
 
 mod common;
 
@@ -473,7 +478,7 @@ fn app_desktop_at40_income_expense_report_and_export() {
     click(&mut h, "Income & expenses");
     custom_period(&mut h, "2026-09-01", "2026-10-31");
     for text in [
-        "2026-09", "2026-10", "Salary", "2,500.00", "41.07", "177.06", "-41.07", "2,322.94",
+        "2026", "Sep", "Oct", "–", "Salary", "2,500.00", "41.07", "177.06", "-41.07", "2,322.94",
         "2,281.87",
     ] {
         assert!(
@@ -662,5 +667,152 @@ fn app_desktop_at42_unwritable_folder_message() {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+// ----- Revision 5 ------------------------------------------------------------------
+
+fn preset(h: &mut H, name: &str) {
+    click(h, "Period");
+    click(h, name);
+    h.run();
+}
+
+#[test]
+fn app_desktop_at43_period_columns_scroll_with_fixed_category_and_total() {
+    let mut h = reports_book();
+    let size = egui::vec2(1200.0, 800.0);
+    h.set_size(size);
+    click(&mut h, "Reports");
+    click(&mut h, "Income & expenses");
+    preset(&mut h, "This year");
+    // Short month headers, the year once above January.
+    for m in ["Jan", "Sep", "Oct", "Dec", "2026"] {
+        assert!(present(&h, m), "{m}");
+    }
+    // No amount is cut off: no drawn text with digits ends in "…".
+    let cut: Vec<String> = smallest_text(&h)
+        .into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| t.contains('…') && t.chars().any(|c| c.is_ascii_digit()))
+        .collect();
+    assert!(cut.is_empty(), "truncated amounts: {cut:?}");
+    // Zeros are a dimmed dash; the exact numbers are there.
+    assert!(present(&h, "–"));
+    assert!(present(&h, "2,500.00") && present(&h, "2,281.87"));
+    let total = rect(&h, "Total");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(window.contains_rect(total), "Total at {total:?}");
+    let category = rect(&h, "Category");
+    let dec_before = rect(&h, "Dec");
+    assert!(
+        dec_before.max.x > total.min.x,
+        "December starts out of view"
+    );
+    h.get_by_label("Dec").scroll_to_me();
+    h.run();
+    h.run();
+    assert_eq!(rect(&h, "Total"), total, "Total stays in place");
+    assert_eq!(rect(&h, "Category"), category, "Category stays in place");
+    let dec = rect(&h, "Dec");
+    assert!(
+        dec.max.x <= total.min.x + 1.0 && dec.min.x > category.max.x,
+        "December scrolled into view: {dec:?}"
+    );
+}
+
+/// Parse "1,000" style tick labels.
+fn tick_values(label: &str) -> Vec<f64> {
+    label
+        .trim_start_matches("Axis ticks: ")
+        .split("; ")
+        .map(|t| t.replace(',', "").parse::<f64>().unwrap())
+        .collect()
+}
+
+fn is_round_step(step: f64) -> bool {
+    let pow = 10f64.powf(step.log10().floor());
+    let unit = (step / pow * 1000.0).round() / 1000.0;
+    [1.0, 2.0, 5.0, 10.0].contains(&unit)
+}
+
+#[test]
+fn app_desktop_at44_round_chart_ticks_and_text_size() {
+    let mut h = reports_book();
+    click(&mut h, "Reports");
+    for report in ["Income & expenses", "Net worth"] {
+        click(&mut h, report);
+        preset(&mut h, "This year");
+        let labels = labels_containing(&h, "Axis ticks: ");
+        assert_eq!(labels.len(), 1, "{report}: {labels:?}");
+        let ticks = tick_values(&labels[0]);
+        assert!(ticks.len() >= 2, "{report}: {ticks:?}");
+        assert!(ticks.contains(&0.0), "{report}: zero is a tick: {ticks:?}");
+        let step = ticks[1] - ticks[0];
+        assert!(is_round_step(step), "{report}: step {step} in {ticks:?}");
+        for w in ticks.windows(2) {
+            assert!(
+                (w[1] - w[0] - step).abs() < 1e-6,
+                "{report}: evenly spaced {ticks:?}"
+            );
+        }
+        assert_min_text(&h, report);
+    }
+}
+
+#[test]
+fn app_desktop_at45_net_worth_ends_today() {
+    let mut h = reports_book();
+    let r = cmd(
+        &mut h,
+        "report.net_worth",
+        json!({"from": "2026-01-01", "to": "2026-12-31", "today": "2026-10-19", "interval": "month"}),
+    );
+    let dates: Vec<&str> = r["dates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap())
+        .collect();
+    assert_eq!(&dates[dates.len() - 2..], ["2026-09-30", "2026-10-19"]);
+    h.state_mut().set_today("2026-10-19");
+    click(&mut h, "Reports");
+    click(&mut h, "Net worth");
+    preset(&mut h, "This year");
+    assert!(present(&h, "2026-10-19"), "today is the last column");
+    assert!(
+        !present(&h, "Nov") && !present(&h, "Dec"),
+        "no future month ends"
+    );
+}
+
+#[test]
+fn app_desktop_at46_coming_up_reaches_beyond_30_days() {
+    let (mut h, _book) = harness_with_chart();
+    h.state_mut().set_today("2026-10-20");
+    cmd(
+        &mut h,
+        "schedule.create",
+        bill("Soon", "2026-10-25", "10.00", json!({})),
+    );
+    cmd(
+        &mut h,
+        "schedule.create",
+        bill("Later", "2026-11-29", "20.00", json!({})),
+    );
+    cmd(
+        &mut h,
+        "schedule.create",
+        bill("Much later", "2026-12-29", "30.00", json!({})),
+    );
+    h.state_mut().navigate(mc_ui::View::Home);
+    h.run();
+    assert!(has(&h, "Coming up"));
+    for (date, payee) in [
+        ("2026-10-25", "Soon"),
+        ("2026-11-29", "Later"),
+        ("2026-12-29", "Much later"),
+    ] {
+        assert!(present(&h, date) && present(&h, payee), "{payee}");
     }
 }

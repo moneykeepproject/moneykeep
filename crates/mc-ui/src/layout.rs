@@ -174,6 +174,20 @@ pub fn bar_part(bar: egui::Rect, fraction: f32) -> egui::Rect {
     )
 }
 
+/// Width of a period table's name column: about a quarter of the width, 140–240.
+pub fn name_column(available: f32, total: f32) -> f32 {
+    ((available - total) * 0.28).clamp(140.0, 240.0)
+}
+
+/// The top and bottom halves of a rect.
+pub fn split_rows(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let mid = rect.center().y;
+    (
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), mid)),
+        egui::Rect::from_min_max(egui::pos2(rect.left(), mid), rect.max),
+    )
+}
+
 /// Place a widget into a cell with the column's alignment.
 pub fn put(
     ui: &mut egui::Ui,

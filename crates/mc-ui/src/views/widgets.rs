@@ -199,21 +199,6 @@ pub(crate) fn header_row(ui: &mut Ui, cols: &[crate::layout::Col], spans: &[(f32
     }
 }
 
-/// A header row with titles given at run time (one per column).
-pub(crate) fn header_titles(
-    ui: &mut Ui,
-    cols: &[crate::layout::Col],
-    titles: &[String],
-    spans: &[(f32, f32)],
-) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
-    for ((c, span), t) in cols.iter().zip(spans).zip(titles) {
-        crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
-            ui.add(egui::Label::new(RichText::new(t.as_str()).strong()).truncate())
-        });
-    }
-}
-
 /// Allocate one table row of height `h` across the full width.
 pub(crate) fn row_rect(ui: &mut Ui, h: f32, sense: Sense) -> (egui::Rect, egui::Response) {
     ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense)

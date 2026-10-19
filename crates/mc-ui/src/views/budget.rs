@@ -631,11 +631,15 @@ fn year(app: &mut App, ui: &mut Ui) {
                 .iter()
                 .find(|r| r.at("account").str("id") == id)
             {
-                return format!(
-                    "{} / {}",
-                    fmt::group(r.str("actual")),
-                    fmt::group(r.str("budget"))
-                );
+                // Zeros show as "–" (dimmed when the whole cell is zero).
+                let part = |a: &str| {
+                    if a.parse::<mc_core::Decimal>().is_ok_and(|d| d.is_zero()) {
+                        "–".to_owned()
+                    } else {
+                        fmt::group(a)
+                    }
+                };
+                return format!("{} / {}", part(r.str("actual")), part(r.str("budget")));
             }
         }
         String::new()
@@ -672,7 +676,12 @@ fn year(app: &mut App, ui: &mut Ui) {
                         ui.end_row();
                         for (id, _, _) in &lines {
                             for r in &reports {
-                                ui.label(RichText::new(cell(r, id)).monospace());
+                                let text = cell(r, id);
+                                let mut t = RichText::new(&text).monospace();
+                                if text == "– / –" {
+                                    t = RichText::new("–").monospace().color(widgets::muted(ui));
+                                }
+                                ui.label(t);
                             }
                             ui.end_row();
                         }

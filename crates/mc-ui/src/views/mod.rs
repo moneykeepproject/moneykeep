@@ -7,6 +7,7 @@ mod charts;
 mod history;
 mod home;
 mod import;
+mod period_table;
 mod reconcile;
 mod register;
 mod reports;

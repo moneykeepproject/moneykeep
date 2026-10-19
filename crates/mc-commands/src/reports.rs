@@ -595,7 +595,11 @@ struct NetWorthArgs {
 fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
     let (from, to) = resolve(ctx, &a.dates)?;
     let r = Ctx2::load(ctx)?;
-    let ps = periods(from, to, a.interval)?;
+    let today = match a.dates.today {
+        Some(t) => t,
+        None => today_utc()?,
+    };
+    let ps = future_trimmed(periods(from, to, a.interval)?, from, to, today);
     let depth = Some(a.depth.unwrap_or(1));
     let n = ps.len();
     let mut rows_by: HashMap<AccountId, Vec<Decimal>> = HashMap::new();
@@ -669,6 +673,24 @@ fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
         "change": r.money(change),
         "excluded": r.excluded(foreign),
     }))
+}
+
+/// Net worth over a range reaching past today: period ends after today are dropped
+/// and today becomes the last date (labelled with the date).
+fn future_trimmed(mut ps: Vec<Period>, from: Date, to: Date, today: Date) -> Vec<Period> {
+    if to <= today || today < from {
+        return ps;
+    }
+    ps.retain(|p| p.to <= today);
+    let start = ps.last().and_then(|p| p.to.next_day()).unwrap_or(from);
+    if ps.last().is_none_or(|p| p.to < today) {
+        ps.push(Period {
+            from: start,
+            to: today,
+            label: today.to_string(),
+        });
+    }
+    ps
 }
 
 // ----- report.cash_flow ------------------------------------------------------------

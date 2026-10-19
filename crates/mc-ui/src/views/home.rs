@@ -481,11 +481,8 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     // Coming up: the next five occurrences.
     ui.add_space(12.0);
     ui.label(RichText::new("Coming up").strong());
-    let next: Vec<&Value> = upcoming
-        .iter()
-        .filter(|o| o.str("when") != "overdue")
-        .take(5)
-        .collect();
+    let coming = super::scheduled::coming_up(app);
+    let next: Vec<&Value> = coming.iter().collect();
     if next.is_empty() {
         ui.label("Nothing scheduled.");
     }

@@ -124,7 +124,9 @@ type SidebarCache = (u64, bool, Vec<Value>, Vec<(String, String)>);
 #[derive(Debug, Default)]
 pub(crate) struct Sidebar {
     pub show_archived: bool,
-    cache: Option<SidebarCache>,
+    /// One entry per "include archived" setting (the sidebar and the Accounts view
+    /// may ask for different ones in the same frame).
+    cache: Vec<SidebarCache>,
 }
 
 /// Sidebar groups, in display order.
@@ -152,13 +154,14 @@ pub(crate) fn group_of(account: &Value) -> usize {
 }
 
 /// Accounts and their display balances (`account.list` + `account.balance`).
-fn accounts_with_balances(app: &mut App) -> (Vec<Value>, Vec<(String, String)>) {
+pub(crate) fn accounts_with_balances(
+    app: &mut App,
+    archived: bool,
+) -> (Vec<Value>, Vec<(String, String)>) {
     let generation = app.generation;
-    let archived = app.sidebar.show_archived;
-    if let Some((g, a, list, bal)) = &app.sidebar.cache {
-        if *g == generation && *a == archived {
-            return (list.clone(), bal.clone());
-        }
+    app.sidebar.cache.retain(|(g, ..)| *g == generation);
+    if let Some((_, _, list, bal)) = app.sidebar.cache.iter().find(|(_, a, ..)| *a == archived) {
+        return (list.clone(), bal.clone());
     }
     let list = app
         .read("account.list", json!({"include_archived": archived}))
@@ -178,7 +181,9 @@ fn accounts_with_balances(app: &mut App) -> (Vec<Value>, Vec<(String, String)>) 
             .unwrap_or_default();
         balances.push((id, shown));
     }
-    app.sidebar.cache = Some((generation, archived, list.clone(), balances.clone()));
+    app.sidebar
+        .cache
+        .push((generation, archived, list.clone(), balances.clone()));
     (list, balances)
 }
 
@@ -194,6 +199,16 @@ pub(crate) fn first_amount(map: &Value, commodity: &str) -> String {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "0.00".into())
+}
+
+/// An amount at the scale of its currency ("0" becomes "0.00" for USD).
+pub(crate) fn at_scale(amount: &str, commodity: &str) -> String {
+    match amount.parse::<mc_core::Decimal>() {
+        Ok(v) => {
+            mc_core::currency::format_amount(v, Some(mc_core::currency::minor_units(commodity)))
+        }
+        Err(_) => amount.to_owned(),
+    }
 }
 
 /// Total of the given accounts' own display balances, at the currency's scale.
@@ -222,9 +237,15 @@ fn sum_of(accounts: &[&Value], balances: &[(String, String)]) -> String {
 /// A group's accounts: its non-placeholder members, plus placeholder headings that
 /// have a descendant in the group (in tree order).
 fn group_members(list: &[Value], gi: usize) -> Vec<&Value> {
+    members_where(list, |a| group_of(a) == gi)
+}
+
+/// Non-placeholder accounts matching `pred`, plus placeholder headings that have a
+/// matching descendant (in tree order).
+pub(crate) fn members_where(list: &[Value], pred: impl Fn(&Value) -> bool) -> Vec<&Value> {
     let in_group: Vec<&Value> = list
         .iter()
-        .filter(|a| a.at("placeholder").as_bool() != Some(true) && group_of(a) == gi)
+        .filter(|a| a.at("placeholder").as_bool() != Some(true) && pred(a))
         .collect();
     let is_ancestor = |p: &Value, a: &Value| {
         a.str("full_name")
@@ -235,7 +256,7 @@ fn group_members(list: &[Value], gi: usize) -> Vec<&Value> {
             if a.at("placeholder").as_bool() == Some(true) {
                 in_group.iter().any(|m| is_ancestor(a, m))
             } else {
-                group_of(a) == gi
+                pred(a)
             }
         })
         .collect()
@@ -269,7 +290,8 @@ fn account_line(app: &mut App, ui: &mut Ui, a: &Value, balances: &[(String, Stri
 }
 
 pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
-    let (list, balances) = accounts_with_balances(app);
+    let archived = app.sidebar.show_archived;
+    let (list, balances) = accounts_with_balances(app, archived);
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (gi, group) in GROUPS.iter().enumerate() {
             let members = group_members(&list, gi);

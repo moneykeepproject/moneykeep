@@ -962,3 +962,195 @@ fn app_desktop_at25_no_text_under_12pt() {
     click(&mut h, "Assets:Checking");
     assert_min_text(&h, "import review");
 }
+
+// ----- Revision 3 -----------------------------------------------------------------
+
+#[test]
+fn app_desktop_at27_import_category_cell_fits_its_column() {
+    for size in [egui::vec2(1000.0, 700.0), egui::vec2(1200.0, 800.0)] {
+        let (mut h, _book) = harness_with_chart();
+        h.set_size(size);
+        spend(&mut h, "2026-10-03", "City Water", "42.10");
+        stage_checking_import(&mut h);
+        click(&mut h, "Account for section 1");
+        click(&mut h, "Assets:Checking");
+        assert!(has(&h, "Row 2 City Water: Matches existing"));
+        // The Category column runs from its (left-aligned) header to the Skip column.
+        let left = xs(&h, "Category").min.x - 1.0;
+        let right = xs(&h, "Skip").min.x;
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut widgets = vec![
+            xs(&h, "Category for row 1"),
+            xs(&h, "Always use this for Employer Payroll"),
+            xs(&h, "Category for row 3"),
+            xs(&h, "Always use this for Corner Grocery"),
+            h.get_by_label_contains("Matches 2026-10-03 City Water")
+                .rect(),
+        ];
+        let link = xs(&h, "Add as new instead");
+        widgets.push(link);
+        for w in &widgets {
+            assert!(
+                w.min.x >= left && w.max.x <= right,
+                "{size:?}: {w:?} outside the Category column {left}..{right}"
+            );
+        }
+        assert!(
+            window.contains_rect(link),
+            "{size:?}: link {link:?} not fully visible"
+        );
+    }
+}
+
+#[test]
+fn app_desktop_at28_reconcile_start_without_statement_has_no_or_line() {
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    open_register(&mut h, "Assets:Checking");
+    click(&mut h, "Reconcile…");
+    assert!(has(&h, "Statement date"));
+    let ors: Vec<String> = labels_containing(&h, "Or ")
+        .into_iter()
+        .filter(|l| l.starts_with("Or "))
+        .collect();
+    assert!(ors.is_empty(), "{ors:?}");
+    // The fields share one left edge (grid layout).
+    let (d, b) = (
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Statement date")
+            .rect(),
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Statement balance")
+            .rect(),
+    );
+    assert!((d.min.x - b.min.x).abs() < 0.5, "{d:?} / {b:?}");
+}
+
+#[test]
+fn app_desktop_at29_accounts_view_kinds_and_balances() {
+    let (mut h, _book) = harness_with_chart();
+    opening(&mut h, "1000.00");
+    spend(&mut h, "2026-10-03", "Shop", "42.50");
+    click(&mut h, "Accounts");
+    for slug in [
+        "bank",
+        "credit-card",
+        "opening-balances",
+        "owner-equity",
+        "asset",
+        "liability",
+        "income",
+        "expense",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(slug).count(),
+            0,
+            "internal slug {slug} shown"
+        );
+    }
+    for kind in [
+        "Bank",
+        "Credit card",
+        "Opening balances",
+        "Expense",
+        "Income",
+    ] {
+        assert!(h.query_all_by_label(kind).count() > 0, "kind label {kind}");
+    }
+    for group in [
+        "Cash & bank",
+        "Credit cards",
+        "Equity",
+        "Income",
+        "Expenses",
+    ] {
+        assert!(h.query_all_by_label(group).count() > 0, "group {group}");
+    }
+    let header = h
+        .query_all_by_label("Balance")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap();
+    // Balance cells carry the name "Balance of <account>: <amount>".
+    let cells: Vec<(String, egui::Rect)> = h
+        .query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Balance of ")))
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+        .collect();
+    let names: Vec<&str> = cells.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(cells.len(), 8, "{names:?}");
+    assert!(names.contains(&"Balance of Assets:Checking: 957.50"));
+    assert!(
+        names.contains(&"Balance of Liabilities:Visa: 0.00"),
+        "currency scale"
+    );
+    for (c, r) in &cells {
+        assert!(
+            (r.max.x - header.max.x).abs() < 1.5,
+            "{c} {r:?} / Balance {header:?}"
+        );
+    }
+    // The actions buttons share one column.
+    let acts: Vec<f32> = h
+        .query_all_by_label_contains("Actions for ")
+        .map(|n| n.rect().center().x)
+        .collect();
+    assert_eq!(acts.len(), 8);
+    assert!(acts.iter().all(|x| (x - acts[0]).abs() < 0.5), "{acts:?}");
+}
+
+#[test]
+fn app_desktop_at30_reconcile_view_without_account_shows_no_error() {
+    for spec in [
+        "reconcile",
+        "reconcile:",
+        "reconcile:No Such Account",
+        "register",
+    ] {
+        let (mut h, _book) = harness_with_chart();
+        h.state_mut().open_view_spec(spec);
+        h.run();
+        assert!(!has(&h, "Dismiss"), "{spec}: error banner");
+        assert!(labels_containing(&h, "not found").is_empty(), "{spec}");
+        let want = if spec.starts_with("reconcile") {
+            "Choose an account to reconcile"
+        } else {
+            "Choose an account to open its register"
+        };
+        assert!(has(&h, want), "{spec}");
+    }
+    // Choosing an account opens the reconcile start.
+    let (mut h, _book) = harness_with_chart();
+    h.state_mut().open_view_spec("reconcile");
+    h.run();
+    click(&mut h, "Assets:Checking");
+    assert!(has(&h, "Reconcile Assets:Checking"));
+    assert!(has(&h, "Statement date"));
+}
+
+#[test]
+fn app_desktop_at31_prefilled_category_opens_no_list() {
+    let (mut h, _book) = harness_with_chart();
+    spend(&mut h, "2026-10-02", "Costco", "80.00");
+    spend(&mut h, "2026-10-03", "Corner Cafe", "4.50");
+    open_register(&mut h, "Assets:Checking");
+    type_into(&mut h, "Entry payee", "Co");
+    h.run();
+    assert!(has(&h, "Payee suggestion Corner Cafe"));
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Tab);
+    h.run();
+    assert_eq!(value(&h, "Entry payee"), "Corner Cafe");
+    assert_eq!(value(&h, "Entry category"), "Expenses:Groceries");
+    assert_eq!(focused_count(&h), 1);
+    assert!(
+        labels_containing(&h, "Category suggestion ").is_empty(),
+        "{:?}",
+        labels_containing(&h, "Category suggestion ")
+    );
+    // Typing in Category opens the list again.
+    h.get_by_label("Entry category").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Entry category").type_text("Gro");
+    h.run();
+    h.run();
+    assert!(has(&h, "Category suggestion Expenses:Groceries"));
+}

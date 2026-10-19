@@ -41,6 +41,8 @@ pub struct Col {
     pub min: f32,
     pub flex: f32,
     pub align: Align,
+    /// A fixed share of the table width (0 for none); such a column is not squeezed.
+    pub share: f32,
 }
 
 impl Col {
@@ -50,6 +52,17 @@ impl Col {
             min: width,
             flex: 0.0,
             align,
+            share: 0.0,
+        }
+    }
+    /// A column taking `share` (0..1) of the table width, at least `min`.
+    pub const fn share(title: &'static str, min: f32, share: f32, align: Align) -> Self {
+        Self {
+            title,
+            min,
+            flex: 0.0,
+            align,
+            share,
         }
     }
     pub const fn flex(title: &'static str, min: f32, flex: f32) -> Self {
@@ -58,6 +71,7 @@ impl Col {
             min,
             flex,
             align: Align::Left,
+            share: 0.0,
         }
     }
 }
@@ -68,7 +82,14 @@ impl Col {
 /// first.
 pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
     let gaps = gap * cols.len().saturating_sub(1) as f32;
-    let fixed: f32 = cols.iter().filter(|c| c.flex == 0.0).map(|c| c.min).sum();
+    let fixed_w = |c: &Col| {
+        if c.share > 0.0 {
+            (total * c.share).max(c.min)
+        } else {
+            c.min
+        }
+    };
+    let fixed: f32 = cols.iter().filter(|c| c.flex == 0.0).map(fixed_w).sum();
     let flex_min: f32 = cols.iter().filter(|c| c.flex > 0.0).map(|c| c.min).sum();
     let shares: f32 = cols.iter().map(|c| c.flex).sum();
     let spare = (total - gaps - fixed - flex_min).max(0.0);
@@ -89,7 +110,7 @@ pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
                         0.0
                     }
             } else {
-                c.min
+                fixed_w(c)
             };
             let out = (x, w);
             x += w + gap;
@@ -104,6 +125,35 @@ pub fn cell(row: egui::Rect, span: (f32, f32)) -> egui::Rect {
         egui::pos2(row.left() + span.0, row.top()),
         egui::vec2(span.1, row.height()),
     )
+}
+
+/// Split a cell into a left part and a right part `right` wide, `gap` apart; the
+/// left part shrinks first (to zero) so the right part always fits.
+pub fn split_right(rect: egui::Rect, right: f32, gap: f32) -> (egui::Rect, egui::Rect) {
+    let right = right.min(rect.width());
+    let r = egui::Rect::from_min_max(egui::pos2(rect.right() - right, rect.top()), rect.max);
+    let l = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2((r.left() - gap).max(rect.left()), rect.bottom()),
+    );
+    (l, r)
+}
+
+/// Width of a single line of body text plus `extra` (icon, padding).
+pub fn text_width(ui: &egui::Ui, text: &str, extra: f32) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    w.ceil() + extra
+}
+
+/// Width of a checkbox with a one-line label.
+pub fn checkbox_width(ui: &egui::Ui, label: &str) -> f32 {
+    let s = ui.spacing();
+    text_width(ui, label, s.icon_width + s.icon_spacing + 4.0)
 }
 
 /// Place a widget into a cell with the column's alignment.
@@ -135,6 +185,26 @@ mod tests {
         Col::flex("Memo", 60.0, 1.0),
         Col::fixed("Balance", 100.0, Align::Right),
     ];
+
+    #[test]
+    fn share_columns_keep_their_share() {
+        let cols = [
+            Col::flex("Payee", 80.0, 1.0),
+            Col::share("Category", 100.0, 0.25, Align::Left),
+        ];
+        let s = columns(&cols, 800.0, 0.0);
+        assert_eq!(s[1].1, 200.0);
+        assert_eq!(s[0].1, 600.0);
+        let (l, r) = split_right(
+            egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 20.0)),
+            30.0,
+            4.0,
+        );
+        assert_eq!(
+            (l.left(), l.right(), r.left(), r.right()),
+            (10.0, 76.0, 80.0, 110.0)
+        );
+    }
 
     #[test]
     fn fills_and_fits() {

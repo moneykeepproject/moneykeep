@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
 use super::{App, View};
+use crate::layout::{Align, Col};
 
 /// Friendly account kinds → (type, subtype).
 pub(crate) const KINDS: [(&str, &str, &str); 12] = [
@@ -48,32 +49,135 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     if let Some(e) = app.accounts.error.clone() {
         widgets::error_text(ui, &e);
     }
-    let list = app
-        .read("account.list", json!({"include_archived": true}))
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for a in &list {
-            ui.horizontal(|ui| {
-                ui.add_space(crate::layout::indent(
-                    a.at("depth").as_u64().unwrap_or(0),
-                    14.0,
-                ));
-                let mut name = RichText::new(a.str("name"));
-                if a.at("archived").as_bool() == Some(true) {
-                    name = name.color(widgets::muted(ui)).italics();
-                }
-                ui.label(name);
-                ui.label(widgets::secondary(ui, a.str("subtype")));
-                actions(app, ui, a);
-            });
-        }
-    });
+    account_tree(app, ui);
     new_account_dialog(app, ui);
     small_dialogs(app, ui);
 }
 
-fn actions(app: &mut App, ui: &mut Ui, a: &Value) {
+/// Accounts-view groups: the sidebar's, with Categories split into Income and
+/// Expenses.
+const TREE_GROUPS: [&str; 8] = [
+    "Cash & bank",
+    "Credit cards",
+    "Investments",
+    "Other assets",
+    "Loans & other debts",
+    "Equity",
+    "Income",
+    "Expenses",
+];
+
+fn tree_group(a: &Value) -> usize {
+    match super::home::group_of(a) {
+        6 if a.str("type") == "income" => 6,
+        6 => 7,
+        g => g,
+    }
+}
+
+/// A friendly kind label; never the internal type or subtype slug.
+pub(crate) fn kind_label(a: &Value) -> &'static str {
+    if a.at("placeholder").as_bool() == Some(true) {
+        return "Group";
+    }
+    match (a.str("type"), a.str("subtype")) {
+        (_, "bank") => "Bank",
+        (_, "cash") => "Cash",
+        (_, "credit-card") => "Credit card",
+        (_, "brokerage") => "Brokerage",
+        (_, "security") => "Security",
+        (_, "receivable") => "Money owed to me",
+        (_, "fixed-asset") => "Property or equipment",
+        (_, "loan") => "Loan",
+        (_, "other-liability") => "Other debt",
+        (_, "opening-balances") => "Opening balances",
+        (_, "owner-equity") => "Equity",
+        ("asset", _) => "Other asset",
+        ("liability", _) => "Debt",
+        ("equity", _) => "Equity",
+        ("income", _) => "Income",
+        _ => "Expense",
+    }
+}
+
+const TREE_COLS: [Col; 4] = [
+    Col::flex("Account", 120.0, 1.0),
+    Col::fixed("Kind", 160.0, Align::Left),
+    Col::fixed("Balance", 130.0, Align::Right),
+    Col::fixed("Actions", 64.0, Align::Center),
+];
+const TREE_GAP: f32 = 8.0;
+const TREE_ROW_H: f32 = 26.0;
+
+fn account_tree(app: &mut App, ui: &mut Ui) {
+    let (list, balances) = super::home::accounts_with_balances(app, true);
+    let spans = crate::layout::columns(&TREE_COLS, ui.available_width(), TREE_GAP);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    for (c, span) in TREE_COLS.iter().zip(&spans) {
+        crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
+            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+        });
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (gi, group) in TREE_GROUPS.iter().enumerate() {
+                let members = super::home::members_where(&list, |a| tree_group(a) == gi);
+                if members.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(*group).strong());
+                for a in members {
+                    let bal = balances
+                        .iter()
+                        .find(|(id, _)| id == a.str("id"))
+                        .map_or_else(|| "0".to_owned(), |(_, b)| b.clone());
+                    tree_row(
+                        app,
+                        ui,
+                        a,
+                        &super::home::at_scale(&bal, a.str("commodity")),
+                        &spans,
+                    );
+                }
+            }
+        });
+}
+
+fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, spans: &[(f32, f32)]) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), TREE_ROW_H),
+        egui::Sense::hover(),
+    );
+    let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
+    let depth = a.at("depth").as_u64().unwrap_or(0);
+    let full = a.str("full_name").to_owned();
+    crate::layout::put(ui, cell(0), Align::Left, |ui| {
+        ui.add_space(crate::layout::indent(depth, 14.0));
+        let mut name = RichText::new(a.str("name"));
+        if a.at("archived").as_bool() == Some(true) {
+            name = name.color(widgets::muted(ui)).italics();
+        }
+        if a.at("placeholder").as_bool() == Some(true) {
+            name = name.strong();
+        }
+        ui.add(egui::Label::new(name).truncate())
+            .on_hover_text(&full)
+    });
+    crate::layout::put(ui, cell(1), Align::Left, |ui| {
+        ui.add(egui::Label::new(widgets::secondary(ui, kind_label(a))).truncate())
+    });
+    crate::layout::put(ui, cell(2), Align::Right, |ui| {
+        widgets::amount_label(ui, balance, false)
+            .accessible_name(format!("Balance of {full}: {}", crate::fmt::group(balance)))
+            .on_hover_text(format!("{full} balance"))
+    });
+    crate::layout::put(ui, cell(3), Align::Center, |ui| actions(app, ui, a));
+}
+
+fn actions(app: &mut App, ui: &mut Ui, a: &Value) -> egui::Response {
     let id = a.str("id").to_owned();
     let full = a.str("full_name").to_owned();
     let run = |app: &mut App, cmd: &str| {
@@ -113,7 +217,7 @@ fn actions(app: &mut App, ui: &mut Ui, a: &Value) {
         }
     })
     .response
-    .accessible_name(format!("Actions for {full}"));
+    .accessible_name(format!("Actions for {full}"))
 }
 
 fn new_account_dialog(app: &mut App, ui: &mut Ui) {

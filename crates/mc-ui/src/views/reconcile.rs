@@ -55,6 +55,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
         .read("import.list", json!({"status": "committed"}))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
+    let mut offered = false;
     for b in batches {
         if let Some(full) = app.read("import.get", json!({"batch": b.str("id")})) {
             for s in full.list("sections") {
@@ -70,6 +71,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
                         c.str("date"),
                         fmt::group(c.str("amount"))
                     );
+                    offered = true;
                     if ui.button(label).clicked() {
                         app.reconcile_start_statement(account, s.str("statement"));
                     }
@@ -77,17 +79,26 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
             }
         }
     }
-    ui.label("Or enter the statement's closing date and balance:");
+    // The "Or …" line only makes sense under a captured-statement choice.
+    if offered {
+        ui.label("Or enter the statement's closing date and balance:");
+    }
     if app.reconcile.date.is_empty() {
         app.reconcile.date = super::register::today();
     }
-    hinted_row(ui, "Statement date", "YYYY-MM-DD", &mut app.reconcile.date);
-    hinted_row(
-        ui,
-        "Statement balance",
-        "e.g. 1,234.56",
-        &mut app.reconcile.balance,
-    );
+    // Label/field pairs in a grid so the fields share one left edge.
+    egui::Grid::new("reconcile-start")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            hinted_row(ui, "Statement date", "YYYY-MM-DD", &mut app.reconcile.date);
+            hinted_row(
+                ui,
+                "Statement balance",
+                "e.g. 1,234.56",
+                &mut app.reconcile.balance,
+            );
+        });
     if let Some(e) = app.reconcile.error.clone() {
         widgets::error_text(ui, &e);
     }
@@ -101,16 +112,16 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
 }
 
 /// A labelled field with a format hint.
+/// One grid row: label, then the field.
 fn hinted_row(ui: &mut Ui, name: &str, hint: &str, text: &mut String) {
-    ui.horizontal(|ui| {
-        let l = ui.label(name);
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(160.0)
-                .hint_text(hint),
-        )
-        .labelled_by(l.id);
-    });
+    let l = ui.label(name);
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(160.0)
+            .hint_text(hint),
+    )
+    .labelled_by(l.id);
+    ui.end_row();
 }
 
 fn candidate_list(app: &mut App, ui: &mut Ui, account: &str, title: &str, items: &[Value]) {

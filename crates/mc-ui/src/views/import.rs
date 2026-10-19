@@ -247,7 +247,7 @@ const IMPORT_COLS: [Col; 7] = [
     Col::flex("Memo", 60.0, 2.0),
     Col::fixed("Amount", 100.0, Align::Right),
     Col::fixed("What will happen", 168.0, Align::Left),
-    Col::flex("Category", 170.0, 4.0),
+    Col::share("Category", 160.0, 0.26, Align::Left),
     Col::fixed("Skip", 44.0, Align::Center),
 ];
 const IMPORT_GAP: f32 = 6.0;
@@ -312,9 +312,7 @@ fn row(
     }
     widgets::a11y_note(ui, &format!("Row {} {}: {chip}", i + 1, r.str("payee")));
     let cat = cell(5);
-    crate::layout::put(ui, cat, Align::Left, |ui| {
-        category_cell(app, ui, b, i, r, staged, resolved, cat.width())
-    });
+    category_cell(app, ui, b, i, r, staged, resolved, cat);
     // Skip: unticked and disabled until the section's account is chosen.
     let mut skip = resolved && r.str("action") == "skip";
     let was = skip;
@@ -344,8 +342,9 @@ fn category_cell(
     r: &Value,
     staged: bool,
     resolved: bool,
-    width: f32,
-) -> egui::Response {
+    cell: egui::Rect,
+) {
+    use crate::layout::{put, split_right, text_width};
     let id = r.str("id").to_owned();
     let others: Vec<String> = r
         .list("other")
@@ -354,67 +353,87 @@ fn category_cell(
         .collect();
     let current = others.join(", ");
     if !resolved {
-        return ui.label("");
+        return;
     }
     if r.str("class") == "match" {
+        // The match text truncates so the link always fits.
         let what = match_text(app, r);
-        let resp = ui
-            .add(egui::Label::new(&what).truncate())
-            .on_hover_text(&what);
-        if staged && ui.link("Add as new instead").clicked() {
+        const LINK: &str = "Add as new instead";
+        let link_w = if staged {
+            text_width(ui, LINK, 4.0)
+        } else {
+            0.0
+        };
+        let (text_rect, link_rect) = split_right(cell, link_w, 6.0);
+        put(ui, text_rect, Align::Left, |ui| {
+            ui.add(egui::Label::new(&what).truncate())
+                .on_hover_text(&what)
+        });
+        if staged && put(ui, link_rect, Align::Right, |ui| ui.link(LINK)).clicked() {
             set_row(app, b, &id, json!({"action": "create"}));
         }
-        return resp;
+        return;
     }
     if r.str("class") != "new" || !staged {
-        return ui.add(egui::Label::new(&current).truncate());
+        put(ui, cell, Align::Left, |ui| {
+            ui.add(egui::Label::new(&current).truncate())
+        });
+        return;
     }
     let by_rule = (r.str("other_source") == "rule").then(|| rule_names(app, r));
-    let picker_w = crate::layout::remaining(width, 90.0, 80.0);
+    // The "Always" checkbox keeps its width; the picker shrinks first.
+    let always_w = crate::layout::checkbox_width(ui, "Always");
+    let (picker_rect, always_rect) = split_right(cell, always_w, 6.0);
+    let picker_w = crate::layout::remaining(picker_rect.width(), 8.0, 0.0);
     let mut chosen: Option<String> = None;
     let selected = if current.is_empty() {
         "Choose…".to_owned()
     } else {
         current.clone()
     };
-    let resp = egui::ComboBox::from_id_salt(("row-category", &id))
-        .width(picker_w)
-        .selected_text(egui::RichText::new(&selected))
-        .show_ui(ui, |ui| {
-            let search = app.import.searches.entry(id.clone()).or_default();
-            ui.add(egui::TextEdit::singleline(search).hint_text("Search accounts"))
-                .accessible_name(format!("Search categories for row {}", i + 1))
-                .request_focus();
-            let q = search.trim().to_lowercase();
-            for a in app
-                .import
-                .accounts
-                .iter()
-                .filter(|a| a.at("placeholder").as_bool() != Some(true))
-            {
-                let name = a.str("full_name");
-                if !q.is_empty() && !name.to_lowercase().contains(&q) {
-                    continue;
+    let resp = put(ui, picker_rect, Align::Left, |ui| {
+        egui::ComboBox::from_id_salt(("row-category", &id))
+            .width(picker_w)
+            .selected_text(egui::RichText::new(&selected))
+            .show_ui(ui, |ui| {
+                let search = app.import.searches.entry(id.clone()).or_default();
+                ui.add(egui::TextEdit::singleline(search).hint_text("Search accounts"))
+                    .accessible_name(format!("Search categories for row {}", i + 1))
+                    .request_focus();
+                let q = search.trim().to_lowercase();
+                for a in app
+                    .import
+                    .accounts
+                    .iter()
+                    .filter(|a| a.at("placeholder").as_bool() != Some(true))
+                {
+                    let name = a.str("full_name");
+                    if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                        continue;
+                    }
+                    if ui.selectable_label(name == current, name).clicked() {
+                        chosen = Some(name.to_owned());
+                    }
                 }
-                if ui.selectable_label(name == current, name).clicked() {
-                    chosen = Some(name.to_owned());
-                }
-            }
-        })
-        .response
-        .accessible_name(format!("Category for row {}", i + 1));
-    if let Some(name) = &by_rule {
-        resp.clone().on_hover_text(format!("by rule: {name}"));
-    }
+            })
+            .response
+            .accessible_name(format!("Category for row {}", i + 1))
+    });
+    let hover = match &by_rule {
+        Some(name) => format!("{selected} (by rule: {name})"),
+        None => selected.clone(),
+    };
+    resp.on_hover_text(hover);
     let payee = r.str("payee").to_owned();
     let always = app.import.always.entry(id.clone()).or_insert(false);
     let mut always_v = *always;
     let label = format!("Always use this for {payee}");
-    if ui
-        .add(egui::Checkbox::new(&mut always_v, "Always"))
-        .accessible_name(label.as_str())
-        .on_hover_text(label.as_str())
-        .changed()
+    if put(ui, always_rect, Align::Left, |ui| {
+        ui.add(egui::Checkbox::new(&mut always_v, "Always"))
+            .accessible_name(label.as_str())
+            .on_hover_text(label.as_str())
+    })
+    .changed()
     {
         app.import.always.insert(id.clone(), always_v);
         // Ticking after choosing makes the rule for the current choice.
@@ -427,9 +446,6 @@ fn category_cell(
             );
         }
     }
-    if let Some(name) = by_rule {
-        ui.add(egui::Label::new(widgets::secondary(ui, format!("by rule: {name}"))).truncate());
-    }
     if let Some(name) = chosen {
         if name != current {
             let mut args = json!({"other_account": name});
@@ -440,7 +456,6 @@ fn category_cell(
         }
         app.import.searches.remove(&id);
     }
-    resp
 }
 
 /// "Matches <date> <payee> <amount>" for a matched row.

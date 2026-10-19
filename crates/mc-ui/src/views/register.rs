@@ -1009,6 +1009,12 @@ fn accept_payee(app: &mut App, s: &Value) {
     }
     e.payee_sugg.clear();
     e.payee_hl = None;
+    // A pre-filled Category opens no suggestion list until the user types there.
+    e.payee_query = e.payee.clone();
+    e.cat_query = e.category.clone();
+    e.cat_closed = e.category.clone();
+    e.cat_sugg.clear();
+    e.cat_hl = None;
     e.dirty = true;
 }
 

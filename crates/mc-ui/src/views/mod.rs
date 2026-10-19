@@ -155,26 +155,61 @@ impl App {
     /// `reconcile:<account>`.
     pub fn open_view_spec(&mut self, spec: &str) {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
-        let id = |app: &mut Self, r: &str| {
-            app.read("account.get", json!({"account": r}))
-                .map(|a| a.str("id").to_owned())
-        };
+        // A missing or unknown account opens the view with its account picker.
+        let account = self.resolve_account(arg).unwrap_or_default();
         match kind {
             "accounts" => self.navigate(View::Accounts),
             "settings" => self.navigate(View::Settings),
             "history" => self.navigate(View::History),
-            "register" => {
-                if let Some(account) = id(self, arg) {
-                    self.navigate(View::Register { account });
-                }
-            }
-            "reconcile" => {
-                if let Some(account) = id(self, arg) {
-                    self.navigate(View::Reconcile { account });
-                }
-            }
+            "register" => self.navigate(View::Register { account }),
+            "reconcile" => self.navigate(View::Reconcile { account }),
             _ => self.navigate(View::Home),
         }
+    }
+
+    /// The id of an account named by id, full name or code; `None` (and no error
+    /// message) when empty or unknown.
+    fn resolve_account(&mut self, r: &str) -> Option<String> {
+        if r.trim().is_empty() {
+            return None;
+        }
+        self.backend
+            .invoke("account.get", json!({"account": r}))
+            .ok()
+            .map(|a| a.str("id").to_owned())
+    }
+
+    /// In place of a view that needs an account it does not have: a plain message
+    /// and a list of accounts to choose from.
+    fn choose_account(&mut self, ui: &mut egui::Ui, reconcile: bool) {
+        let (title, message) = if reconcile {
+            ("Reconcile", "Choose an account to reconcile")
+        } else {
+            ("Register", "Choose an account to open its register")
+        };
+        ui.heading(title);
+        ui.label(message);
+        let list = self
+            .backend
+            .invoke("account.list", json!({}))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for a in list.iter().filter(|a| {
+                a.at("placeholder").as_bool() != Some(true)
+                    && (!reconcile || matches!(a.str("type"), "asset" | "liability"))
+            }) {
+                if ui.link(a.str("full_name")).clicked() {
+                    let account = a.str("id").to_owned();
+                    self.view = if reconcile {
+                        View::Reconcile { account }
+                    } else {
+                        View::Register { account }
+                    };
+                }
+            }
+        });
     }
 
     /// Drop keyboard focus from every widget (tests use this to leave a text field).
@@ -451,6 +486,12 @@ impl App {
             });
         egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
             View::Home => home::home(self, ui),
+            View::Register { account } | View::Reconcile { account }
+                if self.resolve_account(&account).is_none() =>
+            {
+                let reconcile = matches!(self.view, View::Reconcile { .. });
+                self.choose_account(ui, reconcile);
+            }
             View::Register { account } => register::view(self, ui, &account),
             View::Import { batch } => import::view(self, ui, &batch),
             View::Reconcile { account } => reconcile::view(self, ui, &account),

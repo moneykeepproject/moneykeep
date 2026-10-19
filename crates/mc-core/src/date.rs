@@ -55,6 +55,11 @@ impl Date {
         self.0.next_day().and_then(|d| Self::from_time(d).ok())
     }
 
+    /// Whole days from `self` to `other` (negative if `other` is earlier).
+    pub fn days_until(self, other: Date) -> i64 {
+        i64::from(other.0.to_julian_day()) - i64::from(self.0.to_julian_day())
+    }
+
     /// The date `days` days later (or earlier, if negative).
     pub fn add_days(self, days: i32) -> Option<Self> {
         let jd = self.0.to_julian_day().checked_add(days)?;
@@ -141,6 +146,8 @@ mod tests {
         assert_eq!(d.next_day().unwrap().to_string(), "2026-07-01");
         assert_eq!(d.previous_day().unwrap().to_string(), "2026-06-29");
         assert_eq!(d.add_days(-30).unwrap().to_string(), "2026-05-31");
+        assert_eq!(d.days_until("2026-07-03".parse().unwrap()), 3);
+        assert_eq!(d.days_until("2026-06-27".parse().unwrap()), -3);
     }
 
     #[test]

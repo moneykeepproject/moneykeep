@@ -24,11 +24,11 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 |---|---|---|
 | Account registers with running balance | core | — |
 | Payees and categories | core | — |
-| Categorisation rules and memorised transactions | core | — |
-| File import: OFX/QFX/QBO, QIF, CSV profiles | core | — |
-| Watched-folder auto-import | core | — |
-| Duplicate detection and match review | core | — |
-| Statement reconciliation | core | — |
+| Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
+| File import: OFX/QFX/QBO, QIF, CSV profiles | core | wip (Phase 2a: QIF and CSV profiles done, source-agnostic pipeline; OFX/QFX/QBO pending its spec) |
+| Watched-folder auto-import | core | done (Phase 2a) |
+| Duplicate detection and match review | core | done (Phase 2a) |
+| Statement reconciliation | core | done (Phase 2a) |
 | Scheduled and recurring transactions, reminders | core | — |
 | Budgets by category and period | budgets | — |
 | Loans and amortisation | core | — |

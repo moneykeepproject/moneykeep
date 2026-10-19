@@ -10,8 +10,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod watch;
+
 use clap::{Parser, Subcommand};
-use mc_commands::{Actor, Registry};
+use mc_commands::{Actor, FileReader, Registry};
 use mc_core::CommodityCode;
 use mc_store::Store;
 use serde_json::{Value, json};
@@ -103,6 +105,33 @@ enum Cmd {
         #[arg(long, default_value = "cli")]
         actor: String,
     },
+    /// Stage a bank file for review (registry command import.stage).
+    Import {
+        path: PathBuf,
+        /// The file to import (.qif, .csv; .ofx/.qfx/.qbo later).
+        file: PathBuf,
+        /// Target account (id, full name or code).
+        #[arg(long)]
+        account: Option<String>,
+        /// CSV profile name.
+        #[arg(long)]
+        profile: Option<String>,
+        /// QIF dates are day-first.
+        #[arg(long)]
+        dmy: bool,
+        #[arg(long, default_value = "cli")]
+        actor: String,
+    },
+    /// Watch the book's import folder until interrupted (setting import.watch_folder).
+    Watch {
+        path: PathBuf,
+        /// Seconds a file must stay unchanged before it is imported.
+        #[arg(long, default_value_t = 2)]
+        settle: u64,
+        /// Scan once (after waiting for the settle time) and exit.
+        #[arg(long)]
+        once: bool,
+    },
     /// Show recent audit history (registry command history.list).
     History {
         path: PathBuf,
@@ -127,12 +156,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// The CLI can read files for commands that take a path.
+struct LocalFiles;
+
+impl FileReader for LocalFiles {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(path).map_err(|e| e.to_string())
+    }
+}
+
 /// Run one registry command against a book file.
 fn invoke(path: &std::path::Path, actor: &str, command: &str, args: Value) -> Result<Value, Value> {
     let registry = Registry::with_builtins();
     let mut store = Store::open(path).map_err(|e| error("store_error", e))?;
     registry
-        .invoke(&mut store, &Actor(actor.to_owned()), command, args)
+        .invoke_with(
+            &mut store,
+            &Actor(actor.to_owned()),
+            command,
+            args,
+            Some(&LocalFiles),
+        )
         .map_err(|e| e.to_json())
 }
 
@@ -208,10 +252,67 @@ fn run(cli: Cli) -> Result<Value, Value> {
         ),
         Cmd::Undo { path, actor } => invoke(&path, &actor, "history.undo", json!({})),
         Cmd::Redo { path, actor } => invoke(&path, &actor, "history.redo", json!({})),
+        Cmd::Import {
+            path,
+            file,
+            account,
+            profile,
+            dmy,
+            actor,
+        } => invoke(
+            &path,
+            &actor,
+            "import.stage",
+            json!({
+                "path": file.display().to_string(),
+                "account": account,
+                "profile": profile,
+                "date_order": if dmy { "dmy" } else { "mdy" },
+            }),
+        ),
+        Cmd::Watch { path, settle, once } => run_watch(&path, settle, once),
         Cmd::History { path, limit } => {
             invoke(&path, "cli", "history.list", json!({ "limit": limit }))
         }
     }
+}
+
+fn run_watch(path: &std::path::Path, settle: u64, once: bool) -> Result<Value, Value> {
+    let registry = Registry::with_builtins();
+    let mut store = Store::open(path).map_err(|e| error("store_error", e))?;
+    let mut watcher = watch::Watcher::new(std::time::Duration::from_secs(settle));
+    let mut all = Vec::new();
+    loop {
+        let outcomes = watcher
+            .pass(&registry, &mut store)
+            .map_err(|e| error("watch_error", e))?;
+        for o in outcomes {
+            let v = match o {
+                watch::Outcome::Staged {
+                    file,
+                    batch,
+                    committed,
+                } => {
+                    json!({"staged": file.display().to_string(), "batch": batch, "committed": committed})
+                }
+                watch::Outcome::Failed { file, error } => {
+                    json!({"failed": file.display().to_string(), "error": error})
+                }
+            };
+            // Progress goes to stderr; stdout carries the final JSON only.
+            eprintln!("{v}");
+            all.push(v);
+        }
+        if once && watcher_idle(&watcher) {
+            return Ok(Value::Array(all));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// With `--once`, stop after the first pass that found nothing still settling.
+fn watcher_idle(w: &watch::Watcher) -> bool {
+    w.pending() == 0
 }
 
 fn error(code: &str, e: impl std::fmt::Display) -> Value {

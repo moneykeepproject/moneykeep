@@ -5,6 +5,7 @@ members = [
     "crates/mc-core",
     "crates/mc-store",
     "crates/mc-commands",
+    "crates/mc-import",
     "crates/mc-ledger",
     "crates/mc-mcp",
     "xtask",
@@ -24,6 +25,7 @@ publish = false
 mc-core = { path = "crates/mc-core" }
 mc-store = { path = "crates/mc-store" }
 mc-commands = { path = "crates/mc-commands" }
+mc-import = { path = "crates/mc-import" }
 mc-ledger = { path = "crates/mc-ledger" }
 mc-mcp = { path = "crates/mc-mcp" }
 rust_decimal = { version = "1", features = ["serde-str"] }
@@ -34,6 +36,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 schemars = "1.2"
+regex = { version = "1.12", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+sha2 = "0.10"
+base64 = "0.22"
 proptest = "1.11"
 tempfile = "3"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }

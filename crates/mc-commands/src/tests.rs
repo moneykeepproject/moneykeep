@@ -9,8 +9,12 @@ use serde_json::json;
 mod accounts_spec;
 mod audit_spec;
 mod balances_spec;
+mod import_props;
+mod import_spec;
 mod phase0;
 mod props;
+mod reconcile_spec;
+mod rules_spec;
 mod txns_spec;
 
 /// Test harness: a fresh in-memory book plus helpers.
@@ -80,6 +84,26 @@ impl Book {
         self.account(json!({"name": "Groceries", "type": "expense", "parent": "Expenses"}));
         self.account(json!({"name": "Liabilities", "type": "liability", "placeholder": true}));
         self.account(json!({"name": "Visa", "type": "liability", "subtype": "credit-card", "parent": "Liabilities"}));
+    }
+
+    /// Stage inline QIF content into `account`; returns the batch.
+    pub fn stage_qif(&mut self, content: &str, account: &str) -> Value {
+        self.run(
+            "import.stage",
+            json!({"format": "qif", "content": content, "account": account}),
+        )
+    }
+
+    /// Commit a batch.
+    pub fn commit(&mut self, batch: &Value) -> Value {
+        self.run("import.commit", json!({"batch": batch["id"]}))
+    }
+
+    pub fn txn_count(&mut self) -> usize {
+        self.run("txn.list", json!({"include_voided": true}))
+            .as_array()
+            .unwrap()
+            .len()
     }
 
     /// Two-split transaction `debit` +amount / `credit` -amount; returns its id.

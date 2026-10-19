@@ -157,6 +157,7 @@ fn build(
             quantity: canonical_amount(quantity, qty_dp),
             memo: clean(s.memo),
             reconcile: Reconcile::New,
+            fingerprint: None,
         });
     }
     sort_splits(&mut splits);
@@ -226,7 +227,9 @@ pub(crate) fn validate_change(
         check_transaction(n, &facts, &rules(ctx)?, gate)?;
     }
     check_archived_untouched(old, new, &facts)?;
-    check_reconciled_preserved(old, new)?;
+    if !ctx.unreconciling.get() {
+        check_reconciled_preserved(old, new)?;
+    }
     Ok(())
 }
 
@@ -397,6 +400,7 @@ fn reverse(ctx: &Ctx<'_>, a: ReverseArgs) -> CommandResult<Value> {
             quantity: -s.quantity,
             memo: s.memo.clone(),
             reconcile: Reconcile::New,
+            fingerprint: None,
         })
         .collect();
     sort_splits(&mut splits);

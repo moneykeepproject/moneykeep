@@ -13,8 +13,13 @@ const RULES: &[(&str, &[&str])] = &[
     ("mc-core", &[]),
     // Pure ledger rules (validation, balance arithmetic): no storage.
     ("mc-ledger", &["mc-core"]),
+    // Pure import logic: parsers take bytes, no file system or storage.
+    ("mc-import", &["mc-core"]),
     ("mc-store", &["mc-core"]),
-    ("mc-commands", &["mc-core", "mc-ledger", "mc-store"]),
+    (
+        "mc-commands",
+        &["mc-core", "mc-import", "mc-ledger", "mc-store"],
+    ),
     // The MCP front end calls the registry; it opens a store but never runs SQL.
     ("mc-mcp", &["mc-commands", "mc-store"]),
     (

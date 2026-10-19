@@ -210,6 +210,9 @@ pub struct Split {
     pub quantity: Decimal,
     pub memo: Option<String>,
     pub reconcile: Reconcile,
+    /// Import fingerprint of the downloaded row this split came from or was matched to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 /// A balanced journal entry.

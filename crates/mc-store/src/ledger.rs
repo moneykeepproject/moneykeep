@@ -108,7 +108,7 @@ pub(crate) fn read_accounts(conn: &Connection) -> StoreResult<Vec<Account>> {
 
 fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
     let mut stmt = conn.prepare(
-        "SELECT account_id, value, quantity, memo, reconcile FROM split
+        "SELECT account_id, value, quantity, memo, reconcile, import_fingerprint FROM split
          WHERE txn_id = ?1 ORDER BY idx",
     )?;
     let raws = stmt
@@ -119,17 +119,19 @@ fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     raws.into_iter()
-        .map(|(account, value, quantity, memo, reconcile)| {
+        .map(|(account, value, quantity, memo, reconcile, fingerprint)| {
             Ok(Split {
                 account: parse("split account", &account)?,
                 value: parse("split value", &value)?,
                 quantity: parse("split quantity", &quantity)?,
                 memo,
                 reconcile: parse("reconcile", &reconcile)?,
+                fingerprint,
             })
         })
         .collect()
@@ -332,8 +334,9 @@ impl WriteTx<'_> {
         self.tx
             .execute("DELETE FROM split WHERE txn_id = ?1", params![id])?;
         let mut stmt = self.tx.prepare(
-            "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile,
+                                import_fingerprint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         for (idx, s) in t.splits.iter().enumerate() {
             stmt.execute(params![
@@ -344,6 +347,7 @@ impl WriteTx<'_> {
                 s.quantity.to_string(),
                 s.memo,
                 s.reconcile.as_str(),
+                s.fingerprint,
             ])?;
         }
         Ok(())
@@ -455,6 +459,199 @@ impl WriteTx<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
             .map(|(m, k, v)| Ok((m, k, serde_json::from_str(&v)?)))
+            .collect()
+    }
+}
+
+// ----- documents -------------------------------------------------------------
+
+/// Tables holding JSON documents (import, rules, profiles, statements,
+/// reconciliations). The set is closed, so table names are never user input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DocTable {
+    ImportBatch,
+    ImportRow,
+    ImportAccountMap,
+    Statement,
+    CsvProfile,
+    Rule,
+    Reconciliation,
+}
+
+impl DocTable {
+    fn table(self) -> &'static str {
+        match self {
+            DocTable::ImportBatch => "import_batch",
+            DocTable::ImportRow => "import_row",
+            DocTable::ImportAccountMap => "import_account_map",
+            DocTable::Statement => "statement",
+            DocTable::CsvProfile => "csv_profile",
+            DocTable::Rule => "rule",
+            DocTable::Reconciliation => "reconciliation",
+        }
+    }
+}
+
+/// One stored document.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Doc {
+    pub id: String,
+    /// Group key (batch id, account id), indexed.
+    pub grp: Option<String>,
+    /// Order within the group.
+    pub ord: i64,
+    pub json: serde_json::Value,
+}
+
+/// A posted split, for import matching and reconciliation.
+#[derive(Debug, Clone)]
+pub struct AccountSplit {
+    pub txn_id: TransactionId,
+    pub index: usize,
+    pub date: Date,
+    pub entered_at: String,
+    pub payee: Option<String>,
+    pub quantity: Decimal,
+    pub reconcile: Reconcile,
+    pub fingerprint: Option<String>,
+}
+
+impl WriteTx<'_> {
+    pub fn get_doc(&self, t: DocTable, id: &str) -> StoreResult<Option<Doc>> {
+        let row = self
+            .tx
+            .query_row(
+                &format!("SELECT id, grp, ord, json FROM {} WHERE id = ?1", t.table()),
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(id, grp, ord, json)| {
+            Ok(Doc {
+                id,
+                grp,
+                ord,
+                json: serde_json::from_str(&json)?,
+            })
+        })
+        .transpose()
+    }
+
+    pub fn put_doc(&self, t: DocTable, d: &Doc) -> StoreResult<()> {
+        self.tx.execute(
+            &format!(
+                "INSERT INTO {} (id, grp, ord, json) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET grp = excluded.grp, ord = excluded.ord,
+                   json = excluded.json",
+                t.table()
+            ),
+            params![d.id, d.grp, d.ord, serde_json::to_string(&d.json)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_doc(&self, t: DocTable, id: &str) -> StoreResult<()> {
+        self.tx.execute(
+            &format!("DELETE FROM {} WHERE id = ?1", t.table()),
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Documents of a table, optionally only one group, ordered by `ord` then `id`.
+    pub fn docs(&self, t: DocTable, grp: Option<&str>) -> StoreResult<Vec<Doc>> {
+        let mut stmt = self.tx.prepare(&format!(
+            "SELECT id, grp, ord, json FROM {} WHERE (?1 IS NULL OR grp = ?1) ORDER BY ord, id",
+            t.table()
+        ))?;
+        let raws = stmt
+            .query_map(params![grp], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(id, grp, ord, json)| {
+                Ok(Doc {
+                    id,
+                    grp,
+                    ord,
+                    json: serde_json::from_str(&json)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a split in `account` carries `fingerprint`.
+    pub fn fingerprint_exists(&self, account: AccountId, fingerprint: &str) -> StoreResult<bool> {
+        Ok(self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM split WHERE account_id = ?1 AND import_fingerprint = ?2)",
+            params![account.to_string(), fingerprint],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Splits of posted transactions in `account` dated within `[from, to]`, in
+    /// register order.
+    pub fn account_splits(
+        &self,
+        account: AccountId,
+        from: Option<Date>,
+        to: Option<Date>,
+    ) -> StoreResult<Vec<AccountSplit>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT s.txn_id, s.idx, t.date, t.entered_at, t.payee, s.quantity, s.reconcile,
+                    s.import_fingerprint
+             FROM split s JOIN txn t ON t.id = s.txn_id
+             WHERE s.account_id = ?1 AND t.status = 'posted'
+               AND (?2 IS NULL OR t.date >= ?2) AND (?3 IS NULL OR t.date <= ?3)
+             ORDER BY t.date, t.entered_at, t.id, s.idx",
+        )?;
+        let raws = stmt
+            .query_map(
+                params![
+                    account.to_string(),
+                    from.map(|d| d.to_string()),
+                    to.map(|d| d.to_string())
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(txn, idx, date, entered_at, payee, qty, rec, fp)| {
+                Ok(AccountSplit {
+                    txn_id: parse("transaction id", &txn)?,
+                    index: usize::try_from(idx).map_err(|e| corrupt("split index", e))?,
+                    date: parse("date", &date)?,
+                    entered_at,
+                    payee,
+                    quantity: parse("quantity", &qty)?,
+                    reconcile: parse("reconcile", &rec)?,
+                    fingerprint: fp,
+                })
+            })
             .collect()
     }
 }

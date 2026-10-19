@@ -257,12 +257,14 @@ pub fn check_reconciled_preserved(
     Ok(())
 }
 
-/// True if the two versions differ only in split reconcile flags.
+/// True if the two versions differ only in split reconcile flags and import
+/// fingerprints (bookkeeping metadata that does not change any amount).
 pub fn only_reconcile_differs(old: &Transaction, new: &Transaction) -> bool {
     let strip = |t: &Transaction| {
         let mut t = t.clone();
         for s in &mut t.splits {
             s.reconcile = Reconcile::New;
+            s.fingerprint = None;
         }
         t
     };
@@ -281,14 +283,15 @@ pub fn sort_splits(splits: &mut [Split]) {
     });
 }
 
-/// Give each new split the reconcile state of the old split it corresponds to (same
-/// account, value and quantity, preferring the same memo); unmatched splits start at
-/// `n`.
+/// Give each new split the reconcile state and import fingerprint of the old split it
+/// corresponds to (same account, value and quantity, preferring the same memo);
+/// unmatched splits start at `n` with no fingerprint.
 pub fn inherit_reconcile(old: &[Split], new: &mut [Split]) {
     let mut old_used = vec![false; old.len()];
     let mut new_done = vec![false; new.len()];
     for n in new.iter_mut() {
         n.reconcile = Reconcile::New;
+        n.fingerprint = None;
     }
     for same_memo in [true, false] {
         for (ni, n) in new.iter_mut().enumerate() {
@@ -310,6 +313,7 @@ pub fn inherit_reconcile(old: &[Split], new: &mut [Split]) {
                     *d = true;
                 }
                 n.reconcile = o.reconcile;
+                n.fingerprint.clone_from(&o.fingerprint);
             }
         }
     }
@@ -381,6 +385,7 @@ mod tests {
             quantity: d(quantity),
             memo: None,
             reconcile: Reconcile::New,
+            fingerprint: None,
         }
     }
 

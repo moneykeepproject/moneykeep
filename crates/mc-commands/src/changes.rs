@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use mc_core::{Account, Date, Transaction};
+use mc_store::{Doc, DocTable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,6 +21,41 @@ pub(crate) enum Kind {
     Transaction,
     Setting,
     Book,
+    ImportBatch,
+    ImportRow,
+    ImportAccountMap,
+    Statement,
+    CsvProfile,
+    Rule,
+    Reconciliation,
+}
+
+impl Kind {
+    /// The document table of a document kind.
+    pub fn doc_table(self) -> Option<DocTable> {
+        Some(match self {
+            Kind::ImportBatch => DocTable::ImportBatch,
+            Kind::ImportRow => DocTable::ImportRow,
+            Kind::ImportAccountMap => DocTable::ImportAccountMap,
+            Kind::Statement => DocTable::Statement,
+            Kind::CsvProfile => DocTable::CsvProfile,
+            Kind::Rule => DocTable::Rule,
+            Kind::Reconciliation => DocTable::Reconciliation,
+            Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
+        })
+    }
+
+    pub fn of_table(t: DocTable) -> Kind {
+        match t {
+            DocTable::ImportBatch => Kind::ImportBatch,
+            DocTable::ImportRow => Kind::ImportRow,
+            DocTable::ImportAccountMap => Kind::ImportAccountMap,
+            DocTable::Statement => Kind::Statement,
+            DocTable::CsvProfile => Kind::CsvProfile,
+            DocTable::Rule => Kind::Rule,
+            DocTable::Reconciliation => Kind::Reconciliation,
+        }
+    }
 }
 
 /// Identity of an entity: kind plus id. Settings use `module/key`; the book uses its id.
@@ -195,6 +231,21 @@ impl Ctx<'_> {
             (Kind::Setting, setting_id(module, key)),
             snap(before),
             snap(value.cloned()),
+        );
+        Ok(())
+    }
+
+    /// Insert, replace (`new` Some) or delete (`new` None) a document.
+    pub(crate) fn save_doc(&self, t: DocTable, id: &str, new: Option<&Doc>) -> CommandResult<()> {
+        let old = self.tx.get_doc(t, id)?;
+        match new {
+            Some(d) => self.tx.put_doc(t, d)?,
+            None => self.tx.delete_doc(t, id)?,
+        }
+        self.log(
+            (Kind::of_table(t), id.to_owned()),
+            old.map(serde_json::to_value).transpose()?,
+            new.map(serde_json::to_value).transpose()?,
         );
         Ok(())
     }

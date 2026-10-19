@@ -9,7 +9,12 @@ mod balances;
 mod builtin;
 mod changes;
 mod history;
+mod import;
+pub use import::auto_committable;
 pub mod modules;
+mod profiles;
+mod reconcile;
+mod rules;
 mod txns;
 
 use std::cell::{Cell, RefCell};
@@ -136,6 +141,12 @@ pub fn args_schema<T: JsonSchema>() -> Value {
     v
 }
 
+/// Reads files for commands that accept a path (`import.stage`). Front ends that can
+/// touch the file system supply one; without it, such commands need inline content.
+pub trait FileReader {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String>;
+}
+
 /// Who is acting, recorded in the audit log.
 #[derive(Debug, Clone)]
 pub struct Actor(pub String);
@@ -161,6 +172,19 @@ pub struct Ctx<'a> {
     /// multi-currency gate does not apply (a disabled module hides data, it does not
     /// forbid restoring it). Every other rule still applies.
     pub(crate) restoring: Cell<bool>,
+    /// Replacement for the arguments recorded in the audit entry (e.g. a file's digest
+    /// instead of its content).
+    pub(crate) audit_args: RefCell<Option<Value>>,
+    pub(crate) files: Option<&'a dyn FileReader>,
+    /// Set while undoing a reconciliation: its splits leave the reconciled state and
+    /// its adjustment transaction (with a reconciled split) is removed.
+    pub(crate) unreconciling: Cell<bool>,
+}
+
+impl std::fmt::Debug for dyn FileReader + '_ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileReader")
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -172,6 +196,9 @@ impl<'a> Ctx<'a> {
             links: Cell::new(Links::default()),
             suppress_usage: Cell::new(false),
             restoring: Cell::new(false),
+            audit_args: RefCell::new(None),
+            files: None,
+            unreconciling: Cell::new(false),
         }
     }
 }
@@ -226,6 +253,10 @@ impl Registry {
         txns::register(&mut r);
         balances::register(&mut r);
         history::register(&mut r);
+        import::register(&mut r);
+        rules::register(&mut r);
+        profiles::register(&mut r);
+        reconcile::register(&mut r);
         r
     }
 
@@ -288,6 +319,18 @@ impl Registry {
         name: &str,
         args: Value,
     ) -> CommandResult<Value> {
+        self.invoke_with(store, actor, name, args, None)
+    }
+
+    /// Like [`Registry::invoke`], with a file reader for commands that take a path.
+    pub fn invoke_with(
+        &self,
+        store: &mut Store,
+        actor: &Actor,
+        name: &str,
+        args: Value,
+        files: Option<&dyn FileReader>,
+    ) -> CommandResult<Value> {
         let command = self
             .commands
             .iter()
@@ -302,15 +345,17 @@ impl Registry {
                     module: spec.module.to_owned(),
                 });
             }
-            let ctx = Ctx::new(tx, actor);
+            let mut ctx = Ctx::new(tx, actor);
+            ctx.files = files;
             let result = command.run(&ctx, args.clone())?;
             if spec.mutates {
                 let (before, after) = ctx.changes.borrow().to_audit();
                 let links = ctx.links.get();
+                let audit_args = ctx.audit_args.borrow_mut().take();
                 let seq = tx.append_audit_record(&AuditRecord {
                     actor: &actor.0,
                     command: spec.name,
-                    args: args.clone(),
+                    args: audit_args.unwrap_or_else(|| args.clone()),
                     result: result.clone(),
                     before,
                     after,

@@ -143,6 +143,28 @@ CREATE INDEX audit_log_undoes ON audit_log (undoes);
 CREATE INDEX audit_log_actor ON audit_log (actor, seq);
 "#,
     },
+    Migration {
+        version: 4,
+        name: "import, rules, CSV profiles, statements, reconciliation",
+        sql: r#"
+-- Fingerprint of the downloaded row a split came from or was matched to.
+ALTER TABLE split ADD COLUMN import_fingerprint TEXT;
+CREATE INDEX split_fingerprint ON split (account_id, import_fingerprint);
+
+-- Import and reconciliation entities are JSON documents with an indexed group key
+-- (batch id or account id) and an order key. The command layer owns their shape.
+CREATE TABLE import_batch (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE import_row (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE import_account_map (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE statement (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE csv_profile (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE rule (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE reconciliation (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX import_row_grp ON import_row (grp, ord);
+CREATE INDEX statement_grp ON statement (grp, ord);
+CREATE INDEX reconciliation_grp ON reconciliation (grp, ord);
+"#,
+    },
 ];
 
 /// Latest schema version this build understands.

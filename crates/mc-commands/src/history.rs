@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use mc_core::{Account, AccountId, Date, Transaction, TransactionId};
-use mc_store::AuditEntry;
+use mc_store::{AuditEntry, Doc};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,17 +105,33 @@ fn undo(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
             target.seq, target.command
         )));
     }
+    if crate::reconcile::NOT_UNDOABLE.contains(&target.command.as_str()) {
+        return Err(CommandError::Rejected(format!(
+            "{} cannot be undone with history.undo; use reconcile.unselect or reconcile.cancel instead",
+            target.command
+        )));
+    }
+    undo_entry(ctx, &target)?;
+    Ok(json!({ "undone": target.seq, "command": target.command }))
+}
+
+/// Reverse one audit entry (shared by history.undo and reconcile.undo_last).
+pub(crate) fn undo_entry(ctx: &Ctx<'_>, target: &AuditEntry) -> CommandResult<()> {
+    if target.command == "reconcile.finish" {
+        crate::reconcile::check_undo_finish(ctx, &target.result)?;
+        ctx.unreconciling.set(true);
+    }
     let after = parse_snapshots(target.after.as_ref())?;
     let before = parse_snapshots(target.before.as_ref())?;
     // Expected now: the entry's `after`. Target: its `before`.
     ctx.suppress_usage.set(true);
-    apply(ctx, &target, &after, &before)?;
+    apply(ctx, target, &after, &before)?;
     ctx.tx.forget_usage(target.seq)?;
     ctx.links.set(Links {
         undoes: Some(target.seq),
         redoes: None,
     });
-    Ok(json!({ "undone": target.seq, "command": target.command }))
+    Ok(())
 }
 
 fn redo(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
@@ -181,6 +197,14 @@ fn apply(
     // account deletions last (so splits always point at existing accounts).
     let rank = |(k, id): &(Kind, String)| match k {
         Kind::Setting | Kind::Book => 0,
+        // Import/rule/reconciliation documents never constrain ledger validation.
+        Kind::ImportBatch
+        | Kind::ImportRow
+        | Kind::ImportAccountMap
+        | Kind::Statement
+        | Kind::CsvProfile
+        | Kind::Rule
+        | Kind::Reconciliation => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -247,6 +271,23 @@ fn apply(
                     return Err(stale(entry, "the setting"));
                 }
                 ctx.save_setting(module, key, value_of(tgt).as_ref())?;
+            }
+            kind @ (Kind::ImportBatch
+            | Kind::ImportRow
+            | Kind::ImportAccountMap
+            | Kind::Statement
+            | Kind::CsvProfile
+            | Kind::Rule
+            | Kind::Reconciliation) => {
+                let Some(table) = kind.doc_table() else {
+                    continue;
+                };
+                let exp: Option<Doc> = decode(exp)?;
+                let tgt: Option<Doc> = decode(tgt)?;
+                if ctx.tx.get_doc(table, id)? != exp {
+                    return Err(stale(entry, "an import, rule or reconciliation record"));
+                }
+                ctx.save_doc(table, id, tgt.as_ref())?;
             }
             Kind::Book => {
                 let date_of = |v: Option<&Value>| -> CommandResult<Option<Date>> {

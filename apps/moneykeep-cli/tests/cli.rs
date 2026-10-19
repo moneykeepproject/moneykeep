@@ -221,3 +221,86 @@ fn second_writer_gets_a_clear_busy_error() {
     let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(err["error"]["code"], "busy", "{err}");
 }
+
+fn fixture(path: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/fixtures")
+        .join(path)
+}
+
+#[test]
+fn import_pipeline_at10_watch_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    let watch = dir.path().join("inbox");
+    std::fs::create_dir(&watch).unwrap();
+    // A file outside the watch folder must never be touched.
+    let outside = dir.path().join("outside.qif");
+    std::fs::copy(fixture("qif/bank-three.qif"), &outside).unwrap();
+    run_ok(&["init", book]);
+    run_ok(&[
+        "run",
+        book,
+        "account.create",
+        r#"{"name":"Checking","type":"asset","subtype":"bank"}"#,
+    ]);
+    let set = format!(
+        r#"{{"module":"core","key":"import.watch_folder","value":{}}}"#,
+        serde_json::json!(watch.to_str().unwrap())
+    );
+    run_ok(&["run", book, "setting.set", &set]);
+    std::fs::copy(fixture("qif/bank-three.qif"), watch.join("october.qif")).unwrap();
+    std::fs::write(watch.join("broken.qif"), "!Type:Nonsense\nD1/1/2026\n").unwrap();
+    std::fs::write(watch.join("notes.txt"), "not an import").unwrap();
+
+    let out = run_ok(&["watch", book, "--once", "--settle", "0"]);
+    let out = out.as_array().unwrap();
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(watch.join("imported/october.qif").exists());
+    assert!(watch.join("failed/broken.qif").exists());
+    let note = std::fs::read_to_string(watch.join("failed/broken.qif.error.txt")).unwrap();
+    assert!(note.contains("line 1"), "{note}");
+    assert!(!watch.join("october.qif").exists() && !watch.join("broken.qif").exists());
+    assert!(
+        watch.join("notes.txt").exists(),
+        "unsupported files are left alone"
+    );
+    assert!(outside.exists());
+    // auto_commit is false: staged, not committed, nothing in the ledger.
+    let staged = out.iter().find(|o| o.get("staged").is_some()).unwrap();
+    assert_eq!(staged["committed"], false);
+    let batches = run_ok(&["run", book, "import.list", r#"{"status":"staged"}"#]);
+    assert_eq!(batches.as_array().unwrap().len(), 1);
+    assert_eq!(
+        run_ok(&["run", book, "txn.list"]).as_array().unwrap().len(),
+        0
+    );
+    let hist = run_ok(&["history", book, "--limit", "1"]);
+    assert_eq!(hist[0]["actor"], "watch");
+    // A second file with the same name is archived with a numeric suffix.
+    std::fs::copy(fixture("qif/bank-three.qif"), watch.join("october.qif")).unwrap();
+    run_ok(&["watch", book, "--once", "--settle", "0"]);
+    assert!(watch.join("imported/october (1).qif").exists());
+}
+
+#[test]
+fn import_subcommand_reads_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    run_ok(&[
+        "run",
+        book,
+        "account.create",
+        r#"{"name":"Checking","type":"asset","subtype":"bank"}"#,
+    ]);
+    let f = fixture("qif/bank-three.qif");
+    let batch = run_ok(&["import", book, f.to_str().unwrap(), "--account", "Checking"]);
+    assert_eq!(batch["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(batch["source"], "bank-three.qif");
+    let commit = format!(r#"{{"batch":"{}"}}"#, batch["id"].as_str().unwrap());
+    let out = run_ok(&["run", book, "import.commit", &commit]);
+    assert_eq!(out["created"], 3);
+}

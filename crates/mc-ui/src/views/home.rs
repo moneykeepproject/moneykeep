@@ -55,6 +55,13 @@ fn start_column(app: &mut App, ui: &mut Ui) {
     ui.heading(RichText::new("MoneyKeep").size(28.0));
     if let Some((text, _)) = app.message.clone() {
         widgets::error_text(ui, &text);
+        if let Some(d) = app.message_details.clone() {
+            egui::CollapsingHeader::new("Details")
+                .id_salt("start-details")
+                .show(ui, |ui| {
+                    ui.label(d);
+                });
+        }
     }
     ui.add_space(16.0);
     ui.group(|ui| {
@@ -432,12 +439,78 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
             ));
         }
     }
-    if items.is_empty() {
+    // Scheduled transactions: overdue, and due in the next 7 days.
+    let upcoming = super::scheduled::upcoming_rows(app);
+    let today = app.today();
+    let week = today
+        .parse::<mc_core::Date>()
+        .ok()
+        .and_then(|d| d.add_days(7))
+        .map(|d| d.to_string())
+        .unwrap_or_default();
+    let overdue = upcoming
+        .iter()
+        .filter(|o| o.str("when") == "overdue")
+        .count();
+    let soon = upcoming
+        .iter()
+        .filter(|o| o.str("when") != "overdue" && o.str("due") <= week.as_str())
+        .count();
+    if overdue > 0 {
+        let s = if overdue == 1 { "" } else { "s" };
+        items.push((
+            format!("{overdue} scheduled transaction{s} overdue"),
+            View::Scheduled,
+        ));
+    }
+    if soon > 0 {
+        items.push((format!("{soon} due in the next 7 days"), View::Scheduled));
+    }
+    let failures = app.schedule_failures.clone();
+    if items.is_empty() && failures.is_empty() {
         ui.label("Nothing needs your attention.");
+    }
+    for f in &failures {
+        widgets::error_text(ui, f);
     }
     for (label, view) in items {
         if ui.link(&label).clicked() {
             app.navigate(view);
         }
     }
+    // Coming up: the next five occurrences.
+    ui.add_space(12.0);
+    ui.label(RichText::new("Coming up").strong());
+    let next: Vec<&Value> = upcoming
+        .iter()
+        .filter(|o| o.str("when") != "overdue")
+        .take(5)
+        .collect();
+    if next.is_empty() {
+        ui.label("Nothing scheduled.");
+    }
+    egui::Grid::new("coming-up")
+        .num_columns(3)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for o in next {
+                let payee = if o.str("payee").is_empty() {
+                    o.str("name")
+                } else {
+                    o.str("payee")
+                };
+                ui.label(o.str("due"));
+                ui.label(payee);
+                let amount = o.at("money").str("amount");
+                ui.label(
+                    RichText::new(fmt::group(if amount.is_empty() {
+                        o.str("amount")
+                    } else {
+                        amount
+                    }))
+                    .monospace(),
+                );
+                ui.end_row();
+            }
+        });
 }

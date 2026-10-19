@@ -46,6 +46,11 @@ pub fn decrease_color(dark: bool) -> Color32 {
     }
 }
 
+/// The accent colour for the theme.
+pub fn accent(dark: bool) -> Color32 {
+    if dark { TEAL_DARK_MODE } else { TEAL }
+}
+
 /// Apply the theme to an egui context.
 pub fn apply(ctx: &egui::Context, theme: Theme) {
     apply_text_sizes(ctx);

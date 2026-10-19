@@ -1,0 +1,718 @@
+//! Reports: the report list on the left, the selected report on the right with its
+//! controls, a chart (where it has one) and the exact table from the command.
+
+use egui::{Id, RichText, Sense, Ui};
+use mc_core::Decimal;
+use serde_json::{Value, json};
+
+use super::widgets::{self, Json};
+use super::{App, AppEvent, charts};
+use crate::fmt;
+use crate::layout::{Align, Col};
+
+#[derive(Debug, Default)]
+pub(crate) struct ReportsState {
+    pub report: usize,
+    pub preset: usize,
+    pub from: String,
+    pub to: String,
+    pub interval: usize,
+    pub top_level: bool,
+    /// Account filter (full name); empty for the report's default accounts.
+    pub account: String,
+    pub drill: Option<(String, Vec<Value>)>,
+    cache: Option<(String, Value)>,
+}
+
+/// (command name, title)
+pub(crate) const REPORTS: [(&str, &str); 5] = [
+    ("spending", "Spending"),
+    ("income_expense", "Income & expenses"),
+    ("net_worth", "Net worth"),
+    ("cash_flow", "Cash flow"),
+    ("payees", "Payees"),
+];
+
+const PRESETS: [(&str, &str); 9] = [
+    ("this_month", "This month"),
+    ("last_month", "Last month"),
+    ("this_quarter", "This quarter"),
+    ("this_year", "This year"),
+    ("year_to_date", "Year to date"),
+    ("last_12_months", "Last 12 months"),
+    ("last_year", "Last year"),
+    ("all", "All"),
+    ("custom", "Custom…"),
+];
+
+const INTERVALS: [(&str, &str); 3] = [("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
+
+fn name(app: &App) -> &'static str {
+    REPORTS.get(app.reports.report).map_or("spending", |r| r.0)
+}
+
+/// The report command's arguments from the controls.
+fn args(app: &App) -> Value {
+    let report = name(app);
+    let mut a = json!({"today": app.today()});
+    match PRESETS.get(app.reports.preset).map(|p| p.0) {
+        Some("custom") | None => {
+            if !app.reports.from.trim().is_empty() {
+                widgets::set(&mut a, "from", json!(app.reports.from.trim()));
+            }
+            if !app.reports.to.trim().is_empty() {
+                widgets::set(&mut a, "to", json!(app.reports.to.trim()));
+            }
+        }
+        Some(p) => widgets::set(&mut a, "preset", json!(p)),
+    }
+    if matches!(report, "income_expense" | "net_worth") {
+        let i = INTERVALS.get(app.reports.interval).map_or("month", |x| x.0);
+        widgets::set(&mut a, "interval", json!(i));
+    }
+    if matches!(report, "spending" | "income_expense" | "net_worth") {
+        let depth = if app.reports.top_level { 1 } else { 99 };
+        widgets::set(&mut a, "depth", json!(depth));
+    }
+    if matches!(report, "spending" | "cash_flow" | "payees") && !app.reports.account.is_empty() {
+        widgets::set(&mut a, "accounts", json!([app.reports.account]));
+    }
+    a
+}
+
+fn data(app: &mut App) -> Option<Value> {
+    let command = format!("report.{}", name(app));
+    let a = args(app);
+    let key = format!("{}|{command}|{a}", app.generation);
+    if let Some((k, v)) = &app.reports.cache {
+        if *k == key {
+            return Some(v.clone());
+        }
+    }
+    let v = app.read(&command, a)?;
+    app.reports.cache = Some((key, v.clone()));
+    Some(v)
+}
+
+pub(crate) fn view(app: &mut App, ui: &mut Ui) {
+    ui.heading("Reports");
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(150.0);
+            for (i, (_, title)) in REPORTS.iter().enumerate() {
+                let selected = app.reports.report == i;
+                let resp = ui.selectable_label(selected, *title);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
+                });
+                if resp.clicked() {
+                    app.reports.report = i;
+                }
+            }
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            controls(app, ui);
+            ui.separator();
+            let Some(d) = data(app) else {
+                return;
+            };
+            ui.label(widgets::secondary(
+                ui,
+                format!("{} to {}", d.str("from"), d.str("to")),
+            ));
+            egui::ScrollArea::vertical()
+                .id_salt("report-body")
+                .auto_shrink([false, true])
+                .show(ui, |ui| match name(app) {
+                    "spending" => spending(app, ui, &d),
+                    "income_expense" => income_expense(app, ui, &d),
+                    "net_worth" => net_worth(ui, &d),
+                    "cash_flow" => cash_flow(ui, &d),
+                    _ => payees(app, ui, &d),
+                });
+        });
+    });
+    drill_dialog(app, ui);
+}
+
+fn combo(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) {
+    egui::ComboBox::from_id_salt(("report", label))
+        .selected_text(items.get(*selected).copied().unwrap_or(""))
+        .show_ui(ui, |ui| {
+            for (i, t) in items.iter().enumerate() {
+                ui.selectable_value(selected, i, *t);
+            }
+        })
+        .response
+        .accessible_name(label);
+}
+
+fn controls(app: &mut App, ui: &mut Ui) {
+    let report = name(app);
+    ui.horizontal_wrapped(|ui| {
+        let presets: Vec<&str> = PRESETS.iter().map(|p| p.1).collect();
+        combo(ui, "Period", &mut app.reports.preset, &presets);
+        if PRESETS.get(app.reports.preset).map(|p| p.0) == Some("custom") {
+            widgets::field(ui, "From date", &mut app.reports.from, 96.0);
+            widgets::field(ui, "To date", &mut app.reports.to, 96.0);
+        }
+        if matches!(report, "income_expense" | "net_worth") {
+            let items: Vec<&str> = INTERVALS.iter().map(|p| p.1).collect();
+            combo(ui, "Interval", &mut app.reports.interval, &items);
+        }
+        if matches!(report, "spending" | "income_expense" | "net_worth") {
+            let mut d = usize::from(app.reports.top_level);
+            combo(ui, "Depth", &mut d, &["All levels", "Top-level only"]);
+            app.reports.top_level = d == 1;
+        }
+        if matches!(report, "spending" | "cash_flow" | "payees") {
+            let money: Vec<String> = app
+                .read("account.list", json!({}))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter(|a| matches!(a.str("type"), "asset" | "liability"))
+                .map(|a| a.str("full_name").to_owned())
+                .collect();
+            let shown = if app.reports.account.is_empty() {
+                "Default accounts".to_owned()
+            } else {
+                app.reports.account.clone()
+            };
+            egui::ComboBox::from_id_salt("report-accounts")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(app.reports.account.is_empty(), "Default accounts")
+                        .clicked()
+                    {
+                        app.reports.account.clear();
+                    }
+                    for m in &money {
+                        if ui.selectable_label(app.reports.account == *m, m).clicked() {
+                            app.reports.account.clone_from(m);
+                        }
+                    }
+                })
+                .response
+                .accessible_name("Accounts");
+        }
+        if ui.button("Export CSV…").clicked() {
+            let a = json!({"report": report, "args": args(app), "format": "csv"});
+            if let Some(e) = app.read("report.export", a) {
+                app.emit(AppEvent::SaveFile {
+                    file_name: e.str("file_name").to_owned(),
+                    content: e.str("content").to_owned(),
+                });
+            }
+        }
+    });
+}
+
+// ----- tables ----------------------------------------------------------------------
+
+const ROW_H: f32 = 26.0;
+const GAP: f32 = 6.0;
+
+fn dec(s: &str) -> Decimal {
+    s.parse().unwrap_or_default()
+}
+
+fn amount(ui: &mut Ui, rect: egui::Rect, text: &str, strong: bool) -> egui::Response {
+    let mut t = RichText::new(fmt::group(text)).monospace();
+    if strong {
+        t = t.strong();
+    }
+    crate::layout::put(ui, rect, Align::Right, |ui| {
+        ui.add(egui::Label::new(t).truncate())
+    })
+    .on_hover_text(fmt::group(text))
+}
+
+/// One table row: a name and amounts; returns whether the name was clicked.
+fn table_row(
+    ui: &mut Ui,
+    spans: &[(f32, f32)],
+    name: &str,
+    indent: u64,
+    amounts: &[String],
+    strong: bool,
+    clickable: bool,
+) -> bool {
+    let (rect, resp) = widgets::row_rect(
+        ui,
+        ROW_H,
+        if clickable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let first = widgets::cell_of(rect, spans, 0);
+    crate::layout::put(ui, first, Align::Left, |ui| {
+        ui.add_space(crate::layout::indent(indent, 14.0));
+        let mut t = RichText::new(name);
+        if strong {
+            t = t.strong();
+        }
+        ui.add(egui::Label::new(t).truncate()).on_hover_text(name)
+    });
+    for (k, a) in amounts.iter().enumerate() {
+        amount(ui, widgets::cell_of(rect, spans, k + 1), a, strong);
+    }
+    if clickable {
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("Show transactions for {name}"),
+            )
+        });
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    resp.clicked()
+}
+
+fn heading_row(ui: &mut Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).strong());
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().unwrap_or("").to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn spending(app: &mut App, ui: &mut Ui, d: &Value) {
+    let rows = d.list("rows").to_vec();
+    // Chart: top 10, the rest as "Other".
+    let mut items: Vec<(String, Decimal)> = rows
+        .iter()
+        .take(10)
+        .map(|r| (r.str("full_name").to_owned(), dec(r.str("amount"))))
+        .collect();
+    let rest: Decimal = rows.iter().skip(10).fold(Decimal::ZERO, |t, r| {
+        t.checked_add(dec(r.str("amount"))).unwrap_or(t)
+    });
+    if !rest.is_zero() {
+        items.push(("Other".into(), rest));
+    }
+    let desc = format!(
+        "Spending chart: {}",
+        items
+            .iter()
+            .map(|(n, v)| format!("{n} {}", fmt::group(&v.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    charts::hbars(ui, &items, &desc);
+    let cols = [
+        Col::flex("Category", 120.0, 1.0),
+        Col::fixed("Amount", 120.0, Align::Right),
+        Col::fixed("Percent", 80.0, Align::Right),
+    ];
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_row(ui, &cols, &spans);
+    for r in &rows {
+        let name = r.str("full_name");
+        let pct = r.str("percent");
+        if table_row(
+            ui,
+            &spans,
+            name,
+            0,
+            &[r.str("amount").to_owned(), format!("{pct}%")],
+            false,
+            true,
+        ) {
+            drill_account(app, r.str("id"), name, d);
+        }
+    }
+    table_row(
+        ui,
+        &spans,
+        "Total",
+        0,
+        &[d.str("total").to_owned()],
+        true,
+        false,
+    );
+    excluded(ui, d);
+}
+
+fn income_expense(app: &mut App, ui: &mut Ui, d: &Value) {
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
+    let inc: Vec<Decimal> = strs(d.at("income").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let exp: Vec<Decimal> = strs(d.at("expenses").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let net: Vec<Decimal> = strs(d.at("net").at("amounts"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let desc = format!(
+        "Income and expenses chart by period: {}",
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!(
+                "{l} income {} expenses {} net {}",
+                fmt::group(&inc.get(i).copied().unwrap_or_default().to_string()),
+                fmt::group(&exp.get(i).copied().unwrap_or_default().to_string()),
+                fmt::group(&net.get(i).copied().unwrap_or_default().to_string())
+            ))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    charts::paired(
+        ui,
+        &labels,
+        [("Income", &inc), ("Expenses", &exp), ("Net", &net)],
+        &desc,
+    );
+    let mut cols = vec![Col::flex("Category", 110.0, 2.0)];
+    let mut titles = vec!["Category".to_owned()];
+    for l in &labels {
+        let mut c = Col::flex("", 64.0, 1.0);
+        c.align = Align::Right;
+        cols.push(c);
+        titles.push(l.clone());
+    }
+    cols.push(Col::fixed("Total", 104.0, Align::Right));
+    titles.push("Total".into());
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_titles(ui, &cols, &titles, &spans);
+    for (key, title) in [("income", "Income"), ("expenses", "Expenses")] {
+        heading_row(ui, title);
+        let section = d.at(key);
+        for r in section.list("rows") {
+            let mut amounts = strs(r.at("amounts"));
+            amounts.push(r.str("total").to_owned());
+            let name = r.str("full_name");
+            let depth = r.at("depth").as_u64().unwrap_or(0);
+            if table_row(ui, &spans, name, depth, &amounts, false, true) {
+                drill_account(app, r.str("id"), name, d);
+            }
+        }
+        let mut totals = strs(section.at("totals"));
+        totals.push(section.str("total").to_owned());
+        table_row(
+            ui,
+            &spans,
+            &format!("Total {}", title.to_lowercase()),
+            0,
+            &totals,
+            true,
+            false,
+        );
+    }
+    let mut net_row = strs(d.at("net").at("amounts"));
+    net_row.push(d.at("net").str("total").to_owned());
+    table_row(ui, &spans, "Net", 0, &net_row, true, false);
+    excluded(ui, d);
+}
+
+fn net_worth(ui: &mut Ui, d: &Value) {
+    let labels = strs(d.at("dates"));
+    let nw: Vec<Decimal> = strs(d.at("net_worth")).iter().map(|s| dec(s)).collect();
+    let assets: Vec<Decimal> = strs(d.at("assets").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let liabilities: Vec<Decimal> = strs(d.at("liabilities").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let desc = format!(
+        "Net worth chart: {}",
+        labels
+            .iter()
+            .zip(&nw)
+            .map(|(l, v)| format!("{l} {}", fmt::group(&v.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    charts::lines(
+        ui,
+        &labels,
+        &[
+            ("Net worth", nw),
+            ("Assets", assets),
+            ("Liabilities", liabilities),
+        ],
+        &desc,
+    );
+    let mut cols = vec![Col::flex("Account", 110.0, 2.0)];
+    let mut titles = vec!["Account".to_owned()];
+    for l in &labels {
+        let mut c = Col::flex("", 80.0, 1.0);
+        c.align = Align::Right;
+        cols.push(c);
+        titles.push(l.clone());
+    }
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_titles(ui, &cols, &titles, &spans);
+    for (key, title) in [("assets", "Assets"), ("liabilities", "Liabilities")] {
+        heading_row(ui, title);
+        for r in d.at(key).list("rows") {
+            let depth = r.at("depth").as_u64().unwrap_or(0);
+            table_row(
+                ui,
+                &spans,
+                r.str("full_name"),
+                depth,
+                &strs(r.at("amounts")),
+                false,
+                false,
+            );
+        }
+        table_row(
+            ui,
+            &spans,
+            &format!("Total {}", title.to_lowercase()),
+            0,
+            &strs(d.at(key).at("totals")),
+            true,
+            false,
+        );
+    }
+    table_row(
+        ui,
+        &spans,
+        "Net worth",
+        0,
+        &strs(d.at("net_worth")),
+        true,
+        false,
+    );
+    ui.label(format!("Change {}", fmt::group(d.str("change"))));
+    excluded(ui, d);
+}
+
+fn cash_flow(ui: &mut Ui, d: &Value) {
+    let cols = [
+        Col::flex("Item", 140.0, 1.0),
+        Col::fixed("Amount", 130.0, Align::Right),
+    ];
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_row(ui, &cols, &spans);
+    table_row(
+        ui,
+        &spans,
+        "Opening",
+        0,
+        &[d.str("opening").to_owned()],
+        true,
+        false,
+    );
+    for (key, title) in [("inflows", "Inflows"), ("outflows", "Outflows")] {
+        heading_row(ui, title);
+        for r in d.at(key).list("rows") {
+            table_row(
+                ui,
+                &spans,
+                r.str("name"),
+                1,
+                &[r.str("amount").to_owned()],
+                false,
+                false,
+            );
+        }
+        table_row(
+            ui,
+            &spans,
+            &format!("Total {}", title.to_lowercase()),
+            0,
+            &[d.at(key).str("total").to_owned()],
+            true,
+            false,
+        );
+    }
+    table_row(
+        ui,
+        &spans,
+        "Internal transfers",
+        0,
+        &[d.str("internal").to_owned()],
+        false,
+        false,
+    );
+    table_row(
+        ui,
+        &spans,
+        "Closing",
+        0,
+        &[d.str("closing").to_owned()],
+        true,
+        false,
+    );
+    ui.label(widgets::secondary(
+        ui,
+        format!("Check: difference {}", d.str("difference")),
+    ));
+    excluded(ui, d);
+}
+
+fn payees(app: &mut App, ui: &mut Ui, d: &Value) {
+    let cols = [
+        Col::flex("Payee", 120.0, 1.0),
+        Col::fixed("Transactions", 96.0, Align::Right),
+        Col::fixed("Spent", 110.0, Align::Right),
+        Col::fixed("Received", 110.0, Align::Right),
+    ];
+    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    widgets::header_row(ui, &cols, &spans);
+    for r in d.list("rows") {
+        let name = r.str("payee");
+        let amounts = [
+            r.at("count").to_string(),
+            r.str("spent").to_owned(),
+            r.str("received").to_owned(),
+        ];
+        // The count is not an amount: show it without grouping changes.
+        if table_row(ui, &spans, name, 0, &amounts, false, true) {
+            drill_payee(app, name, d);
+        }
+    }
+}
+
+fn excluded(ui: &mut Ui, d: &Value) {
+    let ex = d.list("excluded");
+    if !ex.is_empty() {
+        let names: Vec<&str> = ex.iter().map(|e| e.str("full_name")).collect();
+        ui.label(widgets::secondary(
+            ui,
+            format!(
+                "Not included (not in the base currency): {}",
+                names.join(", ")
+            ),
+        ));
+    }
+}
+
+// ----- drill-down ------------------------------------------------------------------
+
+fn drill_account(app: &mut App, id: &str, name: &str, d: &Value) {
+    let Some(list) = app.read(
+        "txn.list",
+        json!({"account": id, "from": d.str("from"), "to": d.str("to")}),
+    ) else {
+        return;
+    };
+    let rows = list
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| {
+            let mine: Decimal = t
+                .list("splits")
+                .iter()
+                .filter(|s| s.str("account") == id || s.str("account_name").starts_with(&format!("{name}:")))
+                .fold(Decimal::ZERO, |acc, s| acc.checked_add(dec(s.str("value"))).unwrap_or(acc));
+            json!({"date": t.str("date"), "account": name, "payee": t.str("payee"), "memo": t.str("memo"), "amount": mine.to_string()})
+        })
+        .collect();
+    app.reports.drill = Some((name.to_owned(), rows));
+}
+
+fn drill_payee(app: &mut App, payee: &str, d: &Value) {
+    let Some(list) = app.read(
+        "txn.list",
+        json!({"from": d.str("from"), "to": d.str("to")}),
+    ) else {
+        return;
+    };
+    let wanted = payee.trim().to_lowercase();
+    let accounts = app
+        .read("account.list", json!({}))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let is_money = |id: &str| {
+        accounts
+            .iter()
+            .any(|a| a.str("id") == id && matches!(a.str("type"), "asset" | "liability"))
+    };
+    let rows = list
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|t| {
+            let p = t.str("payee").trim().to_lowercase();
+            p == wanted || (wanted == "(no payee)" && p.is_empty())
+        })
+        .map(|t| {
+            let money = t.list("splits").iter().find(|s| is_money(s.str("account")));
+            json!({
+                "date": t.str("date"),
+                "account": money.map_or("", |s| s.str("account_name")),
+                "payee": t.str("payee"),
+                "memo": t.str("memo"),
+                "amount": money.map_or("", |s| s.str("value")),
+            })
+        })
+        .collect();
+    app.reports.drill = Some((payee.to_owned(), rows));
+}
+
+fn drill_dialog(app: &mut App, ui: &mut Ui) {
+    let Some((title, rows)) = app.reports.drill.clone() else {
+        return;
+    };
+    let mut close = false;
+    egui::Modal::new(Id::unique("report-drill")).show(ui.ctx(), |ui| {
+        ui.set_width(640.0);
+        ui.heading(format!("Transactions: {title}"));
+        let cols = [
+            Col::fixed("Date", 92.0, Align::Left),
+            Col::flex("Account", 80.0, 2.0),
+            Col::flex("Payee", 80.0, 2.0),
+            Col::flex("Memo", 60.0, 2.0),
+            Col::fixed("Amount", 110.0, Align::Right),
+        ];
+        let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+        widgets::header_row(ui, &cols, &spans);
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for r in &rows {
+                    let (rect, _) = widgets::row_rect(ui, ROW_H, Sense::hover());
+                    let cell = |k| widgets::cell_of(rect, &spans, k);
+                    widgets::text_cell(ui, cell(0), Align::Left, r.str("date"), "");
+                    widgets::text_cell(
+                        ui,
+                        cell(1),
+                        Align::Left,
+                        r.str("account"),
+                        r.str("account"),
+                    );
+                    widgets::text_cell(ui, cell(2), Align::Left, r.str("payee"), r.str("payee"));
+                    widgets::text_cell(ui, cell(3), Align::Left, r.str("memo"), r.str("memo"));
+                    amount(ui, cell(4), r.str("amount"), false);
+                }
+            });
+        if ui.button("Close").clicked() {
+            close = true;
+        }
+    });
+    if close {
+        app.reports.drill = None;
+    }
+}

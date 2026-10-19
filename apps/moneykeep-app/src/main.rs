@@ -83,6 +83,16 @@ impl DesktopApp {
             }
             AppEvent::Watch(on) => self.watch(on),
             AppEvent::ConfigChanged => config::save(&self.app.config),
+            AppEvent::SaveFile { file_name, content } => {
+                if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
+                    match std::fs::write(&p, content) {
+                        Ok(()) => self.app.watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                    }
+                }
+            }
         }
     }
 

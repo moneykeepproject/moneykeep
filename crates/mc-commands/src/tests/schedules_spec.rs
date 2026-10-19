@@ -545,3 +545,26 @@ fn schedule_semi_monthly_and_weekday_through_commands() {
     );
     assert_eq!(e.code(), "invalid_args");
 }
+
+#[test]
+fn schedule_preview_for_forms() {
+    let mut b = book();
+    let p = b.run(
+        "schedule.preview",
+        json!({"recurrence": {"frequency": "weekly", "interval": 2}, "start": "2026-10-02"}),
+    );
+    assert_eq!(p["summary"], "Every 2 weeks on Friday");
+    let next: Vec<&str> = p["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["due"].as_str().unwrap())
+        .collect();
+    assert_eq!(next, ["2026-10-02", "2026-10-16", "2026-10-30"]);
+    let p = b.run(
+        "schedule.preview",
+        json!({"recurrence": {"frequency": "monthly"}, "after": "2026-10-05"}),
+    );
+    assert_eq!(p["start"], "2026-11-05");
+    assert_eq!(b.txn_count(), 0);
+}

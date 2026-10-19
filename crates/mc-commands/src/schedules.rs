@@ -77,6 +77,12 @@ pub(crate) fn register(r: &mut Registry) {
         run_due,
     );
     r.add(
+        "schedule.preview",
+        "Summary and next due dates of a recurrence, without saving anything (for forms)",
+        false,
+        preview,
+    );
+    r.add(
         "schedule.forecast",
         "Project an account's balance through the pending occurrences of its schedules",
         false,
@@ -1116,5 +1122,70 @@ fn forecast(ctx: &Ctx<'_>, a: ForecastArgs) -> CommandResult<Value> {
         "balance": format_amount(start, dp),
         "rows": rows,
         "lowest": {"balance": format_amount(lowest.0, dp), "date": lowest.1},
+    }))
+}
+
+// ----- preview ---------------------------------------------------------------------
+
+fn three() -> usize {
+    3
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PreviewArgs {
+    recurrence: Recurrence,
+    /// First nominal date. With `after` instead, the date one period after it.
+    #[serde(default)]
+    start: Option<Date>,
+    #[serde(default)]
+    after: Option<Date>,
+    #[serde(default)]
+    end: EndRule,
+    #[serde(default)]
+    weekend: WeekendRule,
+    /// How many upcoming dates to list (default 3, at most 24).
+    #[serde(default = "three")]
+    count: usize,
+}
+
+fn preview(_ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
+    validate_recurrence(&a.recurrence)?;
+    let start = match (a.start, a.after) {
+        (Some(s), _) => s,
+        (None, Some(d)) => one_period_after(&a.recurrence, d).ok_or_else(|| {
+            CommandError::InvalidArgs("no date one period after that date".into())
+        })?,
+        (None, None) => return Err(CommandError::InvalidArgs("give start or after".into())),
+    };
+    let s = Schedule {
+        id: String::new(),
+        name: String::new(),
+        template: Template {
+            payee: None,
+            number: None,
+            memo: None,
+            currency: None,
+            splits: Vec::new(),
+        },
+        recurrence: a.recurrence,
+        start,
+        end: a.end,
+        weekend: a.weekend,
+        amount_kind: AmountKind::Fixed,
+        auto_enter: false,
+        remind_days: 0,
+        status: Status::Active,
+        created_at: String::new(),
+    };
+    let none = BTreeMap::new();
+    let next: Vec<Value> = pending(&s, &none, None)
+        .take(a.count.min(24))
+        .map(|(n, d)| json!({"nominal": n, "due": d}))
+        .collect();
+    Ok(json!({
+        "start": start,
+        "summary": summary(&s.recurrence, s.start, s.end),
+        "next": next,
     }))
 }

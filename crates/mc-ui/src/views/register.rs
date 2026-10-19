@@ -89,6 +89,13 @@ pub(crate) struct RegisterState {
     pub confirm_delete: Option<String>,
     pub reverse: Option<(String, String)>,
     pub focus_filter: bool,
+    /// "Show scheduled" is off.
+    pub hide_scheduled: bool,
+    /// Pending occurrences for this account with projected balances, and the key
+    /// they were loaded for.
+    scheduled: Vec<Value>,
+    scheduled_key: String,
+    pub scheduled_selected: Option<usize>,
 }
 
 pub(crate) fn today() -> String {
@@ -284,7 +291,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     }
     let header = app.register.header.clone();
     let (dec_title, inc_title) = titles(&header);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.heading(header.at("account").str("full_name"));
         ui.separator();
         let f = ui
@@ -301,7 +308,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         widgets::field(ui, "From date", &mut app.register.from, 90.0);
         widgets::field(ui, "To date", &mut app.register.to, 90.0);
         ui.checkbox(&mut app.register.desc, "Newest first");
+        let mut show = !app.register.hide_scheduled;
+        if ui.checkbox(&mut show, "Show scheduled").changed() {
+            app.register.hide_scheduled = !show;
+        }
     });
+    load_scheduled(app, account);
     keys(app, ui);
     ui.separator();
     let cols = cols(dec_title, inc_title);
@@ -309,6 +321,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     header_row(ui, &cols, &spans);
     let row_h = app.config.density.row_height();
     let n = total(&app.register);
+    // Scheduled rows follow the last real row (they lead when newest is first).
+    let sched: Vec<Value> = if app.register.hide_scheduled || app.register.filtered.is_some() {
+        Vec::new()
+    } else {
+        app.register.scheduled.clone()
+    };
+    let m = sched.len();
     let entry_first = app.register.desc;
     if entry_first {
         entry_row(app, ui, &header, &cols, &spans);
@@ -321,13 +340,25 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             crate::layout::rows(row_h, 3.0),
         ))
         .auto_shrink([false, false])
-        .show_rows(ui, row_h, n, |ui, range| {
+        .show_rows(ui, row_h, n + m, |ui, range| {
             for i in range {
-                if let Some(r) = row(app, i) {
-                    row_ui(app, ui, i, &r, row_h, &cols, &spans);
+                let (real, s) = if entry_first {
+                    (i.checked_sub(m), (i < m).then_some(i))
+                } else {
+                    ((i < n).then_some(i), i.checked_sub(n))
+                };
+                match (real, s.and_then(|k| sched.get(k).map(|o| (k, o)))) {
+                    (Some(ri), _) if ri < n => {
+                        if let Some(r) = row(app, ri) {
+                            row_ui(app, ui, ri, &r, row_h, &cols, &spans);
+                        }
+                    }
+                    (_, Some((k, o))) => scheduled_row(app, ui, k, o, row_h, &spans),
+                    _ => {}
                 }
             }
         });
+    scheduled_actions(app, ui);
     if !entry_first {
         entry_row(app, ui, &header, &cols, &spans);
     }
@@ -526,6 +557,10 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
         if let Err(e) = app.run(cmd, json!({"id": txn})) {
             app.notify_error(&e);
         }
+        ui.close();
+    }
+    if ui.button("Repeat this…").clicked() {
+        super::scheduled::repeat_txn(app, &txn);
         ui.close();
     }
     if ui.button("Reverse…").clicked() {
@@ -1351,4 +1386,165 @@ fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
         });
         app.register.reverse = if close { None } else { Some((txn, date)) };
     }
+}
+
+// ----- scheduled rows --------------------------------------------------------------
+
+fn shift(date: &str, days: i32) -> String {
+    date.parse::<Date>()
+        .ok()
+        .and_then(|d| d.add_days(days))
+        .map(|d| d.to_string())
+        .unwrap_or_default()
+}
+
+/// Pending occurrences for the account in the next 30 days (and overdue ones), with
+/// the projected balance after each from `schedule.forecast`.
+fn load_scheduled(app: &mut App, account: &str) {
+    let today = app.today();
+    let key = format!("{}|{account}|{today}", app.generation);
+    if app.register.scheduled_key == key {
+        return;
+    }
+    app.register.scheduled_key = key;
+    app.register.scheduled.clear();
+    app.register.scheduled_selected = None;
+    let to = shift(&today, 30);
+    let Ok(f) = app.backend.invoke(
+        "schedule.forecast",
+        json!({"account": account, "to": to, "today": today}),
+    ) else {
+        return;
+    };
+    let upcoming = app
+        .backend
+        .invoke(
+            "schedule.upcoming",
+            json!({"account": account, "to": to, "today": today}),
+        )
+        .map(|v| v.list("occurrences").to_vec())
+        .unwrap_or_default();
+    app.register.scheduled = f
+        .list("rows")
+        .iter()
+        .map(|r| {
+            let mut v = r.clone();
+            if let Some(o) = upcoming.iter().find(|o| {
+                o.str("schedule") == r.str("schedule") && o.str("nominal") == r.str("nominal")
+            }) {
+                widgets::set(&mut v, "category", o.at("category").clone());
+                widgets::set(&mut v, "summary", o.at("summary").clone());
+                widgets::set(&mut v, "amount_kind", o.at("amount_kind").clone());
+                widgets::set(&mut v, "when", o.at("when").clone());
+                widgets::set(&mut v, "money", json!({"amount": r.str("amount")}));
+            }
+            v
+        })
+        .collect();
+}
+
+fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans: &[(f32, f32)]) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    if app.register.scheduled_selected == Some(k) {
+        ui.painter()
+            .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
+    }
+    let muted = widgets::muted(ui);
+    let style = |t: &str| RichText::new(t).italics().color(muted);
+    let cell = |c: usize| crate::layout::cell(rect, spans.get(c).copied().unwrap_or((0.0, 0.0)));
+    let payee = if o.str("payee").is_empty() {
+        o.str("name")
+    } else {
+        o.str("payee")
+    };
+    text_cell(ui, cell(0), Align::Left, style(o.str("date")), "");
+    text_cell(ui, cell(2), Align::Left, style(payee), payee);
+    text_cell(
+        ui,
+        cell(3),
+        Align::Left,
+        style(o.str("category")),
+        o.str("category"),
+    );
+    text_cell(
+        ui,
+        cell(4),
+        Align::Left,
+        style(o.str("summary")),
+        o.str("summary"),
+    );
+    crate::layout::put(ui, cell(5), Align::Center, widgets::clock_mark);
+    let amount = o.str("amount");
+    let increase = !amount.starts_with('-');
+    let shown = if increase {
+        amount.to_owned()
+    } else {
+        amount.trim_start_matches('-').to_owned()
+    };
+    let prefix = if o.str("amount_kind") == "estimate" {
+        "about "
+    } else {
+        ""
+    };
+    text_cell(
+        ui,
+        cell(if increase { 7 } else { 6 }),
+        Align::Right,
+        style(&format!("{prefix}{}", fmt::group(&shown))),
+        "",
+    );
+    text_cell(
+        ui,
+        cell(8),
+        Align::Right,
+        style(&fmt::group(o.str("balance"))),
+        "",
+    );
+    let label = format!(
+        "Scheduled row: due {} {payee}, amount {amount}, projected balance {}",
+        o.str("date"),
+        o.str("balance")
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Row, true, label.clone()));
+    if resp.clicked() {
+        app.register.scheduled_selected = Some(k);
+        app.register.selected = None;
+    }
+}
+
+/// Enter and Skip for the selected scheduled row (scheduled rows are not edited in
+/// place).
+fn scheduled_actions(app: &mut App, ui: &mut Ui) {
+    let Some(o) = app
+        .register
+        .scheduled_selected
+        .and_then(|k| app.register.scheduled.get(k).cloned())
+    else {
+        return;
+    };
+    let payee = if o.str("payee").is_empty() {
+        o.str("name")
+    } else {
+        o.str("payee")
+    }
+    .to_owned();
+    ui.horizontal(|ui| {
+        ui.label(format!("Scheduled: {payee} due {}", o.str("due")));
+        if ui
+            .button("Enter")
+            .accessible_name(format!("Enter scheduled {payee}"))
+            .clicked()
+        {
+            super::scheduled::enter(app, &o);
+            app.register.scheduled_selected = None;
+        }
+        if ui
+            .button("Skip")
+            .accessible_name(format!("Skip scheduled {payee}"))
+            .clicked()
+        {
+            super::scheduled::skip(app, o.str("schedule"), o.str("nominal"));
+            app.register.scheduled_selected = None;
+        }
+    });
 }

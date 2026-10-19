@@ -107,6 +107,20 @@ pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> egui::Response {
     resp
 }
 
+/// A small clock marking a scheduled (not yet entered) row.
+pub(crate) fn clock_mark(ui: &mut Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
+    let color = muted(ui);
+    let stroke = egui::Stroke::new(1.3, color);
+    let c = rect.center();
+    let p = ui.painter();
+    p.circle_stroke(c, 6.0, stroke);
+    p.line_segment([c, c + egui::vec2(0.0, -4.0)], stroke);
+    p.line_segment([c, c + egui::vec2(3.0, 0.0)], stroke);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "scheduled"));
+    resp
+}
+
 pub(crate) fn status_word(state: &str) -> &'static str {
     match state {
         "r" => "reconciled",
@@ -173,4 +187,58 @@ pub(crate) fn secondary(ui: &Ui, text: impl Into<String>) -> RichText {
 /// Muted text colour (for voided rows and hints).
 pub(crate) fn muted(ui: &Ui) -> Color32 {
     ui.visuals().weak_text_color()
+}
+
+/// A table header row: each column's title in bold, aligned like its cells.
+pub(crate) fn header_row(ui: &mut Ui, cols: &[crate::layout::Col], spans: &[(f32, f32)]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    for (c, span) in cols.iter().zip(spans) {
+        crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
+            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+        });
+    }
+}
+
+/// A header row with titles given at run time (one per column).
+pub(crate) fn header_titles(
+    ui: &mut Ui,
+    cols: &[crate::layout::Col],
+    titles: &[String],
+    spans: &[(f32, f32)],
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    for ((c, span), t) in cols.iter().zip(spans).zip(titles) {
+        crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
+            ui.add(egui::Label::new(RichText::new(t.as_str()).strong()).truncate())
+        });
+    }
+}
+
+/// Allocate one table row of height `h` across the full width.
+pub(crate) fn row_rect(ui: &mut Ui, h: f32, sense: Sense) -> (egui::Rect, egui::Response) {
+    ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense)
+}
+
+/// A truncating text cell; the full text is the tooltip.
+pub(crate) fn text_cell(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    align: crate::layout::Align,
+    text: impl Into<RichText>,
+    full: &str,
+) -> egui::Response {
+    let text: RichText = text.into();
+    let resp = crate::layout::put(ui, rect, align, |ui| {
+        ui.add(egui::Label::new(text).truncate())
+    });
+    if full.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(full)
+    }
+}
+
+/// The cell rect of column `k` in a row.
+pub(crate) fn cell_of(row: egui::Rect, spans: &[(f32, f32)], k: usize) -> egui::Rect {
+    crate::layout::cell(row, spans.get(k).copied().unwrap_or((0.0, 0.0)))
 }

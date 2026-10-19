@@ -2,11 +2,15 @@
 //! Each view lives in its own module.
 
 mod accounts;
+mod budget;
+mod charts;
 mod history;
 mod home;
 mod import;
 mod reconcile;
 mod register;
+mod reports;
+mod scheduled;
 mod settings;
 mod widgets;
 
@@ -28,6 +32,18 @@ pub enum View {
     Accounts,
     Settings,
     History,
+    Scheduled,
+    Budget,
+    Reports,
+}
+
+/// A link shown after the banner message.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MessageAction {
+    /// "Show": open a view.
+    Show(View),
+    /// "Undo": undo the change just made.
+    Undo,
 }
 
 /// Start screen or the main window.
@@ -53,6 +69,8 @@ pub enum AppEvent {
     Watch(bool),
     /// The recent-books list or display settings changed; persist the config.
     ConfigChanged,
+    /// Show a save dialog suggesting `file_name` and write `content` to the chosen file.
+    SaveFile { file_name: String, content: String },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -78,6 +96,10 @@ pub struct App {
     forward: Vec<View>,
     /// Banner message (errors and notices), shown under the top bar.
     message: Option<(String, bool)>,
+    /// A link after the message ("Show", "Undo").
+    message_action: Option<MessageAction>,
+    /// The underlying error text, under a "Details" disclosure.
+    message_details: Option<String>,
     events: Vec<AppEvent>,
     start: home::StartState,
     sidebar: home::Sidebar,
@@ -86,6 +108,15 @@ pub struct App {
     reconcile: reconcile::ReconcileState,
     accounts: accounts::AccountsState,
     settings: settings::SettingsState,
+    scheduled: scheduled::ScheduledState,
+    budget: budget::BudgetState,
+    reports: reports::ReportsState,
+    /// Failures from the last `schedule.run_due`, listed under Attention.
+    schedule_failures: Vec<String>,
+    /// The current date for views and commands; tests inject one.
+    today_override: Option<String>,
+    /// Whether the budgets module is on, cached per generation.
+    budgets_on: (u64, bool),
     /// Undo/redo tooltips from history.list, refreshed after every change.
     undo_hint: Option<String>,
     redo_hint: Option<String>,
@@ -122,6 +153,8 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             message: None,
+            message_action: None,
+            message_details: None,
             events: Vec::new(),
             start: home::StartState::default(),
             sidebar: home::Sidebar::default(),
@@ -130,6 +163,12 @@ impl App {
             reconcile: reconcile::ReconcileState::default(),
             accounts: accounts::AccountsState::default(),
             settings: settings::SettingsState::default(),
+            scheduled: scheduled::ScheduledState::default(),
+            budget: budget::BudgetState::default(),
+            reports: reports::ReportsState::default(),
+            schedule_failures: Vec::new(),
+            today_override: None,
+            budgets_on: (0, false),
             undo_hint: None,
             redo_hint: None,
             generation: 1,
@@ -150,9 +189,36 @@ impl App {
         self.run(command, args)
     }
 
+    /// Use `date` (YYYY-MM-DD) as today instead of the clock (tests, reviews).
+    pub fn set_today(&mut self, date: &str) {
+        self.today_override = Some(date.to_owned());
+        self.generation += 1;
+    }
+
+    /// Today's date, YYYY-MM-DD.
+    pub(crate) fn today(&self) -> String {
+        self.today_override.clone().unwrap_or_else(register::today)
+    }
+
+    /// Whether the budgets module is on (cached per generation).
+    pub(crate) fn budgets_enabled(&mut self) -> bool {
+        if self.budgets_on.0 != self.generation {
+            let on = self
+                .backend
+                .invoke(
+                    "setting.get",
+                    json!({"module": "budgets", "key": "enabled"}),
+                )
+                .ok()
+                .is_some_and(|v| v.at("value").as_bool() == Some(true));
+            self.budgets_on = (self.generation, on);
+        }
+        self.budgets_on.1
+    }
+
     /// Open a view from a short text form (review aid and screenshots):
-    /// `home`, `accounts`, `settings`, `history`, `register:<account>`,
-    /// `reconcile:<account>`.
+    /// `home`, `accounts`, `settings`, `history`, `scheduled`, `budget`, `reports`,
+    /// `register:<account>`, `reconcile:<account>`.
     pub fn open_view_spec(&mut self, spec: &str) {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         // A missing or unknown account opens the view with its account picker.
@@ -161,6 +227,9 @@ impl App {
             "accounts" => self.navigate(View::Accounts),
             "settings" => self.navigate(View::Settings),
             "history" => self.navigate(View::History),
+            "scheduled" => self.navigate(View::Scheduled),
+            "budget" => self.navigate(View::Budget),
+            "reports" => self.navigate(View::Reports),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             _ => self.navigate(View::Home),
@@ -253,10 +322,49 @@ impl App {
 
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), false));
+        self.message_action = None;
+        self.message_details = None;
+    }
+
+    /// A notice with a link after it.
+    pub(crate) fn notify_with(&mut self, text: impl Into<String>, action: MessageAction) {
+        self.notify(text);
+        self.message_action = Some(action);
     }
 
     pub(crate) fn notify_error(&mut self, e: &UiError) {
         self.message = Some((e.display(), true));
+        self.message_action = None;
+        self.message_details = None;
+    }
+
+    /// A book file could not be created or opened: plain words naming the path and
+    /// the likely cause; the underlying error under "Details".
+    fn notify_file_error(&mut self, creating: bool, path: &str, e: &UiError) {
+        if e.code != "io" {
+            self.notify_error(e);
+            return;
+        }
+        let text = if creating {
+            let cause = if cfg!(windows) {
+                "Windows or another program may be blocking MoneyKeep from writing to this \
+                 folder (for example Controlled folder access)."
+            } else {
+                "Check that you can write to this folder."
+            };
+            format!(
+                "Couldn't create the book at {path}. {cause} Choose another folder, or allow \
+                 MoneyKeep in your security settings."
+            )
+        } else {
+            format!(
+                "Couldn't open the book at {path}. Check that the file is still there and that \
+                 you can read and write its folder."
+            )
+        };
+        self.message = Some((text, true));
+        self.message_action = None;
+        self.message_details = Some(e.message.clone());
     }
 
     pub(crate) fn emit(&mut self, e: AppEvent) {
@@ -292,7 +400,7 @@ impl App {
                 self.screen = Screen::Main;
                 self.after_open();
             }
-            Err(e) => self.notify_error(&e),
+            Err(e) => self.notify_file_error(true, path, &e),
         }
     }
 
@@ -309,7 +417,7 @@ impl App {
             Err(e) => {
                 self.open_errors.retain(|(p, _)| p != path);
                 self.open_errors.push((path.to_owned(), e.display()));
-                self.notify_error(&e);
+                self.notify_file_error(false, path, &e);
             }
         }
     }
@@ -337,7 +445,40 @@ impl App {
         self.view = View::Home;
         self.generation += 1;
         self.message = None;
+        self.message_action = None;
+        self.message_details = None;
+        self.run_due();
         self.refresh_history_hints();
+    }
+
+    /// Enter due occurrences of auto-enter schedules (recorded as actor `schedule`).
+    fn run_due(&mut self) {
+        self.schedule_failures.clear();
+        let today = self.today();
+        let Ok(r) = self
+            .backend
+            .invoke("schedule.run_due", json!({"today": today}))
+        else {
+            return;
+        };
+        let n = r.list("entered").len();
+        for f in r.list("failed") {
+            self.schedule_failures.push(format!(
+                "Couldn't enter {} due {}: {}",
+                f.str("name"),
+                f.str("due"),
+                f.at("error").str("message")
+            ));
+        }
+        if n > 0 {
+            self.generation += 1;
+            let text = if n == 1 {
+                "Entered 1 scheduled transaction".to_owned()
+            } else {
+                format!("Entered {n} scheduled transactions")
+            };
+            self.notify_with(text, MessageAction::Show(View::History));
+        }
     }
 
     /// The watch loop reported files; refresh what depends on staged batches.
@@ -472,10 +613,26 @@ impl App {
                         rich
                     };
                     ui.label(rich);
+                    match self.message_action.clone() {
+                        Some(MessageAction::Show(view)) if ui.link("Show").clicked() => {
+                            self.navigate(view);
+                        }
+                        Some(MessageAction::Undo) if ui.link("Undo").clicked() => self.undo(),
+                        _ => {}
+                    }
                     if ui.button("Dismiss").clicked() {
                         self.message = None;
+                        self.message_action = None;
+                        self.message_details = None;
                     }
                 });
+                if let Some(d) = self.message_details.clone() {
+                    egui::CollapsingHeader::new("Details")
+                        .id_salt("message-details")
+                        .show(ui, |ui| {
+                            ui.label(d);
+                        });
+                }
             });
         }
         egui::Panel::left("sidebar")
@@ -498,11 +655,17 @@ impl App {
             View::Accounts => accounts::view(self, ui),
             View::Settings => settings::view(self, ui),
             View::History => history::view(self, ui),
+            View::Scheduled => scheduled::view(self, ui),
+            View::Budget if self.budgets_enabled() => budget::view(self, ui),
+            View::Budget => home::home(self, ui),
+            View::Reports => reports::view(self, ui),
         });
+        scheduled::dialogs(self, ui);
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // Wraps onto a second line rather than pushing the window wider.
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!self.back.is_empty(), egui::Button::new("<"))
                 .accessible_name("Back")
@@ -544,10 +707,16 @@ impl App {
                 }
             }
             ui.separator();
-            // Navigation: the current view is highlighted (rule 5). Register,
-            // Reconcile and Import review appear while open.
+            // Navigation: the current view is highlighted (rule 5). Budget shows only
+            // while the module is on; Register, Reconcile and Import review appear
+            // while open.
             let current = self.view.clone();
-            let mut items: Vec<(&str, View)> = vec![("Home", View::Home)];
+            let mut items: Vec<(&str, View)> =
+                vec![("Home", View::Home), ("Scheduled", View::Scheduled)];
+            if self.budgets_enabled() {
+                items.push(("Budget", View::Budget));
+            }
+            items.push(("Reports", View::Reports));
             match &current {
                 View::Register { .. } => items.push(("Register", current.clone())),
                 View::Reconcile { .. } => items.push(("Reconcile", current.clone())),
@@ -608,7 +777,16 @@ fn is_mutating(command: &str) -> bool {
             | "csv.profile_export"
             | "reconcile.get"
             | "reconcile.history"
-    )
+            | "schedule.get"
+            | "schedule.list"
+            | "schedule.upcoming"
+            | "schedule.forecast"
+            | "schedule.preview"
+            | "budget.list"
+            | "budget.get"
+            | "budget.suggest"
+            | "budget.report"
+    ) && !command.starts_with("report.")
 }
 
 /// Plain words for a command in undo tooltips and history.
@@ -640,6 +818,20 @@ pub(crate) fn describe_command(command: &str) -> String {
         "book.set_closing_date" => "closing date",
         "history.undo" => "undo",
         "history.redo" => "redo",
+        "schedule.create" => "new schedule",
+        "schedule.update" => "schedule edit",
+        "schedule.delete" => "schedule delete",
+        "schedule.pause" => "schedule pause",
+        "schedule.resume" => "schedule resume",
+        "schedule.enter" => "scheduled transaction",
+        "schedule.skip" => "skip",
+        "schedule.from_txn" => "new schedule",
+        "schedule.run_due" => "scheduled transactions",
+        "budget.create" => "new budget",
+        "budget.set_line" => "budget change",
+        "budget.set_month" => "budget change",
+        "budget.remove_line" => "budget change",
+        "budget.apply_suggestion" => "budget fill",
         other => return other.to_owned(),
     }
     .to_owned()

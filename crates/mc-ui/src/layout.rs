@@ -156,6 +156,24 @@ pub fn checkbox_width(ui: &egui::Ui, label: &str) -> f32 {
     text_width(ui, label, s.icon_width + s.icon_spacing + 4.0)
 }
 
+/// `part ÷ whole` as a fraction in 0..=1 for drawing (0 when `whole` is zero).
+pub fn fraction(part: mc_core::Decimal, whole: mc_core::Decimal) -> f32 {
+    if whole.is_zero() {
+        return 0.0;
+    }
+    let p: f32 = part.to_string().parse().unwrap_or(0.0);
+    let w: f32 = whole.to_string().parse().unwrap_or(1.0);
+    (p / w).clamp(0.0, 1.0)
+}
+
+/// The left `fraction` of a bar.
+pub fn bar_part(bar: egui::Rect, fraction: f32) -> egui::Rect {
+    egui::Rect::from_min_size(
+        bar.min,
+        egui::vec2(bar.width() * fraction.clamp(0.0, 1.0), bar.height()),
+    )
+}
+
 /// Place a widget into a cell with the column's alignment.
 pub fn put(
     ui: &mut egui::Ui,

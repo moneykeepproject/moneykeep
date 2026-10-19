@@ -510,3 +510,47 @@ generic SQLite or not-found error.
 42. Creating a book in a read-only folder (tests use a temp dir without write
     permission on Unix) shows a message containing the path and "Choose another
     folder", and no error banner with raw SQLite text.
+
+## Revision 5 — Phase 2b review (2026-10-19)
+
+The spec writer checked the release build on a virtual display (1200×800) against a
+book built independently through the CLI; every report figure matched the
+hand-computed values in `reports.md`. These presentation problems remain. Where they
+differ from the text above, this section wins.
+
+- **Period tables (Income & expenses, Net worth, Budget year view).** With 12 periods,
+  period headers show as "202…" and amounts such as 2,500.00 are cut off, which breaks
+  layout rule 1 (amount columns never shrink below their content). Instead:
+  - Period headers are short: months as "Jan", "Feb", … with the year shown once
+    above the first month of each year ("2026"); quarters "Q1 2026"; years "2026".
+  - Zero amounts in period cells are shown as a dimmed "–" (the CSV export still
+    writes 0.00).
+  - When the periods do not fit, the period columns scroll horizontally while the
+    Category column (left) and the Total column (right) stay fixed. This is the
+    second allowed exception to "no horizontal scrolling"; amount cells are never
+    truncated.
+- **Chart axes.** Use rounded tick values (1, 2 or 5 × a power of ten, e.g. 0,
+  1,000, 2,000) including zero when the data spans it, never data-derived values
+  like 1,229 or −41. Axis and bar labels follow layout rule 3 (at least 12 points);
+  the date axis uses the same short labels as the table.
+- **Net worth over a range reaching into the future** (e.g. "This year" in October):
+  period ends after today are not shown; the last point is today (labelled with the
+  date). `report.net_worth` gains this rule: when `to` is after `today`, period ends
+  after today are dropped and `today` is added as the final date.
+- **Home "Coming up"** shows the next five pending occurrences (not overdue ones,
+  which are in Attention), regardless of how far ahead they are; it currently shows
+  only those within 30 days.
+- **Scheduled table:** the Repeats column is truncated while Account and Category
+  have spare width. Repeats gets priority: Payee, Account and Category shrink first.
+
+### Additional acceptance tests
+
+43. Income & expenses for "This year" at 1200×800: every amount cell's text is
+    complete (no "…") and the Total column is fully inside the window; scrolling the
+    periods keeps Category and Total in place.
+44. Chart tick labels are all round values as defined above and no chart text is
+    under 12 points.
+45. `report.net_worth` with `from` 2026-01-01, `to` 2026-12-31, `today` 2026-10-19,
+    interval month: the dates end with 2026-09-30, 2026-10-19.
+46. With three schedules whose next occurrences are 5, 40 and 70 days away, Home's
+    Coming up lists all three.

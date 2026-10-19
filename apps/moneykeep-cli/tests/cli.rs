@@ -304,3 +304,175 @@ fn import_subcommand_reads_a_path() {
     let out = run_ok(&["run", book, "import.commit", &commit]);
     assert_eq!(out["created"], 3);
 }
+
+// ----- book-encryption.md ----------------------------------------------------------
+
+fn encrypted_book(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("locked.moneykeep");
+    let (mut s, _) = mc_commands::Session::create_encrypted(
+        &path,
+        "Locked",
+        "USD",
+        "test",
+        "correct horse battery",
+        false,
+        mc_store::KdfParams::TEST,
+    )
+    .unwrap();
+    s.invoke(
+        "account.create",
+        serde_json::json!({"name": "Secret Savings", "type": "asset"}),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn book_encryption_at11_cli_password_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = encrypted_book(dir.path());
+    let book = path.to_str().unwrap();
+    // MONEYKEEP_PASSWORD.
+    let out = bin()
+        .args(["accounts", book])
+        .env("MONEYKEEP_PASSWORD", "correct horse battery")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Secret Savings"));
+    // No secret and no terminal: password_required.
+    let out = bin()
+        .args(["accounts", book])
+        .env_remove("MONEYKEEP_PASSWORD")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "password_required");
+    // Wrong password.
+    let out = bin()
+        .args(["accounts", book])
+        .env("MONEYKEEP_PASSWORD", "wrong one")
+        .output()
+        .unwrap();
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "wrong_password");
+    // --password-file (first line).
+    let pwfile = dir.path().join("pw.txt");
+    std::fs::write(&pwfile, "correct horse battery\nignored\n").unwrap();
+    let out = bin()
+        .args([
+            "accounts",
+            book,
+            "--password-file",
+            pwfile.to_str().unwrap(),
+        ])
+        .env_remove("MONEYKEEP_PASSWORD")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cli_encrypt_passwd_recovery_decrypt_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("plain.moneykeep");
+    let book_s = book.to_str().unwrap();
+    run_ok(&["init", book_s, "--name", "Plain"]);
+    let newpw = dir.path().join("new.txt");
+    std::fs::write(&newpw, "first passphrase here\n").unwrap();
+    let out = bin()
+        .args([
+            "encrypt",
+            book_s,
+            "--new-password-file",
+            newpw.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let key = v["recovery_key"].as_str().unwrap().to_owned();
+    assert!(key.starts_with("MCRK-"));
+    assert!(std::fs::read(&book).unwrap().starts_with(b"MCBOOKE1"));
+    // Change the password, open with the recovery key, write a plain copy.
+    std::fs::write(&newpw, "second passphrase here\n").unwrap();
+    let out = bin()
+        .args([
+            "passwd",
+            book_s,
+            "--new-password-file",
+            newpw.to_str().unwrap(),
+        ])
+        .env("MONEYKEEP_PASSWORD", "first passphrase here")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let copy = dir.path().join("copy.moneykeep");
+    let out = bin()
+        .args([
+            "decrypt",
+            book_s,
+            "--out",
+            copy.to_str().unwrap(),
+            "--recovery-key",
+        ])
+        .env("MONEYKEEP_PASSWORD", &key)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read(&copy)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
+    let out = bin()
+        .args(["remove-encryption", book_s, "--yes"])
+        .env("MONEYKEEP_PASSWORD", "second passphrase here")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read(&book)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
+    let h = run_ok(&["history", book_s]);
+    let cmds: Vec<&str> = h
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        &cmds[..3],
+        ["book.decrypted", "book.password_changed", "book.encrypted"]
+    );
+}

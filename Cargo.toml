@@ -57,6 +57,7 @@ zeroize = "1"
 getrandom = "0.3"
 unicode-normalization = "0.1"
 fs4 = { version = "0.13", features = ["sync"] }
+rpassword = "7"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 
 [workspace.lints.rust]
@@ -77,3 +78,11 @@ print_stdout = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Key derivation is deliberately expensive; optimise it even in debug builds so the
+# tests that open encrypted books with the production parameters stay quick.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

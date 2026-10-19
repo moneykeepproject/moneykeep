@@ -677,3 +677,28 @@ fn at15_error_code_hygiene() {
     }
     assert!(codes.contains(&-32022));
 }
+
+#[test]
+fn book_encryption_at12_no_encryption_operations_as_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("locked.moneykeep");
+    let (store, _) = Store::create_encrypted(
+        &path,
+        "Locked",
+        &CommodityCode::new("USD").unwrap(),
+        "correct horse battery",
+        true,
+        mc_store::KdfParams::TEST,
+    )
+    .unwrap();
+    let mut s = Server::new(store, false);
+    let out = modern(&mut s, 1, "tools/list", json!({}));
+    let names = tool_names(&out[0]["result"]);
+    assert!(names.contains(&"txn_create".to_owned()));
+    for n in &names {
+        for word in ["encrypt", "decrypt", "password", "recovery", "passwd"] {
+            assert!(!n.contains(word), "{n} looks like an encryption operation");
+        }
+        assert!(!n.starts_with("book_encrypt") && !n.starts_with("book_decrypt"));
+    }
+}

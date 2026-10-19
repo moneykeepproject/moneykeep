@@ -67,6 +67,35 @@ impl Date {
             .ok()
             .and_then(|d| Self::from_time(d).ok())
     }
+
+    /// Day of the week, 1 = Monday … 7 = Sunday (ISO 8601).
+    pub fn iso_weekday(self) -> u8 {
+        self.0.weekday().number_from_monday()
+    }
+
+    /// Number of days in a month of the proleptic Gregorian calendar (0 for a bad month).
+    pub fn days_in_month(year: i32, month: u8) -> u8 {
+        Month::try_from(month).map_or(0, |m| m.length(year))
+    }
+
+    /// The date in `year`/`month` on `day`, or the month's last day when `day` is
+    /// beyond it (`day` 0 is treated as 1).
+    pub fn from_ymd_clamped(year: i32, month: u8, day: u8) -> CoreResult<Self> {
+        let last = Self::days_in_month(year, month);
+        let d = Self::from_ymd(year, month, day.clamp(1, last.max(1)))?;
+        Self::from_time(d.0)
+    }
+
+    /// Year and month `months` months after this date's month (may be negative).
+    pub fn shift_month(year: i32, month: u8, months: i64) -> Option<(i32, u8)> {
+        let index = i64::from(year)
+            .checked_mul(12)?
+            .checked_add(i64::from(month).checked_sub(1)?)?
+            .checked_add(months)?;
+        let y = i32::try_from(index.div_euclid(12)).ok()?;
+        let m = u8::try_from(index.rem_euclid(12).checked_add(1)?).ok()?;
+        Some((y, m))
+    }
 }
 
 impl fmt::Display for Date {

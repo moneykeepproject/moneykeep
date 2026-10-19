@@ -10,6 +10,7 @@ mod error;
 mod id;
 pub mod ledger;
 mod money;
+pub mod schedule;
 pub mod schema;
 
 pub use commodity::CommodityCode;

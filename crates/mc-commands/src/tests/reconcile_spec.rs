@@ -278,16 +278,13 @@ fn reconciliation_at8_start_from_captured_statement() {
     );
     assert_eq!(s["statement_date"], "2026-10-05");
     assert_eq!(s["statement_balance"], "947.50");
-    // Pick everything: the imported rows came in uncleared.
-    let ids: Vec<Value> = s["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["split"].clone())
-        .collect();
-    let s = b.run(
-        "reconcile.select",
-        json!({"account": "Assets:Checking", "splits": ids}),
+    // Imported CSV rows start cleared, so they are pre-selected.
+    assert!(
+        s["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["selected"] == true)
     );
     assert_eq!(s["difference"], "0.00");
     b.run("reconcile.finish", json!({"account": "Assets:Checking"}));

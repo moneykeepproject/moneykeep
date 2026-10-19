@@ -1674,7 +1674,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                 s.account = target;
                 s.quantity = s.value;
                 s.fingerprint = Some(fp.clone());
-                s.reconcile = cleared_state(row.raw.cleared);
+                s.reconcile = cleared_state(&batch.format, row.raw.cleared);
                 sort_splits(&mut new.splits);
                 validate_change(ctx, Some(&old), Some(&new))?;
                 ctx.save_txn(Some(&old), &new)?;
@@ -1744,7 +1744,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                     value: row.raw.amount,
                     quantity: row.raw.amount,
                     memo: None,
-                    reconcile: cleared_state(row.raw.cleared),
+                    reconcile: cleared_state(&batch.format, row.raw.cleared),
                     fingerprint: Some(fp.clone()),
                 }];
                 for p in &row.other {
@@ -1821,12 +1821,14 @@ fn prefix_line(e: CommandError, line: usize) -> CommandError {
     }
 }
 
-/// Created splits are marked cleared when the source says cleared or reconciled;
-/// reconciling is left to the reconciliation workflow.
-fn cleared_state(c: Option<ClearedFlag>) -> Reconcile {
-    match c {
-        Some(_) => Reconcile::Cleared,
-        None => Reconcile::New,
+/// Reconcile flag of the target-account split of an imported row. Bank and card
+/// downloads (OFX/QFX/QBO, CSV) are already posted by the institution, so they start
+/// cleared. QIF rows follow their `C` field (cleared or reconciled → `c`, blank →
+/// `n`). Only reconciliation sets `r`; other-side splits start at `n`.
+fn cleared_state(format: &str, c: Option<ClearedFlag>) -> Reconcile {
+    match (format, c) {
+        ("qif", None) => Reconcile::New,
+        _ => Reconcile::Cleared,
     }
 }
 

@@ -554,3 +554,73 @@ differ from the text above, this section wins.
     interval month: the dates end with 2026-09-30, 2026-10-19.
 46. With three schedules whose next occurrences are 5, 40 and 70 days away, Home's
     Coming up lists all three.
+
+## Revision 6 — password-protected books (2026-10-19)
+
+Screens for `book-encryption.md`, plus two leftovers from the Phase 2b review.
+
+### Start screen and opening
+
+- "Create a new book" gains **Protect with a password** (unchecked by default). When
+  ticked: password and confirm fields, the passphrase note, and "Create a recovery
+  key" (ticked). The book is created encrypted.
+- Recent books show "Password protected" in the smaller folder line for encrypted
+  books (detected from the file's first bytes, not stored in config).
+- Opening an encrypted book (from the list, the Open dialog, drag-and-drop or
+  `MONEYKEEP_OPEN`) shows a password prompt naming the book, with **Open**, a "Use
+  recovery key instead" link, and Cancel. `wrong_password` keeps the prompt open with
+  "That password didn't work." and clears the field; `book_in_use` says the book is
+  open in another MoneyKeep window; `book_damaged` shows the message from the spec
+  and, if `<file>.prev` exists, offers **Open previous version** (opens it read-write
+  after copying it to `<file>` — the damaged file is kept as `<file>.damaged`).
+- Opening runs on the worker thread with a "Unlocking…" indicator (the KDF takes up
+  to a second).
+
+### Recovery key display
+
+After creating or encrypting with a recovery key, and after "New recovery key", a
+modal shows the key in a large monospaced font (groups of four), with **Copy**,
+**Save to file…** (plain text file the user chooses; the dialog suggests a folder
+other than the book's) and a checkbox "I've stored this key somewhere safe"; **Done**
+is enabled only after the checkbox. Text: without the password and without this key,
+nobody — including MoneyKeep — can open the book.
+
+### Settings → Security (per book)
+
+- Plain book: "This book is not password protected." and **Protect with a
+  password…** (password, confirm, recovery key option, and the one-line note that
+  earlier unencrypted copies of the file may remain on disk).
+- Encrypted book: **Change password…**, **New recovery key…**, **Remove recovery
+  key…** (only when one exists), **Save an unencrypted copy…** (save dialog), and
+  **Remove password protection…** (confirm dialog). Each asks for the current
+  password or recovery key.
+- Per-user: **Lock after** Never / 5 / 15 / 30 / 60 minutes without input. Locking
+  closes the book (after any running command finishes) and shows the password
+  prompt for the same book; Cancel returns to the start screen.
+
+### Phase 2b leftovers
+
+- Period tables: when the period columns scroll, show a visible horizontal scroll bar
+  under them, and never draw a partially visible amount at the clipped edge of the
+  scroll area without a fade or edge shadow that signals more content (amounts at the
+  edge may be cut by the viewport, but the user must see that it scrolls). Net worth
+  gets a fixed right column too: the last date's amounts stay visible while the
+  earlier periods scroll.
+- Net worth chart date axis: the same short labels as the table ("Jan", year once;
+  the final "today" point labelled e.g. "Oct 19"), thinned so labels never overlap and
+  never clip at the chart edges.
+
+### Additional acceptance tests
+
+47. Creating a password-protected book from the start screen produces a file starting
+    with `MCBOOKE1`; the recovery-key modal's Done button is disabled until the
+    checkbox is ticked.
+48. Opening an encrypted recent book shows the prompt; a wrong password shows "That
+    password didn't work." and the book stays closed; the right one opens it.
+49. Settings → Security on a plain book → Protect with a password… converts it; the
+    Security section then shows the encrypted-book actions.
+50. With Lock after 5 minutes and the clock advanced (injected) by 5 minutes of no
+    input, the book closes and the prompt appears.
+51. Net worth "This year": the Oct 19 column is fully visible at 1200×800 without
+    scrolling, a horizontal scroll bar is present, and chart axis labels do not
+    overlap (bounding boxes disjoint).

@@ -64,6 +64,9 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `crates/mc-core` | Money, ids, dates, ledger types, errors. Pure data, no IO |
 | `crates/mc-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
 | `crates/mc-mcp` | MCP server over stdio (registry commands as tools) |
+| `crates/mc-watch` | Watched-folder importer shared by the CLI and the app (file IO, no UI) |
+| `crates/mc-ui` | egui views and widgets; talks to the book only through registry commands |
+| `apps/moneykeep-app` | Desktop app (eframe): window, file dialogs, drag and drop, config, worker thread |
 | `crates/mc-store` | SQLite schema, migrations, audit log |
 | `crates/mc-commands` | Command registry and built-in commands |
 | `xtask` | CI tasks and the layering check |

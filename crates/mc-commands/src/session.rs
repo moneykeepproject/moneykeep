@@ -68,6 +68,14 @@ impl Session {
             .invoke_with(&mut self.store, &self.actor, command, args, Some(files))
     }
 
+    /// Hold this session's write lock while `f` runs (tests of the busy path).
+    pub fn hold_write_lock_for_tests(&mut self, f: impl FnOnce()) -> CommandResult<()> {
+        self.store.write(|_| -> CommandResult<()> {
+            f();
+            Ok(())
+        })
+    }
+
     pub fn actor(&self) -> &str {
         &self.actor.0
     }

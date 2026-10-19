@@ -22,7 +22,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 
 | Area | Module | Status |
 |---|---|---|
-| Account registers with running balance | core | — |
+| Account registers with running balance | core | done (Phase 2c: `account.register`, register view) |
 | Payees and categories | core | — |
 | Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
 | File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements; investment statements in Phase 3) |
@@ -87,5 +87,5 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | SQLite storage with migrations | done (Phase 0) |
 | Command registry, CLI skeleton | done (Phase 0) |
 | MCP server, JSON control channel | wip (MCP server done in Phase 1 for MCP 2026-07-28 and legacy revisions; JSON control channel not started) |
-| egui desktop app | — |
+| egui desktop app | done (Phase 2c: `moneykeep-app`; start screen, sidebar, home, register, import review, reconcile, accounts, settings, history) |
 | wasm build | — |

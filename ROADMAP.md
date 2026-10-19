@@ -4,7 +4,7 @@
 |---|---|---|
 | 0 | Scaffold: workspace, clean-room setup, CI, layering, SQLite + migrations, command registry, CLI skeleton | Done (2026-10-18) |
 | 1 | Ledger core: accounts, transactions, splits, invariants, audit log, reversal undo, MCP server | Done (2026-10-18; specs in `docs/specs/ledger-*.md`, `mcp-server.md`) |
-| 2 | Personal parity: register UI (egui), OFX/QFX/QIF/CSV import, rules, reconciliation, budgets, reports, watched-folder import, encryption at rest | Planned |
+| 2 | Personal parity: register UI (egui), OFX/QFX/QIF/CSV import, rules, reconciliation, budgets, reports, watched-folder import, encryption at rest | In progress: 2a (import, rules, reconciliation, watched folder) and 2c (register commands, desktop app) done; budgets, reports, encryption at rest planned |
 | 3 | Investments: securities, lots, cost basis, corporate actions, gains, performance | Planned |
 | 4 | Business parity: module framework + Settings page, customers, vendors, items, estimates, invoices, bills, AR/AP, sales tax, classes/locations/funds, IIF | Planned |
 | 5 | Connectivity: `mc-connect` provider trait, SimpleFIN, brokerage APIs, optional aggregator plugin, processor payouts | Planned |

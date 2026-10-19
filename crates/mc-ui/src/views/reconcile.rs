@@ -168,8 +168,7 @@ fn open_session(app: &mut App, ui: &mut Ui, account: &str, s: &Value) {
     } else {
         format!("Difference {}", fmt::group(diff))
     };
-    ui.label(RichText::new(&diff_text).size(22.0).strong())
-        .accessible_name(diff_text.clone());
+    ui.label(RichText::new(&diff_text).size(22.0).strong());
     if let Some(e) = app.reconcile.error.clone() {
         widgets::error_text(ui, &e);
     }

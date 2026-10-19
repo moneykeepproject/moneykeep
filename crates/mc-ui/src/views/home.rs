@@ -131,10 +131,12 @@ fn accounts_with_balances(app: &mut App) -> (Vec<Value>, Vec<(String, String)>) 
     let mut balances = Vec::new();
     for a in &list {
         let id = a.str("id").to_owned();
+        // Placeholders show their children's total; others their own balance.
+        let children = a.at("placeholder").as_bool() == Some(true);
         let shown = app
             .read(
                 "account.balance",
-                json!({"account": id, "include_children": true}),
+                json!({"account": id, "include_children": children}),
             )
             .map(|b| first_amount(b.at("display"), a.str("commodity")))
             .unwrap_or_default();
@@ -158,15 +160,12 @@ pub(crate) fn first_amount(map: &Value, commodity: &str) -> String {
         .unwrap_or_else(|| "0.00".into())
 }
 
-/// Group totals from top-level (or ungrouped-parent) account balances, as strings.
+/// Group totals: the sum of each non-placeholder account's own display balance
+/// (every balance comes from `account.balance`; this only adds them for display).
 fn group_totals(list: &[Value], balances: &[(String, String)]) -> Vec<mc_core::Decimal> {
     let mut totals = vec![mc_core::Decimal::ZERO; GROUPS.len()];
     for a in list {
-        // Count each account once: only accounts whose parent is not in the same group.
-        let parent_same_group = list
-            .iter()
-            .any(|p| Some(p.str("id")) == a.at("parent").as_str() && group_of(p) == group_of(a));
-        if parent_same_group {
+        if a.at("placeholder").as_bool() == Some(true) {
             continue;
         }
         let bal = balances
@@ -236,15 +235,14 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     let dp = mc_core::currency::minor_units(eq.str("currency"));
     let net_text = mc_core::currency::format_amount(net, Some(dp));
     ui.heading("Home");
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Net worth").size(18.0));
-        ui.label(
-            RichText::new(format!("{} {}", fmt::group(&net_text), eq.str("currency")))
-                .size(18.0)
-                .monospace(),
-        )
-        .accessible_name(format!("Net worth {net_text}"));
-    });
+    ui.label(
+        RichText::new(format!(
+            "Net worth {} {}",
+            fmt::group(&net_text),
+            eq.str("currency")
+        ))
+        .size(18.0),
+    );
     ui.label(format!(
         "Assets {}  ·  Liabilities {}",
         fmt::group(eq.str("assets")),

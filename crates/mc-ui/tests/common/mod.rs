@@ -137,6 +137,11 @@ pub fn key(h: &mut Harness<'static, App>, k: egui::Key) {
     h.run();
 }
 
+/// The text value of a field (empty when none).
+pub fn value(h: &Harness<'static, App>, label: &str) -> String {
+    h.get_by_label(label).value().unwrap_or_default()
+}
+
 pub fn disabled(h: &Harness<'static, App>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }

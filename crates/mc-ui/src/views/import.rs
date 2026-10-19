@@ -134,7 +134,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         ui.group(|ui| {
             let desc = s.str("account_name");
             let desc = if desc.is_empty() { "Bank file account" } else { desc };
-            ui.label(RichText::new(desc).strong()).accessible_name(format!("Bank account {desc}"));
+            ui.label(RichText::new(desc).strong());
             ui.horizontal(|ui| {
                 let (pick, remember) = app.import.picks.get(si).cloned().unwrap_or_default();
                 let mut chosen = pick.clone();
@@ -147,10 +147,14 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
                     })
                     .response
                     .accessible_name(format!("Account for section {}", si + 1));
-                let mut remember = remember;
-                ui.checkbox(&mut remember, "Remember for future files");
-                if let Some(p) = app.import.picks.get_mut(si) {
-                    p.1 = remember;
+                // Only files that identify their account can be remembered.
+                let rememberable = !s.at("account_key").is_null();
+                let mut remember = remember && rememberable;
+                if rememberable {
+                    ui.checkbox(&mut remember, "Remember for future files");
+                    if let Some(p) = app.import.picks.get_mut(si) {
+                        p.1 = remember;
+                    }
                 }
                 if chosen != pick && !chosen.is_empty() {
                     match app.run("import.map_account", json!({"batch": b.str("id"), "section": si, "account": chosen, "remember": remember})) {
@@ -204,8 +208,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     }
     ui.horizontal(|ui| {
         for (k, n) in &counts {
-            ui.label(format!("{k}: {n}"))
-                .accessible_name(format!("Count {k} {n}"));
+            ui.label(format!("{k}: {n}"));
         }
     });
     let unresolved = b
@@ -248,12 +251,7 @@ fn row(app: &mut App, ui: &mut Ui, b: &Value, i: usize, r: &Value, staged: bool)
             .collect::<Vec<_>>()
             .join("; "),
     );
-    // Accessible summary of the row's outcome, for screen readers and tests.
-    ui.label(RichText::new("").small()).accessible_name(format!(
-        "Row {} {}: {chip}",
-        i + 1,
-        r.str("payee")
-    ));
+    widgets::a11y_note(ui, &format!("Row {} {}: {chip}", i + 1, r.str("payee")));
     ui.vertical(|ui| {
         let others: Vec<String> = r
             .list("other")

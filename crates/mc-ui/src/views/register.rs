@@ -48,6 +48,9 @@ pub(crate) struct Entry {
     pub cat_query: String,
     pub focus: Option<Field>,
     pub dirty: bool,
+    /// The entry field that last had focus: its suggestion list stays open until
+    /// another entry field takes focus, so clicking a suggestion works.
+    pub last_focus: Option<Field>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -330,8 +333,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             ("Reconciled balance", "reconciled_balance"),
         ] {
             let v = header.str(key);
-            ui.label(format!("{label} {}", fmt::group(v)))
-                .accessible_name(format!("{label} {v}"));
+            ui.label(format!("{label} {}", fmt::group(v)));
             ui.separator();
         }
     });
@@ -801,7 +803,12 @@ fn entry_field(
     if highlighted {
         edit = edit.text_color(crate::theme::decrease_color(ui.visuals().dark_mode));
     }
-    let resp = ui.add(edit).accessible_name(name);
+    let resp = ui
+        .add(edit)
+        .accessible_name(format!("Entry {}", name.to_lowercase()));
+    if resp.has_focus() {
+        app.register.entry.last_focus = Some(f);
+    }
     if resp.changed() {
         app.register.entry.dirty = true;
     }
@@ -933,8 +940,9 @@ fn accept_payee(app: &mut App, s: &Value) {
 /// Refresh and draw autocomplete lists for the focused field.
 fn suggestions(app: &mut App, ui: &mut Ui) {
     let account = app.register.account.clone();
-    let payee_focused = ui.memory(|m| m.has_focus(field_id(&account, Field::Payee)));
-    let cat_focused = ui.memory(|m| m.has_focus(field_id(&account, Field::Category)));
+    let last = app.register.entry.last_focus;
+    let payee_focused = last == Some(Field::Payee);
+    let cat_focused = last == Some(Field::Category);
     if payee_focused && app.register.entry.payee_query != app.register.entry.payee {
         let q = app.register.entry.payee.clone();
         app.register.entry.payee_sugg = if q.trim().is_empty() {
@@ -1147,8 +1155,7 @@ fn split_editor(app: &mut App, ui: &mut Ui, header: &Value) {
         if ui.button("Add line").clicked() {
             ed.lines.push(SplitLine::default());
         }
-        ui.label(format!("Left to assign {left_text}"))
-            .accessible_name(format!("Left to assign {left_text}"));
+        ui.label(format!("Left to assign {left_text}"));
         if let Some(err) = &ed.error {
             widgets::error_text(ui, err);
         }

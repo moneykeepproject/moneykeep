@@ -93,6 +93,7 @@ pub struct App {
     generation: u64,
     open_errors: Vec<(String, String)>,
     pub watching: bool,
+    blur: bool,
 }
 
 impl std::fmt::Debug for App {
@@ -132,6 +133,7 @@ impl App {
             generation: 1,
             open_errors: Vec::new(),
             watching: false,
+            blur: false,
         };
         if app.screen == Screen::Main {
             app.after_open();
@@ -143,6 +145,11 @@ impl App {
     /// setup and the app shell; views use the internal helpers.
     pub fn test_invoke(&mut self, command: &str, args: Value) -> Result<Value, UiError> {
         self.run(command, args)
+    }
+
+    /// Drop keyboard focus from every widget (tests use this to leave a text field).
+    pub fn blur_for_tests(&mut self) {
+        self.blur = true;
     }
 
     /// Events for the app shell since the last call.
@@ -320,6 +327,13 @@ impl App {
 
     /// Draw one frame.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.blur) {
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         self.handle_dropped_files(ui.ctx());
         match self.screen {
             Screen::Start => home::start_screen(self, ui),

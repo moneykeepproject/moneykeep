@@ -102,6 +102,13 @@ pub(crate) fn status_word(state: &str) -> &'static str {
     }
 }
 
+/// An invisible accessibility note: a summary for screen readers (and tests) where
+/// the visible layout spreads the information over several widgets.
+pub(crate) fn a11y_note(ui: &mut Ui, text: &str) {
+    let (_, resp) = ui.allocate_exact_size(egui::vec2(0.0, 0.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, text));
+}
+
 /// A short error line in muted red.
 pub(crate) fn error_text(ui: &mut Ui, text: &str) -> egui::Response {
     ui.label(RichText::new(text).color(theme::decrease_color(ui.visuals().dark_mode)))

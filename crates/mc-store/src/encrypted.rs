@@ -362,7 +362,8 @@ impl Store {
         Ok(())
     }
 
-    fn verify(&self, current: &Secret) -> StoreResult<()> {
+    /// Check a password or recovery key against the open encrypted book.
+    pub fn verify(&self, current: &Secret) -> StoreResult<()> {
         let e = self.enc.as_ref().ok_or(StoreError::NotEncrypted)?;
         let key = crypt::unlock(&e.header, current)?;
         if *key != *e.data_key {

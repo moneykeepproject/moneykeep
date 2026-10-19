@@ -137,6 +137,22 @@ impl Session {
         Ok(self.store.remove_encryption(current, &actor)?)
     }
 
+    /// Check a password or recovery key against the open encrypted book.
+    pub fn verify_secret(&self, current: &Secret) -> CommandResult<()> {
+        Ok(self.store.verify(current)?)
+    }
+
+    /// Run `f` with the registry and store (front ends that drive a watcher pass on
+    /// the session's own book, e.g. an encrypted one that cannot be opened twice).
+    pub fn with_store<T>(&mut self, f: impl FnOnce(&Registry, &mut Store) -> T) -> T {
+        f(&self.registry, &mut self.store)
+    }
+
+    /// The book file's path.
+    pub fn path(&self) -> Option<&Path> {
+        self.store.path()
+    }
+
     /// Make the next save of an encrypted book fail (tests).
     pub fn fail_next_save_for_tests(&mut self) {
         self.store.fail_next_save_for_tests();

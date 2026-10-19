@@ -443,7 +443,12 @@ fn income_expense(app: &mut App, ui: &mut Ui, d: &Value) {
 }
 
 fn net_worth(ui: &mut Ui, d: &Value) {
-    let labels = strs(d.at("dates"));
+    // The chart uses the table's short labels (from the period labels).
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
     let nw: Vec<Decimal> = strs(d.at("net_worth")).iter().map(|s| dec(s)).collect();
     let assets: Vec<Decimal> = strs(d.at("assets").at("totals"))
         .iter()
@@ -511,7 +516,30 @@ fn net_worth(ui: &mut Ui, d: &Value) {
         total: None,
         kind: Kind::Total,
     });
-    super::period_table::show(ui, "net-worth", "Account", &period_labels, &rows, None);
+    // The last date (today, or the last period end) stays visible on the right while
+    // earlier periods scroll.
+    let last_title = period_labels
+        .last()
+        .map(|l| super::period_table::short_label(l).1)
+        .unwrap_or_default();
+    let n = period_labels.len();
+    for r in &mut rows {
+        if r.cells.len() == n && n > 0 {
+            r.total = r.cells.pop();
+        }
+    }
+    let earlier = period_labels
+        .get(..n.saturating_sub(1))
+        .unwrap_or(&[])
+        .to_vec();
+    super::period_table::show(
+        ui,
+        "net-worth",
+        "Account",
+        &earlier,
+        &rows,
+        Some(&last_title),
+    );
     ui.label(format!("Change {}", fmt::group(d.str("change"))));
     excluded(ui, d);
 }

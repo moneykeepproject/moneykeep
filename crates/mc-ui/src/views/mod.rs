@@ -12,6 +12,7 @@ mod reconcile;
 mod register;
 mod reports;
 mod scheduled;
+mod security;
 mod settings;
 mod widgets;
 
@@ -72,6 +73,12 @@ pub enum AppEvent {
     ConfigChanged,
     /// Show a save dialog suggesting `file_name` and write `content` to the chosen file.
     SaveFile { file_name: String, content: String },
+    /// Like `SaveFile`, for the recovery key: the dialog suggests a folder other than
+    /// the book's.
+    SaveRecoveryKey { file_name: String, content: String },
+    /// Show a save dialog for an unencrypted copy; the app calls
+    /// [`App::save_unencrypted_copy`] with the path.
+    ChooseUnencryptedCopyPath { file_name: String },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -85,6 +92,10 @@ pub struct UserConfig {
     pub density: Density,
     #[serde(default)]
     pub window: Option<(f32, f32)>,
+    /// Close a password-protected book after this many minutes without input
+    /// (0 = never).
+    #[serde(default)]
+    pub lock_after_minutes: u32,
 }
 
 /// The whole UI. The app crate owns one and calls [`App::ui`] every frame.
@@ -112,6 +123,7 @@ pub struct App {
     scheduled: scheduled::ScheduledState,
     budget: budget::BudgetState,
     reports: reports::ReportsState,
+    security: security::SecurityState,
     /// Failures from the last `schedule.run_due`, listed under Attention.
     schedule_failures: Vec<String>,
     /// The current date for views and commands; tests inject one.
@@ -167,6 +179,7 @@ impl App {
             scheduled: scheduled::ScheduledState::default(),
             budget: budget::BudgetState::default(),
             reports: reports::ReportsState::default(),
+            security: security::SecurityState::default(),
             schedule_failures: Vec::new(),
             today_override: None,
             budgets_on: (0, false),
@@ -394,27 +407,56 @@ impl App {
     // ----- book lifecycle (called by the app shell) -------------------------------
 
     /// Create a book at `path` (after the save dialog) and show the main window.
+    /// With "Protect with a password" ticked on the start screen, the book is
+    /// created encrypted.
     pub fn create_book(&mut self, path: &str, name: &str, currency: &str) {
-        match self.backend.create_book(path, name, currency) {
-            Ok(()) => {
-                self.remember(path);
-                self.screen = Screen::Main;
-                self.after_open();
+        if self.start.protect {
+            let password = std::mem::take(&mut self.start.password);
+            self.start.confirm.clear();
+            let recovery = !self.start.no_recovery;
+            match self
+                .backend
+                .create_protected_book(path, name, currency, &password, recovery)
+            {
+                Ok(key) => {
+                    self.start.protect = false;
+                    self.opened(path);
+                    if let Some(k) = key {
+                        self.security.recovery_key = Some((k, false));
+                    }
+                }
+                Err(e) => self.notify_file_error(true, path, &e),
             }
+            return;
+        }
+        match self.backend.create_book(path, name, currency) {
+            Ok(()) => self.opened(path),
             Err(e) => self.notify_file_error(true, path, &e),
         }
+    }
+
+    /// A book is open: remember it and show the main window.
+    pub(crate) fn opened(&mut self, path: &str) {
+        self.open_errors.retain(|(p, _)| p != path);
+        self.remember(path);
+        self.security.book_path = Some(path.to_owned());
+        self.screen = Screen::Main;
+        self.after_open();
     }
 
     /// Open the book at `path` and show the main window. On failure the path stays
     /// in the recent list with its error.
     pub fn open_book(&mut self, path: &str) {
-        match self.backend.open_book(path) {
-            Ok(()) => {
-                self.open_errors.retain(|(p, _)| p != path);
-                self.remember(path);
-                self.screen = Screen::Main;
-                self.after_open();
+        // A password-protected book asks for its password first.
+        if self.backend.is_protected_file(path) == Some(true) {
+            if self.screen == Screen::Main {
+                self.close_book();
             }
+            self.prompt_unlock(path);
+            return;
+        }
+        match self.backend.open_book(path) {
+            Ok(()) => self.opened(path),
             Err(e) => {
                 self.open_errors.retain(|(p, _)| p != path);
                 self.open_errors.push((path.to_owned(), e.display()));
@@ -425,6 +467,7 @@ impl App {
 
     pub fn close_book(&mut self) {
         self.backend.close_book();
+        self.security.book_path = None;
         self.screen = Screen::Start;
         self.view = View::Home;
         self.back.clear();
@@ -492,7 +535,7 @@ impl App {
         self.backend.book_name()
     }
 
-    fn refresh_history_hints(&mut self) {
+    pub(crate) fn refresh_history_hints(&mut self) {
         let Ok(list) = self
             .backend
             .invoke("history.list", json!({"limit": 200, "actor": "app"}))
@@ -545,10 +588,12 @@ impl App {
             });
         }
         self.handle_dropped_files(ui.ctx());
+        self.lock_if_idle(ui.ctx());
         match self.screen {
             Screen::Start => home::start_screen(self, ui),
             Screen::Main => self.main_window(ui),
         }
+        security::dialogs(self, ui);
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {

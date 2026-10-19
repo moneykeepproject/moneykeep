@@ -11,12 +11,22 @@ use crate::fmt;
 pub(crate) struct StartState {
     pub name: String,
     pub currency: String,
+    /// "Protect with a password".
+    pub protect: bool,
+    pub password: String,
+    pub confirm: String,
+    /// "Create a recovery key" unticked.
+    pub no_recovery: bool,
 }
 
 impl Default for StartState {
     fn default() -> Self {
         Self {
             name: "My Books".into(),
+            protect: false,
+            password: String::new(),
+            confirm: String::new(),
+            no_recovery: false,
             currency: "USD".into(),
         }
     }
@@ -69,13 +79,43 @@ fn start_column(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Create a new book").strong());
         widgets::form_row(ui, "Book name", &mut app.start.name);
         widgets::form_row(ui, "Base currency", &mut app.start.currency);
+        ui.checkbox(&mut app.start.protect, "Protect with a password");
+        if app.start.protect {
+            for (label, text) in [
+                ("Password", &mut app.start.password),
+                ("Confirm password", &mut app.start.confirm),
+            ] {
+                ui.horizontal(|ui| {
+                    let l = ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .password(true)
+                            .desired_width(220.0),
+                    )
+                    .labelled_by(l.id);
+                });
+            }
+            ui.label(widgets::secondary(ui, super::security::PASSPHRASE_NOTE));
+            let mut recovery = !app.start.no_recovery;
+            ui.checkbox(&mut recovery, "Create a recovery key");
+            app.start.no_recovery = !recovery;
+        }
         if ui.add(crate::theme::primary("Create book…")).clicked() {
             let (name, currency) = (
                 app.start.name.trim().to_owned(),
                 app.start.currency.trim().to_uppercase(),
             );
+            let problem = app
+                .start
+                .protect
+                .then(|| {
+                    super::security::new_password_problem(&app.start.password, &app.start.confirm)
+                })
+                .flatten();
             if name.is_empty() {
                 app.notify("Give the book a name.");
+            } else if let Some(p) = problem {
+                app.notify(p);
             } else {
                 app.emit(AppEvent::ChooseNewBookPath { name, currency });
             }
@@ -104,7 +144,12 @@ fn start_column(app: &mut App, ui: &mut Ui) {
             {
                 open = Some(path.clone());
             }
-            ui.label(widgets::secondary(ui, &folder));
+            let line = if app.backend.is_protected_file(&path) == Some(true) {
+                format!("{folder} · Password protected")
+            } else {
+                folder.clone()
+            };
+            ui.label(widgets::secondary(ui, &line));
             if let Some((_, err)) = app.open_errors.iter().find(|(p, _)| *p == path) {
                 widgets::error_text(ui, err);
                 if ui.button("Remove from list").clicked() {

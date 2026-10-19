@@ -43,6 +43,14 @@ pub(crate) fn short_label(label: &str) -> (Option<String>, String) {
     if let Some((y, q)) = label.split_once("-Q") {
         return (None, format!("Q{q} {y}"));
     }
+    // A single date (net worth's "today" point): "Oct 19".
+    let parts: Vec<&str> = label.split('-').collect();
+    if let [y, m, d] = parts.as_slice() {
+        let idx = m.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        if let (Some(name), Ok(day)) = (idx.and_then(|i| MONTHS.get(i)), d.parse::<u8>()) {
+            return (Some((*y).to_owned()), format!("{name} {day}"));
+        }
+    }
     match label.split_once('-') {
         Some((y, m)) if m.len() == 2 => {
             let idx = m.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
@@ -160,11 +168,19 @@ pub(crate) fn show(
         });
         // Middle: periods, scrolling sideways when they do not fit.
         let middle_w = crate::layout::remaining(ui.available_width(), total_w.unwrap_or(0.0), 60.0);
+        let content_w: f32 = widths.iter().sum();
+        let overflow = crate::layout::wider(content_w, middle_w);
         ui.vertical(|ui| {
             ui.set_width(middle_w);
-            egui::ScrollArea::horizontal()
+            let visibility = if overflow {
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            } else {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            };
+            let out = egui::ScrollArea::horizontal()
                 .id_salt((id, "periods"))
                 .auto_shrink([false, true])
+                .scroll_bar_visibility(visibility)
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -208,6 +224,18 @@ pub(crate) fn show(
                         }
                     });
                 });
+            if overflow {
+                // A fade at a clipped edge shows there is more to scroll to.
+                let bg = ui.visuals().panel_fill;
+                crate::layout::edge_fades(
+                    ui.painter(),
+                    out.inner_rect,
+                    out.state.clamped_offset().x,
+                    out.content_size.x,
+                    bg,
+                );
+                widgets::a11y_note(ui, "Periods scroll sideways");
+            }
         });
         // Right: totals.
         if let (Some(title), Some(w)) = (total_title, total_w) {

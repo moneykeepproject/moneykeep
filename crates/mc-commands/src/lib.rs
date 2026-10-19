@@ -22,7 +22,7 @@ mod schedules;
 mod session;
 mod txns;
 
-pub use mc_store::{BookKind, KdfParams, Secret};
+pub use mc_store::{BookKind, KdfParams, Secret, prev_path};
 pub use session::{Session, book_kind};
 
 use std::cell::{Cell, RefCell};

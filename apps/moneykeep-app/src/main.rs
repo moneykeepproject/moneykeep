@@ -17,6 +17,7 @@ use mc_ui::{App, AppEvent};
 
 struct DesktopApp {
     app: App,
+    watch_handle: backend::WatchHandle,
     book_path: Option<String>,
     watch_stop: Option<Arc<AtomicBool>>,
     watch_rx: Option<Receiver<String>>,
@@ -26,10 +27,13 @@ impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = config::load();
         mc_ui::theme::apply(&cc.egui_ctx, config.theme);
-        let mut app = App::new(Box::new(backend::WorkerBackend::start()), config);
+        let worker = backend::WorkerBackend::start();
+        let watch_handle = worker.watch_handle();
+        let mut app = App::new(Box::new(worker), config);
         let book_path = review_start(&mut app);
         Self {
             app,
+            watch_handle,
             book_path,
             watch_stop: None,
             watch_rx: None,
@@ -83,6 +87,34 @@ impl DesktopApp {
             }
             AppEvent::Watch(on) => self.watch(on),
             AppEvent::ConfigChanged => config::save(&self.app.config),
+            AppEvent::SaveRecoveryKey { file_name, content } => {
+                // Suggest the documents (or home) folder, not the book's folder.
+                let mut dialog = rfd::FileDialog::new().set_file_name(&file_name);
+                if let Some(dirs) = directories::UserDirs::new() {
+                    let dir = dirs.document_dir().unwrap_or(dirs.home_dir()).to_path_buf();
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(p) = dialog.save_file() {
+                    match std::fs::write(&p, content) {
+                        Ok(()) => self
+                            .app
+                            .watch_reported(&format!("Saved the recovery key at {}", p.display())),
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                    }
+                }
+            }
+            AppEvent::ChooseUnencryptedCopyPath { file_name } => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("MoneyKeep book", &["moneykeep"])
+                    .set_file_name(&file_name)
+                    .save_file()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                {
+                    self.app.save_unencrypted_copy(&p);
+                }
+            }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {
@@ -102,12 +134,43 @@ impl DesktopApp {
             stop.store(true, Ordering::Relaxed);
         }
         self.watch_rx = None;
-        let Some(path) = self.book_path.clone().filter(|_| on) else {
+        if !on {
             return;
-        };
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let flag = Arc::clone(&stop);
+        // An encrypted book cannot be opened a second time: run the passes on the
+        // worker's own session.
+        if self.watch_handle.encrypted() {
+            let handle = self.watch_handle.clone();
+            let spawned = std::thread::Builder::new()
+                .name("moneykeep-watch".into())
+                .spawn(move || {
+                    while !flag.load(Ordering::Relaxed) {
+                        match handle.pass() {
+                            Ok(msgs) => {
+                                for m in msgs {
+                                    let _ = tx.send(m);
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(format!("Watching stopped: {e}"));
+                                return;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                });
+            if spawned.is_ok() {
+                self.watch_stop = Some(stop);
+                self.watch_rx = Some(rx);
+            }
+            return;
+        }
+        let Some(path) = self.book_path.clone() else {
+            return;
+        };
         let spawned = std::thread::Builder::new()
             .name("moneykeep-watch".into())
             .spawn(move || {

@@ -188,6 +188,51 @@ pub fn split_rows(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
     )
 }
 
+/// Whether content of width `content` overflows `available` (by more than a pixel).
+pub fn wider(content: f32, available: f32) -> bool {
+    content > available + 1.0
+}
+
+/// Soft fades at the left and right edges of a horizontally scrolled viewport when
+/// content is clipped there.
+pub fn edge_fades(
+    painter: &egui::Painter,
+    view: egui::Rect,
+    offset: f32,
+    content: f32,
+    bg: egui::Color32,
+) {
+    const W: f32 = 24.0;
+    const STEPS: u8 = 8;
+    let left = offset > 0.5;
+    let right = offset + view.width() < content - 0.5;
+    for k in 0..STEPS {
+        let alpha = 220 - u16::from(k) * 26;
+        let c = egui::Color32::from_rgba_unmultiplied(
+            bg.r(),
+            bg.g(),
+            bg.b(),
+            u8::try_from(alpha).unwrap_or(0),
+        );
+        let step = W / f32::from(STEPS);
+        let x = f32::from(k) * step;
+        if right {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(view.right() - x - step, view.top()),
+                egui::pos2(view.right() - x, view.bottom()),
+            );
+            painter.rect_filled(r, 0.0, c);
+        }
+        if left {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(view.left() + x, view.top()),
+                egui::pos2(view.left() + x + step, view.bottom()),
+            );
+            painter.rect_filled(r, 0.0, c);
+        }
+    }
+}
+
 /// Place a widget into a cell with the column's alignment.
 pub fn put(
     ui: &mut egui::Ui,

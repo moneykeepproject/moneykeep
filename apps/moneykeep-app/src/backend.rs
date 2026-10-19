@@ -5,9 +5,9 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
-use mc_commands::Session;
-use mc_ui::{Backend, UiError};
-use serde_json::Value;
+use mc_commands::{BookKind, Secret, Session};
+use mc_ui::{Backend, SecurityOp, UiError, UiSecret};
+use serde_json::{Value, json};
 
 enum Request {
     Create {
@@ -18,6 +18,26 @@ enum Request {
     Open {
         path: String,
     },
+    CreateProtected {
+        path: String,
+        name: String,
+        currency: String,
+        password: String,
+        recovery: bool,
+    },
+    OpenWith {
+        path: String,
+        secret: Secret,
+    },
+    OpenPrevious {
+        path: String,
+        secret: Secret,
+    },
+    Security(SecurityOp),
+    Protection,
+    /// One watched-folder pass on the open book (used for encrypted books, which
+    /// cannot be opened a second time by a separate watcher).
+    WatchPass,
     Close,
     Invoke {
         command: String,
@@ -47,10 +67,126 @@ fn err(e: &mc_commands::CommandError) -> UiError {
     UiError::new(e.code(), e.to_string())
 }
 
+fn secret(s: &UiSecret) -> Secret {
+    match s {
+        UiSecret::Password(p) => Secret::Password(p.clone()),
+        UiSecret::RecoveryKey(k) => Secret::RecoveryKey(k.clone()),
+    }
+}
+
+fn security(
+    session: &mut Session,
+    op: SecurityOp,
+) -> Result<Option<String>, mc_commands::CommandError> {
+    match op {
+        SecurityOp::Encrypt { password, recovery } => session.encrypt(&password, recovery),
+        SecurityOp::ChangePassword { current, new } => session
+            .change_password(&secret(&current), &new)
+            .map(|()| None),
+        SecurityOp::NewRecoveryKey { current } => {
+            session.new_recovery_key(&secret(&current)).map(Some)
+        }
+        SecurityOp::RemoveRecoveryKey { current } => session
+            .remove_recovery_key(&secret(&current))
+            .map(|()| None),
+        SecurityOp::Verify { current } => session.verify_secret(&secret(&current)).map(|()| None),
+        SecurityOp::SaveUnencryptedCopy { path } => session
+            .save_unencrypted_copy(std::path::Path::new(&path))
+            .map(|()| None),
+        SecurityOp::RemoveEncryption { current } => {
+            session.remove_encryption(&secret(&current)).map(|()| None)
+        }
+    }
+}
+
+/// Keep `<path>.damaged` and put `<path>.prev` in place of the damaged file.
+fn restore_previous(path: &std::path::Path) -> std::io::Result<()> {
+    let mut damaged = path.as_os_str().to_owned();
+    damaged.push(".damaged");
+    std::fs::rename(path, &damaged)?;
+    std::fs::copy(mc_commands::prev_path(path), path)?;
+    Ok(())
+}
+
 fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
     let mut session: Option<Session> = None;
+    let mut watcher = mc_watch::Watcher::new(std::time::Duration::from_secs(2));
     while let Ok((req, reply)) = rx.recv() {
         let out = match req {
+            Request::CreateProtected {
+                path,
+                name,
+                currency,
+                password,
+                recovery,
+            } => Session::create_encrypted(
+                std::path::Path::new(&path),
+                &name,
+                &currency,
+                "app",
+                &password,
+                recovery,
+                mc_commands::KdfParams::DEFAULT,
+            )
+            .map(|(s, key)| {
+                session = Some(s);
+                json!(key)
+            })
+            .map_err(|e| err(&e)),
+            Request::OpenWith { path, secret } => {
+                session = None;
+                Session::open_with(std::path::Path::new(&path), "app", Some(&secret))
+                    .map(|s| {
+                        session = Some(s);
+                        Value::Null
+                    })
+                    .map_err(|e| err(&e))
+            }
+            Request::OpenPrevious { path, secret } => {
+                session = None;
+                let p = std::path::Path::new(&path);
+                match restore_previous(p) {
+                    Err(e) => Err(UiError::new(
+                        "io",
+                        format!("Couldn't restore the previous version: {e}"),
+                    )),
+                    Ok(()) => Session::open_with(p, "app", Some(&secret))
+                        .map(|s| {
+                            session = Some(s);
+                            Value::Null
+                        })
+                        .map_err(|e| err(&e)),
+                }
+            }
+            Request::Security(op) => match session.as_mut() {
+                Some(s) => security(s, op).map(|k| json!(k)).map_err(|e| err(&e)),
+                None => Err(UiError::new("no_book", "No book is open.")),
+            },
+            Request::Protection => Ok(match session.as_ref() {
+                Some(s) => json!([s.is_encrypted(), s.has_recovery_key()]),
+                None => json!([false, false]),
+            }),
+            Request::WatchPass => match session.as_mut() {
+                Some(s) if s.is_encrypted() => s
+                    .with_store(|registry, store| watcher.pass(registry, store))
+                    .map(|outcomes| {
+                        json!(
+                            outcomes
+                                .iter()
+                                .map(|o| match o {
+                                    mc_watch::Outcome::Staged { file, .. } => {
+                                        format!("Imported {} for review.", file.display())
+                                    }
+                                    mc_watch::Outcome::Failed { file, error } => {
+                                        format!("Could not import {}: {error}", file.display())
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        )
+                    })
+                    .map_err(|e| UiError::new("watch", e)),
+                _ => Ok(json!([])),
+            },
             Request::Create {
                 path,
                 name,
@@ -98,6 +234,13 @@ impl WorkerBackend {
         }
     }
 
+    /// A handle the watch thread uses to run passes on the worker's book.
+    pub fn watch_handle(&self) -> WatchHandle {
+        WatchHandle {
+            tx: self.tx.clone(),
+        }
+    }
+
     fn call(&self, req: Request) -> Reply {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
@@ -106,6 +249,47 @@ impl WorkerBackend {
         reply_rx
             .recv()
             .map_err(|_| UiError::new("internal", "the book worker stopped"))?
+    }
+}
+
+/// Runs watched-folder passes on the worker's open (encrypted) book.
+#[derive(Clone)]
+pub struct WatchHandle {
+    tx: Sender<(Request, Sender<Reply>)>,
+}
+
+impl WatchHandle {
+    /// One pass; returns messages for the user.
+    pub fn pass(&self) -> Result<Vec<String>, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send((Request::WatchPass, reply_tx))
+            .map_err(|_| "the book worker stopped".to_owned())?;
+        let v = reply_rx
+            .recv()
+            .map_err(|_| "the book worker stopped".to_owned())?
+            .map_err(|e| e.message)?;
+        Ok(v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Whether the open book is password protected.
+    pub fn encrypted(&self) -> bool {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self.tx.send((Request::Protection, reply_tx)).is_err() {
+            return false;
+        }
+        reply_rx
+            .recv()
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|v| v.get(0).and_then(Value::as_bool))
+            .unwrap_or(false)
     }
 }
 
@@ -165,6 +349,78 @@ impl Backend for WorkerBackend {
         let _ = self.call(Request::Close);
         self.book = None;
     }
+
+    fn create_protected_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        password: &str,
+        recovery: bool,
+    ) -> Result<Option<String>, UiError> {
+        let key = self.call(Request::CreateProtected {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            currency: currency.to_owned(),
+            password: password.to_owned(),
+            recovery,
+        })?;
+        self.book = Some(name.to_owned());
+        Ok(key.as_str().map(str::to_owned))
+    }
+
+    fn open_book_with(&mut self, path: &str, s: &UiSecret) -> Result<(), UiError> {
+        self.call(Request::OpenWith {
+            path: path.to_owned(),
+            secret: secret(s),
+        })?;
+        self.book = Some(self.name_of(path));
+        Ok(())
+    }
+
+    fn open_previous(&mut self, path: &str, s: &UiSecret) -> Result<(), UiError> {
+        self.call(Request::OpenPrevious {
+            path: path.to_owned(),
+            secret: secret(s),
+        })?;
+        self.book = Some(self.name_of(path));
+        Ok(())
+    }
+
+    fn is_protected_file(&self, path: &str) -> Option<bool> {
+        mc_commands::book_kind(std::path::Path::new(path))
+            .ok()
+            .map(|k| k == BookKind::Encrypted)
+    }
+
+    fn protection(&self) -> (bool, bool) {
+        self.call(Request::Protection)
+            .ok()
+            .map(|v| {
+                (
+                    v.get(0).and_then(Value::as_bool).unwrap_or(false),
+                    v.get(1).and_then(Value::as_bool).unwrap_or(false),
+                )
+            })
+            .unwrap_or((false, false))
+    }
+
+    fn security(&mut self, op: SecurityOp) -> Result<Option<String>, UiError> {
+        let v = self.call(Request::Security(op))?;
+        Ok(v.as_str().map(str::to_owned))
+    }
+}
+
+impl WorkerBackend {
+    fn name_of(&self, path: &str) -> String {
+        self.call(Request::Invoke {
+            command: "book.info".into(),
+            args: json!({}),
+        })
+        .ok()
+        .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| file_stem(path))
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +455,33 @@ mod tests {
         assert_eq!(
             e.code, "io",
             "app-desktop revision 4: file failures are `io`"
+        );
+    }
+
+    #[test]
+    fn worker_creates_and_unlocks_protected_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.moneykeep");
+        let p = path.to_str().unwrap();
+        let mut b = WorkerBackend::start();
+        let key = b
+            .create_protected_book(p, "Protected", "USD", "correct horse battery", true)
+            .unwrap();
+        assert!(key.unwrap().starts_with("MCRK-"));
+        assert_eq!(b.protection(), (true, true));
+        assert_eq!(b.is_protected_file(p), Some(true));
+        b.close_book();
+        let wrong = b
+            .open_book_with(p, &UiSecret::Password("nope nope nope".into()))
+            .unwrap_err();
+        assert_eq!(wrong.code, "wrong_password");
+        b.open_book_with(p, &UiSecret::Password("correct horse battery".into()))
+            .unwrap();
+        assert_eq!(b.book_name().as_deref(), Some("Protected"));
+        assert!(b.watch_handle().encrypted());
+        assert_eq!(
+            b.watch_handle().pass().unwrap_or_default(),
+            Vec::<String>::new()
         );
     }
 }

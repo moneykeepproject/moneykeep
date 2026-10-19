@@ -185,37 +185,75 @@ pub(crate) fn hbars(ui: &mut Ui, items: &[(String, Decimal)], desc: &str) {
 
 fn plot_rect(rect: Rect) -> Rect {
     Rect::from_min_max(
-        pos2(rect.left() + LEFT, rect.top() + 6.0),
+        pos2(rect.left() + LEFT, rect.top() + 10.0),
         pos2(rect.right() - 8.0, rect.bottom() - BOTTOM),
     )
 }
 
 fn x_labels(ui: &Ui, painter: &egui::Painter, plot: Rect, labels: &[String], centers: &[f32]) {
     let font = egui::TextStyle::Small.resolve(ui.style());
-    // The table's short labels: "Oct" with the year under the first month of a year.
+    let color = grey(ui);
+    // The table's short labels: "Oct" with the year under the first month of a year;
+    // a date point reads "Oct 19".
     let heads = super::period_table::headers(labels);
-    // Thin out labels that would overlap.
-    let step = (labels.len() as f32 * 64.0 / plot.width().max(1.0))
-        .ceil()
-        .max(1.0) as usize;
-    for (i, ((year, short), x)) in heads.iter().zip(centers).enumerate() {
-        if i % step == 0 || year.is_some() {
-            painter.text(
-                pos2(*x, plot.bottom() + 3.0),
-                egui::Align2::CENTER_TOP,
-                short,
-                font.clone(),
-                grey(ui),
-            );
+    let bounds = Rect::from_min_max(
+        pos2(plot.left() - 4.0, plot.top()),
+        pos2(plot.right() + 6.0, plot.bottom() + BOTTOM),
+    );
+    // Each label's rect, centred on its point but kept inside the chart.
+    let place = |text: &str, x: f32, top: f32| {
+        let g = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let w = g.size().x;
+        let left = (x - w / 2.0).clamp(bounds.left(), (bounds.right() - w).max(bounds.left()));
+        (Rect::from_min_size(pos2(left, top), g.size()), g)
+    };
+    let gap = 8.0;
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut rects: Vec<Rect> = Vec::new();
+    for (i, ((_, short), x)) in heads.iter().zip(centers).enumerate() {
+        let (r, _) = place(short, *x, plot.bottom() + 3.0);
+        if rects.last().is_none_or(|p| r.left() >= p.right() + gap) {
+            chosen.push(i);
+            rects.push(r);
         }
+    }
+    // The last point (often today) is always labelled: drop earlier labels it would
+    // overlap.
+    let last = heads.len().saturating_sub(1);
+    if !heads.is_empty() && chosen.last() != Some(&last) {
+        if let (Some((_, short)), Some(x)) = (heads.get(last), centers.get(last)) {
+            let (r, _) = place(short, *x, plot.bottom() + 3.0);
+            while rects.last().is_some_and(|p| p.right() + gap > r.left()) {
+                rects.pop();
+                chosen.pop();
+            }
+            chosen.push(last);
+            rects.push(r);
+        }
+    }
+    let mut year_rects: Vec<Rect> = Vec::new();
+    for (n, i) in chosen.iter().enumerate() {
+        let (Some((year, short)), Some(x)) = (heads.get(*i), centers.get(*i)) else {
+            continue;
+        };
+        let (r, g) = place(short, *x, plot.bottom() + 3.0);
+        painter.galley(r.min, g, color);
+        // The year under the first labelled point and under each new year's first month.
+        let year = year.clone().or_else(|| {
+            (n == 0)
+                .then(|| labels.get(*i).and_then(|l| l.get(..4)).map(str::to_owned))
+                .flatten()
+                .filter(|y| !short.contains(y.as_str()))
+        });
         if let Some(y) = year {
-            painter.text(
-                pos2(*x, plot.bottom() + 18.0),
-                egui::Align2::CENTER_TOP,
-                y,
-                font.clone(),
-                grey(ui),
-            );
+            let (yr, yg) = place(&y, *x, plot.bottom() + 18.0);
+            if year_rects
+                .last()
+                .is_none_or(|p| yr.left() >= p.right() + gap)
+            {
+                painter.galley(yr.min, yg, color);
+                year_rects.push(yr);
+            }
         }
     }
 }

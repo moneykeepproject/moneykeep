@@ -37,7 +37,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Corporate actions (splits, spin-offs, reinvested dividends) | investments | — |
 | Realised and unrealised gains, performance | investments | — |
 | Attachments (receipts, statements) | core | — |
-| Encryption at rest | core | — |
+| Encryption at rest | core | done (Phase 2d: password-protected books — Argon2id + XChaCha20-Poly1305, recovery key, in-memory book with atomic saves, exclusive lock; CLI and desktop screens) |
 
 ## Small business (Phase 4)
 

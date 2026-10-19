@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use mc_commands::Session;
-use mc_ui::{App, AppEvent, Backend, UiError, UserConfig};
+use mc_commands::{KdfParams, Secret, Session};
+use mc_ui::{App, AppEvent, Backend, SecurityOp, UiError, UiSecret, UserConfig};
 use serde_json::{Value, json};
 
 /// Runs commands in-process (the app runs them on a worker thread instead).
@@ -54,6 +54,82 @@ impl Backend for LocalBackend {
     fn close_book(&mut self) {
         self.session = None;
         self.name = None;
+    }
+    fn create_protected_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        password: &str,
+        recovery: bool,
+    ) -> Result<Option<String>, UiError> {
+        let (s, key) = Session::create_encrypted(
+            std::path::Path::new(path),
+            name,
+            currency,
+            "app",
+            password,
+            recovery,
+            KdfParams::TEST,
+        )
+        .map_err(|e| err(&e))?;
+        self.session = Some(s);
+        self.name = Some(name.to_owned());
+        Ok(key)
+    }
+    fn open_book_with(&mut self, path: &str, secret: &UiSecret) -> Result<(), UiError> {
+        self.session = None;
+        let mut s = Session::open_with(std::path::Path::new(path), "app", Some(&to_secret(secret)))
+            .map_err(|e| err(&e))?;
+        s.set_kdf(KdfParams::TEST);
+        let info = s.invoke("book.info", json!({})).map_err(|e| err(&e))?;
+        self.name = info["name"].as_str().map(str::to_owned);
+        self.session = Some(s);
+        Ok(())
+    }
+    fn is_protected_file(&self, path: &str) -> Option<bool> {
+        mc_commands::book_kind(std::path::Path::new(path))
+            .ok()
+            .map(|k| k == mc_commands::BookKind::Encrypted)
+    }
+    fn protection(&self) -> (bool, bool) {
+        self.session
+            .as_ref()
+            .map_or((false, false), |s| (s.is_encrypted(), s.has_recovery_key()))
+    }
+    fn security(&mut self, op: SecurityOp) -> Result<Option<String>, UiError> {
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UiError::new("no_book", "No book is open."))?;
+        s.set_kdf(KdfParams::TEST);
+        let r = match op {
+            SecurityOp::Encrypt { password, recovery } => s.encrypt(&password, recovery),
+            SecurityOp::ChangePassword { current, new } => {
+                s.change_password(&to_secret(&current), &new).map(|()| None)
+            }
+            SecurityOp::NewRecoveryKey { current } => {
+                s.new_recovery_key(&to_secret(&current)).map(Some)
+            }
+            SecurityOp::RemoveRecoveryKey { current } => {
+                s.remove_recovery_key(&to_secret(&current)).map(|()| None)
+            }
+            SecurityOp::Verify { current } => s.verify_secret(&to_secret(&current)).map(|()| None),
+            SecurityOp::SaveUnencryptedCopy { path } => s
+                .save_unencrypted_copy(std::path::Path::new(&path))
+                .map(|()| None),
+            SecurityOp::RemoveEncryption { current } => {
+                s.remove_encryption(&to_secret(&current)).map(|()| None)
+            }
+        };
+        r.map_err(|e| err(&e))
+    }
+}
+
+fn to_secret(s: &UiSecret) -> Secret {
+    match s {
+        UiSecret::Password(p) => Secret::Password(p.clone()),
+        UiSecret::RecoveryKey(k) => Secret::RecoveryKey(k.clone()),
     }
 }
 

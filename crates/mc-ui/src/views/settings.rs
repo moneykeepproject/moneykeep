@@ -42,6 +42,8 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         import(app, ui);
         ui.separator();
         display(app, ui);
+        ui.separator();
+        super::security::settings_section(app, ui);
     });
 }
 

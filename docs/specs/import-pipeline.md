@@ -100,6 +100,12 @@ In this order:
 ### Proposed transaction for a new row
 
 - Date, payee, number, memo from the row.
+- Reconcile flag of the target-account split: rows from a bank or card download are
+  transactions the institution has already posted, so they start **cleared** (`c`):
+  every OFX/QFX/QBO row, and every CSV row. QIF rows use their `C` field (`cleared` or
+  `reconciled` → `c`; blank → `n`), since QIF files are often exports from other
+  personal-finance programs rather than bank downloads. Only reconciliation sets `r`.
+  The other-side splits start at `n`.
 - Split 1: the target account, value = row amount.
 - Other side, in priority order:
   1. Source splits, each mapped to an account (below), if present and summing to the

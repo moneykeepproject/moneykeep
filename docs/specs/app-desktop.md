@@ -325,3 +325,44 @@ rules are added; where they differ from the text above, this section wins.
     frame for each view).
 26. Optional, not in CI: a screenshot of each main view at 1200×800 in light and dark
     themes, stored as test artefacts for human review.
+
+## Revision 3 — second review (2026-10-19)
+
+The spec writer re-ran the release build (Xvfb, 1200×800, demo book) after revision 2.
+Start screen, register layout, sidebar and payee suggestions now meet revision 2. The
+items below remain. Where they differ from the text above, this section wins.
+
+- **Import review, Category column.** The cell's contents must fit its column: today
+  the "Always use this" checkbox label is clipped ("Alway") and runs under the Skip
+  column, and a *Matches existing* row's "Add as new instead" link is pushed out of
+  view by the match text. Give the column a fixed share of the table width; inside it,
+  the picker shrinks first, the checkbox label reads "Always" with the full "Always use
+  this for <payee>" as tooltip and accessible name, and the match text truncates so
+  the link is always fully visible.
+- **Reconcile start.** Show "Or enter the statement's closing date and balance:" only
+  when a captured-statement choice is shown above it; otherwise the fields stand alone
+  under the heading. Label/field pairs are laid out in a grid so the fields share one
+  left edge.
+- **Accounts view.** A tree grouped like the sidebar (Cash & bank, Credit cards, …,
+  Income, Expenses), indented by parent. Each row: name (left), friendly kind label
+  ("Bank", "Credit card", "Opening balances" — never the internal type slug), balance
+  (right-aligned, currency scale), and the "…" actions button in one aligned column.
+- **Unresolvable start view.** If `MONEYKEEP_VIEW` (or any navigation) names a view
+  that needs an account and none is given or it does not resolve, open that view with
+  an account picker, or show a plain-words message ("Choose an account to reconcile");
+  never a raw command error such as `not found: … ""`.
+- **Category suggestions after pre-fill.** When choosing a payee pre-fills the Category,
+  do not reopen the Category suggestion list until the user types in that field.
+
+### Additional acceptance tests
+
+27. Import review at 1000×700 and 1200×800: for every row, each widget in the Category
+    cell has a bounding box inside the Category column, and a matched row's "Add as new
+    instead" link is fully visible.
+28. Reconcile start for an account with no captured statements contains no text
+    beginning "Or ".
+29. The Accounts view shows no internal type slug (`credit-card`, `opening-balances`,
+    …) and each account's balance cell is right-aligned.
+30. Starting with `MONEYKEEP_VIEW=reconcile` shows no error banner.
+31. Typing "Co" in the entry payee, Enter, then Tab leaves exactly one widget focused,
+    and a pre-filled Category shows no open suggestion list.

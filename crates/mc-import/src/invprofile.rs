@@ -568,7 +568,23 @@ fn security_name(description: &str) -> String {
         .or_else(|| d.strip_suffix("US"))
         .unwrap_or(d)
         .trim();
-    d.chars().take(100).collect()
+    without_matured(d).chars().take(100).collect()
+}
+
+/// Whether a name carries a maturity marker (`**MATURED**`).
+fn is_matured(name: &str) -> bool {
+    name.contains("**MATURED**")
+}
+
+/// A name without its trailing maturity marker (`XXX**MATURED**` or `**MATURED**`,
+/// with surrounding spaces).
+fn without_matured(name: &str) -> String {
+    let n = name.trim();
+    let n = n.strip_suffix("**MATURED**").map_or(n, |rest| {
+        let rest = rest.trim_end();
+        rest.strip_suffix("XXX").unwrap_or(rest)
+    });
+    n.trim().to_owned()
 }
 
 fn per_hundred(kind: &str) -> bool {
@@ -609,6 +625,8 @@ pub fn parse_with_profile(
     let mut st = Statement::default();
     // Sections by account key, in file order.
     let mut sections: Vec<(Option<String>, Section, Vec<Staged>)> = Vec::new();
+    // Securities whose name so far came from a matured row (a later row may do better).
+    let mut matured_names: BTreeSet<String> = BTreeSet::new();
     let mut amount_sum = Decimal::ZERO;
     for rec in &loaded.records {
         let key = if p.account_key.is_some() {
@@ -728,32 +746,31 @@ pub fn parse_with_profile(
                 } else {
                     (format!("NAME:{name}"), None, None)
                 };
+                let matured_now = if name.is_empty() {
+                    is_matured(&description)
+                } else {
+                    is_matured(&name)
+                };
                 let shown_now = if name.is_empty() {
                     security_name(&description)
                 } else {
-                    name.clone()
+                    without_matured(&name)
                 };
                 if let Some(existing) = sec.securities.iter_mut().find(|s| s.key == key) {
                     // A later, more telling row upgrades the kind and the name.
                     if kind == "cd" && existing.kind.as_deref() == Some("bond") {
                         existing.kind = Some(kind.clone());
                     }
-                    if existing
-                        .name
-                        .as_deref()
-                        .is_some_and(|n| n.contains("MATURED"))
-                        && !shown_now.contains("MATURED")
-                        && !shown_now.is_empty()
-                    {
+                    if matured_names.contains(&key) && !matured_now && !shown_now.is_empty() {
                         existing.name = Some(shown_now.clone());
+                        matured_names.remove(&key);
                     }
                 }
                 if !sec.securities.iter().any(|s| s.key == key) {
-                    let shown = if name.is_empty() {
-                        security_name(&description)
-                    } else {
-                        name.clone()
-                    };
+                    if matured_now {
+                        matured_names.insert(key.clone());
+                    }
+                    let shown = shown_now.clone();
                     sec.securities.push(SourceSecurity {
                         key: key.clone(),
                         cusip: cusip_v,

@@ -447,13 +447,15 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
     }
 }
 
-fn stage(ctx: &Ctx<'_>, a: StageArgs) -> CommandResult<Value> {
+fn stage(ctx: &Ctx<'_>, mut a: StageArgs) -> CommandResult<Value> {
     let bytes = read_input(ctx, &a)?;
     let name = a.name.clone().or_else(|| {
         a.path
             .as_ref()
             .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned())
     });
+    // The parsers see the path's file name exactly as a given name (revision 3).
+    a.name.clone_from(&name);
     let digest = hex(&Sha256::digest(&bytes));
     // The audit log records what was imported by digest, never the file content.
     *ctx.audit_args.borrow_mut() = Some(json!({

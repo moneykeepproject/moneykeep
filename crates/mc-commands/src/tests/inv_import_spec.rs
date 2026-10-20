@@ -1,4 +1,4 @@
-//! import-investments.md acceptance tests 1–20.
+//! import-investments.md acceptance tests 1–22.
 
 use base64::Engine;
 
@@ -644,4 +644,56 @@ fn inv_import_module_off_skips_investment_sections() {
             .to_string()
             .contains("investment statements (1)")
     );
+}
+
+/// A file reader that serves one file at any path.
+struct OneFile(Vec<u8>);
+
+impl FileReader for OneFile {
+    fn read(&self, _path: &str) -> Result<Vec<u8>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn inv_import_at21_path_gives_the_file_name_to_the_parser() {
+    let mut b = book();
+    let reader = OneFile(fixture("broker/schwab-like.json"));
+    let batch = b
+        .r
+        .invoke_with(
+            &mut b.s,
+            &b.a,
+            "import.stage",
+            json!({"path": "/home/owner/Downloads/Designated_Bene_Individual_XXX039_Transactions_x.json"}),
+            Some(&reader),
+        )
+        .unwrap();
+    let batch = b.run("import.get", json!({"batch": batch["id"]}));
+    assert_eq!(batch["sections"][0]["account_key"], "039", "{batch}");
+    b.run(
+        "import.map_account",
+        json!({"batch": batch["id"], "section": 0, "account": "Assets:Brokerage", "remember": true}),
+    );
+    let next = schwab(&mut b, "csv", None);
+    assert_eq!(next["sections"][0]["resolved"], true);
+}
+
+#[test]
+fn inv_import_at22_matured_marker_dropped_from_proposed_names() {
+    let mut b = book();
+    let json_file = r#"{"FromDate":"10/01/2026","ToDate":"10/20/2026","TotalTransactionsAmount":"$0.00","TotalFeesAndCommAmount":"$0.00","BrokerageTransactions":[
+        {"Date":"10/02/2026","Action":"CD Deposit Adj","Symbol":"44556EXD7","Description":"CHARLES SCHWAB B 3.75XXX**MATURED** US","Quantity":"-5,000","Price":"","Fees & Comm":"","Amount":"","AcctgRuleCd":"1"}]}"#;
+    let batch = stage(
+        &mut b,
+        &format!("{NAME}.json"),
+        json_file.as_bytes(),
+        Some("Assets:Brokerage"),
+    );
+    let secs = batch["sections"][0]["securities"].as_array().unwrap();
+    let s = secs
+        .iter()
+        .find(|s| s["key"] == "CUSIP:44556EXD7")
+        .unwrap_or_else(|| panic!("{batch}"));
+    assert_eq!(s["proposed"]["name"], "CHARLES SCHWAB B 3.75", "{s}");
 }

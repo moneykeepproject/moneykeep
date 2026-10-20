@@ -50,3 +50,16 @@ product or other project.
 | `fixtures/ofx/intuit.qfx` | created by the MoneyKeep implementer, synthetic | import-ofx AT12 |
 | `fixtures/ofx/doctype-xxe.ofx` | created by the MoneyKeep implementer, synthetic (hostile input) | import-ofx AT13 |
 | `fixtures/ofx/foreign-and-fee.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT14, AT15 |
+| `fixtures/ofx/investment-v2.ofx` | created by the MoneyKeep implementer, synthetic, from the OFX 2.2 specification's element definitions | import-investments AT1–AT9, app-desktop AT79–AT80 |
+
+## Broker fixtures (Phase 3b)
+
+Written by the MoneyKeep implementer with the same field names, quoting and number
+styles as broker export samples supplied to the project (which are not committed);
+every value (dates, CUSIPs, amounts, descriptions) is invented.
+
+| File | Origin | Used by |
+|---|---|---|
+| `fixtures/broker/schwab-like.csv` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |
+| `fixtures/broker/schwab-like.json` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |
+| `fixtures/broker/schwab-like.xml` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |

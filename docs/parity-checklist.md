@@ -26,7 +26,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Display customisation: saved text size (90–200 %), interface and number fonts from installed system fonts, Settings sections | core | done (Phase 2e) |
 | Payees and categories | core | — |
 | Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
-| File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements; investment statements in Phase 3) |
+| File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements) |
 | Watched-folder auto-import | core | done (Phase 2a) |
 | Duplicate detection and match review | core | done (Phase 2a) |
 | Statement reconciliation | core | done (Phase 2a) |
@@ -35,6 +35,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Loans and amortisation | core | — |
 | Net worth, spending, cash-flow reports | core | done (Phase 2b: spending, income & expenses, net worth, cash flow, payees, CSV export; Reports view with charts) |
 | Securities, lots, cost-basis methods | investments | done (Phase 3a: securities and prices with CSV import, brokerage and security accounts, ten actions, FIFO/average/specific lots with replay; Holdings, Activity, action forms, Securities view) |
+| Investment statement import: OFX `INVSTMTRS`, broker CSV/JSON/XML profiles | investments | done (Phase 3b: OFX buys/sells/income/reinvest/transfers/splits with SECLIST security matching, positions and cash check; broker profiles with field and action mapping, live-preview editor, paired maturity and reinvest rows, built-in Charles Schwab CSV/JSON/XML profiles with review of unverified action texts; Move shares in first; per-100 pricing for bonds and CDs; options not supported) |
 | Corporate actions (splits, spin-offs, reinvested dividends) | investments | partial (Phase 3a: splits, reinvested dividends, return of capital, shares in/out; spin-offs and mergers in 3b) |
 | Realised and unrealised gains, performance | investments | partial (Phase 3a: realised gains short/long-term, unrealised gains in holdings and lots, investment income, net worth at market value; performance/IRR in 3b) |
 | Attachments (receipts, statements) | core | — |

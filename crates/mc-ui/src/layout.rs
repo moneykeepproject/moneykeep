@@ -8,6 +8,16 @@ pub fn remaining(available: f32, reserve: f32, min: f32) -> f32 {
     (available - reserve).max(min)
 }
 
+/// Top offset of a form anchored by its top edge (so it stays put as it grows).
+pub fn form_top(screen_height: f32) -> f32 {
+    (screen_height * 0.06).clamp(16.0, 72.0)
+}
+
+/// Room for a top-anchored form's scrolling body below its top offset.
+pub fn form_max_height(screen_height: f32) -> f32 {
+    remaining(screen_height, form_top(screen_height) + 150.0, 200.0)
+}
+
 /// Indentation for a tree depth.
 pub fn indent(depth: u64, step: f32) -> f32 {
     #[allow(clippy::cast_precision_loss)]

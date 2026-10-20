@@ -139,11 +139,11 @@ fn app_desktop_at71_sell_form_lot_preview_and_choose_lots() {
     let (mut h, _b) = book(false);
     open_register(&mut h, "Assets:Brokerage");
     click(&mut h, "Sell");
-    replace(&mut h, "Action date", "2026-04-15");
-    type_into(&mut h, "Action security", "VTI");
-    type_into(&mut h, "Action quantity", "12");
-    type_into(&mut h, "Action price", "250.00");
-    type_into(&mut h, "Action commission", "5.00");
+    replace(&mut h, "Date field", "2026-04-15");
+    click(&mut h, "VTI — 15 held");
+    type_into(&mut h, "Shares field", "12");
+    type_into(&mut h, "Price field", "250.00");
+    type_into(&mut h, "Commission field", "5.00");
     h.run();
     assert!(has(&h, "Method: First in, first out"));
     assert!(
@@ -152,7 +152,7 @@ fn app_desktop_at71_sell_form_lot_preview_and_choose_lots() {
         labels_containing(&h, "gain")
     );
     assert!(has(&h, "Short-term gain 59.17"));
-    assert_eq!(value(&h, "Action total"), "2995.00");
+    assert_eq!(value(&h, "Total field"), "2995.00");
     click(&mut h, "Choose lots…");
     h.run();
     type_into(&mut h, "Sell from lot 2025-11-20", "5");
@@ -246,18 +246,18 @@ fn app_desktop_r10_activity_row_opens_prefilled_form_saved_with_update() {
     h.get_by_label_contains("Activity 2025-11-20 Buy VTI 5")
         .click();
     h.run();
-    assert!(has(&h, "Edit buy"));
-    assert_eq!(value(&h, "Action quantity"), "5");
-    assert_eq!(value(&h, "Action price"), "220.00");
-    replace(&mut h, "Action price", "210.00");
+    assert!(has(&h, "Edit — Buy shares"));
+    assert_eq!(value(&h, "Shares field"), "5");
+    assert_eq!(value(&h, "Price field"), "220.00");
+    replace(&mut h, "Price field", "210.00");
     h.run();
     assert_eq!(
-        value(&h, "Action total"),
+        value(&h, "Total field"),
         "1050.00",
         "live total from the command"
     );
     click(&mut h, "Save");
-    assert!(!has(&h, "Edit buy"));
+    assert!(!has(&h, "Edit — Buy shares"));
     let lots = cmd(
         &mut h,
         "inv.lots",
@@ -280,4 +280,91 @@ fn app_desktop_r10_activity_row_opens_prefilled_form_saved_with_update() {
             .len(),
         1
     );
+}
+
+#[test]
+fn app_desktop_at75_sell_form_offers_held_securities_and_stays_put() {
+    let (mut h, _b) = test5();
+    open_register(&mut h, "Assets:Brokerage");
+    click(&mut h, "Sell");
+    assert!(has(&h, "Sell shares"));
+    for bad in ["invalid", "give ", "Enter ", "Choose a security"] {
+        assert!(
+            labels_containing(&h, bad).is_empty(),
+            "no error text on opening: {:?}",
+            labels_containing(&h, bad)
+        );
+    }
+    assert!(has(&h, "VTI — 6.1 held"));
+    assert!(!has(&h, "New security…"));
+    click(&mut h, "VTI — 6.1 held");
+    type_into(&mut h, "Shares field", "1");
+    assert!(
+        labels_containing(&h, "Enter ").is_empty(),
+        "price not yet filled: no error"
+    );
+    let before = h.get_by_label("Shares field").rect();
+    assert!(!has(&h, "Short-term gain 0.00") && labels_containing(&h, "gain ").is_empty());
+    type_into(&mut h, "Price field", "130.00");
+    h.run();
+    assert!(
+        !labels_containing(&h, "Long-term gain").is_empty(),
+        "the lot preview appeared"
+    );
+    let after = h.get_by_label("Shares field").rect();
+    assert!(
+        (before.min.y - after.min.y).abs() < 0.5 && (before.min.x - after.min.x).abs() < 0.5,
+        "Shares field stayed put: {before:?} → {after:?}"
+    );
+    // Too many shares: plain words next to the field.
+    h.get_by_label("Shares field").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.get_by_label("Shares field").type_text("10");
+    h.run();
+    h.run();
+    assert!(
+        has(
+            &h,
+            "You hold 6.1 shares of VTI in this account on that date"
+        ),
+        "{:?}",
+        labels_containing(&h, "hold")
+    );
+}
+
+#[test]
+fn app_desktop_at76_no_hint_mentions_action() {
+    let (mut h, _b) = book(false);
+    open_register(&mut h, "Assets:Brokerage");
+    for (label, title) in [
+        ("Buy", "Buy shares"),
+        ("Sell", "Sell shares"),
+        ("Dividend", "Record a dividend"),
+        ("Reinvest", "Reinvest a dividend"),
+    ] {
+        click(&mut h, label);
+        assert!(has(&h, title), "{title}");
+        assert!(
+            labels_containing(&h, "Action").is_empty(),
+            "{label}: {:?}",
+            labels_containing(&h, "Action")
+        );
+        click(&mut h, "Cancel");
+    }
+    click(&mut h, "More…");
+    for (label, title) in [
+        ("Interest", "Record interest"),
+        ("Fee", "Record a fee"),
+        ("Shares in", "Move shares in"),
+        ("Shares out", "Move shares out"),
+        ("Split", "Record a stock split"),
+        ("Return of capital", "Record a return of capital"),
+    ] {
+        click(&mut h, label);
+        assert!(has(&h, title), "{title}");
+        assert!(labels_containing(&h, "Action").is_empty(), "{label}");
+        click(&mut h, "Cancel");
+        click(&mut h, "More…");
+    }
 }

@@ -788,6 +788,13 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
 
 // ----- investment reports ----------------------------------------------------------
 
+/// A number in a grid cell: the number font, right-aligned.
+fn num(ui: &mut Ui, text: &str) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(RichText::new(text).monospace());
+    });
+}
+
 fn holdings(ui: &mut Ui, d: &Value) {
     for acc in d.list("accounts") {
         ui.label(RichText::new(acc.str("full_name")).strong());
@@ -809,29 +816,29 @@ fn holdings(ui: &mut Ui, d: &Value) {
                 ui.end_row();
                 for h in acc.list("holdings") {
                     ui.label(format!("{}  {}", h.str("symbol"), h.str("name")));
-                    ui.label(h.str("quantity"));
+                    num(ui, h.str("quantity"));
                     if h.at("price").is_null() {
                         ui.label("no price");
                         ui.label("");
                     } else {
-                        ui.label(fmt::group(h.str("price")));
-                        ui.label(fmt::group(h.str("market_value")));
+                        num(ui, &fmt::group(h.str("price")));
+                        num(ui, &fmt::group(h.str("market_value")));
                     }
-                    ui.label(fmt::group(h.str("basis")));
-                    ui.label(fmt::group(h.str("gain")));
-                    ui.label(h.str("weight"));
+                    num(ui, &fmt::group(h.str("basis")));
+                    num(ui, &fmt::group(h.str("gain")));
+                    num(ui, h.str("weight"));
                     ui.end_row();
                 }
                 ui.label("Cash");
                 ui.label("");
                 ui.label("");
-                ui.label(fmt::group(acc.str("cash")));
+                num(ui, &fmt::group(acc.str("cash")));
                 ui.end_row();
                 ui.label(RichText::new("Total").strong());
                 ui.label("");
                 ui.label("");
-                ui.label(fmt::group(acc.str("total")));
-                ui.label(fmt::group(acc.str("basis")));
+                num(ui, &fmt::group(acc.str("total")));
+                num(ui, &fmt::group(acc.str("basis")));
                 ui.end_row();
             });
         if acc.at("unpriced").as_bool() == Some(true) {
@@ -864,12 +871,12 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
                 ui.end_row();
                 for r in sec.list("rows") {
                     ui.label(r.str("symbol"));
-                    ui.label(r.str("quantity"));
+                    num(ui, r.str("quantity"));
                     ui.label(r.str("acquired"));
                     ui.label(r.str("sold"));
-                    ui.label(fmt::group(r.str("proceeds")));
-                    ui.label(fmt::group(r.str("basis")));
-                    ui.label(fmt::group(r.str("gain")));
+                    num(ui, &fmt::group(r.str("proceeds")));
+                    num(ui, &fmt::group(r.str("basis")));
+                    num(ui, &fmt::group(r.str("gain")));
                     ui.end_row();
                 }
             });
@@ -906,9 +913,9 @@ fn investment_income(ui: &mut Ui, d: &Value) {
             for r in d.list("rows") {
                 ui.label(r.str("label"));
                 for a in r.list("amounts") {
-                    ui.label(fmt::group(a.as_str().unwrap_or("")));
+                    num(ui, &fmt::group(a.as_str().unwrap_or("")));
                 }
-                ui.label(fmt::group(r.str("total")));
+                num(ui, &fmt::group(r.str("total")));
                 ui.end_row();
             }
         });

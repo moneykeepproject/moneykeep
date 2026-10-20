@@ -90,9 +90,14 @@ pub(crate) struct ActionForm {
     pub lots_key: String,
     pub new_security: Option<[String; 2]>,
     pub new_kind: usize,
-    pub error: Option<String>,
+    /// A save error, with the field it concerns.
+    pub error: Option<(Option<&'static str>, String)>,
     pub preview_key: String,
-    pub preview: Option<Result<Value, String>>,
+    pub preview: Option<Value>,
+    pub preview_error: Option<(Option<&'static str>, String)>,
+    /// Sell / move out: securities held on the form's date (symbol, shares).
+    pub held: Vec<(String, String)>,
+    pub held_key: String,
     pub confirm_delete: bool,
 }
 
@@ -271,28 +276,40 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         let cell = |k| widgets::cell_of(rect, &spans, k);
         let sec = format!("{}  {}", row.str("symbol"), row.str("name"));
         widgets::text_cell(ui, cell(0), Align::Left, sec.as_str(), &sec);
-        widgets::text_cell(ui, cell(1), Align::Right, row.str("quantity"), "");
+        widgets::text_cell(ui, cell(1), Align::Right, mono(row.str("quantity")), "");
         let priced = !row.at("price").is_null();
         if priced {
-            widgets::text_cell(ui, cell(2), Align::Right, fmt::group(row.str("price")), "");
+            widgets::text_cell(
+                ui,
+                cell(2),
+                Align::Right,
+                mono(fmt::group(row.str("price"))),
+                "",
+            );
             widgets::text_cell(ui, cell(3), Align::Left, row.str("price_date"), "");
             widgets::text_cell(
                 ui,
                 cell(4),
                 Align::Right,
-                fmt::group(row.str("market_value")),
+                mono(fmt::group(row.str("market_value"))),
                 "",
             );
         } else {
             widgets::text_cell(ui, cell(2), Align::Right, "no price", "");
         }
-        widgets::text_cell(ui, cell(5), Align::Right, fmt::group(row.str("basis")), "");
+        widgets::text_cell(
+            ui,
+            cell(5),
+            Align::Right,
+            mono(fmt::group(row.str("basis"))),
+            "",
+        );
         if priced {
             crate::layout::put(ui, cell(6), Align::Right, |ui| {
                 widgets::amount_label(ui, row.str("gain"), false)
             });
-            widgets::text_cell(ui, cell(7), Align::Right, row.str("gain_percent"), "");
-            widgets::text_cell(ui, cell(8), Align::Right, row.str("weight"), "");
+            widgets::text_cell(ui, cell(7), Align::Right, mono(row.str("gain_percent")), "");
+            widgets::text_cell(ui, cell(8), Align::Right, mono(row.str("weight")), "");
         }
         let summary = format!(
             "Holding {}: {} shares, market value {}",
@@ -316,9 +333,9 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         let (rect, _) = widgets::row_rect(ui, ROW_H, Sense::hover());
         let cell = |k| widgets::cell_of(rect, &spans, k);
         widgets::text_cell(ui, cell(0), Align::Left, RichText::new(title).strong(), "");
-        widgets::text_cell(ui, cell(4), Align::Right, fmt::group(&value), "");
+        widgets::text_cell(ui, cell(4), Align::Right, mono(fmt::group(&value)), "");
         if !basis.is_empty() {
-            widgets::text_cell(ui, cell(5), Align::Right, fmt::group(&basis), "");
+            widgets::text_cell(ui, cell(5), Align::Right, mono(fmt::group(&basis)), "");
         }
     }
     if acc.at("unpriced").as_bool() == Some(true) {
@@ -370,19 +387,25 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 widgets::text_cell(ui, cell(0), Align::Left, style(r.str("date")), "");
                 widgets::text_cell(ui, cell(1), Align::Left, style(&what), &what);
                 widgets::text_cell(ui, cell(2), Align::Left, style(r.str("symbol")), "");
-                widgets::text_cell(ui, cell(3), Align::Right, style(r.str("shares")), "");
+                widgets::text_cell(
+                    ui,
+                    cell(3),
+                    Align::Right,
+                    style(r.str("shares")).monospace(),
+                    "",
+                );
                 widgets::text_cell(
                     ui,
                     cell(4),
                     Align::Right,
-                    style(&fmt::group(r.str("price"))),
+                    style(&fmt::group(r.str("price"))).monospace(),
                     "",
                 );
                 widgets::text_cell(
                     ui,
                     cell(5),
                     Align::Right,
-                    style(&fmt::group(r.str("commission"))),
+                    style(&fmt::group(r.str("commission"))).monospace(),
                     "",
                 );
                 crate::layout::put(ui, cell(6), Align::Right, |ui| {
@@ -564,7 +587,176 @@ fn form_args(f: &ActionForm) -> Value {
     a
 }
 
+/// Plain hints for the form fields (revision 10a).
+pub(crate) const HINTS: [(&str, &str); 8] = [
+    ("date", "YYYY-MM-DD"),
+    ("security", "Symbol or name"),
+    ("quantity", "Number of shares"),
+    ("price", "Per share"),
+    ("commission", "0.00"),
+    ("total", "Calculated"),
+    ("amount", "0.00"),
+    ("ratio", "1"),
+];
+
+fn hint(key: &str) -> &'static str {
+    HINTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, h)| *h)
+}
+
+/// Form titles (revision 10a).
+const TITLES: [(&str, &str); 10] = [
+    ("buy", "Buy shares"),
+    ("sell", "Sell shares"),
+    ("dividend", "Record a dividend"),
+    ("reinvest", "Reinvest a dividend"),
+    ("interest", "Record interest"),
+    ("fee", "Record a fee"),
+    ("shares_in", "Move shares in"),
+    ("shares_out", "Move shares out"),
+    ("split", "Record a stock split"),
+    ("return_of_capital", "Record a return of capital"),
+];
+
+pub(crate) fn form_title(action: &str, editing: bool) -> String {
+    let t = label_of(&TITLES, action);
+    if editing { format!("Edit — {t}") } else { t }
+}
+
+/// Field width in the form's field column.
+const FIELD_W: f32 = 300.0;
+
+/// A form input: plain hint, accessible name, numbers right-aligned in the number
+/// font.
+fn input(ui: &mut Ui, name: &str, hint: &str, text: &mut String, numeric: bool) -> egui::Response {
+    let mut e = egui::TextEdit::singleline(text)
+        .hint_text(hint)
+        .desired_width(FIELD_W);
+    if numeric {
+        e = e
+            .align(egui::Align2::RIGHT_CENTER)
+            .font(egui::TextStyle::Monospace);
+    }
+    ui.add(e).accessible_name(name)
+}
+
+/// A number in the number font.
+fn mono(text: impl Into<String>) -> RichText {
+    RichText::new(text.into()).monospace()
+}
+
+/// A number in a grid cell: number font, right-aligned.
+fn num_label(ui: &mut Ui, text: &str) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(RichText::new(text).monospace());
+    });
+}
+
+fn needs_security(f: &ActionForm) -> bool {
+    !matches!(f.action, "interest" | "fee")
+}
+
+/// The first required field still empty, with a plain message for it.
+fn missing(f: &ActionForm) -> Option<(&'static str, &'static str)> {
+    let empty = |s: &str| s.trim().is_empty();
+    if needs_security(f) && empty(&f.security) {
+        return Some(("security", "Choose a security"));
+    }
+    if has(f, "quantity") && empty(&f.quantity) {
+        return Some(("quantity", "Enter the number of shares"));
+    }
+    if has(f, "price") && empty(&f.price) && !f.total_edited {
+        return Some(("price", "Enter the price per share"));
+    }
+    if has(f, "amount") && empty(&f.total) {
+        return Some(("amount", "Enter the amount"));
+    }
+    if has(f, "ratio") && (empty(&f.ratio_new) || empty(&f.ratio_old)) {
+        return Some(("ratio", "Enter the split ratio"));
+    }
+    if f.action == "shares_in" && f.lots_in.iter().all(|l| l.iter().all(|x| empty(x))) {
+        return Some(("lots", "Enter the lots received"));
+    }
+    None
+}
+
+/// A command error in plain words, with the field it concerns.
+fn plain_error(e: &crate::UiError, f: &ActionForm) -> (Option<&'static str>, String) {
+    let msg = e.message.as_str();
+    if e.code == "insufficient_shares" {
+        let held = msg
+            .rsplit_once(": ")
+            .map(|(_, h)| h.trim_end_matches(" held").to_owned())
+            .unwrap_or_default();
+        let sym = f.security.trim().to_ascii_uppercase();
+        return (
+            Some("quantity"),
+            format!("You hold {held} shares of {sym} in this account on that date"),
+        );
+    }
+    let m = msg.strip_prefix("invalid arguments: ").unwrap_or(msg);
+    let pick = [
+        ("give a quantity", "quantity", "Enter the number of shares"),
+        (
+            "the quantity must be",
+            "quantity",
+            "Enter a number of shares above zero",
+        ),
+        ("give a price", "price", "Enter the price per share"),
+        ("the price must be", "price", "Enter a price above zero"),
+        ("give the security", "security", "Choose a security"),
+        ("security \"", "security", "No security has that symbol"),
+        ("give the amount", "amount", "Enter the amount"),
+        ("the amount must be", "amount", "Enter an amount above zero"),
+        ("date", "date", "Enter the date as YYYY-MM-DD"),
+    ];
+    for (needle, field, text) in pick {
+        if m.contains(needle) {
+            return (Some(field), text.to_owned());
+        }
+    }
+    let mut c = m.chars();
+    let text = c.next().map_or(String::new(), |x| {
+        x.to_uppercase().collect::<String>() + c.as_str()
+    });
+    (None, text)
+}
+
 fn refresh_preview(app: &mut App, f: &mut ActionForm) {
+    // Securities held in the account on the form's date (Sell, Move shares out).
+    if matches!(f.action, "sell" | "shares_out") {
+        let hkey = format!("{}|{}|{}", app.generation, f.account, f.date.trim());
+        if hkey != f.held_key {
+            f.held_key = hkey;
+            f.held = app
+                .test_invoke(
+                    "inv.holdings",
+                    json!({"accounts": [f.account], "as_of": f.date.trim()}),
+                )
+                .map(|h| {
+                    h.at("accounts")
+                        .as_array()
+                        .and_then(|a| a.first().cloned())
+                        .map(|a| {
+                            a.list("holdings")
+                                .iter()
+                                .filter(|x| x.str("quantity") != "0")
+                                .map(|x| (x.str("symbol").to_owned(), x.str("quantity").to_owned()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+        }
+    }
+    if missing(f).is_some() {
+        f.preview = None;
+        f.preview_key.clear();
+        f.preview_error = None;
+        return;
+    }
     let mut args = form_args(f);
     widgets::set(&mut args, "action", json!(f.action));
     if let Some(t) = &f.editing {
@@ -575,13 +767,17 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
         return;
     }
     f.preview_key = key;
-    f.preview = Some(
-        app.test_invoke("inv.preview", args)
-            .map_err(|e| e.display()),
-    );
-    if let Some(Ok(p)) = &f.preview {
-        if has(f, "total") && !f.total_edited {
-            f.total = p.at("investment").str("amount").to_owned();
+    match app.test_invoke("inv.preview", args) {
+        Ok(p) => {
+            if has(f, "total") && !f.total_edited {
+                f.total = p.at("investment").str("amount").to_owned();
+            }
+            f.preview = Some(p);
+            f.preview_error = None;
+        }
+        Err(e) => {
+            f.preview = None;
+            f.preview_error = Some(plain_error(&e, f));
         }
     }
     // Choose lots…: the open lots on the sale date.
@@ -618,10 +814,36 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
     }
 }
 
+/// The error shown next to `key`, if any.
+fn field_error(f: &ActionForm, key: &str) -> Option<String> {
+    let from_preview = f
+        .preview_error
+        .as_ref()
+        .filter(|(k, _)| *k == Some(key))
+        .map(|(_, m)| m.clone());
+    let from_save = f
+        .error
+        .as_ref()
+        .filter(|(k, _)| *k == Some(key))
+        .map(|(_, m)| m.clone());
+    from_save.or(from_preview)
+}
+
 fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(label);
     add(ui);
     ui.end_row();
+}
+
+fn labelled_field(ui: &mut Ui, f: &ActionForm, key: &str, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.label(label);
+    add(ui);
+    ui.end_row();
+    if let Some(e) = field_error(f, key) {
+        ui.label("");
+        widgets::error_text(ui, &e);
+        ui.end_row();
+    }
 }
 
 fn form_dialog(app: &mut App, ui: &mut Ui) {
@@ -629,179 +851,270 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     refresh_preview(app, &mut f);
-    let symbols: Vec<String> = app
-        .test_invoke("security.list", json!({}))
-        .map(|v| {
-            v.as_array()
-                .map(|a| a.iter().map(|s| s.str("symbol").to_owned()).collect())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    let title = format!(
-        "{} {}",
-        if f.editing.is_some() { "Edit" } else { "New" },
-        label_of(&ACTIONS, f.action).to_lowercase()
-    );
+    let held_only = matches!(f.action, "sell" | "shares_out");
+    let symbols: Vec<String> = if held_only {
+        Vec::new()
+    } else {
+        app.test_invoke("security.list", json!({}))
+            .map(|v| {
+                v.as_array()
+                    .map(|a| a.iter().map(|s| s.str("symbol").to_owned()).collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    };
+    let title = form_title(f.action, f.editing.is_some());
     let mut save = false;
     let mut cancel = false;
     let mut delete = false;
     let mut void = false;
     let mut create_security = false;
-    let max_h = crate::layout::remaining(ui.ctx().content_rect().height(), 160.0, 200.0);
-    let preview_ok = matches!(f.preview, Some(Ok(_)));
-    egui::Modal::new(Id::unique("inv-action-form")).show(ui.ctx(), |ui| {
-        ui.set_width(520.0);
-        ui.heading(title);
-        egui::ScrollArea::vertical()
-            .id_salt("inv-form-scroll")
-            .max_height(max_h)
-            .show(ui, |ui| {
-                egui::Grid::new("inv-form-grid")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        labelled(ui, "Date", |ui| {
-                            widgets::field(ui, "Action date", &mut f.date, 110.0);
-                        });
-                        labelled(ui, "Security", |ui| {
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    widgets::field(ui, "Action security", &mut f.security, 140.0);
-                                    if ui.small_button("New security…").clicked() {
-                                        f.new_security = Some([f.security.clone(), String::new()]);
-                                    }
-                                });
-                                let typed = f.security.trim().to_ascii_uppercase();
-                                if !symbols.contains(&typed) {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for s in
-                                            symbols.iter().filter(|s| s.starts_with(&typed)).take(8)
-                                        {
-                                            if ui.small_button(s).clicked() {
-                                                f.security = s.clone();
+    let screen_h = ui.ctx().content_rect().height();
+    let top = crate::layout::form_top(screen_h);
+    let max_h = crate::layout::form_max_height(screen_h);
+    let ready = f.preview.is_some();
+    // Anchored by its top edge: the form does not move as its content grows.
+    let area = egui::Modal::default_area(Id::unique("inv-action-form"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
+    egui::Modal::new(Id::unique("inv-action-form"))
+        .area(area)
+        .show(ui.ctx(), |ui| {
+            ui.set_width(560.0);
+            ui.heading(title);
+            egui::ScrollArea::vertical()
+                .id_salt("inv-form-scroll")
+                .max_height(max_h)
+                .show(ui, |ui| {
+                    egui::Grid::new("inv-form-grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            let snapshot = f.clone();
+                            labelled_field(ui, &snapshot, "date", "Date", |ui| {
+                                input(ui, "Date field", hint("date"), &mut f.date, false);
+                            });
+                            let snapshot = f.clone();
+                            labelled_field(ui, &snapshot, "security", "Security", |ui| {
+                                ui.vertical(|ui| {
+                                    if held_only {
+                                        if f.held.is_empty() {
+                                            ui.label(widgets::secondary(
+                                                ui,
+                                                "No shares are held in this account on that date.",
+                                            ));
+                                        }
+                                        for (sym, q) in f.held.clone() {
+                                            let text = format!("{sym} — {q} held");
+                                            let on = f.security.trim().eq_ignore_ascii_case(&sym);
+                                            if ui.selectable_label(on, text).clicked() {
+                                                f.security = sym;
                                             }
                                         }
-                                    });
-                                }
-                                if let Some(ns) = &mut f.new_security {
+                                        return;
+                                    }
                                     ui.horizontal(|ui| {
-                                        widgets::field(ui, "New symbol", &mut ns[0], 80.0);
-                                        widgets::field(ui, "New security name", &mut ns[1], 160.0);
-                                    });
-                                    ui.horizontal(|ui| {
-                                        let items: Vec<&str> =
-                                            SEC_KINDS.iter().map(|k| k.1).collect();
-                                        combo(ui, "New security kind", &mut f.new_kind, &items);
-                                        if ui.button("Create security").clicked() {
-                                            create_security = true;
+                                        input(
+                                            ui,
+                                            "Security field",
+                                            hint("security"),
+                                            &mut f.security,
+                                            false,
+                                        );
+                                        if ui.small_button("New security…").clicked() {
+                                            f.new_security =
+                                                Some([f.security.clone(), String::new()]);
                                         }
                                     });
-                                }
+                                    let typed = f.security.trim().to_ascii_uppercase();
+                                    if !symbols.contains(&typed) {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for s in symbols
+                                                .iter()
+                                                .filter(|s| s.starts_with(&typed))
+                                                .take(8)
+                                            {
+                                                if ui.small_button(s).clicked() {
+                                                    f.security = s.clone();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    if let Some(ns) = &mut f.new_security {
+                                        ui.horizontal(|ui| {
+                                            widgets::field(ui, "New symbol", &mut ns[0], 80.0);
+                                            widgets::field(
+                                                ui,
+                                                "New security name",
+                                                &mut ns[1],
+                                                200.0,
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            let items: Vec<&str> =
+                                                SEC_KINDS.iter().map(|k| k.1).collect();
+                                            combo(ui, "New security kind", &mut f.new_kind, &items);
+                                            if ui.button("Create security").clicked() {
+                                                create_security = true;
+                                            }
+                                        });
+                                    }
+                                });
                             });
+                            let snapshot = f.clone();
+                            if has(&f, "quantity") {
+                                labelled_field(ui, &snapshot, "quantity", "Shares", |ui| {
+                                    input(
+                                        ui,
+                                        "Shares field",
+                                        hint("quantity"),
+                                        &mut f.quantity,
+                                        true,
+                                    );
+                                });
+                            }
+                            if has(&f, "price") {
+                                labelled_field(ui, &snapshot, "price", "Price", |ui| {
+                                    input(ui, "Price field", hint("price"), &mut f.price, true);
+                                });
+                            }
+                            if has(&f, "commission") {
+                                labelled_field(ui, &snapshot, "commission", "Commission", |ui| {
+                                    input(
+                                        ui,
+                                        "Commission field",
+                                        hint("commission"),
+                                        &mut f.commission,
+                                        true,
+                                    );
+                                });
+                            }
+                            if has(&f, "kind") {
+                                labelled_field(ui, &snapshot, "kind", "Kind", |ui| {
+                                    let items: Vec<&str> = KINDS.iter().map(|k| k.1).collect();
+                                    combo(ui, "Dividend kind", &mut f.kind, &items);
+                                });
+                            }
+                            if has(&f, "amount") {
+                                labelled_field(ui, &snapshot, "amount", "Amount", |ui| {
+                                    input(ui, "Amount field", hint("amount"), &mut f.total, true);
+                                });
+                            }
+                            if has(&f, "ratio") {
+                                labelled_field(ui, &snapshot, "ratio", "New shares", |ui| {
+                                    input(
+                                        ui,
+                                        "New shares field",
+                                        hint("ratio"),
+                                        &mut f.ratio_new,
+                                        true,
+                                    );
+                                });
+                                labelled_field(
+                                    ui,
+                                    &snapshot,
+                                    "ratio_old",
+                                    "For old shares",
+                                    |ui| {
+                                        input(
+                                            ui,
+                                            "Old shares field",
+                                            hint("ratio"),
+                                            &mut f.ratio_old,
+                                            true,
+                                        );
+                                    },
+                                );
+                            }
+                            if has(&f, "total") {
+                                labelled_field(ui, &snapshot, "total", "Total", |ui| {
+                                    let r =
+                                        input(ui, "Total field", hint("total"), &mut f.total, true)
+                                            .on_hover_text(
+                                                "Overwrite to match the broker's statement",
+                                            );
+                                    if r.changed() {
+                                        f.total_edited = !f.total.trim().is_empty();
+                                    }
+                                });
+                            }
                         });
-                        if has(&f, "quantity") {
-                            labelled(ui, "Shares", |ui| {
-                                widgets::field(ui, "Action quantity", &mut f.quantity, 110.0);
+                    if f.action == "shares_in" {
+                        ui.label("Lots received");
+                        if let Some(e) = field_error(&f, "lots") {
+                            widgets::error_text(ui, &e);
+                        }
+                        let n = f.lots_in.len();
+                        for (i, l) in f.lots_in.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                widgets::field(
+                                    ui,
+                                    &format!("Lot {} acquired", i + 1),
+                                    &mut l[0],
+                                    110.0,
+                                );
+                                widgets::field(
+                                    ui,
+                                    &format!("Lot {} shares", i + 1),
+                                    &mut l[1],
+                                    100.0,
+                                );
+                                widgets::field(
+                                    ui,
+                                    &format!("Lot {} basis", i + 1),
+                                    &mut l[2],
+                                    110.0,
+                                );
                             });
                         }
-                        if has(&f, "price") {
-                            labelled(ui, "Price", |ui| {
-                                widgets::field(ui, "Action price", &mut f.price, 110.0);
-                            });
+                        if ui.button("Add lot").clicked() || n == 0 {
+                            f.lots_in
+                                .push([String::new(), String::new(), String::new()]);
                         }
-                        if has(&f, "commission") {
-                            labelled(ui, "Commission", |ui| {
-                                widgets::field(ui, "Action commission", &mut f.commission, 110.0);
-                            });
-                        }
-                        if has(&f, "kind") {
-                            labelled(ui, "Kind", |ui| {
-                                let items: Vec<&str> = KINDS.iter().map(|k| k.1).collect();
-                                combo(ui, "Dividend kind", &mut f.kind, &items);
-                            });
-                        }
-                        if has(&f, "amount") {
-                            labelled(ui, "Amount", |ui| {
-                                widgets::field(ui, "Action amount", &mut f.total, 110.0);
-                            });
-                        }
-                        if has(&f, "ratio") {
-                            labelled(ui, "New shares", |ui| {
-                                widgets::field(ui, "Ratio new", &mut f.ratio_new, 60.0);
-                            });
-                            labelled(ui, "For old shares", |ui| {
-                                widgets::field(ui, "Ratio old", &mut f.ratio_old, 60.0);
-                            });
-                        }
-                        if has(&f, "total") {
-                            labelled(ui, "Total", |ui| {
-                                let r = widgets::field(ui, "Action total", &mut f.total, 110.0)
-                                    .on_hover_text("Overwrite to match the broker's statement");
-                                if r.changed() {
-                                    f.total_edited = !f.total.trim().is_empty();
-                                }
-                            });
-                        }
-                    });
-                if f.action == "shares_in" {
-                    ui.label("Lots received");
-                    let n = f.lots_in.len();
-                    for (i, l) in f.lots_in.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            widgets::field(ui, &format!("Lot {} acquired", i + 1), &mut l[0], 96.0);
-                            widgets::field(ui, &format!("Lot {} shares", i + 1), &mut l[1], 80.0);
-                            widgets::field(ui, &format!("Lot {} basis", i + 1), &mut l[2], 90.0);
-                        });
                     }
-                    if ui.button("Add lot").clicked() || n == 0 {
-                        f.lots_in
-                            .push([String::new(), String::new(), String::new()]);
+                    if matches!(f.action, "sell" | "shares_out") {
+                        sell_preview(ui, &mut f);
                     }
-                }
-                if matches!(f.action, "sell" | "shares_out") {
-                    sell_preview(ui, &mut f);
-                }
-            });
-        if let Some(Err(e)) = &f.preview {
-            widgets::error_text(ui, e);
-        }
-        if let Some(e) = &f.error {
-            widgets::error_text(ui, e);
-        }
-        if f.confirm_delete {
-            ui.label("Delete this transaction? You can undo it afterwards.");
-            ui.horizontal(|ui| {
-                if ui.button("Delete transaction").clicked() {
-                    delete = true;
-                }
-                if ui.button("Keep it").clicked() {
-                    f.confirm_delete = false;
-                }
-            });
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            if f.editing.is_some() {
-                if ui.button("Delete…").clicked() {
-                    f.confirm_delete = true;
-                }
-                if ui.button("Void").clicked() {
-                    void = true;
-                }
+                });
+            let general = f
+                .error
+                .as_ref()
+                .filter(|(k, _)| k.is_none())
+                .or(f.preview_error.as_ref().filter(|(k, _)| k.is_none()))
+                .map(|(_, m)| m.clone());
+            if let Some(e) = general {
+                widgets::error_text(ui, &e);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
+            if f.confirm_delete {
+                ui.label("Delete this transaction? You can undo it afterwards.");
+                ui.horizontal(|ui| {
+                    if ui.button("Delete transaction").clicked() {
+                        delete = true;
+                    }
+                    if ui.button("Keep it").clicked() {
+                        f.confirm_delete = false;
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if f.editing.is_some() {
+                    if ui.button("Delete…").clicked() {
+                        f.confirm_delete = true;
+                    }
+                    if ui.button("Void").clicked() {
+                        void = true;
+                    }
                 }
-                if ui
-                    .add_enabled(preview_ok, crate::theme::primary("Save"))
-                    .clicked()
-                {
-                    save = true;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui.add(crate::theme::primary("Save")).clicked() {
+                        save = true;
+                    }
+                });
             });
         });
-    });
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         cancel = true;
     }
@@ -817,8 +1130,16 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     f.new_security = None;
                     f.error = None;
                 }
-                Err(e) => f.error = Some(e.display()),
+                Err(e) => f.error = Some(plain_error(&e, &f)),
             }
+        }
+    }
+    if save {
+        if let Some((key, text)) = missing(&f) {
+            f.error = Some((Some(key), text.to_owned()));
+            save = false;
+        } else if !ready {
+            save = false;
         }
     }
     let txn = f.editing.clone().unwrap_or_default();
@@ -847,7 +1168,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             );
         }
         Some(Err(e)) => {
-            f.error = Some(e.display());
+            f.error = Some(plain_error(&e, &f));
             app.inv.form = Some(f);
         }
         None if cancel => {}
@@ -872,7 +1193,6 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
     let method = f
         .preview
         .as_ref()
-        .and_then(|p| p.as_ref().ok())
         .map(|p| p.at("investment").str("method").to_owned())
         .unwrap_or_default();
     ui.separator();
@@ -886,26 +1206,37 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
         if ui.checkbox(&mut choose, "Choose lots…").changed() {
             f.choose = choose;
             f.lots_key.clear();
+            f.preview_key.clear();
         }
     });
     if f.choose {
         egui::Grid::new("inv-lot-choice")
             .num_columns(4)
             .show(ui, |ui| {
-                for t in ["Acquired", "Shares", "Basis", "Shares to sell"] {
-                    ui.label(RichText::new(t).strong());
+                ui.label(RichText::new("Acquired").strong());
+                for t in ["Shares", "Basis", "Shares to sell"] {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(t).strong());
+                    });
                 }
                 ui.end_row();
                 for r in f.lot_rows.iter_mut() {
                     ui.label(&r.1);
-                    ui.label(&r.2);
-                    ui.label(fmt::group(&r.3));
-                    widgets::field(ui, &format!("Sell from lot {}", r.1), &mut r.4, 80.0);
+                    num_label(ui, &r.2);
+                    num_label(ui, &fmt::group(&r.3));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.4)
+                            .hint_text("0")
+                            .desired_width(100.0)
+                            .align(egui::Align2::RIGHT_CENTER)
+                            .font(egui::TextStyle::Monospace),
+                    )
+                    .accessible_name(format!("Sell from lot {}", r.1));
                     ui.end_row();
                 }
             });
     }
-    let Some(Ok(p)) = &f.preview else {
+    let Some(p) = &f.preview else {
         return;
     };
     let d = p.at("disposal");
@@ -915,20 +1246,27 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
     egui::Grid::new("inv-lot-preview")
         .num_columns(5)
         .show(ui, |ui| {
-            for t in ["Acquired", "Shares", "Basis", "Term", "Gain"] {
-                ui.label(RichText::new(t).strong());
+            ui.label(RichText::new("Acquired").strong());
+            for t in ["Shares", "Basis"] {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(t).strong());
+                });
             }
+            ui.label(RichText::new("Term").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Gain").strong());
+            });
             ui.end_row();
             for portion in d.list("portions") {
                 ui.label(portion.str("acquired"));
-                ui.label(portion.str("quantity"));
-                ui.label(fmt::group(portion.str("basis")));
+                num_label(ui, portion.str("quantity"));
+                num_label(ui, &fmt::group(portion.str("basis")));
                 ui.label(if portion.str("term") == "long" {
                     "Long-term"
                 } else {
                     "Short-term"
                 });
-                ui.label(fmt::group(portion.str("gain")));
+                num_label(ui, &fmt::group(portion.str("gain")));
                 ui.end_row();
             }
         });
@@ -974,15 +1312,15 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
                     ui.end_row();
                     for l in d.list("lots") {
                         ui.label(l.str("acquired"));
-                        ui.label(l.str("quantity"));
-                        ui.label(fmt::group(l.str("basis")));
-                        ui.label(fmt::group(l.str("basis_per_share")));
+                        num_label(ui, l.str("quantity"));
+                        num_label(ui, &fmt::group(l.str("basis")));
+                        num_label(ui, &fmt::group(l.str("basis_per_share")));
                         ui.label(if l.str("term") == "long" {
                             "Long-term"
                         } else {
                             "Short-term"
                         });
-                        ui.label(fmt::group(l.str("unrealized_gain")));
+                        num_label(ui, &fmt::group(l.str("unrealized_gain")));
                         ui.end_row();
                     }
                 });
@@ -1092,8 +1430,8 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
                 latest.str("date")
             )
         };
-        widgets::text_cell(ui, cell(4), Align::Right, lp.as_str(), "");
-        widgets::text_cell(ui, cell(5), Align::Right, s.str("shares"), "");
+        widgets::text_cell(ui, cell(4), Align::Right, mono(lp.as_str()), "");
+        widgets::text_cell(ui, cell(5), Align::Right, mono(s.str("shares")), "");
         let summary = format!("Security {} {}", s.str("symbol"), s.str("name"));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
         if resp.clicked() {
@@ -1113,7 +1451,11 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
                 .max_height(200.0)
                 .show(ui, |ui| {
                     for p in prices.iter().rev() {
-                        ui.label(format!("{}  {}", p.str("date"), fmt::group(p.str("price"))));
+                        ui.label(mono(format!(
+                            "{}  {}",
+                            p.str("date"),
+                            fmt::group(p.str("price"))
+                        )));
                     }
                 });
         }
@@ -1283,5 +1625,23 @@ pub(crate) fn import_prices(app: &mut App, name: &str, bytes: &[u8]) {
             app.notify(text);
         }
         Err(e) => app.notify_error(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AT76: no hint text mentions "Action"; every action has a plain title.
+    #[test]
+    fn hints_and_titles_are_plain() {
+        for (_, h) in HINTS {
+            assert!(!h.contains("Action"), "{h}");
+        }
+        for (key, _) in ACTIONS {
+            let t = form_title(key, false);
+            assert!(!t.contains("Action") && !t.is_empty(), "{t}");
+            assert!(form_title(key, true).starts_with("Edit"), "{key}");
+        }
     }
 }

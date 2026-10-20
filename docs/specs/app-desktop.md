@@ -761,3 +761,15 @@ The app config held a window size but nothing wrote it. Now:
 61. Config round trip: a window state of 1400×900 at (100, 80), not maximised, and a
     sidebar width of 320 are restored; a saved position of (−5000, −5000) opens
     centred.
+
+### Revision 8a — minimum window size (2026-10-19)
+
+The layout rules hold from 1000×700 logical pixels, but the window could be made (and
+saved, and restored) smaller, which hides the register's Balance column. The window
+gets a minimum inner size of 1000×700 logical pixels — or the screen's usable size if
+that is smaller. A saved size below the minimum is raised to it on restore. At text
+sizes above 100 % the minimum stays 1000×700 (the larger-size rules of revision 7
+describe how screens adapt).
+
+62. A config with a saved window of 900×600 restores as 1000×700; the window cannot be
+    resized below 1000×700.

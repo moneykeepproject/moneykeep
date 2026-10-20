@@ -437,3 +437,13 @@ pub(crate) fn learn_rule(ctx: &Ctx<'_>, payee: &str, account: AccountId) -> Comm
         Some(&rule_doc(&rule)?),
     )
 }
+
+/// `rule.create` / `rule.update` from JSON arguments (definition installs reuse the
+/// validated command paths).
+pub(crate) fn create_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    create(ctx, crate::parse_args(args)?)
+}
+
+pub(crate) fn update_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    update(ctx, crate::parse_args(args)?)
+}

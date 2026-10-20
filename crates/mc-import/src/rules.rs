@@ -241,6 +241,7 @@ fn compile_regex(pattern: &str) -> ImportResult<Option<regex::Regex>> {
     RegexBuilder::new(pattern)
         .case_insensitive(true)
         .size_limit(1 << 20)
+        .nest_limit(50)
         .build()
         .map(Some)
         .map_err(|e| ImportError::Invalid(format!("invalid regex: {e}")))

@@ -7,6 +7,7 @@
 mod amount;
 mod csv;
 mod decode;
+pub mod definition;
 mod error;
 mod fingerprint;
 mod invprofile;

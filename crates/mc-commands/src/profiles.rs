@@ -148,3 +148,12 @@ fn import(ctx: &Ctx<'_>, a: ImportArgs) -> CommandResult<Value> {
     }
     store(ctx, p)
 }
+
+/// `csv.profile_save` / `csv.profile_delete` from JSON arguments (definition installs).
+pub(crate) fn save_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    save(ctx, crate::parse_args(args)?)
+}
+
+pub(crate) fn delete_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    delete(ctx, crate::parse_args(args)?)
+}

@@ -4,7 +4,7 @@
 //! `before`/`after` snapshots, runs the normal validations on it, applies it, and
 //! writes its own audit entry with `undoes` set. Audit rows are never changed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mc_core::{Account, AccountId, Date, Transaction, TransactionId};
 use mc_store::{AuditEntry, Doc};
@@ -229,7 +229,41 @@ fn apply(
         Kind::Transaction => 2,
         Kind::Account => 3,
     };
-    keys.sort_by_key(rank);
+    // Within account creations parents come first; within deletions children first.
+    let mut parents: HashMap<String, Option<String>> = ctx
+        .tx
+        .accounts()?
+        .into_iter()
+        .map(|a| (a.id.to_string(), a.parent.map(|p| p.to_string())))
+        .collect();
+    for snap in expected
+        .iter()
+        .chain(target)
+        .filter(|s| s.kind == Kind::Account)
+    {
+        if let Ok(Some(a)) = decode::<Account>(Some(&snap.data)) {
+            parents
+                .entry(a.id.to_string())
+                .or_insert(a.parent.map(|p| p.to_string()));
+        }
+    }
+    let depth = |id: &str| {
+        let mut d = 0i64;
+        let mut cur = parents.get(id).cloned().flatten();
+        while let Some(p) = cur {
+            d += 1;
+            if d > 64 {
+                break;
+            }
+            cur = parents.get(&p).cloned().flatten();
+        }
+        d
+    };
+    keys.sort_by_key(|k| {
+        let r = rank(k);
+        let d = if k.0 == Kind::Account { depth(&k.1) } else { 0 };
+        (r, if r == 3 { -d } else { d })
+    });
 
     for (kind, id) in &keys {
         let exp = find(expected, *kind, id);

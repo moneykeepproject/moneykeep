@@ -10,6 +10,7 @@ mod accounts_spec;
 mod audit_spec;
 mod balances_spec;
 mod budgets_spec;
+mod definitions_spec;
 mod import_cleared;
 mod import_props;
 mod import_spec;

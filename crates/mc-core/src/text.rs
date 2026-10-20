@@ -25,6 +25,11 @@ pub fn is_invisible(c: char) -> bool {
     )
 }
 
+/// Text normalised to NFC.
+pub fn nfc(text: &str) -> String {
+    text.nfc().collect()
+}
+
 /// The result of cleaning one text value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Cleaned {

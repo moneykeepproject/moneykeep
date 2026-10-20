@@ -1708,3 +1708,12 @@ pub(crate) fn parse_broker_file(
         }
     }
 }
+
+/// `inv_profile.save` / `inv_profile.delete` from JSON arguments (definition installs).
+pub(crate) fn profile_save_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    profile_save(ctx, crate::parse_args(args)?)
+}
+
+pub(crate) fn profile_delete_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    profile_delete(ctx, crate::parse_args(args)?)
+}

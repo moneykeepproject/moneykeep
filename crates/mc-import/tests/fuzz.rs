@@ -192,6 +192,16 @@ proptest! {
     }
 
     #[test]
+    fn fuzz_definitions(b in input()) {
+        timed("definition", || {
+            if let Ok(d) = mc_import::definition::parse_definition(&b) {
+                let out = mc_import::definition::write_definition(&d.header, &d.items, &d.extensions);
+                assert!(mc_import::definition::parse_definition(out.as_bytes()).is_ok(), "{out}");
+            }
+        });
+    }
+
+    #[test]
     fn fuzz_json(b in input()) {
         timed("json", || {
             let _ = safety::parse_json(&String::from_utf8_lossy(&b));
@@ -288,4 +298,32 @@ fn huge_single_field_is_rejected() {
     };
     let r = timed("50 MB field", || csv.parse(&b));
     assert!(r.is_err());
+}
+
+/// definition-files.md: a 1 MiB adversarial file validates in under one second.
+#[test]
+fn definition_one_mib_adversarial_file_validates_quickly() {
+    let mut f = String::from(
+        "moneykeep_definition = 1\nid = \"org.example.big\"\nversion = \"1.0.0\"\nname = \"Big\"\n",
+    );
+    let mut i = 0;
+    while f.len() < 1024 * 1024 - 1200 {
+        f.push_str(&format!(
+            "[[rule]]\nkey = \"r{i}\"\nname = \"R{i}\"\n[[rule.conditions]]\nfield = \"payee\"\nop = \"regex\"\nvalue = \"(a+)+$|(b*)*c{{1,99}}\"\n[[rule.actions]]\naction = \"set_payee\"\npayee = \"{}\"\n",
+            "\u{0430}a".repeat(100)
+        ));
+        i += 1;
+    }
+    assert!(f.len() > 1000 * 1024);
+    let t = Instant::now();
+    let r = mc_import::definition::parse_definition(f.as_bytes());
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    // Valid or over a limit, the answer comes quickly.
+    let _ = r;
+    let errs = mc_import::definition::parse_definition(&adversarial("hostile.mcdef")).unwrap_err();
+    let all = errs.join("\n");
+    assert!(
+        all.contains("U+202E") && all.contains("homepage") && all.contains("rule-condition-any"),
+        "{all}"
+    );
 }

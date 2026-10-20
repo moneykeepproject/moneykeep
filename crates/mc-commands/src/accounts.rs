@@ -694,3 +694,12 @@ pub(crate) fn check_account_transition(
         }
     }
 }
+
+/// `account.create` / `account.update` from JSON arguments (definition installs).
+pub(crate) fn create_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    create(ctx, crate::parse_args(args)?)
+}
+
+pub(crate) fn update_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    update(ctx, crate::parse_args(args)?)
+}

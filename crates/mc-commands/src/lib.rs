@@ -8,6 +8,7 @@ mod accounts;
 mod balances;
 mod builtin;
 mod changes;
+mod definitions;
 mod history;
 mod import;
 mod inv_import;
@@ -294,6 +295,7 @@ impl Registry {
         import::register(&mut r);
         rules::register(&mut r);
         profiles::register(&mut r);
+        definitions::register(&mut r);
         reconcile::register(&mut r);
         register::register(&mut r);
         schedules::register(&mut r);

@@ -487,7 +487,7 @@ struct SecurityUpdateArgs {
 }
 
 /// Whether anything refers to the security (an action or a security account).
-fn security_used(ctx: &Ctx<'_>, s: &Security) -> CommandResult<bool> {
+pub(crate) fn security_used(ctx: &Ctx<'_>, s: &Security) -> CommandResult<bool> {
     if !ctx.tx.docs(DocTable::InvTxn, Some(&s.id))?.is_empty() {
         return Ok(true);
     }
@@ -2291,4 +2291,13 @@ pub(crate) fn valuations(
 
 pub(crate) fn is_enabled(ctx: &Ctx<'_>) -> CommandResult<bool> {
     crate::is_module_enabled(ctx.tx, INVESTMENTS)
+}
+
+/// `security.update` / `security.delete` from JSON arguments (definition installs).
+pub(crate) fn security_update_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    security_update(ctx, crate::parse_args(args)?)
+}
+
+pub(crate) fn security_delete_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    security_delete(ctx, crate::parse_args(args)?)
 }

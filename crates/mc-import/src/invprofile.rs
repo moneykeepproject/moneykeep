@@ -548,7 +548,7 @@ fn security_kind(p: &InvProfile, symbol: &str, description: &str) -> (String, St
         let sym_ok = r
             .symbol_pattern
             .as_deref()
-            .is_none_or(|pat| regex::Regex::new(pat).is_ok_and(|re| re.is_match(symbol)));
+            .is_none_or(|pat| crate::safety::regex(pat).is_ok_and(|re| re.is_match(symbol)));
         let desc_ok = r
             .description_contains
             .as_deref()
@@ -600,7 +600,7 @@ struct Staged {
 /// The account key from the file name, if the profile has a pattern.
 pub fn account_from_file_name(p: &InvProfile, file_name: Option<&str>) -> Option<String> {
     let pat = p.account_from_file_name.as_deref()?;
-    let re = regex::Regex::new(pat).ok()?;
+    let re = crate::safety::regex(pat).ok()?;
     let caps = re.captures(file_name?)?;
     caps.get(1).map(|m| m.as_str().to_owned())
 }
@@ -1288,7 +1288,7 @@ pub fn validate_profile(p: &InvProfile) -> ImportResult<()> {
         ));
     }
     if let Some(pat) = &p.account_from_file_name {
-        let re = regex::Regex::new(pat)
+        let re = crate::safety::regex(pat)
             .map_err(|e| ImportError::Invalid(format!("account_from_file_name: {e}")))?;
         if re.captures_len() < 2 {
             return Err(ImportError::Invalid(
@@ -1298,7 +1298,7 @@ pub fn validate_profile(p: &InvProfile) -> ImportResult<()> {
     }
     for r in &p.security_rules {
         if let Some(pat) = &r.symbol_pattern {
-            regex::Regex::new(pat)
+            crate::safety::regex(pat)
                 .map_err(|e| ImportError::Invalid(format!("security rule pattern: {e}")))?;
         }
     }

@@ -25,6 +25,21 @@ pub const MAX_ELEMENTS: usize = 100_000;
 pub const PAYEE_CHARS: usize = 200;
 pub const TEXT_CHARS: usize = 1000;
 
+/// Compile a pattern with the input-safety limits: at most 200 characters, the
+/// linear-time engine with a 1 MiB compiled-size limit and nesting limit 50.
+pub fn regex(pattern: &str) -> ImportResult<regex::Regex> {
+    if pattern.chars().count() > 200 {
+        return Err(ImportError::Invalid(
+            "a pattern is longer than 200 characters".into(),
+        ));
+    }
+    regex::RegexBuilder::new(pattern)
+        .size_limit(1 << 20)
+        .nest_limit(50)
+        .build()
+        .map_err(|e| ImportError::Invalid(format!("invalid pattern: {e}")))
+}
+
 /// A field longer than [`MAX_FIELD_BYTES`] is an error.
 pub(crate) fn check_field(value: &str, line: usize) -> ImportResult<()> {
     if value.len() > MAX_FIELD_BYTES {

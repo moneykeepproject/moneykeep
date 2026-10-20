@@ -45,6 +45,8 @@ schemars = "1.2"
 quick-xml = { version = "0.38.4", default-features = false }
 regex = { version = "1.12", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 sha2 = "0.10"
+# Definition files (.mcdef): TOML parsing only; the default recursion limit stays on.
+toml = { version = "1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 base64 = "0.22"
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
@@ -90,4 +92,24 @@ codegen-units = 1
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Parsers with time bounds asserted in tests (input-safety.md R2): optimised in debug
+# builds too, so the bounds measure the code rather than the debug build.
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.toml_parser]
+opt-level = 3
+
+[profile.dev.package.toml]
+opt-level = 3
+
+[profile.dev.package.winnow]
+opt-level = 3
+
+[profile.dev.package.unicode-normalization]
 opt-level = 3

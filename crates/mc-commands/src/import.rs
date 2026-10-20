@@ -1738,6 +1738,10 @@ fn attach(
 
 fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     let mut batch = staged(ctx, &a.batch)?;
+    // History shows the source file and its digest for every import (input-safety R7).
+    *ctx.audit_args.borrow_mut() = Some(json!({
+        "batch": batch.id, "name": batch.source, "sha256": batch.digest,
+    }));
     if let Some(s) = batch.sections.iter().find(|s| s.account.is_none()) {
         return Err(CommandError::Rejected(format!(
             "section {} is not resolved to an account; use import.map_account",

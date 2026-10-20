@@ -4,6 +4,7 @@
 mod accounts;
 mod budget;
 mod charts;
+mod definitions;
 mod display;
 mod history;
 mod home;
@@ -92,6 +93,9 @@ pub enum AppEvent {
     ChooseUnencryptedCopyPath { file_name: String },
     /// Show an "open CSV" dialog for prices; the app calls [`App::import_prices`].
     ChoosePriceFile,
+    /// Show an "open definition file" dialog (`.mcdef`); the app calls
+    /// [`App::open_definition`].
+    ChooseDefinitionFile,
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -184,6 +188,7 @@ pub struct App {
     reports: reports::ReportsState,
     inv: investments::InvState,
     security: security::SecurityState,
+    defs: definitions::DefState,
     fonts: display::FontState,
     /// The sidebar is shown in a narrow window (it collapses to a toggle there).
     sidebar_open: bool,
@@ -256,6 +261,7 @@ impl App {
             sidebar: home::Sidebar::default(),
             register: register::RegisterState::default(),
             import: import::ImportState::default(),
+            defs: definitions::DefState::default(),
             reconcile: reconcile::ReconcileState::default(),
             accounts: accounts::AccountsState::default(),
             settings: settings::SettingsState::default(),
@@ -686,6 +692,9 @@ impl App {
             Screen::Main => self.main_window(ui),
         }
         security::dialogs(self, ui);
+        if self.screen == Screen::Main {
+            definitions::dialogs(self, ui);
+        }
         self.flush_config(ui.ctx());
     }
 
@@ -761,7 +770,16 @@ impl App {
 
     /// Stage an import file the app read (dialog or drop) and open its review.
     pub fn import_file(&mut self, name: &str, bytes: &[u8]) {
-        import::stage(self, name, bytes, None);
+        if name.to_lowercase().ends_with(".mcdef") {
+            self.open_definition(name, bytes);
+        } else {
+            import::stage(self, name, bytes, None);
+        }
+    }
+
+    /// Open the install review for a definition file (dialog or drop).
+    pub fn open_definition(&mut self, name: &str, bytes: &[u8]) {
+        definitions::open_file(self, name, bytes);
     }
 
     /// Import prices from the CSV file chosen after [`AppEvent::ChoosePriceFile`].
@@ -1008,6 +1026,11 @@ fn is_mutating(command: &str) -> bool {
             | "inv.holdings"
             | "inv.lots"
             | "inv.activity"
+            | "definition.inspect"
+            | "definition.list"
+            | "definition.export"
+            | "definition.validate"
+            | "definition.candidates"
             | "inv_profile.list"
             | "inv_profile.get"
             | "inv_profile.suggest"
@@ -1036,6 +1059,8 @@ pub(crate) fn describe_command(command: &str) -> String {
         "import.discard" => "import discard",
         "import.map_account" => "import account choice",
         "import.set_row" => "import row change",
+        "definition.install" => "definition install",
+        "definition.uninstall" => "definition uninstall",
         "reconcile.finish" => "reconciliation",
         "module.enable" => "feature on",
         "module.disable" => "feature off",

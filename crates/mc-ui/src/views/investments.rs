@@ -1434,6 +1434,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
     let cols = sec_cols();
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
+    let from = super::definitions::provenance(app);
     for s in &list {
         let (rect, resp) = widgets::row_rect(ui, ROW_H, Sense::click());
         let id = s.str("id").to_owned();
@@ -1443,7 +1444,11 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         }
         let cell = |k| widgets::cell_of(rect, &spans, k);
         widgets::text_cell(ui, cell(0), Align::Left, s.str("symbol"), "");
-        widgets::text_cell(ui, cell(1), Align::Left, s.str("name"), s.str("name"));
+        let name = match from.get(&("security".to_owned(), id.to_lowercase())) {
+            Some(pkg) => format!("{}  · from {pkg}", s.str("name")),
+            None => s.str("name").to_owned(),
+        };
+        widgets::text_cell(ui, cell(1), Align::Left, name.as_str(), &name);
         widgets::text_cell(
             ui,
             cell(2),

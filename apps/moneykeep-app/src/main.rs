@@ -103,6 +103,22 @@ impl DesktopApp {
                     }
                 }
             }
+            AppEvent::ChooseDefinitionFile => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("MoneyKeep definition", &["mcdef"])
+                    .pick_file();
+                if let Some(p) = file {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("definition.mcdef")
+                        .to_owned();
+                    match std::fs::read(&p) {
+                        Ok(bytes) => self.app.open_definition(&name, &bytes),
+                        Err(e) => self.app.watch_reported(&format!("Cannot read {name}: {e}")),
+                    }
+                }
+            }
             AppEvent::ChooseWatchFolder => {
                 if let Some(p) = rfd::FileDialog::new()
                     .pick_folder()

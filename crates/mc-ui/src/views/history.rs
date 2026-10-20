@@ -31,6 +31,15 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 ui.label(when);
                 ui.label(e.str("actor"));
                 let mut what = describe_command(e.str("command"));
+                let args = e.at("args");
+                if !args.str("sha256").is_empty() && !args.str("name").is_empty() {
+                    let sha = args.str("sha256");
+                    what.push_str(&format!(
+                        " — {} (SHA-256 {})",
+                        args.str("name"),
+                        sha.get(..12).unwrap_or(sha)
+                    ));
+                }
                 if e.at("undone").as_bool() == Some(true) {
                     what.push_str(" (undone)");
                 }

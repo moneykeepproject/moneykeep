@@ -627,13 +627,22 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
             "",
         );
         let c = chip(r);
-        crate::layout::put(ui, cell(6), Align::Left, |ui| widgets::chip(ui, c));
+        let cleaned = r.at("row").list("cleaned").to_vec();
+        crate::layout::put(ui, cell(6), Align::Left, |ui| {
+            let resp = widgets::chip(ui, c);
+            widgets::cleaned_marker(ui, &cleaned);
+            resp
+        });
         let notes: Vec<String> = r
             .list("notes")
             .iter()
             .filter_map(|n| n.as_str().map(str::to_owned))
             .collect();
-        let tip = format!("{}\n{}", notes.join("\n"), r.at("row").str("raw"));
+        let tip = format!(
+            "{}\n{}",
+            notes.join("\n"),
+            mc_core::text::escape_raw(r.at("row").str("raw"))
+        );
         resp.on_hover_text(tip.trim().to_owned());
         widgets::a11y_note(
             ui,
@@ -812,6 +821,7 @@ pub(crate) fn profiles_settings(app: &mut App, ui: &mut Ui) {
         .read("inv_profile.list", json!({}))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
+    let from = super::definitions::provenance(app);
     for p in list {
         ui.horizontal(|ui| {
             ui.label(format!(
@@ -819,6 +829,12 @@ pub(crate) fn profiles_settings(app: &mut App, ui: &mut Ui) {
                 p.str("name"),
                 p.str("format").to_uppercase()
             ));
+            if let Some(pkg) = from.get(&(
+                "investment_profile".to_owned(),
+                p.str("name").to_lowercase(),
+            )) {
+                ui.label(widgets::secondary(ui, format!("from {pkg}")));
+            }
             if p.at("builtin").as_bool() == Some(true) {
                 ui.label(widgets::secondary(ui, "built in"));
             } else if ui

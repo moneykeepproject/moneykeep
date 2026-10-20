@@ -238,3 +238,14 @@ pub(crate) fn text_cell(
 pub(crate) fn cell_of(row: egui::Rect, spans: &[(f32, f32)], k: usize) -> egui::Rect {
     crate::layout::cell(row, spans.get(k).copied().unwrap_or((0.0, 0.0)))
 }
+
+/// The "cleaned" marker of an import row whose text was cleaned (input-safety.md R3),
+/// with what was removed as its tooltip. Nothing is drawn when `notes` is empty.
+pub(crate) fn cleaned_marker(ui: &mut Ui, notes: &[Value]) {
+    let lines: Vec<&str> = notes.iter().filter_map(Value::as_str).collect();
+    if lines.is_empty() {
+        return;
+    }
+    ui.add(egui::Label::new(RichText::new("cleaned").small().color(muted(ui))).selectable(false))
+        .on_hover_text(lines.join("\n"));
+}

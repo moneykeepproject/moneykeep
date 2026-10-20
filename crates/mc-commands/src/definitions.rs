@@ -55,6 +55,12 @@ pub(crate) fn register(r: &mut Registry) {
         export,
     );
     r.add(
+        "definition.candidates",
+        "What can go into a definition file: profiles, rules (with reasons when not), categories, securities",
+        false,
+        candidates,
+    );
+    r.add(
         "definition.validate",
         "Check a definition file for errors and warnings",
         false,
@@ -1062,7 +1068,10 @@ fn list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
             if e {
                 changed.push(json!({"kind": it.kind, "key": it.key, "name": it.name}));
             }
-            items.push(json!({"kind": it.kind, "key": it.key, "name": it.name, "object": it.object, "edited": e}));
+            items.push(json!({
+                "kind": it.kind, "key": it.key, "name": it.name, "object": it.object,
+                "edited": e, "keep_reason": keep_reason(ctx, &book, it)?,
+            }));
         }
         out.push(json!({
             "id": p.id, "version": p.version, "name": p.name, "sha256": p.sha256,
@@ -1072,6 +1081,77 @@ fn list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
     }
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(Value::Array(out))
+}
+
+/// Why uninstalling would keep an item (`None`: it would be removed).
+fn keep_reason(
+    ctx: &Ctx<'_>,
+    book: &Book,
+    it: &PackageItem,
+) -> CommandResult<Option<&'static str>> {
+    let Some(kind) = kind_of(&it.kind) else {
+        return Ok(None);
+    };
+    if book.current(kind, &it.object).is_none() {
+        return Ok(Some("no longer in the book"));
+    }
+    if edited(book, it) == Some(true) {
+        return Ok(Some("edited since install"));
+    }
+    Ok(match kind {
+        ItemKind::Security => {
+            let used = book
+                .securities
+                .iter()
+                .find(|s| s.id == it.object)
+                .map(|s| crate::investments::security_used(ctx, s))
+                .transpose()?
+                .unwrap_or(false);
+            used.then_some("has holdings or transactions")
+        }
+        ItemKind::Category => match it.object.parse::<AccountId>() {
+            Ok(id) if ctx.tx.account_ever_used(id)? => Some("has transactions"),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn candidates(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
+    let book = Book::load(ctx)?;
+    let mut bank: Vec<&String> = book.bank.values().map(|p| &p.name).collect();
+    bank.sort();
+    let mut inv: Vec<&String> = book.inv.values().map(|p| &p.name).collect();
+    inv.sort();
+    let mut rules: Vec<(i64, Value)> = book
+        .rules
+        .iter()
+        .map(|r| {
+            let why = rule_canonical(&book.chart, r).err();
+            (
+                r.priority,
+                json!({"id": r.id.to_string(), "name": r.name, "ok": why.is_none(), "reason": why}),
+            )
+        })
+        .collect();
+    rules.sort_by_key(|(p, _)| *p);
+    let mut cats: Vec<String> = book
+        .chart
+        .accounts
+        .iter()
+        .filter(|a| type_word(a.account_type).is_some())
+        .map(|a| book.chart.full_name(a.id))
+        .collect();
+    cats.sort();
+    let mut secs: Vec<&String> = book.securities.iter().map(|s| &s.symbol).collect();
+    secs.sort();
+    Ok(json!({
+        "bank_profiles": bank,
+        "investment_profiles": inv,
+        "rules": rules.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        "categories": cats,
+        "securities": secs,
+    }))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

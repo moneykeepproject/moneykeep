@@ -367,11 +367,20 @@ fn row(
         .filter_map(Value::as_str)
         .collect::<Vec<_>>()
         .join("; ");
-    let chip_resp = crate::layout::put(ui, cell(4), Align::Left, |ui| widgets::chip(ui, chip));
+    let cleaned = r.at("raw").list("cleaned").to_vec();
+    let chip_resp = crate::layout::put(ui, cell(4), Align::Left, |ui| {
+        let resp = widgets::chip(ui, chip);
+        widgets::cleaned_marker(ui, &cleaned);
+        resp
+    });
     if !warnings.is_empty() {
         chip_resp.on_hover_text(warnings);
     }
-    widgets::a11y_note(ui, &format!("Row {} {}: {chip}", i + 1, r.str("payee")));
+    let mark = if cleaned.is_empty() { "" } else { " (cleaned)" };
+    widgets::a11y_note(
+        ui,
+        &format!("Row {} {}: {chip}{mark}", i + 1, r.str("payee")),
+    );
     let cat = cell(5);
     category_cell(app, ui, b, i, r, staged, resolved, cat);
     // Skip: unticked and disabled until the section's account is chosen.

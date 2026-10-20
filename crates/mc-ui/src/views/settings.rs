@@ -34,7 +34,14 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
 }
 
 /// Settings sections, in order.
-const SECTIONS: [&str; 5] = ["Display", "Operation", "Security", "Import", "Features"];
+const SECTIONS: [&str; 6] = [
+    "Display",
+    "Operation",
+    "Security",
+    "Import",
+    "Definitions",
+    "Features",
+];
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Settings");
@@ -62,6 +69,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 .show(ui, |ui| match current.as_str() {
                     "Security" => super::security::settings_section(app, ui),
                     "Import" => import(app, ui),
+                    "Definitions" => super::definitions::settings_section(app, ui),
                     "Operation" => operation(app, ui),
                     "Features" => features(app, ui),
                     _ => display(app, ui),

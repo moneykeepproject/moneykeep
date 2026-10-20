@@ -138,7 +138,7 @@ enum Token {
     Text(String),
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
@@ -261,30 +261,30 @@ fn push_text(out: &mut Vec<Token>, s: &str) {
 // ----- tree --------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]
-struct Node {
-    name: String,
-    text: Option<String>,
-    children: Vec<Node>,
-    line: usize,
+pub(crate) struct Node {
+    pub(crate) name: String,
+    pub(crate) text: Option<String>,
+    pub(crate) children: Vec<Node>,
+    pub(crate) line: usize,
 }
 
 impl Node {
-    fn child(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|c| c.name == name)
     }
 
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+    pub(crate) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
         self.children.iter().filter(move |c| c.name == name)
     }
 
-    fn text_of(&self, name: &str) -> Option<String> {
+    pub(crate) fn text_of(&self, name: &str) -> Option<String> {
         self.child(name)
             .and_then(|c| c.text.clone())
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
     }
 
-    fn path(&self, names: &[&str]) -> Option<&Node> {
+    pub(crate) fn path(&self, names: &[&str]) -> Option<&Node> {
         let mut cur = self;
         for n in names {
             cur = cur.child(n)?;
@@ -324,6 +324,57 @@ const AGGREGATES: &[&str] = &[
     "INVSTMTMSGSRSV1",
     "INVSTMTTRNRS",
     "INVSTMTRS",
+    "INVACCTFROM",
+    "INVACCTTO",
+    "INVTRANLIST",
+    "INVBANKTRAN",
+    "BUYDEBT",
+    "BUYMF",
+    "BUYOPT",
+    "BUYOTHER",
+    "BUYSTOCK",
+    "SELLDEBT",
+    "SELLMF",
+    "SELLOPT",
+    "SELLOTHER",
+    "SELLSTOCK",
+    "INVBUY",
+    "INVSELL",
+    "INVTRAN",
+    "SECID",
+    "INCOME",
+    "REINVEST",
+    "INVEXPENSE",
+    "MARGININTEREST",
+    "RETOFCAP",
+    "SPLIT",
+    "TRANSFER",
+    "JRNLFUND",
+    "JRNLSEC",
+    "CLOSUREOPT",
+    "INVPOSLIST",
+    "POSDEBT",
+    "POSMF",
+    "POSOPT",
+    "POSOTHER",
+    "POSSTOCK",
+    "INVPOS",
+    "INVBAL",
+    "INVOOLIST",
+    "INV401K",
+    "INV401KBAL",
+    "SECLISTMSGSRSV1",
+    "SECLIST",
+    "SECINFO",
+    "STOCKINFO",
+    "MFINFO",
+    "DEBTINFO",
+    "OPTINFO",
+    "OTHERINFO",
+    "MFASSETCLASS",
+    "FIMFASSETCLASS",
+    "PORTION",
+    "FIPORTION",
     "LOANMSGSRSV1",
     "LOANSTMTTRNRS",
     "LOANSTMTRS",
@@ -442,7 +493,7 @@ pub(crate) fn parse_ofx_amount(text: &str) -> Option<Decimal> {
     Some(if neg { -d } else { d })
 }
 
-fn status_error(trnrs: &Node) -> Option<String> {
+pub(crate) fn status_error(trnrs: &Node) -> Option<String> {
     let status = trnrs.child("STATUS")?;
     let code = status.text_of("CODE")?;
     if code == "0" {
@@ -460,7 +511,7 @@ fn status_error(trnrs: &Node) -> Option<String> {
     Some(format!("statement error {code} ({meaning}){msg}"))
 }
 
-fn last_four(s: &str) -> String {
+pub(crate) fn last_four(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let start = chars.len().saturating_sub(4);
     chars
@@ -469,7 +520,7 @@ fn last_four(s: &str) -> String {
         .unwrap_or_default()
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -581,6 +632,7 @@ fn extract(root: &Node) -> ImportResult<Statement> {
             closing: balance(rs.child("LEDGERBAL")),
             available: balance(rs.child("AVAILBAL")),
             rows,
+            ..Section::default()
         });
     }
     if pending > 0 {
@@ -588,8 +640,7 @@ fn extract(root: &Node) -> ImportResult<Statement> {
             .push(format!("pending transactions not imported ({pending})"));
     }
     if invst > 0 {
-        st.warnings
-            .push(format!("skipped: investment statements ({invst})"));
+        crate::ofx_inv::extract_investments(ofx, &org, &mut st)?;
     }
     if loans > 0 {
         st.warnings
@@ -598,7 +649,7 @@ fn extract(root: &Node) -> ImportResult<Statement> {
     Ok(st)
 }
 
-fn transaction(
+pub(crate) fn transaction(
     t: &Node,
     curdef: Option<&str>,
     warnings: &mut Vec<String>,

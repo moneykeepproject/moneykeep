@@ -58,6 +58,113 @@ pub struct ClosingBalance {
     pub amount: Decimal,
 }
 
+/// What kind of account a section describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionKind {
+    #[default]
+    Bank,
+    Investment,
+}
+
+/// A security named by the file (import-investments.md).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceSecurity {
+    /// Source security key: `CUSIP:922908769`, `TICKER:VTI` or `NAME:…`.
+    pub key: String,
+    #[serde(default)]
+    pub cusip: Option<String>,
+    #[serde(default)]
+    pub ticker: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `stock`, `mutual_fund`, `bond`, `other` (or `option`, which is unsupported).
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub price: Option<Decimal>,
+    #[serde(default)]
+    pub price_date: Option<Date>,
+}
+
+/// An investment action named by the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvAction {
+    Buy,
+    Sell,
+    Dividend,
+    Reinvest,
+    Interest,
+    Fee,
+    SharesIn,
+    SharesOut,
+    Split,
+    ReturnOfCapital,
+    Unsupported,
+}
+
+/// One investment row (amounts are absolute; the action gives the direction).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvRow {
+    pub external_id: Option<String>,
+    pub date: Date,
+    pub action: InvAction,
+    /// Source security key (see [`SourceSecurity::key`]).
+    #[serde(default)]
+    pub security: Option<String>,
+    #[serde(default)]
+    pub quantity: Option<Decimal>,
+    #[serde(default)]
+    pub price: Option<Decimal>,
+    /// All transaction costs combined.
+    #[serde(default)]
+    pub commission: Decimal,
+    #[serde(default)]
+    pub amount: Option<Decimal>,
+    /// Dividend kind (`ordinary`, `qualified`, `capital_gain_long`, …).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Split ratio (new, old).
+    #[serde(default)]
+    pub ratio: Option<(Decimal, Decimal)>,
+    /// Shares in: the lot's basis and acquired date.
+    #[serde(default)]
+    pub basis: Option<Decimal>,
+    #[serde(default)]
+    pub acquired: Option<Date>,
+    /// A fee to a named expense account (OFX margin interest).
+    #[serde(default)]
+    pub expense_account: Option<String>,
+    #[serde(default)]
+    pub memo: String,
+    /// The source id of the transaction this row reverses.
+    #[serde(default)]
+    pub reversal_of: Option<String>,
+    /// Why the row cannot be imported (unsupported actions).
+    #[serde(default)]
+    pub unsupported: Option<String>,
+    #[serde(default)]
+    pub needs_review: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    pub line: usize,
+    pub raw: String,
+}
+
+/// A holding reported by the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position {
+    pub security: String,
+    pub quantity: Decimal,
+    #[serde(default)]
+    pub price: Option<Decimal>,
+    #[serde(default)]
+    pub market_value: Option<Decimal>,
+    #[serde(default)]
+    pub as_of: Option<Date>,
+}
+
 /// One account's part of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Section {
@@ -75,7 +182,21 @@ pub struct Section {
     /// Available balance, shown for information only (never reconciled against).
     #[serde(default)]
     pub available: Option<ClosingBalance>,
+    /// Plain (cash) rows; in an investment section, cash movements of the account.
     pub rows: Vec<RawRow>,
+    #[serde(default)]
+    pub kind: SectionKind,
+    /// Investment sections: securities, investment rows, positions and cash.
+    #[serde(default)]
+    pub securities: Vec<SourceSecurity>,
+    #[serde(default)]
+    pub inv_rows: Vec<InvRow>,
+    #[serde(default)]
+    pub positions: Vec<Position>,
+    #[serde(default)]
+    pub cash_balance: Option<ClosingBalance>,
+    #[serde(default)]
+    pub as_of: Option<Date>,
 }
 
 /// A parsed file.
@@ -88,7 +209,10 @@ pub struct Statement {
 
 impl Statement {
     pub fn row_count(&self) -> usize {
-        self.sections.iter().map(|s| s.rows.len()).sum()
+        self.sections
+            .iter()
+            .map(|s| s.rows.len() + s.inv_rows.len())
+            .sum()
     }
 }
 

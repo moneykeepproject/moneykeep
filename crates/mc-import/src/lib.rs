@@ -10,6 +10,7 @@ mod decode;
 mod error;
 mod fingerprint;
 mod ofx;
+mod ofx_inv;
 mod qif;
 mod rules;
 mod statement;
@@ -28,7 +29,10 @@ pub use rules::{
     Action, Condition, ConditionField, ConditionOp, Rule, RuleKind, RuleOutcome, RuleRow,
     SplitShare, evaluate_rules, split_amount, validate_rule,
 };
-pub use statement::{ClearedFlag, ClosingBalance, Parser, RawRow, RawSplit, Section, Statement};
+pub use statement::{
+    ClearedFlag, ClosingBalance, InvAction, InvRow, Parser, Position, RawRow, RawSplit, Section,
+    SectionKind, SourceSecurity, Statement,
+};
 
 /// Largest file accepted for import (50 MB).
 pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;

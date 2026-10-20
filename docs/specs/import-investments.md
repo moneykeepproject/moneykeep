@@ -224,3 +224,148 @@ with `AVGCOSTBASIS`; one `BUYOPT`; `INVPOSLIST` and `INVBAL`.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-20) — owner's broker samples (Charles Schwab)
+
+The owner supplied anonymised CSV, JSON and XML transaction downloads from Charles
+Schwab, all three covering 2026-04-20 to 2026-10-20 with identical records. They
+reveal four needs beyond revision 1. (Schwab is named only to label the built-in
+profile; MoneyKeep is not affiliated with it.)
+
+### What the files look like
+
+- **CSV:** header `"Date","Action","Symbol","Description","Quantity","Price","Fees &
+  Comm","Amount"`; every field quoted; dates `MM/DD/YYYY`; money with a leading `$`
+  and `-` before it for outflows (`-$1065.66`); quantities with thousands commas
+  (`40,000`, `-10,000`); empty strings for absent values.
+- **JSON:** an object with `FromDate`, `ToDate`, `TotalTransactionsAmount`,
+  `TotalFeesAndCommAmount` and an array `BrokerageTransactions` of objects with string
+  values: `Date`, `Action`, `Symbol`, `Description`, `Quantity`, `Price`,
+  `Fees & Comm`, `Amount` (with thousands commas, e.g. `-$1,065.66`), `AcctgRuleCd`.
+- **XML:** root `BrokerageHistoryResponse` with `FromDate`, `ToDate`, the two totals,
+  and `BrokerageTransactions/BrokerageTransaction` elements whose children are
+  `Date`, `Action`, `Symbol`, `Description`, `Quantity`, `Price`, `FeesAndCommission`,
+  `Amount`, `AcctgRuleCd`; empty values are empty elements (`<Price />`).
+- No transaction ids (fingerprints use the hash form) and no account number inside
+  the file; the account appears in the file name (`…_XXX039_Transactions_…`).
+- Action texts seen: `Buy`, `Buy to Open` (an option), `Credit Interest` (cash
+  interest, no symbol), `CD Interest` (interest from a CD, with its CUSIP),
+  `CD Deposit Funds` and `CD Deposit Adj` (a CD maturing: cash at face value, and the
+  removal of the CD position, as two rows on the same date with the same symbol).
+- The `Symbol` of a CD is its 9-character CUSIP; the description carries issuer,
+  rate and maturity (`AMERIS BANK 4.25%27CD FDIC INS DUE 04/16/27US`).
+- **CD prices are quoted per 100 of face value**: Quantity 40,000 (face), Price
+  `$100.00`, Amount `-$40,000.00`.
+- The file total `TotalTransactionsAmount` equals the sum of the `Amount` values
+  (checked: 9,871.16).
+
+### Changes
+
+1. **Price per 100 (amends `investments-core.md`).** Security kinds gain `cd`. For
+   kinds `bond` and `cd` the quantity is the face amount and the price is a
+   percentage of face: value = round(quantity × price ÷ 100, 2). This applies to
+   `inv.buy`, `inv.sell`, holdings market value and every preview. (OFX positions
+   already quote bonds as a percentage of par, §13.9.2.6.1.) A CD's default basis
+   method is `fifo`; average is not offered.
+2. **Paired rows.** An action rule may map a text to `sell_quantity` or
+   `sell_proceeds`. Rows with these actions are paired by **same date and same
+   security**: the quantity-only row supplies the quantity, the amount-only row the
+   amount, and together they stage as one `sell` (price = amount × 100 ÷ quantity
+   for bond/cd kinds, else amount ÷ quantity). A row left unpaired is flagged needs
+   review ("Maturity cash without the position change", or the reverse). The pair's
+   raw records are both kept.
+3. **Money and number parsing.** Profile `number_format` gains `currency_symbols`
+   (default `$`, `€`, `£`): stripped wherever they appear, with a minus sign allowed
+   before or after the symbol (`-$1,065.66`, `$-1,065.66`), and thousands separators
+   accepted in every numeric field, whatever the field.
+4. **Account from the file name.** Profile field `account_from_file_name`: a pattern
+   with one capture group; its match becomes the section's account key (so the
+   account mapping is remembered per account). Without a match the section is
+   unresolved, as usual.
+5. **Security kind and identity hints.** Profile field `security_rules`: ordered
+   rules that set the security's id type and kind from the symbol and description,
+   e.g. "symbol is 9 letters/digits and description contains `CD`" → id type CUSIP,
+   kind `cd`; "symbol is 9 letters/digits" → id type CUSIP, kind `bond`; otherwise
+   ticker, kind `stock`. The proposed new security's name is the description with
+   any trailing country code (` US`, `US`) removed, at most 100 characters.
+6. **File total check.** Profile field `total_field` (JSON/XML path, e.g.
+   `TotalTransactionsAmount`): if present, the sum of the file's `Amount` values is
+   compared with it and a warning is shown when they differ (never blocks).
+7. **Positions before the file.** When a `sell` (or paired maturity) would oversell
+   because the purchase predates the file, the review's **Move shares in first**
+   proposal pre-fills, for `cd`/`bond` kinds, basis = face × 100 ÷ 100 (i.e. the face
+   amount) and acquired date blank (the user enters it; the holding period matters
+   little for a CD redeemed at face, so a blank date is accepted and the lot is
+   treated as acquired one day before the first transaction in the book for it,
+   with a note).
+
+### Built-in profiles: "Charles Schwab — CSV", "— JSON", "— XML"
+
+Data only (no special code), recognised by their signatures:
+
+| Item | CSV | JSON | XML |
+|---|---|---|---|
+| Signature | header exactly as above | keys `BrokerageTransactions` and `TotalTransactionsAmount` | root `BrokerageHistoryResponse` |
+| Records | data rows | `BrokerageTransactions` | `BrokerageHistoryResponse/BrokerageTransactions/BrokerageTransaction` |
+| Fees field | `Fees & Comm` | `Fees & Comm` | `FeesAndCommission` |
+| Other fields | `Date`, `Action`, `Symbol`, `Description`, `Quantity`, `Price`, `Amount` (same names in all three) | | |
+| Total field | — | `TotalTransactionsAmount` | `TotalTransactionsAmount` |
+| Account from file name | `_XXX(\d{3,4})_` in all three | | |
+| Date format | `MM/DD/YYYY` | | |
+
+Action rules (all three; `equals`, case-insensitive):
+
+| Broker text | MoneyKeep |
+|---|---|
+| `Buy` | `buy` |
+| `Sell` | `sell` |
+| `Credit Interest` | `interest` (no security) |
+| `CD Interest`, `Bond Interest` | `interest` with the security |
+| `CD Deposit Funds` | `sell_proceeds` |
+| `CD Deposit Adj` | `sell_quantity` |
+| `Qualified Dividend` | `dividend` kind `qualified` |
+| `Cash Dividend`, `Non-Qualified Div` | `dividend` kind `ordinary` |
+| `Reinvest Dividend` | `dividend` (cash leg; see below) |
+| `Reinvest Shares` | `reinvest_shares` |
+| `Long Term Cap Gain` | `dividend` kind `capital_gain_long` |
+| `Short Term Cap Gain` | `dividend` kind `capital_gain_short` |
+| `Journal`, `MoneyLink Transfer`, `Funds Received`, `Wire Funds` | `cash` |
+| `Service Fee`, `ADR Mgmt Fee`, `Foreign Tax Paid` | `fee` |
+| `Stock Split` | `split` (needs review: the ratio is entered in the review) |
+| `Buy to Open`, `Sell to Close`, `Sell to Open`, `Buy to Close`, `Expired`, `Assigned`, `Exchange or Exercise` | unsupported ("options are not supported yet") |
+
+Only `Buy`, `Buy to Open`, `Credit Interest`, `CD Interest`, `CD Deposit Funds` and
+`CD Deposit Adj` were seen in the samples; the others are MoneyKeep's best
+expectation of the broker's wording and are flagged in the profile as **unverified**:
+a row matched by an unverified rule is staged normally but marked needs review the
+first time each such text is seen, so the owner can confirm or correct it.
+
+`Reinvest Dividend` + `Reinvest Shares` on the same date and security are paired like
+maturities: the dividend row's amount and the shares row's quantity (and price) stage
+as one `reinvest`; unpaired rows stage as a plain dividend or a needs-review buy.
+
+### Additional acceptance tests
+
+Fixtures `examples/fixtures/broker/schwab-like.csv|json|xml`, written by the
+implementer with **the same field names, quoting and number styles** as the samples
+but invented values (the owner's files are not committed).
+
+12. Each of the three fixtures is recognised by its built-in profile without the
+    editor, and the three stage identical rows.
+13. A CD bought at Quantity 25,000, Price $100.00, Amount −$25,000.00 stages a `buy`
+    of face 25,000 at 100 with value 25,000.00 (not 2,500,000.00); holdings value it at
+    25,000.00 with price 100.
+14. `CD Deposit Funds` $25,000.00 and `CD Deposit Adj` −25,000 on the same date and
+    CUSIP stage as one `sell` of 25,000 at 100 for 25,000.00, gain 0.00 when the buy
+    is in the book; `CD Interest` $247.88 with that CUSIP stages as interest linked to
+    the security.
+15. A maturity whose buy is not in the book proposes Move shares in first with basis
+    = the face amount.
+16. `Buy to Open` stages as unsupported with "options are not supported yet".
+17. `Credit Interest` $0.32 with no symbol stages as interest with no security.
+18. The JSON/XML file total check passes for a consistent fixture and warns when one
+    amount is altered.
+19. A file named `…_XXX039_Transactions_….json` gets account key `039`; after mapping
+    it once, the next file with `XXX039` resolves automatically.
+20. Money parsing: `-$1,065.66`, `$-1,065.66`, `-$1065.66` and `"40,000"` parse to
+    −1065.66, −1065.66, −1065.66 and 40000.

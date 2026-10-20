@@ -28,6 +28,8 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
 | File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements) |
 | Watched-folder auto-import | core | done (Phase 2a) |
+| Shareable definition files (`.mcdef`: import layouts, rules, categories, securities) with review, provenance, update and uninstall | core | done (Phase 3d) |
+| Input safety: bounded parsers with fuzzing, text cleaning, commit re-check, CSV formula-injection protection, terminal and AI-agent output rules | core | done (Phase 3d) |
 | Duplicate detection and match review | core | done (Phase 2a) |
 | Statement reconciliation | core | done (Phase 2a) |
 | Scheduled and recurring transactions, reminders | core | done (Phase 2b: `schedule.*`, run_due, forecast; Scheduled view, register scheduled rows, Home reminders) |

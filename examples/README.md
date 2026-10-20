@@ -63,3 +63,12 @@ every value (dates, CUSIPs, amounts, descriptions) is invented.
 | `fixtures/broker/schwab-like.csv` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |
 | `fixtures/broker/schwab-like.json` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |
 | `fixtures/broker/schwab-like.xml` | created by the MoneyKeep implementer, synthetic | import-investments AT12–AT19 |
+
+## Definition and adversarial fixtures (Phase 3d)
+
+All created by the MoneyKeep implementer, synthetic.
+
+| File | Origin | Used by |
+|---|---|---|
+| `fixtures/definitions/starter.mcdef` | created by the MoneyKeep implementer, synthetic | definition-files AT1, app-desktop AT83–AT85, parser fuzzing seed |
+| `fixtures/adversarial/*` | created by the MoneyKeep implementer, synthetic hostile inputs (billion laughs, external and undeclared entities, 10,000-deep JSON/XML/OFX nesting, a 10,000-digit number, invalid UTF-8, a BOM mid-file, NUL and escape bytes, bidi/formula payees, duplicate JSON keys, a hostile definition) | input-safety AT4–AT5, parser fuzzing |

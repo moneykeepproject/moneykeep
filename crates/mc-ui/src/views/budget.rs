@@ -306,7 +306,7 @@ fn month(app: &mut App, ui: &mut Ui) {
                 ("expenses", "Expenses", "Spent"),
             ] {
                 let cols = cols(actual);
-                let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+                let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
                 ui.add_space(6.0);
                 ui.label(RichText::new(heading).strong());
                 widgets::header_row(ui, &cols, &spans);
@@ -322,7 +322,7 @@ fn month(app: &mut App, ui: &mut Ui) {
                 );
             }
             let cols = cols("Spent");
-            let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+            let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
             let net = r.at("net");
             let (rect, _) = widgets::row_rect(ui, ROW_H, Sense::hover());
             let cell = |k| widgets::cell_of(rect, &spans, k);
@@ -554,7 +554,7 @@ fn not_in_budget(app: &mut App, ui: &mut Ui, r: &Value) {
         Col::fixed("Actual", 110.0, Align::Right),
         Col::fixed("", 110.0, Align::Center),
     ];
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     for row in rows {
         let (rect, _) = widgets::row_rect(ui, ROW_H, Sense::hover());
         let cell = |k| widgets::cell_of(rect, &spans, k);

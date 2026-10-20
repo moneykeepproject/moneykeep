@@ -384,14 +384,14 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
 fn cols(dec: &'static str, inc: &'static str) -> [Col; 9] {
     [
         Col::fixed("Date", 92.0, Align::Left),
-        Col::fixed("No.", 52.0, Align::Left),
+        Col::fixed("No.", 46.0, Align::Left),
         Col::flex("Payee", 90.0, 3.0),
         Col::flex("Category", 90.0, 3.0),
         Col::flex("Memo", 60.0, 2.0),
-        Col::fixed("Status", 48.0, Align::Center),
-        Col::fixed(dec, 96.0, Align::Right),
-        Col::fixed(inc, 96.0, Align::Right),
-        Col::fixed("Balance", 108.0, Align::Right),
+        Col::fixed("Status", 46.0, Align::Center),
+        Col::fixed(dec, 92.0, Align::Right),
+        Col::fixed(inc, 92.0, Align::Right),
+        Col::fixed("Balance", 100.0, Align::Right),
     ]
 }
 
@@ -399,7 +399,7 @@ const GAP: f32 = 6.0;
 
 /// The register's column spans for the current width.
 fn spans(ui: &Ui, cols: &[Col]) -> Vec<(f32, f32)> {
-    crate::layout::columns(cols, ui.available_width(), GAP)
+    crate::layout::columns_in(ui, cols, ui.available_width(), GAP)
 }
 
 fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {

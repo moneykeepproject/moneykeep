@@ -313,3 +313,81 @@ fn app_desktop_at57_reset_display_settings() {
     assert_eq!(h.state().active_fonts(), (None, None));
     assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-6);
 }
+
+// ----- Revision 7a -----------------------------------------------------------------
+
+/// Every drawn text: (text, elided, number of visible glyphs).
+fn drawn(h: &H) -> Vec<(String, bool, usize)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, bool, usize)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let glyphs = t.galley.rows.iter().map(|r| r.row.glyphs.len()).sum();
+                out.push((t.galley.job.text.clone(), t.galley.elided, glyphs));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.output().shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn app_desktop_at58_text_columns_keep_eight_characters() {
+    let (mut h, _book) = harness_with_chart();
+    h.set_size(egui::vec2(1200.0, 800.0));
+    h.state_mut().set_today("2026-10-20");
+    for (name, start) in [
+        ("Greenfield Utility Company", "2026-10-22"),
+        ("Northside Insurance Brokers", "2026-10-29"),
+    ] {
+        cmd(
+            &mut h,
+            "schedule.create",
+            json!({"name": name, "start": start, "recurrence": {"frequency": "weekly", "interval": 2},
+                   "template": {"payee": name, "splits": [
+                       {"account": "Expenses:Groceries", "value": "42.00"},
+                       {"account": "Assets:Checking", "value": "-42.00"}]}}),
+        );
+    }
+    // 130 %.
+    while h.state().text_size() < 130 {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Plus);
+        h.run();
+    }
+    click(&mut h, "Scheduled");
+    h.run();
+    let texts = drawn(&h);
+    for header in ["Payee", "Account", "Category"] {
+        let found: Vec<_> = texts.iter().filter(|(t, _, _)| t == header).collect();
+        assert!(!found.is_empty(), "{header} drawn");
+        assert!(
+            found.iter().all(|(_, elided, _)| !elided),
+            "{header} header cut: {found:?}"
+        );
+    }
+    for cell in [
+        "Greenfield Utility Company",
+        "Assets:Checking",
+        "Expenses:Groceries",
+    ] {
+        let found: Vec<_> = texts.iter().filter(|(t, _, _)| t == cell).collect();
+        assert!(!found.is_empty(), "{cell} drawn");
+        for (_, elided, glyphs) in found {
+            // At least the first 6 characters (plus "…" when cut) are visible.
+            assert!(
+                !elided || *glyphs >= 7,
+                "{cell}: only {glyphs} glyphs shown"
+            );
+        }
+    }
+    // Repeats may truncate, with the full text in the tooltip (summary drawn).
+    assert!(
+        texts
+            .iter()
+            .any(|(t, _, _)| t.starts_with("Every 2 weeks on"))
+    );
+}

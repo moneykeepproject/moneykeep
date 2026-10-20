@@ -43,6 +43,9 @@ pub struct Col {
     pub align: Align,
     /// A fixed share of the table width (0 for none); such a column is not squeezed.
     pub share: f32,
+    /// A flexible column never shrinks below this (set by [`columns_in`]: 8 average
+    /// characters, and at least its header).
+    pub floor: f32,
 }
 
 impl Col {
@@ -53,6 +56,7 @@ impl Col {
             flex: 0.0,
             align,
             share: 0.0,
+            floor: 0.0,
         }
     }
     /// A column taking `share` (0..1) of the table width, at least `min`.
@@ -63,6 +67,7 @@ impl Col {
             flex: 0.0,
             align,
             share,
+            floor: 0.0,
         }
     }
     pub const fn flex(title: &'static str, min: f32, flex: f32) -> Self {
@@ -72,6 +77,7 @@ impl Col {
             flex,
             align: Align::Left,
             share: 0.0,
+            floor: 0.0,
         }
     }
 }
@@ -90,12 +96,17 @@ pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
         }
     };
     let fixed: f32 = cols.iter().filter(|c| c.flex == 0.0).map(fixed_w).sum();
-    let flex_min: f32 = cols.iter().filter(|c| c.flex > 0.0).map(|c| c.min).sum();
+    // A flexible column's effective minimum is never below its floor.
+    let eff = |c: &Col| c.min.max(c.floor);
+    let flex_min: f32 = cols.iter().filter(|c| c.flex > 0.0).map(eff).sum();
     let shares: f32 = cols.iter().map(|c| c.flex).sum();
     let spare = (total - gaps - fixed - flex_min).max(0.0);
-    // When even the minimums do not fit, shrink flexible columns proportionally.
-    let squeeze = if total - gaps - fixed < flex_min && flex_min > 0.0 {
-        ((total - gaps - fixed).max(0.0) / flex_min).min(1.0)
+    // When even the minimums do not fit, flexible columns shrink from their minimum
+    // toward their floor, all by the same fraction of the room they can give up.
+    let room = total - gaps - fixed;
+    let floors: f32 = cols.iter().filter(|c| c.flex > 0.0).map(|c| c.floor).sum();
+    let squeeze = if room < flex_min && flex_min > floors {
+        ((room - floors).max(0.0) / (flex_min - floors)).min(1.0)
     } else {
         1.0
     };
@@ -103,7 +114,8 @@ pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
     cols.iter()
         .map(|c| {
             let w = if c.flex > 0.0 {
-                c.min * squeeze
+                c.floor
+                    + (eff(c) - c.floor) * squeeze
                     + if shares > 0.0 {
                         spare * c.flex / shares
                     } else {
@@ -117,6 +129,54 @@ pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
             out
         })
         .collect()
+}
+
+/// The narrowest a text column may get: 8 average characters, and never narrower
+/// than its header.
+pub fn text_floor(ui: &egui::Ui, title: &str) -> f32 {
+    text_width(ui, "abcdefgh", 6.0).max(text_width(ui, title, 8.0))
+}
+
+/// [`columns`] with every flexible (text) column kept at least [`text_floor`] wide.
+pub fn columns_in(ui: &egui::Ui, cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
+    let cols: Vec<Col> = cols
+        .iter()
+        .map(|c| {
+            let mut c = *c;
+            if c.flex > 0.0 {
+                c.floor = text_floor(ui, c.title);
+            }
+            c
+        })
+        .collect();
+    columns(&cols, total, gap)
+}
+
+/// Width for a column that wants `wanted` but must leave the flexible columns their
+/// floors: what is left of `total` after the fixed columns, the floors and the gaps,
+/// at least `min`.
+pub fn leftover(
+    ui: &egui::Ui,
+    cols: &[Col],
+    skip: &str,
+    total: f32,
+    gap: f32,
+    wanted: f32,
+    min: f32,
+) -> f32 {
+    let gaps = gap * cols.len().saturating_sub(1) as f32;
+    let used: f32 = cols
+        .iter()
+        .filter(|c| c.title != skip)
+        .map(|c| {
+            if c.flex > 0.0 {
+                text_floor(ui, c.title).max(0.0)
+            } else {
+                c.min
+            }
+        })
+        .sum();
+    wanted.min(total - gaps - used).max(min)
 }
 
 /// A cell rect from a row rect and a column span.
@@ -291,6 +351,26 @@ mod tests {
         assert_eq!(
             (l.left(), l.right(), r.left(), r.right()),
             (10.0, 76.0, 80.0, 110.0)
+        );
+    }
+
+    #[test]
+    fn flexible_columns_stop_at_their_floor() {
+        let mut cols = COLS;
+        for c in &mut cols {
+            if c.flex > 0.0 {
+                c.floor = 70.0;
+            }
+        }
+        // Far too narrow: flexible columns keep their floor (the row overflows).
+        let s = columns(&cols, 200.0, 0.0);
+        assert_eq!((s[1].1, s[2].1), (70.0, 70.0));
+        // Room for more than the floors but less than the minimums (80 + 70): the
+        // Payee column (minimum 80) gives up room toward its floor; Memo stays at 70.
+        let s = columns(&cols, 90.0 + 100.0 + 75.0 + 70.0, 0.0);
+        assert!(
+            (s[1].1 - 75.0).abs() < 0.01 && (s[2].1 - 70.0).abs() < 0.01,
+            "{s:?}"
         );
     }
 

@@ -111,7 +111,7 @@ const TREE_ROW_H: f32 = 26.0;
 
 fn account_tree(app: &mut App, ui: &mut Ui) {
     let (list, balances) = super::home::accounts_with_balances(app, true);
-    let spans = crate::layout::columns(&TREE_COLS, ui.available_width(), TREE_GAP);
+    let spans = crate::layout::columns_in(ui, &TREE_COLS, ui.available_width(), TREE_GAP);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
     for (c, span) in TREE_COLS.iter().zip(&spans) {

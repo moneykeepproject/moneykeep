@@ -319,7 +319,7 @@ fn spending(app: &mut App, ui: &mut Ui, d: &Value) {
         Col::fixed("Amount", 120.0, Align::Right),
         Col::fixed("Percent", 80.0, Align::Right),
     ];
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     for r in &rows {
         let name = r.str("full_name");
@@ -549,7 +549,7 @@ fn cash_flow(ui: &mut Ui, d: &Value) {
         Col::flex("Item", 140.0, 1.0),
         Col::fixed("Amount", 130.0, Align::Right),
     ];
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     table_row(
         ui,
@@ -615,7 +615,7 @@ fn payees(app: &mut App, ui: &mut Ui, d: &Value) {
         Col::fixed("Spent", 110.0, Align::Right),
         Col::fixed("Received", 110.0, Align::Right),
     ];
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     for r in d.list("rows") {
         let name = r.str("payee");
@@ -726,7 +726,7 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
             Col::flex("Memo", 60.0, 2.0),
             Col::fixed("Amount", 110.0, Align::Right),
         ];
-        let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+        let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
         widgets::header_row(ui, &cols, &spans);
         egui::ScrollArea::vertical()
             .max_height(360.0)

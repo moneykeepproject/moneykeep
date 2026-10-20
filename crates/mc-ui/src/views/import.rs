@@ -184,7 +184,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         .iter()
         .map(|s| s.at("resolved").as_bool() == Some(true))
         .collect();
-    let spans = crate::layout::columns(&IMPORT_COLS, ui.available_width(), IMPORT_GAP);
+    let spans = crate::layout::columns_in(ui, &IMPORT_COLS, ui.available_width(), IMPORT_GAP);
     import_header(ui, &spans);
     egui::ScrollArea::vertical()
         .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
@@ -242,13 +242,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
 
 /// Import-review columns, shared by the header and every row.
 const IMPORT_COLS: [Col; 7] = [
-    Col::fixed("Date", 92.0, Align::Left),
+    Col::fixed("Date", 88.0, Align::Left),
     Col::flex("Payee", 90.0, 3.0),
     Col::flex("Memo", 60.0, 2.0),
-    Col::fixed("Amount", 100.0, Align::Right),
-    Col::fixed("What will happen", 168.0, Align::Left),
-    Col::share("Category", 160.0, 0.26, Align::Left),
-    Col::fixed("Skip", 44.0, Align::Center),
+    Col::fixed("Amount", 96.0, Align::Right),
+    Col::fixed("What will happen", 160.0, Align::Left),
+    Col::share("Category", 160.0, 0.24, Align::Left),
+    Col::fixed("Skip", 40.0, Align::Center),
 ];
 const IMPORT_GAP: f32 = 6.0;
 const IMPORT_ROW_H: f32 = 28.0;
@@ -394,6 +394,7 @@ fn category_cell(
     let resp = put(ui, picker_rect, Align::Left, |ui| {
         egui::ComboBox::from_id_salt(("row-category", &id))
             .width(picker_w)
+            .truncate()
             .selected_text(egui::RichText::new(&selected))
             .show_ui(ui, |ui| {
                 let search = app.import.searches.entry(id.clone()).or_default();

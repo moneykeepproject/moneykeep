@@ -165,10 +165,21 @@ fn with_repeats_width<const N: usize>(ui: &Ui, cols: &[Col; N], summaries: &[&st
         .map(|t| crate::layout::text_width(ui, t, 12.0))
         .fold(110.0, f32::max)
         .min(300.0);
+    // Repeats has priority only until the other text columns reach their minimum
+    // (8 characters, header readable); then it truncates (full text in the tooltip).
+    let width = crate::layout::leftover(
+        ui,
+        cols,
+        "Repeats",
+        ui.available_width(),
+        GAP,
+        widest,
+        crate::layout::text_floor(ui, "Repeats"),
+    );
     let mut out = *cols;
     for c in &mut out {
         if c.title == "Repeats" {
-            *c = Col::fixed("Repeats", widest, Align::Left);
+            *c = Col::fixed("Repeats", width, Align::Left);
         }
     }
     out
@@ -236,7 +247,7 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
     }
     let summaries: Vec<&str> = rows.iter().map(|r| r.str("summary")).collect();
     let cols = with_repeats_width(ui, &UPCOMING_COLS, &summaries);
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     let soon_days: Vec<u64> = rows
         .iter()
@@ -394,7 +405,7 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
     }
     let summaries: Vec<&str> = list.iter().map(|r| r.str("summary")).collect();
     let cols = with_repeats_width(ui, &ALL_COLS, &summaries);
-    let spans = crate::layout::columns(&cols, ui.available_width(), GAP);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     egui::ScrollArea::vertical()
         .id_salt("all-schedules")

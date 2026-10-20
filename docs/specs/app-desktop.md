@@ -1025,3 +1025,55 @@ Import → Investment profiles. It shows:
     Actions; choosing Buy, saving and continuing shows the buy in the review.
 82. A second JSON file with the same keys uses the saved profile without opening the
     editor.
+
+## Revision 12 — Definitions screens (2026-10-20)
+
+Screens for `definition-files.md` and the visible parts of `input-safety.md`.
+
+### Settings → Definitions (new section, after Import)
+
+- A list of installed packages: name, version, id, installed date, item counts, and
+  "N items edited since install". Row actions: **Details** (items, provenance, file
+  SHA-256), **Export again…**, **Uninstall…** (lists what will be removed and what is
+  kept because it was edited or holds transactions; confirm).
+- **Install from file…** (file dialog filtered to `.mcdef`; also by dropping a
+  `.mcdef` file on the window) opens the review below.
+- **Create definition file…** opens the export form below.
+
+### Install review (modal)
+
+- Header: name, version, id, authors, license, created, tags; the description as
+  plain text; homepage as plain selectable text with a Copy button (never a link);
+  the file's SHA-256 (shortened, full in a tooltip).
+- A plain banner: "Definition files contain import layouts, rules, categories and
+  securities. They cannot run programs or change your transactions. Review what will
+  be added before installing."
+- Warnings and errors list (errors disable Install), each naming the key path.
+- Items grouped by kind, each with a checkbox (default on) and its proposed action:
+  Add, Update, Unchanged (unchecked, disabled), Conflict (with Replace / Rename… /
+  Skip). Expanding an item shows its fields read-only.
+- **Install selected** / **Cancel**. After install, a message "Installed <name>:
+  N items" with Undo.
+
+### Create definition file (modal)
+
+- Header fields (id, version, name, description, authors, license, tags, homepage).
+- Pick items: bank profiles, investment profiles, rules, category subtrees,
+  securities — searchable checklists. Rules that point at non-category accounts are
+  shown disabled with the reason.
+- **Validate** (shows any warnings) and **Save as…** (save dialog, suggested name
+  `<id>-<version>.mcdef`).
+
+### Import review notes
+
+Rows whose text was cleaned (`input-safety.md` R3) show a small "cleaned" marker with
+a tooltip listing what was removed.
+
+### Additional acceptance tests
+
+83. Dropping a valid `.mcdef` file opens the install review with the banner, items and
+    actions; installing shows the package under Settings → Definitions; Undo removes it.
+84. A `.mcdef` with an error shows the error with its key path and Install disabled.
+85. The homepage is not clickable (no link widget in the accessibility tree).
+86. Create definition file… with two rules and a category subtree saves a file that
+    the install review then shows as all Unchanged for the same book.

@@ -70,6 +70,23 @@ and does not implement it.
 | ledger/ledger | BSD-3-Clause |
 | woob, finance-dl (bank scrapers) | out of scope |
 
+## Data sources and formats considered (2026-10-20)
+
+Reviewed so MoneyKeep covers the reasonable formats for financial transactions.
+Decisions are by licence first, then by usefulness.
+
+| Source | Licence / terms | Decision |
+|---|---|---|
+| OFX 2.2 (FDX) | Published specification, free download | **Used** (bank, card, investment import) |
+| QIF | Public descriptions only (no owner) | **Used** |
+| CSV (RFC 4180) | Open standard | **Used** with institution profiles |
+| Broker CSV/JSON/XML (Schwab samples) | Owner's own anonymised files, format reference only, not committed | **Used** for built-in profiles; fixtures are invented |
+| ISO 20022 `camt.053` / `camt.052` (bank-to-customer statements, XML) | Message definitions freely published by ISO 20022 RA | **Planned** importer (Phase 7); common outside the US |
+| SWIFT MT940 / MT942 | Format owned by SWIFT; full handbook is member-only, public descriptions exist | **Planned** importer (Phase 7) from public descriptions only; no member material |
+| FDX API (JSON) | Membership terms for full spec | **Deferred** to Phase 5 connectivity, subject to licence review |
+| Kaggle "Financial Transactions" / "USA Banking Transactions" datasets | No licence stated | **Not used** (owner decision 2026-10-20): no licence means no right to copy; formats are generic CSV already covered |
+| Other public datasets | Only if CC0 or CC-BY, credited in `ATTRIBUTION.md` | Case by case; none adopted yet |
+
 ## Third-party crates
 
 Crates are used as dependencies through Cargo only, and only when their licence passes

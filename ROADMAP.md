@@ -11,7 +11,7 @@
 | 4 | Business parity: module framework + Settings page, customers, vendors, items, estimates, invoices, bills, AR/AP, sales tax, classes/locations/funds, IIF | Planned |
 | 5 | Connectivity: `mc-connect` provider trait, SimpleFIN, brokerage APIs, optional aggregator plugin, processor payouts | Planned |
 | 6 | Multi-user server and web (wasm) build | Planned |
-| 7 | Migration importers, fuzzing, hardening | Planned |
+| 7 | Migration importers (ISO 20022 camt.053/052, SWIFT MT940/942 from public descriptions), further fuzzing and hardening | Planned |
 
 Out of scope: browser automation or scraping of bank websites; native QDF/QBW file
 reading; payroll tax filing (deferred).

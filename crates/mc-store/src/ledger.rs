@@ -479,6 +479,9 @@ pub enum DocTable {
     Schedule,
     ScheduleOccurrence,
     Budget,
+    Security,
+    Price,
+    InvTxn,
 }
 
 impl DocTable {
@@ -494,6 +497,9 @@ impl DocTable {
             DocTable::Schedule => "schedule",
             DocTable::ScheduleOccurrence => "schedule_occurrence",
             DocTable::Budget => "budget",
+            DocTable::Security => "security",
+            DocTable::Price => "price",
+            DocTable::InvTxn => "inv_txn",
         }
     }
 }

@@ -205,3 +205,15 @@ Groceries refund (10.00 into Visa) is an inflow, and Groceries outflows are 63.4
 - CSV section-heading rows keep the full field count (empty fields after the name).
 - When `to` is after `today`, `report.net_worth` drops period ends after today and
   adds `today` as the final date (see `app-desktop.md` revision 5).
+
+## Revision 3 (2026-10-20) — security accounts at market value (Phase 3a)
+
+Amended by `investments-core.md` ("Balances and reports"):
+
+- `report.net_worth` counts each security account at **market value**: shares ×
+  the latest price on or before each period end, rounded to cents. Such accounts are
+  no longer listed under `excluded`.
+- A security account with no price on or before the date counts at its cost basis
+  and is listed under `excluded` with the reason "no price; counted at cost basis".
+- `report.export` also exports `report.holdings`, `report.realized_gains` and
+  `report.investment_income` (they need the `investments` module).

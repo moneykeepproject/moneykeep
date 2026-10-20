@@ -94,9 +94,26 @@ fn balance(ctx: &Ctx<'_>, a: BalanceArgs) -> CommandResult<Value> {
     } else {
         amounts_json(&chart, &totals, Some(acc.account_type))
     };
+    // A security account's quantity is its share count; its value is the remaining
+    // cost basis (investments-core.md).
+    let value = if acc.subtype == mc_core::AccountSubtype::Security && !a.include_children {
+        let mut v = Decimal::ZERO;
+        for row in ctx.tx.posted_splits(a.as_of)? {
+            if row.account == acc.id && a.basis.includes(row.reconcile) {
+                v = v.checked_add(row.value).unwrap_or(v);
+            }
+        }
+        json!(format_amount(
+            v,
+            Some(minor_units(&ctx.tx.info()?.base_currency))
+        ))
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "account": acc.id,
         "full_name": chart.full_name(acc.id),
+        "value": value,
         "type": acc.account_type,
         "as_of": a.as_of,
         "include_children": a.include_children,

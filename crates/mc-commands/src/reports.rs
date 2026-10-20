@@ -73,7 +73,7 @@ enum Preset {
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Interval {
+pub(crate) enum Interval {
     #[default]
     Month,
     Quarter,
@@ -82,7 +82,7 @@ enum Interval {
 
 /// Date selection shared by every report.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-struct Dates {
+pub(crate) struct Dates {
     /// First date (inclusive).
     #[serde(default)]
     from: Option<Date>,
@@ -118,7 +118,7 @@ fn shift_month(y: i32, m: u8, n: i64) -> CommandResult<(i32, u8)> {
 }
 
 /// Resolve dates against `today`; returns (from, to).
-fn resolve(ctx: &Ctx<'_>, d: &Dates) -> CommandResult<(Date, Date)> {
+pub(crate) fn resolve(ctx: &Ctx<'_>, d: &Dates) -> CommandResult<(Date, Date)> {
     let today = match d.today {
         Some(t) => t,
         None => today_utc()?,
@@ -171,13 +171,13 @@ fn activity_span(ctx: &Ctx<'_>) -> CommandResult<(Option<Date>, Option<Date>)> {
 
 /// One reporting period.
 #[derive(Debug, Clone)]
-struct Period {
-    from: Date,
-    to: Date,
-    label: String,
+pub(crate) struct Period {
+    pub from: Date,
+    pub to: Date,
+    pub label: String,
 }
 
-fn periods(from: Date, to: Date, interval: Interval) -> CommandResult<Vec<Period>> {
+pub(crate) fn periods(from: Date, to: Date, interval: Interval) -> CommandResult<Vec<Period>> {
     let mut out = Vec::new();
     let mut start = from;
     while start <= to {
@@ -207,7 +207,7 @@ fn periods(from: Date, to: Date, interval: Interval) -> CommandResult<Vec<Period
     Ok(out)
 }
 
-fn period_json(p: &Period) -> Value {
+pub(crate) fn period_json(p: &Period) -> Value {
     json!({"from": p.from, "to": p.to, "label": p.label})
 }
 
@@ -571,7 +571,7 @@ impl IncomeExpenseArgs {
     }
 }
 
-fn interval_name(i: Interval) -> &'static str {
+pub(crate) fn interval_name(i: Interval) -> &'static str {
     match i {
         Interval::Month => "month",
         Interval::Quarter => "quarter",
@@ -603,8 +603,18 @@ fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
     let depth = Some(a.depth.unwrap_or(1));
     let n = ps.len();
     let mut rows_by: HashMap<AccountId, Vec<Decimal>> = HashMap::new();
+    // Security accounts count at market value (the latest price on or before each
+    // date), or at cost basis when they have no price (investments-core.md).
+    let mut unpriced: HashSet<AccountId> = HashSet::new();
     for (pi, p) in ps.iter().enumerate() {
-        for (id, raw) in balances_as_of(ctx, &r, p.to)? {
+        let mut bal = balances_as_of(ctx, &r, p.to)?;
+        for (id, v) in crate::investments::valuations(ctx, &r.chart, p.to)? {
+            if v.price.is_none() && !(v.quantity.is_zero() && v.basis.is_zero()) {
+                unpriced.insert(id);
+            }
+            bal.insert(id, v.value);
+        }
+        for (id, raw) in bal {
             if !r.acc(id).is_some_and(is_money) {
                 continue;
             }
@@ -658,8 +668,14 @@ fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
         .chart
         .accounts
         .iter()
-        .filter(|x| is_money(x))
+        .filter(|x| is_money(x) && x.subtype != AccountSubtype::Security)
         .map(|x| x.id);
+    let mut excluded = r.excluded(foreign);
+    let mut no_price: Vec<AccountId> = unpriced.into_iter().collect();
+    no_price.sort_by_key(|id| r.position(*id));
+    for id in no_price {
+        excluded.push(json!({"account": id, "full_name": r.chart.full_name(id), "reason": "no price; counted at cost basis"}));
+    }
     Ok(json!({
         "report": "net_worth",
         "from": from,
@@ -671,7 +687,7 @@ fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
         "liabilities": {"rows": liab_rows, "totals": fmt_list(&liabilities)},
         "net_worth": fmt_list(&nw),
         "change": r.money(change),
-        "excluded": r.excluded(foreign),
+        "excluded": excluded,
     }))
 }
 
@@ -952,13 +968,13 @@ fn field(s: &str) -> String {
     }
 }
 
-struct Csv {
-    out: String,
+pub(crate) struct Csv {
+    pub out: String,
     width: usize,
 }
 
 impl Csv {
-    fn new(header: &[String]) -> Self {
+    pub(crate) fn new(header: &[String]) -> Self {
         let mut c = Self {
             out: String::new(),
             width: header.len(),
@@ -967,14 +983,14 @@ impl Csv {
         c
     }
 
-    fn row(&mut self, cells: &[String]) {
+    pub(crate) fn row(&mut self, cells: &[String]) {
         let mut cells: Vec<String> = cells.iter().map(|c| field(c)).collect();
         cells.resize(self.width.max(cells.len()), String::new());
         self.out.push_str(&cells.join(","));
         self.out.push_str("\r\n");
     }
 
-    fn heading(&mut self, title: &str) {
+    pub(crate) fn heading(&mut self, title: &str) {
         self.row(&[title.to_owned()]);
     }
 }
@@ -1003,6 +1019,18 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     }
     let name = a.report.trim_start_matches("report.").to_owned();
     let args = a.args.unwrap_or_else(|| json!({}));
+    if let Some((data, content)) = crate::inv_reports::export(ctx, &name, args.clone())? {
+        let file_name = format!(
+            "{}-{}-to-{}.csv",
+            name.replace('_', "-"),
+            s(at(&data, "from")),
+            s(at(&data, "to"))
+        );
+        let mut out = Map::new();
+        out.insert("file_name".into(), json!(file_name));
+        out.insert("content".into(), json!(content));
+        return Ok(Value::Object(out));
+    }
     let data = match name.as_str() {
         "spending" => spending(ctx, crate::parse_args(args)?)?,
         "income_expense" => income_expense(ctx, crate::parse_args(args)?)?,

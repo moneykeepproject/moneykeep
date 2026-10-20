@@ -6,6 +6,7 @@
 mod account;
 mod balance;
 mod error;
+pub mod lots;
 pub mod schedule;
 mod txn;
 

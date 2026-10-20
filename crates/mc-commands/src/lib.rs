@@ -10,6 +10,8 @@ mod builtin;
 mod changes;
 mod history;
 mod import;
+mod inv_reports;
+mod investments;
 pub use import::auto_committable;
 mod budgets;
 pub mod modules;
@@ -58,6 +60,10 @@ pub enum CommandError {
     #[error("{0}")]
     Conflict(String),
 
+    /// A refusal with its own stable code (e.g. `insufficient_shares`).
+    #[error("{message}")]
+    Coded { code: &'static str, message: String },
+
     /// The book breaks an invariant that validation should have made impossible.
     #[error("ledger integrity error: {0}")]
     Integrity(String),
@@ -76,6 +82,7 @@ impl CommandError {
             Self::Rejected(_) => "rejected",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
+            Self::Coded { code, .. } => code,
             Self::Integrity(_) => "integrity_error",
             Self::Store(StoreError::Busy) => "busy",
             Self::Store(StoreError::Io { .. }) => "io",
@@ -291,6 +298,7 @@ impl Registry {
         schedules::register(&mut r);
         budgets::register(&mut r);
         reports::register(&mut r);
+        investments::register(&mut r);
         r
     }
 

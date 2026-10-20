@@ -31,6 +31,9 @@ pub(crate) enum Kind {
     Schedule,
     ScheduleOccurrence,
     Budget,
+    Security,
+    Price,
+    InvTxn,
 }
 
 impl Kind {
@@ -47,6 +50,9 @@ impl Kind {
             Kind::Schedule => DocTable::Schedule,
             Kind::ScheduleOccurrence => DocTable::ScheduleOccurrence,
             Kind::Budget => DocTable::Budget,
+            Kind::Security => DocTable::Security,
+            Kind::Price => DocTable::Price,
+            Kind::InvTxn => DocTable::InvTxn,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -63,6 +69,9 @@ impl Kind {
             DocTable::Schedule => Kind::Schedule,
             DocTable::ScheduleOccurrence => Kind::ScheduleOccurrence,
             DocTable::Budget => Kind::Budget,
+            DocTable::Security => Kind::Security,
+            DocTable::Price => Kind::Price,
+            DocTable::InvTxn => Kind::InvTxn,
         }
     }
 }

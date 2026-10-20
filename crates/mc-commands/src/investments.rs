@@ -1,0 +1,2095 @@
+//! Investments (spec: investments-core.md): securities, prices, investment actions and
+//! the lot replay. Every command needs the `investments` module.
+//!
+//! Each action posts one ordinary transaction plus an `inv_txn` document with its
+//! metadata. Lots are derived: [`replay`] recomputes a security account's open lots
+//! and every disposal from its investment transactions in register order, and
+//! [`sync`] rewrites later sales whose basis changed (in the same command).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use mc_core::currency::{format_amount, is_iso_currency};
+use mc_core::{
+    Account, AccountId, AccountSubtype, AccountType, CommodityCode, Date, Decimal, Reconcile,
+    Split, Transaction, TransactionId, TxnStatus,
+};
+use mc_ledger::canonical_amount;
+use mc_ledger::lots::{self, Disposal, Event, LotError, LotState, Method, Outcome, Selection};
+use mc_store::{Doc, DocTable, now_rfc3339, today_utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::accounts::Chart;
+use crate::txns::{txn_json, validate_change};
+use crate::{CommandError, CommandResult, Ctx, Registry};
+
+pub const INVESTMENTS: &str = "investments";
+
+pub(crate) fn register(r: &mut Registry) {
+    let m = INVESTMENTS;
+    r.add_in(
+        m,
+        "security.create",
+        "Create a security",
+        true,
+        security_create,
+    );
+    r.add_in(
+        m,
+        "security.update",
+        "Change a security's name, kind, basis method or CUSIP",
+        true,
+        security_update,
+    );
+    r.add_in(m, "security.get", "Get one security", false, security_get);
+    r.add_in(
+        m,
+        "security.list",
+        "List securities with their latest price and shares held",
+        false,
+        security_list,
+    );
+    r.add_in(
+        m,
+        "security.delete",
+        "Delete a security that was never used",
+        true,
+        security_delete,
+    );
+    r.add_in(
+        m,
+        "price.set",
+        "Store a security's closing price for a day",
+        true,
+        price_set,
+    );
+    r.add_in(
+        m,
+        "price.import",
+        "Import prices from CSV (date, symbol, price columns)",
+        true,
+        price_import,
+    );
+    r.add_in(
+        m,
+        "price.list",
+        "List a security's prices",
+        false,
+        price_list,
+    );
+    r.add_in(
+        m,
+        "price.latest",
+        "The latest price on or before a date",
+        false,
+        price_latest,
+    );
+    r.add_in(m, "inv.buy", "Buy shares (creates a lot)", true, buy);
+    r.add_in(m, "inv.sell", "Sell shares", true, sell);
+    r.add_in(m, "inv.dividend", "Record a cash dividend", true, dividend);
+    r.add_in(
+        m,
+        "inv.reinvest",
+        "Record a reinvested dividend (creates a lot)",
+        true,
+        reinvest,
+    );
+    r.add_in(m, "inv.interest", "Record interest earned", true, interest);
+    r.add_in(m, "inv.fee", "Record an investment fee", true, fee);
+    r.add_in(
+        m,
+        "inv.shares_in",
+        "Move shares into an account with their original lots",
+        true,
+        shares_in,
+    );
+    r.add_in(
+        m,
+        "inv.shares_out",
+        "Move shares out of an account (not a sale)",
+        true,
+        shares_out,
+    );
+    r.add_in(m, "inv.split", "Record a stock split", true, split);
+    r.add_in(
+        m,
+        "inv.return_of_capital",
+        "Record a return of capital (reduces basis)",
+        true,
+        return_of_capital,
+    );
+    r.add_in(
+        m,
+        "inv.update",
+        "Replace an investment action with new arguments",
+        true,
+        update,
+    );
+    r.add_in(
+        m,
+        "inv.get",
+        "An investment transaction's action and arguments",
+        false,
+        inv_get,
+    );
+    r.add_in(
+        m,
+        "inv.preview_sell",
+        "The lots a sale would consume and its gains, without posting",
+        false,
+        preview_sell,
+    );
+    crate::inv_reports::register(r);
+}
+
+// ----- errors ----------------------------------------------------------------------
+
+fn invalid(m: impl Into<String>) -> CommandError {
+    CommandError::InvalidArgs(m.into())
+}
+
+fn coded(code: &'static str, message: impl Into<String>) -> CommandError {
+    CommandError::Coded {
+        code,
+        message: message.into(),
+    }
+}
+
+fn lot_error(e: LotError, date: Date) -> CommandError {
+    match e {
+        LotError::Insufficient { held } => coded(
+            "insufficient_shares",
+            format!(
+                "not enough shares on {date}: {} held",
+                format_amount(held, None)
+            ),
+        ),
+        LotError::BadSelection(m) => invalid(m),
+        LotError::ExceedsBasis { open } => CommandError::Rejected(format!(
+            "the return of capital on {date} exceeds the open basis {}",
+            format_amount(open, Some(2))
+        )),
+        LotError::Invalid(m) => invalid(m),
+        LotError::Overflow => CommandError::Rejected("arithmetic overflow".into()),
+    }
+}
+
+fn bad_doc(e: impl std::fmt::Display) -> CommandError {
+    CommandError::Integrity(format!("bad stored investment record: {e}"))
+}
+
+// ----- securities ------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SecurityKind {
+    Stock,
+    Etf,
+    MutualFund,
+    Bond,
+    MoneyMarket,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BasisMethod {
+    Fifo,
+    Average,
+    Specific,
+}
+
+impl BasisMethod {
+    pub(crate) fn engine(self) -> Method {
+        match self {
+            BasisMethod::Fifo => Method::Fifo,
+            BasisMethod::Average => Method::Average,
+            BasisMethod::Specific => Method::Specific,
+        }
+    }
+}
+
+/// One basis-method setting: in effect for sales dated after `since` (the first
+/// entry has no date and applies from the start).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct MethodChange {
+    since: Option<Date>,
+    method: BasisMethod,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Security {
+    pub id: String,
+    pub symbol: String,
+    pub name: String,
+    pub kind: SecurityKind,
+    pub currency: String,
+    pub basis_method: BasisMethod,
+    methods: Vec<MethodChange>,
+    #[serde(default)]
+    pub cusip: Option<String>,
+    pub created_at: String,
+}
+
+impl Security {
+    /// The method for a sale dated `date`.
+    fn method_on(&self, date: Date) -> BasisMethod {
+        let mut m = self.basis_method;
+        if let Some(first) = self.methods.first() {
+            m = first.method;
+        }
+        for c in &self.methods {
+            match c.since {
+                None => m = c.method,
+                Some(s) if date > s => m = c.method,
+                Some(_) => {}
+            }
+        }
+        m
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "symbol": self.symbol,
+            "name": self.name,
+            "kind": self.kind,
+            "currency": self.currency,
+            "basis_method": self.basis_method,
+            "cusip": self.cusip,
+        })
+    }
+}
+
+pub(crate) fn securities(ctx: &Ctx<'_>) -> CommandResult<Vec<Security>> {
+    let mut out = Vec::new();
+    for d in ctx.tx.docs(DocTable::Security, None)? {
+        out.push(serde_json::from_value::<Security>(d.json).map_err(bad_doc)?);
+    }
+    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    Ok(out)
+}
+
+/// A security by id or symbol (case-insensitive).
+pub(crate) fn find_security(ctx: &Ctx<'_>, r: &str) -> CommandResult<Security> {
+    let r = r.trim();
+    securities(ctx)?
+        .into_iter()
+        .find(|s| s.id == r || s.symbol.eq_ignore_ascii_case(r))
+        .ok_or_else(|| CommandError::NotFound(format!("security {r:?}")))
+}
+
+fn save_security(ctx: &Ctx<'_>, s: &Security) -> CommandResult<()> {
+    ctx.save_doc(
+        DocTable::Security,
+        &s.id,
+        Some(&Doc {
+            id: s.id.clone(),
+            grp: None,
+            ord: 0,
+            json: serde_json::to_value(s)?,
+        }),
+    )
+}
+
+fn check_symbol(ctx: &Ctx<'_>, raw: &str, except: Option<&str>) -> CommandResult<String> {
+    let symbol = raw.trim().to_ascii_uppercase();
+    let ok_len = (1..=12).contains(&symbol.chars().count());
+    let ok_chars = symbol
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if !ok_len || !ok_chars {
+        return Err(invalid(format!(
+            "symbol {raw:?} must be 1-12 letters, digits, '.' or '-'"
+        )));
+    }
+    if is_iso_currency(&symbol) {
+        return Err(invalid(format!(
+            "{symbol} is a currency code and cannot be a security symbol"
+        )));
+    }
+    if securities(ctx)?
+        .iter()
+        .any(|s| s.symbol == symbol && Some(s.id.as_str()) != except)
+    {
+        return Err(CommandError::Rejected(format!(
+            "a security with symbol {symbol} already exists"
+        )));
+    }
+    Ok(symbol)
+}
+
+fn check_name(name: &str) -> CommandResult<String> {
+    let n = name.trim().to_owned();
+    if !(1..=100).contains(&n.chars().count()) {
+        return Err(invalid("a security name is 1-100 characters"));
+    }
+    Ok(n)
+}
+
+fn check_method(kind: SecurityKind, m: BasisMethod) -> CommandResult<()> {
+    if m == BasisMethod::Average && !matches!(kind, SecurityKind::MutualFund | SecurityKind::Etf) {
+        return Err(invalid(
+            "the average basis method is only for mutual funds and ETFs",
+        ));
+    }
+    Ok(())
+}
+
+fn check_cusip(c: Option<String>) -> CommandResult<Option<String>> {
+    let c = c
+        .map(|c| c.trim().to_ascii_uppercase())
+        .filter(|c| !c.is_empty());
+    if let Some(c) = &c {
+        if c.chars().count() != 9 || !c.chars().all(|x| x.is_ascii_alphanumeric()) {
+            return Err(invalid("a CUSIP is 9 letters or digits"));
+        }
+    }
+    Ok(c)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SecurityCreateArgs {
+    symbol: String,
+    name: String,
+    kind: SecurityKind,
+    /// Pricing currency; the base currency (the default) in this version.
+    #[serde(default)]
+    currency: Option<CommodityCode>,
+    /// fifo (default), average (mutual funds and ETFs) or specific.
+    #[serde(default)]
+    basis_method: Option<BasisMethod>,
+    #[serde(default)]
+    cusip: Option<String>,
+}
+
+fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
+    Ok(ctx.tx.info()?.base_currency)
+}
+
+fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value> {
+    let symbol = check_symbol(ctx, &a.symbol, None)?;
+    let base = base_currency(ctx)?;
+    if symbol == base {
+        return Err(invalid("the symbol must differ from the base currency"));
+    }
+    let currency = a.currency.map_or(base.clone(), |c| c.to_string());
+    if currency != base {
+        return Err(invalid(format!(
+            "securities are priced in the base currency {base} in this version"
+        )));
+    }
+    let method = a.basis_method.unwrap_or(BasisMethod::Fifo);
+    check_method(a.kind, method)?;
+    let s = Security {
+        id: mc_core::Id::<()>::new().to_string(),
+        symbol,
+        name: check_name(&a.name)?,
+        kind: a.kind,
+        currency,
+        basis_method: method,
+        methods: vec![MethodChange {
+            since: None,
+            method,
+        }],
+        cusip: check_cusip(a.cusip)?,
+        created_at: now_rfc3339()?,
+    };
+    save_security(ctx, &s)?;
+    Ok(s.json())
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SecurityUpdateArgs {
+    /// Security id or symbol.
+    security: String,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    kind: Option<SecurityKind>,
+    /// Applies to sales dated after `method_from` (default today).
+    #[serde(default)]
+    basis_method: Option<BasisMethod>,
+    #[serde(default)]
+    method_from: Option<Date>,
+    #[serde(default)]
+    cusip: Option<String>,
+}
+
+/// Whether anything refers to the security (an action or a security account).
+fn security_used(ctx: &Ctx<'_>, s: &Security) -> CommandResult<bool> {
+    if !ctx.tx.docs(DocTable::InvTxn, Some(&s.id))?.is_empty() {
+        return Ok(true);
+    }
+    let chart = Chart::load(ctx)?;
+    Ok(chart
+        .accounts
+        .iter()
+        .any(|a| a.subtype == AccountSubtype::Security && a.commodity.as_str() == s.symbol))
+}
+
+fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value> {
+    let old = find_security(ctx, &a.security)?;
+    let mut s = old.clone();
+    if let Some(sym) = a.symbol {
+        let sym = check_symbol(ctx, &sym, Some(&s.id))?;
+        if sym != s.symbol && security_used(ctx, &s)? {
+            return Err(CommandError::Rejected(
+                "the symbol cannot change after the security has been used".into(),
+            ));
+        }
+        s.symbol = sym;
+    }
+    if let Some(n) = a.name {
+        s.name = check_name(&n)?;
+    }
+    if let Some(k) = a.kind {
+        s.kind = k;
+    }
+    if let Some(m) = a.basis_method {
+        if m != s.basis_method {
+            let since = match a.method_from {
+                Some(d) => d,
+                None => today_utc()?,
+            };
+            s.methods.push(MethodChange {
+                since: Some(since),
+                method: m,
+            });
+            s.basis_method = m;
+        }
+    }
+    check_method(s.kind, s.basis_method)?;
+    if a.cusip.is_some() {
+        s.cusip = check_cusip(a.cusip)?;
+    }
+    if s != old {
+        save_security(ctx, &s)?;
+    }
+    Ok(s.json())
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SecurityRef {
+    /// Security id or symbol.
+    security: String,
+}
+
+fn security_get(ctx: &Ctx<'_>, a: SecurityRef) -> CommandResult<Value> {
+    Ok(find_security(ctx, &a.security)?.json())
+}
+
+fn security_list(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
+    let chart = Chart::load(ctx)?;
+    let today = today_utc()?;
+    let held = held_by_symbol(ctx, &chart, None)?;
+    let mut out = Vec::new();
+    for s in securities(ctx)? {
+        let mut v = s.json();
+        let latest = latest_price(ctx, &s.id, today)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert(
+                "latest_price".into(),
+                latest.map_or(
+                    Value::Null,
+                    |(d, p)| json!({"date": d, "price": price_text(p)}),
+                ),
+            );
+            o.insert(
+                "shares".into(),
+                json!(format_amount(
+                    held.get(&s.symbol).copied().unwrap_or_default(),
+                    None
+                )),
+            );
+        }
+        out.push(v);
+    }
+    Ok(Value::Array(out))
+}
+
+fn security_delete(ctx: &Ctx<'_>, a: SecurityRef) -> CommandResult<Value> {
+    let s = find_security(ctx, &a.security)?;
+    if security_used(ctx, &s)? {
+        return Err(CommandError::Rejected(
+            "the security has been used and cannot be deleted".into(),
+        ));
+    }
+    for p in ctx.tx.docs(DocTable::Price, Some(&s.id))? {
+        ctx.save_doc(DocTable::Price, &p.id, None)?;
+    }
+    ctx.save_doc(DocTable::Security, &s.id, None)?;
+    Ok(json!({"deleted": s.id}))
+}
+
+/// Shares held per symbol across security accounts (posted, as of a date).
+pub(crate) fn held_by_symbol(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    as_of: Option<Date>,
+) -> CommandResult<HashMap<String, Decimal>> {
+    let mut out: HashMap<String, Decimal> = HashMap::new();
+    for row in ctx.tx.posted_splits(as_of)? {
+        if let Some(a) = chart.get(row.account) {
+            if a.subtype == AccountSubtype::Security {
+                let slot = out.entry(a.commodity.to_string()).or_default();
+                *slot = slot.checked_add(row.quantity).unwrap_or(*slot);
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ----- prices ----------------------------------------------------------------------
+
+pub(crate) fn price_text(p: Decimal) -> String {
+    format_amount(canonical_amount(p, 2), Some(2))
+}
+
+fn date_ord(d: Date) -> i64 {
+    i64::from(d.year()) * 10_000 + i64::from(d.month()) * 100 + i64::from(d.day())
+}
+
+/// Every price of a security, by date.
+pub(crate) fn prices_of(ctx: &Ctx<'_>, security: &str) -> CommandResult<BTreeMap<Date, Decimal>> {
+    let mut out = BTreeMap::new();
+    for d in ctx.tx.docs(DocTable::Price, Some(security))? {
+        let date: Date = serde_json::from_value(d.json.get("date").cloned().unwrap_or_default())
+            .map_err(bad_doc)?;
+        let price: Decimal =
+            serde_json::from_value(d.json.get("price").cloned().unwrap_or_default())
+                .map_err(bad_doc)?;
+        out.insert(date, price);
+    }
+    Ok(out)
+}
+
+/// The latest price on or before `as_of`, with its date.
+pub(crate) fn latest_price(
+    ctx: &Ctx<'_>,
+    security: &str,
+    as_of: Date,
+) -> CommandResult<Option<(Date, Decimal)>> {
+    Ok(prices_of(ctx, security)?
+        .range(..=as_of)
+        .next_back()
+        .map(|(d, p)| (*d, *p)))
+}
+
+fn check_price(p: Decimal) -> CommandResult<Decimal> {
+    if p.is_sign_negative() || p.is_zero() {
+        return Err(invalid("a price must be greater than zero"));
+    }
+    if mc_core::currency::decimal_places(p) > 6 {
+        return Err(invalid("a price has at most 6 decimal places"));
+    }
+    Ok(p.normalize())
+}
+
+fn store_price(ctx: &Ctx<'_>, s: &Security, date: Date, price: Decimal) -> CommandResult<()> {
+    let id = format!("{}:{date}", s.id);
+    ctx.save_doc(
+        DocTable::Price,
+        &id,
+        Some(&Doc {
+            id: id.clone(),
+            grp: Some(s.id.clone()),
+            ord: date_ord(date),
+            json: json!({"security": s.id, "date": date, "price": price}),
+        }),
+    )
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PriceSetArgs {
+    /// Security id or symbol.
+    security: String,
+    date: Date,
+    #[schemars(schema_with = "mc_core::schema::decimal_string")]
+    price: Decimal,
+}
+
+fn price_set(ctx: &Ctx<'_>, a: PriceSetArgs) -> CommandResult<Value> {
+    let s = find_security(ctx, &a.security)?;
+    let p = check_price(a.price)?;
+    store_price(ctx, &s, a.date, p)?;
+    Ok(json!({"security": s.id, "symbol": s.symbol, "date": a.date, "price": price_text(p)}))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PriceImportArgs {
+    content_base64: String,
+    #[serde(default)]
+    file_name: Option<String>,
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter().map(|s| s.trim().to_owned()).collect()
+}
+
+fn parse_price_date(s: &str) -> Option<Date> {
+    if let Ok(d) = s.parse::<Date>() {
+        return Some(d);
+    }
+    let mut it = s.split('/');
+    let m: u8 = it.next()?.trim().parse().ok()?;
+    let d: u8 = it.next()?.trim().parse().ok()?;
+    let y: i32 = it.next()?.trim().parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Date::from_ymd(y, m, d).ok()
+}
+
+fn price_import(ctx: &Ctx<'_>, a: PriceImportArgs) -> CommandResult<Value> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(a.content_base64.trim())
+        .map_err(|e| invalid(format!("content_base64 is not base64: {e}")))?;
+    *ctx.audit_args.borrow_mut() = Some(json!({
+        "file_name": a.file_name,
+        "bytes": bytes.len(),
+    }));
+    let text = String::from_utf8_lossy(&bytes).replace('\u{feff}', "");
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header = lines
+        .next()
+        .map(parse_csv_line)
+        .ok_or_else(|| invalid("the file is empty"))?;
+    let col = |name: &str| header.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let (Some(dc), Some(sc), Some(pc)) = (col("date"), col("symbol"), col("price")) else {
+        return Err(invalid(
+            "the header row needs date, symbol and price columns",
+        ));
+    };
+    let secs = securities(ctx)?;
+    let mut stored = 0usize;
+    let mut skipped = 0usize;
+    let mut unknown: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for (i, line) in lines.enumerate() {
+        let cells = parse_csv_line(line);
+        let get = |k: usize| cells.get(k).map(String::as_str).unwrap_or("");
+        let symbol = get(sc).to_ascii_uppercase();
+        let Some(s) = secs.iter().find(|s| s.symbol == symbol) else {
+            skipped += 1;
+            if !unknown.contains(&symbol) {
+                warnings.push(format!("unknown symbol {symbol:?}: its rows were skipped"));
+                unknown.push(symbol);
+            }
+            continue;
+        };
+        let row = i + 2;
+        let Some(date) = parse_price_date(get(dc)) else {
+            skipped += 1;
+            warnings.push(format!("row {row}: {:?} is not a date", get(dc)));
+            continue;
+        };
+        let price = get(pc).replace(['$', ','], "");
+        match price
+            .parse::<Decimal>()
+            .map_err(|_| ())
+            .and_then(|p| check_price(p).map_err(|_| ()))
+        {
+            Ok(p) => {
+                store_price(ctx, s, date, p)?;
+                stored += 1;
+            }
+            Err(()) => {
+                skipped += 1;
+                warnings.push(format!("row {row}: {:?} is not a valid price", get(pc)));
+            }
+        }
+    }
+    Ok(json!({"stored": stored, "skipped": skipped, "warnings": warnings}))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PriceListArgs {
+    security: String,
+    #[serde(default)]
+    from: Option<Date>,
+    #[serde(default)]
+    to: Option<Date>,
+}
+
+fn price_list(ctx: &Ctx<'_>, a: PriceListArgs) -> CommandResult<Value> {
+    let s = find_security(ctx, &a.security)?;
+    let rows: Vec<Value> = prices_of(ctx, &s.id)?
+        .into_iter()
+        .filter(|(d, _)| a.from.is_none_or(|f| *d >= f) && a.to.is_none_or(|t| *d <= t))
+        .map(|(d, p)| json!({"date": d, "price": price_text(p)}))
+        .collect();
+    Ok(Value::Array(rows))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PriceLatestArgs {
+    security: String,
+    /// Default today.
+    #[serde(default)]
+    as_of: Option<Date>,
+}
+
+fn price_latest(ctx: &Ctx<'_>, a: PriceLatestArgs) -> CommandResult<Value> {
+    let s = find_security(ctx, &a.security)?;
+    let as_of = match a.as_of {
+        Some(d) => d,
+        None => today_utc()?,
+    };
+    Ok(match latest_price(ctx, &s.id, as_of)? {
+        Some((d, p)) => json!({"security": s.id, "date": d, "price": price_text(p)}),
+        None => Value::Null,
+    })
+}
+
+// ----- actions: stored metadata ----------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    Buy,
+    Sell,
+    Dividend,
+    Reinvest,
+    Interest,
+    Fee,
+    SharesIn,
+    SharesOut,
+    Split,
+    ReturnOfCapital,
+}
+
+impl Action {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Action::Buy => "Buy",
+            Action::Sell => "Sell",
+            Action::Dividend => "Dividend",
+            Action::Reinvest => "Reinvest",
+            Action::Interest => "Interest",
+            Action::Fee => "Fee",
+            Action::SharesIn => "Shares in",
+            Action::SharesOut => "Shares out",
+            Action::Split => "Split",
+            Action::ReturnOfCapital => "Return of capital",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DividendKind {
+    Ordinary,
+    Qualified,
+    CapitalGainLong,
+    CapitalGainShort,
+    TaxExempt,
+}
+
+impl DividendKind {
+    fn is_capital_gain(self) -> bool {
+        matches!(
+            self,
+            DividendKind::CapitalGainLong | DividendKind::CapitalGainShort
+        )
+    }
+}
+
+/// A lot argument: `{lot, quantity}` for a sale or shares out (specific
+/// identification), `{acquired, quantity, basis}` for shares in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LotArg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquired: Option<Date>,
+    #[schemars(schema_with = "mc_core::schema::decimal_string")]
+    pub quantity: Decimal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub basis: Option<Decimal>,
+}
+
+/// Arguments shared by every action; each action checks the ones it needs.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionArgs {
+    /// Brokerage account (id, full name or code). Not used by `inv.split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Security id or symbol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub quantity: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub price: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub commission: Option<Decimal>,
+    /// Total cost (buy), net proceeds (sell) or the amount of a dividend, interest,
+    /// fee or return of capital.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub amount: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lots: Option<Vec<LotArg>>,
+    /// Dividend kind (default ordinary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DividendKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub income_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expense_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub ratio_new: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    pub ratio_old: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
+}
+
+/// The stored metadata of one investment transaction (`inv_txn` document).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct InvMeta {
+    pub txn: TransactionId,
+    pub action: Action,
+    /// The brokerage account (none for a split).
+    pub account: Option<AccountId>,
+    pub security: Option<String>,
+    /// The security account the action touches (none for a split, interest, fee
+    /// without a security).
+    pub sec_account: Option<AccountId>,
+    pub date: Date,
+    pub quantity: Option<Decimal>,
+    pub price: Option<Decimal>,
+    pub commission: Decimal,
+    /// Cost (buy), net proceeds (sell), or the action's amount.
+    pub amount: Option<Decimal>,
+    /// Whether `amount` was given (it overrides quantity × price).
+    pub amount_given: bool,
+    pub lots: Option<Vec<LotArg>>,
+    pub method: Option<BasisMethod>,
+    pub kind: Option<DividendKind>,
+    /// The income, expense, Realized Gains or Opening Balances account used.
+    pub other_account: Option<AccountId>,
+    pub ratio_new: Option<Decimal>,
+    pub ratio_old: Option<Decimal>,
+    /// The original arguments (for `inv.get` and pre-filled forms).
+    pub args: ActionArgs,
+}
+
+pub(crate) fn meta_of(ctx: &Ctx<'_>, txn: TransactionId) -> CommandResult<Option<InvMeta>> {
+    match ctx.tx.get_doc(DocTable::InvTxn, &txn.to_string())? {
+        Some(d) => Ok(Some(serde_json::from_value(d.json).map_err(bad_doc)?)),
+        None => Ok(None),
+    }
+}
+
+/// Every investment record, by transaction id.
+pub(crate) fn all_metas(ctx: &Ctx<'_>) -> CommandResult<HashMap<TransactionId, InvMeta>> {
+    let mut out = HashMap::new();
+    for d in ctx.tx.docs(DocTable::InvTxn, None)? {
+        let m: InvMeta = serde_json::from_value(d.json).map_err(bad_doc)?;
+        out.insert(m.txn, m);
+    }
+    Ok(out)
+}
+
+fn save_meta(ctx: &Ctx<'_>, m: &InvMeta) -> CommandResult<()> {
+    let id = m.txn.to_string();
+    ctx.save_doc(
+        DocTable::InvTxn,
+        &id,
+        Some(&Doc {
+            id: id.clone(),
+            grp: m.security.clone(),
+            ord: date_ord(m.date),
+            json: serde_json::to_value(m)?,
+        }),
+    )
+}
+
+// ----- accounts --------------------------------------------------------------------
+
+fn brokerage<'c>(chart: &'c Chart, r: Option<&str>) -> CommandResult<&'c Account> {
+    let r = r.ok_or_else(|| invalid("give the brokerage account"))?;
+    let a = chart.resolve(r)?;
+    if a.subtype != AccountSubtype::Brokerage {
+        return Err(invalid(format!(
+            "{} is not a brokerage account",
+            chart.full_name(a.id)
+        )));
+    }
+    Ok(a)
+}
+
+fn new_account(
+    ctx: &Ctx<'_>,
+    name: &str,
+    ty: AccountType,
+    subtype: AccountSubtype,
+    parent: Option<AccountId>,
+    commodity: CommodityCode,
+) -> CommandResult<Account> {
+    let a = Account {
+        id: AccountId::new(),
+        name: name.to_owned(),
+        account_type: ty,
+        subtype,
+        parent,
+        commodity,
+        code: None,
+        description: None,
+        placeholder: false,
+        archived: false,
+        created_at: now_rfc3339()?,
+    };
+    ctx.save_account(None, &a)?;
+    Ok(a)
+}
+
+/// A top-level account named `name` of type `ty`, created on first use.
+fn ensure_top(
+    ctx: &Ctx<'_>,
+    chart: &mut Chart,
+    name: &str,
+    ty: AccountType,
+    subtype: AccountSubtype,
+) -> CommandResult<AccountId> {
+    if let Some(a) = chart
+        .accounts
+        .iter()
+        .find(|a| a.parent.is_none() && a.account_type == ty && a.name.eq_ignore_ascii_case(name))
+    {
+        return Ok(a.id);
+    }
+    let base: CommodityCode = base_currency(ctx)?.parse()?;
+    let a = new_account(ctx, name, ty, subtype, None, base)?;
+    let id = a.id;
+    chart.accounts.push(a);
+    Ok(id)
+}
+
+fn opening_balances(ctx: &Ctx<'_>, chart: &mut Chart) -> CommandResult<AccountId> {
+    if let Some(a) = chart
+        .accounts
+        .iter()
+        .find(|a| a.subtype == AccountSubtype::OpeningBalances && !a.placeholder)
+    {
+        return Ok(a.id);
+    }
+    ensure_top(
+        ctx,
+        chart,
+        "Opening Balances",
+        AccountType::Equity,
+        AccountSubtype::OpeningBalances,
+    )
+}
+
+/// The security account of `symbol` under `brokerage`, created on first use.
+fn ensure_sec_account(
+    ctx: &Ctx<'_>,
+    chart: &mut Chart,
+    brokerage: AccountId,
+    symbol: &str,
+) -> CommandResult<AccountId> {
+    if let Some(a) = sec_account_of(chart, brokerage, symbol) {
+        return Ok(a);
+    }
+    let name = if chart
+        .children(brokerage)
+        .any(|c| c.name.eq_ignore_ascii_case(symbol))
+    {
+        format!("{symbol} shares")
+    } else {
+        symbol.to_owned()
+    };
+    let a = new_account(
+        ctx,
+        &name,
+        AccountType::Asset,
+        AccountSubtype::Security,
+        Some(brokerage),
+        symbol.parse()?,
+    )?;
+    let id = a.id;
+    chart.accounts.push(a);
+    Ok(id)
+}
+
+pub(crate) fn sec_account_of(
+    chart: &Chart,
+    brokerage: AccountId,
+    symbol: &str,
+) -> Option<AccountId> {
+    chart
+        .children(brokerage)
+        .find(|c| c.subtype == AccountSubtype::Security && c.commodity.as_str() == symbol)
+        .map(|c| c.id)
+}
+
+/// An income or expense account: the named one, or the default (created on first use).
+fn other_account(
+    ctx: &Ctx<'_>,
+    chart: &mut Chart,
+    given: Option<&str>,
+    default: &str,
+    ty: AccountType,
+) -> CommandResult<AccountId> {
+    match given {
+        Some(r) => {
+            let a = chart.resolve(r)?;
+            if a.account_type != ty {
+                return Err(invalid(format!(
+                    "{} is not an {ty} account",
+                    chart.full_name(a.id)
+                )));
+            }
+            Ok(a.id)
+        }
+        None => {
+            let sub = if ty == AccountType::Income {
+                AccountSubtype::Income
+            } else {
+                AccountSubtype::Expense
+            };
+            ensure_top(ctx, chart, default, ty, sub)
+        }
+    }
+}
+
+// ----- actions: posting ------------------------------------------------------------
+
+fn need<T: Copy>(v: Option<T>, what: &str) -> CommandResult<T> {
+    v.ok_or_else(|| invalid(format!("give {what}")))
+}
+
+fn positive(v: Decimal, what: &str) -> CommandResult<Decimal> {
+    if v.is_sign_negative() || v.is_zero() {
+        return Err(invalid(format!("{what} must be greater than zero")));
+    }
+    Ok(v)
+}
+
+fn money_amount(v: Decimal, what: &str) -> CommandResult<Decimal> {
+    if mc_core::currency::decimal_places(v) > 2 {
+        return Err(invalid(format!("{what} has more than 2 decimal places")));
+    }
+    Ok(v)
+}
+
+fn quantity_arg(v: Option<Decimal>) -> CommandResult<Decimal> {
+    let q = positive(need(v, "a quantity")?, "the quantity")?;
+    if mc_core::currency::decimal_places(q) > lots::QUANTITY_DP {
+        return Err(invalid("a quantity has at most 9 decimal places"));
+    }
+    Ok(q)
+}
+
+fn split_of(account: AccountId, value: Decimal, quantity: Decimal) -> Split {
+    Split {
+        account,
+        value: canonical_amount(value, 2),
+        quantity: canonical_amount(quantity, 0),
+        memo: None,
+        reconcile: Reconcile::New,
+        fingerprint: None,
+    }
+}
+
+fn cash_split(account: AccountId, value: Decimal) -> Split {
+    split_of(account, value, value)
+}
+
+fn neg(v: Decimal) -> Decimal {
+    -v
+}
+
+fn round2(v: Decimal) -> Decimal {
+    lots::money(v)
+}
+
+fn mul(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+    a.checked_mul(b)
+        .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
+}
+
+fn plus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+    a.checked_add(b)
+        .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
+}
+
+fn minus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+    a.checked_sub(b)
+        .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
+}
+
+/// What a posting needs: the transaction's splits, payee and memo, and the metadata.
+struct Posting {
+    splits: Vec<Split>,
+    payee: Option<String>,
+    memo: Option<String>,
+    meta: InvMeta,
+    /// Security accounts whose lots must be replayed.
+    replay: Vec<AccountId>,
+}
+
+fn describe(
+    action: Action,
+    symbol: Option<&str>,
+    q: Option<Decimal>,
+    price: Option<Decimal>,
+) -> String {
+    let mut s = action.label().to_owned();
+    if let Some(q) = q {
+        s.push_str(&format!(" {}", format_amount(q, None)));
+    }
+    if let Some(sym) = symbol {
+        s.push_str(&format!(" {sym}"));
+    }
+    if let Some(p) = price {
+        s.push_str(&format!(" @ {}", price_text(p)));
+    }
+    s
+}
+
+fn build_posting(
+    ctx: &Ctx<'_>,
+    action: Action,
+    a: &ActionArgs,
+    id: TransactionId,
+) -> CommandResult<Posting> {
+    let mut chart = Chart::load(ctx)?;
+    let date = need(a.date, "a date")?;
+    let commission = money_amount(a.commission.unwrap_or_default(), "the commission")?;
+    if commission.is_sign_negative() {
+        return Err(invalid("the commission cannot be negative"));
+    }
+    let sec = match (&a.security, action) {
+        (Some(s), _) => Some(find_security(ctx, s)?),
+        (None, Action::Interest | Action::Fee) => None,
+        (None, _) => return Err(invalid("give the security")),
+    };
+    let symbol = sec.as_ref().map(|s| s.symbol.clone());
+    let mut meta = InvMeta {
+        txn: id,
+        action,
+        account: None,
+        security: sec.as_ref().map(|s| s.id.clone()),
+        sec_account: None,
+        date,
+        quantity: None,
+        price: a.price,
+        commission,
+        amount: None,
+        amount_given: a.amount.is_some(),
+        lots: a.lots.clone(),
+        method: None,
+        kind: None,
+        other_account: None,
+        ratio_new: None,
+        ratio_old: None,
+        args: a.clone(),
+    };
+    let mut splits = Vec::new();
+    let mut replay = Vec::new();
+    if action == Action::Split {
+        let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
+        let new = positive(need(a.ratio_new, "ratio_new")?, "ratio_new")?;
+        let old = positive(need(a.ratio_old, "ratio_old")?, "ratio_old")?;
+        meta.ratio_new = Some(new);
+        meta.ratio_old = Some(old);
+        // Every account holding the security on that date; quantities are filled by
+        // the replay (the zero cash split keeps the entry two-sided).
+        let holders: Vec<&Account> = chart
+            .accounts
+            .iter()
+            .filter(|x| x.subtype == AccountSubtype::Security && x.commodity.as_str() == s.symbol)
+            .collect();
+        let held = held_on(ctx, &holders.iter().map(|x| x.id).collect::<Vec<_>>(), date)?;
+        for h in &holders {
+            if let Some(q) = held.get(&h.id).filter(|q| !q.is_zero()) {
+                // Shares added; the replay settles the exact figure from the lots.
+                let after = lots::round(
+                    mul(*q, new)?
+                        .checked_div(old)
+                        .ok_or_else(|| invalid("bad split ratio"))?,
+                    lots::QUANTITY_DP,
+                );
+                splits.push(split_of(h.id, Decimal::ZERO, minus(after, *q)?));
+            }
+            replay.push(h.id);
+        }
+        let Some(first) = holders
+            .iter()
+            .find(|h| held.get(&h.id).is_some_and(|q| !q.is_zero()))
+        else {
+            return Err(coded(
+                "insufficient_shares",
+                format!("no account holds {} on {date}", s.symbol),
+            ));
+        };
+        let cash = first
+            .parent
+            .ok_or_else(|| CommandError::Integrity("security account without a parent".into()))?;
+        splits.push(cash_split(cash, Decimal::ZERO));
+        return Ok(Posting {
+            splits,
+            payee: Some(s.symbol.clone()),
+            memo: Some(format!(
+                "Split {}-for-{} {}",
+                format_amount(new, None),
+                format_amount(old, None),
+                s.symbol
+            )),
+            meta,
+            replay,
+        });
+    }
+    let broker = brokerage(&chart, a.account.as_deref())?.id;
+    meta.account = Some(broker);
+    let sec_acc = match &symbol {
+        Some(sym) => Some(ensure_sec_account(ctx, &mut chart, broker, sym)?),
+        None => None,
+    };
+    meta.sec_account = sec_acc;
+    if let Some(x) = sec_acc {
+        replay.push(x);
+    }
+    let sec_acc_or = || sec_acc.ok_or_else(|| invalid("give the security"));
+    match action {
+        Action::Buy => {
+            let q = quantity_arg(a.quantity)?;
+            let cost = match a.amount {
+                Some(amt) => money_amount(positive(amt, "the amount")?, "the amount")?,
+                None => {
+                    let p = positive(need(a.price, "a price")?, "the price")?;
+                    plus(round2(mul(q, p)?), commission)?
+                }
+            };
+            meta.quantity = Some(q);
+            meta.amount = Some(cost);
+            splits.push(split_of(sec_acc_or()?, cost, q));
+            splits.push(cash_split(broker, neg(cost)));
+        }
+        Action::Sell => {
+            let q = quantity_arg(a.quantity)?;
+            let proceeds = match a.amount {
+                Some(amt) => money_amount(amt, "the amount")?,
+                None => {
+                    let p = positive(need(a.price, "a price")?, "the price")?;
+                    minus(round2(mul(q, p)?), commission)?
+                }
+            };
+            let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
+            meta.quantity = Some(q);
+            meta.amount = Some(proceeds);
+            meta.method = Some(s.method_on(date));
+            let gains = other_account(
+                ctx,
+                &mut chart,
+                a.income_account.as_deref(),
+                "Realized Gains",
+                AccountType::Income,
+            )?;
+            meta.other_account = Some(gains);
+            // The security value and gain are set by the replay.
+            splits.push(cash_split(broker, proceeds));
+            splits.push(split_of(sec_acc_or()?, Decimal::ZERO, neg(q)));
+            splits.push(cash_split(gains, neg(proceeds)));
+        }
+        Action::Dividend | Action::Reinvest => {
+            let kind = a.kind.unwrap_or(DividendKind::Ordinary);
+            meta.kind = Some(kind);
+            let default = if kind.is_capital_gain() {
+                "Capital Gain Distributions"
+            } else {
+                "Dividends"
+            };
+            let income = other_account(
+                ctx,
+                &mut chart,
+                a.income_account.as_deref(),
+                default,
+                AccountType::Income,
+            )?;
+            meta.other_account = Some(income);
+            if action == Action::Dividend {
+                let amt = money_amount(
+                    positive(need(a.amount, "the amount")?, "the amount")?,
+                    "the amount",
+                )?;
+                meta.amount = Some(amt);
+                splits.push(cash_split(broker, amt));
+                splits.push(cash_split(income, neg(amt)));
+            } else {
+                let q = quantity_arg(a.quantity)?;
+                let amt = match (a.amount, a.price) {
+                    (Some(amt), _) => money_amount(positive(amt, "the amount")?, "the amount")?,
+                    (None, Some(p)) => round2(mul(q, positive(p, "the price")?)?),
+                    (None, None) => return Err(invalid("give the amount or the price")),
+                };
+                if meta.price.is_none() {
+                    meta.price = amt.checked_div(q).map(|p| p.round_dp(6).normalize());
+                }
+                meta.quantity = Some(q);
+                meta.amount = Some(amt);
+                splits.push(split_of(sec_acc_or()?, amt, q));
+                splits.push(cash_split(income, neg(amt)));
+            }
+        }
+        Action::Interest => {
+            let amt = money_amount(
+                positive(need(a.amount, "the amount")?, "the amount")?,
+                "the amount",
+            )?;
+            let income = other_account(
+                ctx,
+                &mut chart,
+                a.income_account.as_deref(),
+                "Interest",
+                AccountType::Income,
+            )?;
+            meta.amount = Some(amt);
+            meta.other_account = Some(income);
+            splits.push(cash_split(broker, amt));
+            splits.push(cash_split(income, neg(amt)));
+        }
+        Action::Fee => {
+            let amt = money_amount(
+                positive(need(a.amount, "the amount")?, "the amount")?,
+                "the amount",
+            )?;
+            let expense = other_account(
+                ctx,
+                &mut chart,
+                a.expense_account.as_deref(),
+                "Investment Fees",
+                AccountType::Expense,
+            )?;
+            meta.amount = Some(amt);
+            meta.other_account = Some(expense);
+            splits.push(cash_split(expense, amt));
+            splits.push(cash_split(broker, neg(amt)));
+        }
+        Action::SharesIn => {
+            let q = quantity_arg(a.quantity)?;
+            let given = a
+                .lots
+                .as_ref()
+                .filter(|l| !l.is_empty())
+                .ok_or_else(|| invalid("give the lots received (acquired, quantity, basis)"))?;
+            let mut sum_q = Decimal::ZERO;
+            let mut sum_b = Decimal::ZERO;
+            for (i, l) in given.iter().enumerate() {
+                if l.acquired.is_none() {
+                    return Err(invalid(format!("lot {}: give the acquired date", i + 1)));
+                }
+                positive(l.quantity, "a lot quantity")?;
+                let b = money_amount(need(l.basis, "each lot's basis")?, "a lot basis")?;
+                if b.is_sign_negative() {
+                    return Err(invalid("a lot basis cannot be negative"));
+                }
+                sum_q = plus(sum_q, l.quantity)?;
+                sum_b = plus(sum_b, b)?;
+            }
+            if sum_q != q {
+                return Err(invalid(format!(
+                    "the lots total {} shares, not {}",
+                    format_amount(sum_q, None),
+                    format_amount(q, None)
+                )));
+            }
+            let ob = opening_balances(ctx, &mut chart)?;
+            meta.quantity = Some(q);
+            meta.amount = Some(sum_b);
+            meta.other_account = Some(ob);
+            splits.push(split_of(sec_acc_or()?, sum_b, q));
+            splits.push(cash_split(ob, neg(sum_b)));
+        }
+        Action::SharesOut => {
+            let q = quantity_arg(a.quantity)?;
+            let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
+            let ob = opening_balances(ctx, &mut chart)?;
+            meta.quantity = Some(q);
+            meta.method = Some(s.method_on(date));
+            meta.other_account = Some(ob);
+            splits.push(split_of(sec_acc_or()?, Decimal::ZERO, neg(q)));
+            splits.push(cash_split(ob, Decimal::ZERO));
+        }
+        Action::ReturnOfCapital => {
+            let amt = money_amount(
+                positive(need(a.amount, "the amount")?, "the amount")?,
+                "the amount",
+            )?;
+            meta.amount = Some(amt);
+            splits.push(cash_split(broker, amt));
+            splits.push(split_of(sec_acc_or()?, neg(amt), Decimal::ZERO));
+        }
+        Action::Split => {}
+    }
+    let payee = symbol.clone().or_else(|| Some(action.label().to_owned()));
+    let memo = a.memo.clone().filter(|m| !m.trim().is_empty()).or_else(|| {
+        Some(describe(
+            action,
+            symbol.as_deref(),
+            meta.quantity,
+            if matches!(action, Action::Buy | Action::Sell | Action::Reinvest) {
+                meta.price
+            } else {
+                None
+            },
+        ))
+    });
+    Ok(Posting {
+        splits,
+        payee,
+        memo,
+        meta,
+        replay,
+    })
+}
+
+/// Shares held per account on a date (posted).
+fn held_on(
+    ctx: &Ctx<'_>,
+    accounts: &[AccountId],
+    date: Date,
+) -> CommandResult<HashMap<AccountId, Decimal>> {
+    let set: HashSet<AccountId> = accounts.iter().copied().collect();
+    let mut out: HashMap<AccountId, Decimal> = HashMap::new();
+    for row in ctx.tx.posted_splits(Some(date))? {
+        if set.contains(&row.account) {
+            let slot = out.entry(row.account).or_default();
+            *slot = slot.checked_add(row.quantity).unwrap_or(*slot);
+        }
+    }
+    Ok(out)
+}
+
+/// Post an action as a new transaction (or replace `existing` with it).
+fn post(
+    ctx: &Ctx<'_>,
+    action: Action,
+    a: ActionArgs,
+    existing: Option<(Transaction, InvMeta)>,
+) -> CommandResult<Value> {
+    let (id, entered_at) = match &existing {
+        Some((t, _)) => (t.id, t.entered_at.clone()),
+        None => (TransactionId::new(), now_rfc3339()?),
+    };
+    let p = build_posting(ctx, action, &a, id)?;
+    let mut splits = p.splits;
+    mc_ledger::sort_splits(&mut splits);
+    let base: CommodityCode = base_currency(ctx)?.parse()?;
+    let mut t = Transaction {
+        id,
+        date: p.meta.date,
+        currency: base,
+        payee: p.payee,
+        number: None,
+        memo: p.memo,
+        status: TxnStatus::Posted,
+        void_reason: None,
+        reverses: None,
+        entered_at,
+        splits,
+    };
+    let mut replay = p.replay;
+    match &existing {
+        Some((old, old_meta)) => {
+            if old.status == TxnStatus::Voided {
+                return Err(CommandError::Rejected(
+                    "a voided transaction cannot be changed; unvoid it first".into(),
+                ));
+            }
+            t.number = old.number.clone();
+            mc_ledger::inherit_reconcile(&old.splits, &mut t.splits);
+            validate_change(ctx, Some(old), Some(&t))?;
+            ctx.save_txn(Some(old), &t)?;
+            replay.extend(accounts_of(ctx, old_meta, old)?);
+        }
+        None => {
+            validate_change(ctx, None, Some(&t))?;
+            ctx.save_txn(None, &t)?;
+        }
+    }
+    save_meta(ctx, &p.meta)?;
+    replay.sort();
+    replay.dedup();
+    for acc in &replay {
+        sync(ctx, *acc)?;
+    }
+    respond(ctx, t.id)
+}
+
+/// The security accounts an investment transaction's lots depend on.
+pub(crate) fn accounts_of(
+    ctx: &Ctx<'_>,
+    meta: &InvMeta,
+    txn: &Transaction,
+) -> CommandResult<Vec<AccountId>> {
+    let mut out: Vec<AccountId> = meta.sec_account.into_iter().collect();
+    if meta.action == Action::Split {
+        if let Some(sec) = &meta.security {
+            let s = securities(ctx)?.into_iter().find(|s| s.id == *sec);
+            if let Some(s) = s {
+                let chart = Chart::load(ctx)?;
+                out.extend(
+                    chart
+                        .accounts
+                        .iter()
+                        .filter(|a| {
+                            a.subtype == AccountSubtype::Security
+                                && a.commodity.as_str() == s.symbol
+                        })
+                        .map(|a| a.id),
+                );
+            }
+        }
+        out.extend(txn.splits.iter().map(|s| s.account));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn respond(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<Value> {
+    let chart = Chart::load(ctx)?;
+    let t = ctx
+        .tx
+        .transaction(id)?
+        .ok_or_else(|| CommandError::Integrity("posted transaction missing".into()))?;
+    let meta = meta_of(ctx, id)?;
+    let mut out = json!({
+        "transaction": txn_json(&chart, &t)?,
+        "investment": meta.as_ref().map(meta_json),
+    });
+    if let (Some(m), Some(o)) = (&meta, out.as_object_mut()) {
+        if matches!(m.action, Action::Sell | Action::SharesOut) {
+            if let Some(acc) = m.sec_account {
+                let r = replay(ctx, acc, None)?;
+                if let Some(d) = r.disposals.iter().find(|d| d.txn == id) {
+                    o.insert("disposal".into(), disposal_json(ctx, &d.disposal, &chart)?);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn meta_json(m: &InvMeta) -> Value {
+    json!({
+        "txn": m.txn,
+        "action": m.action,
+        "label": m.action.label(),
+        "account": m.account,
+        "security": m.security,
+        "sec_account": m.sec_account,
+        "date": m.date,
+        "quantity": m.quantity.map(|q| format_amount(q, None)),
+        "price": m.price.map(price_text),
+        "commission": format_amount(m.commission, Some(2)),
+        "amount": m.amount.map(|v| format_amount(v, Some(2))),
+        "amount_given": m.amount_given,
+        "lots": m.lots,
+        "method": m.method,
+        "kind": m.kind,
+        "other_account": m.other_account,
+        "ratio_new": m.ratio_new.map(|v| format_amount(v, None)),
+        "ratio_old": m.ratio_old.map(|v| format_amount(v, None)),
+        "args": m.args,
+    })
+}
+
+pub(crate) fn disposal_json(ctx: &Ctx<'_>, d: &Disposal, _chart: &Chart) -> CommandResult<Value> {
+    let _ = ctx;
+    let mut short = Decimal::ZERO;
+    let mut long = Decimal::ZERO;
+    let mut proceeds = Decimal::ZERO;
+    let portions: Vec<Value> = d
+        .portions
+        .iter()
+        .map(|p| {
+            let g = p.gain();
+            if p.long_term {
+                long = long.checked_add(g).unwrap_or(long);
+            } else {
+                short = short.checked_add(g).unwrap_or(short);
+            }
+            proceeds = proceeds.checked_add(p.proceeds).unwrap_or(proceeds);
+            json!({
+                "lot": p.lot,
+                "acquired": if d.average { json!("Various") } else { json!(p.acquired) },
+                "lot_acquired": p.acquired,
+                "quantity": format_amount(p.quantity, None),
+                "basis": format_amount(p.basis, Some(2)),
+                "proceeds": format_amount(p.proceeds, Some(2)),
+                "gain": format_amount(g, Some(2)),
+                "term": if p.long_term { "long" } else { "short" },
+            })
+        })
+        .collect();
+    Ok(json!({
+        "basis": format_amount(d.basis, Some(2)),
+        "proceeds": format_amount(proceeds, Some(2)),
+        "gain": format_amount(proceeds.checked_sub(d.basis).unwrap_or_default(), Some(2)),
+        "short_term_gain": format_amount(short, Some(2)),
+        "long_term_gain": format_amount(long, Some(2)),
+        "average": d.average,
+        "portions": portions,
+    }))
+}
+
+fn buy(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Buy, a, None)
+}
+fn sell(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Sell, a, None)
+}
+fn dividend(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Dividend, a, None)
+}
+fn reinvest(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Reinvest, a, None)
+}
+fn interest(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Interest, a, None)
+}
+fn fee(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Fee, a, None)
+}
+fn shares_in(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::SharesIn, a, None)
+}
+fn shares_out(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::SharesOut, a, None)
+}
+fn split(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::Split, a, None)
+}
+fn return_of_capital(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    post(ctx, Action::ReturnOfCapital, a, None)
+}
+
+/// A sale previewed: run in a read transaction, which is always rolled back.
+fn preview_sell(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
+    let out = post(ctx, Action::Sell, a, None)?;
+    Ok(out.get("disposal").cloned().unwrap_or(Value::Null))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UpdateArgs {
+    /// The investment transaction to replace.
+    txn: TransactionId,
+    /// The action (default: the transaction's current action).
+    #[serde(default)]
+    action: Option<Action>,
+    /// The new action arguments (as for the action's own command).
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
+    let old = ctx
+        .tx
+        .transaction(a.txn)?
+        .ok_or_else(|| CommandError::NotFound(format!("transaction {}", a.txn)))?;
+    let meta = meta_of(ctx, a.txn)?
+        .ok_or_else(|| invalid("the transaction is not an investment action"))?;
+    let args: ActionArgs = crate::parse_args(Value::Object(a.rest))?;
+    let action = a.action.unwrap_or(meta.action);
+    post(ctx, action, args, Some((old, meta)))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TxnRef {
+    txn: TransactionId,
+}
+
+fn inv_get(ctx: &Ctx<'_>, a: TxnRef) -> CommandResult<Value> {
+    let m = meta_of(ctx, a.txn)?
+        .ok_or_else(|| CommandError::NotFound(format!("investment transaction {}", a.txn)))?;
+    Ok(meta_json(&m))
+}
+
+// ----- replay ----------------------------------------------------------------------
+
+/// A disposal found by a replay.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub txn: TransactionId,
+    pub date: Date,
+    pub action: Action,
+    pub disposal: Disposal,
+}
+
+/// The result of replaying one security account.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Replay {
+    pub state: LotState,
+    pub disposals: Vec<Found>,
+    /// Split transaction → shares added in this account.
+    pub split_deltas: Vec<(TransactionId, Decimal)>,
+}
+
+/// The investment transactions touching a security account, in register order.
+fn events_of(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<(Transaction, InvMeta)>> {
+    let chart = Chart::load(ctx)?;
+    let acc = chart
+        .get(account)
+        .ok_or_else(|| CommandError::NotFound("security account".into()))?;
+    let symbol = acc.commodity.to_string();
+    let Some(sec) = securities(ctx)?.into_iter().find(|s| s.symbol == symbol) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for d in ctx.tx.docs(DocTable::InvTxn, Some(&sec.id))? {
+        let m: InvMeta = serde_json::from_value(d.json).map_err(bad_doc)?;
+        if m.sec_account != Some(account) && m.action != Action::Split {
+            continue;
+        }
+        let Some(t) = ctx.tx.transaction(m.txn)? else {
+            continue;
+        };
+        if t.status == TxnStatus::Voided {
+            continue;
+        }
+        out.push((t, m));
+    }
+    out.sort_by(|(a, _), (b, _)| {
+        (a.date, &a.entered_at, a.id.to_string()).cmp(&(b.date, &b.entered_at, b.id.to_string()))
+    });
+    Ok(out)
+}
+
+fn value_in(t: &Transaction, account: AccountId) -> Decimal {
+    t.splits
+        .iter()
+        .filter(|s| s.account == account)
+        .fold(Decimal::ZERO, |a, s| a.checked_add(s.value).unwrap_or(a))
+}
+
+fn selections(m: &InvMeta) -> Option<Vec<Selection>> {
+    let lots = m.lots.as_ref()?;
+    if lots.is_empty() {
+        return None;
+    }
+    Some(
+        lots.iter()
+            .map(|l| Selection {
+                lot: l.lot.clone().unwrap_or_default(),
+                quantity: l.quantity,
+            })
+            .collect(),
+    )
+}
+
+/// Replay a security account's investment transactions (those dated on or before
+/// `until`, when given).
+pub(crate) fn replay(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+    until: Option<Date>,
+) -> CommandResult<Replay> {
+    let mut r = Replay::default();
+    for (t, m) in events_of(ctx, account)? {
+        if until.is_some_and(|u| t.date > u) {
+            break;
+        }
+        let ev = match m.action {
+            Action::Buy | Action::Reinvest => vec![Event::Acquire {
+                lot: t.id.to_string(),
+                acquired: t.date,
+                quantity: m.quantity.unwrap_or_default(),
+                basis: value_in(&t, account),
+                txn: t.id.to_string(),
+            }],
+            Action::SharesIn => m
+                .lots
+                .clone()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(i, l)| Event::Acquire {
+                    lot: format!("{}:{}", t.id, i + 1),
+                    acquired: l.acquired.unwrap_or(t.date),
+                    quantity: l.quantity,
+                    basis: l.basis.unwrap_or_default(),
+                    txn: t.id.to_string(),
+                })
+                .collect(),
+            Action::Sell | Action::SharesOut => vec![Event::Dispose {
+                date: t.date,
+                quantity: m.quantity.unwrap_or_default(),
+                proceeds: (m.action == Action::Sell).then(|| m.amount.unwrap_or_default()),
+                method: m.method.unwrap_or(BasisMethod::Fifo).engine(),
+                selections: selections(&m),
+            }],
+            Action::Split => vec![Event::Split {
+                new: m.ratio_new.unwrap_or(Decimal::ONE),
+                old: m.ratio_old.unwrap_or(Decimal::ONE),
+            }],
+            Action::ReturnOfCapital => vec![Event::ReturnOfCapital {
+                amount: m.amount.unwrap_or_default(),
+            }],
+            _ => Vec::new(),
+        };
+        for e in ev {
+            match r.state.apply(&e).map_err(|err| lot_error(err, t.date))? {
+                Outcome::Disposal(d) => r.disposals.push(Found {
+                    txn: t.id,
+                    date: t.date,
+                    action: m.action,
+                    disposal: d,
+                }),
+                Outcome::SplitDelta(q) => r.split_deltas.push((t.id, q)),
+                Outcome::None => {}
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// Replay a security account and rewrite every disposal or split whose posted
+/// amounts no longer match. A rewrite in the closed period or of a transaction with a
+/// reconciled split is refused (`would_change_closed`).
+pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
+    let r = replay(ctx, account, None)?;
+    let metas = all_metas(ctx)?;
+    let closing = ctx.tx.closing_date()?;
+    let rewrite = |old: &Transaction, new: Transaction| -> CommandResult<()> {
+        if &new == old {
+            return Ok(());
+        }
+        let reconciled = old
+            .splits
+            .iter()
+            .any(|s| s.reconcile == Reconcile::Reconciled);
+        if closing.is_some_and(|c| old.date <= c) || reconciled {
+            return Err(coded(
+                "would_change_closed",
+                format!(
+                    "this would change the basis of the {} transaction of {}, which is {}",
+                    metas
+                        .get(&old.id)
+                        .map_or("investment", |m| m.action.label()),
+                    old.date,
+                    if reconciled {
+                        "reconciled"
+                    } else {
+                        "in the closed period"
+                    }
+                ),
+            ));
+        }
+        validate_change(ctx, Some(old), Some(&new))?;
+        ctx.save_txn(Some(old), &new)
+    };
+    for f in &r.disposals {
+        let Some(m) = metas.get(&f.txn) else { continue };
+        let Some(old) = ctx.tx.transaction(f.txn)? else {
+            continue;
+        };
+        let mut new = old.clone();
+        let basis = f.disposal.basis;
+        for s in new.splits.iter_mut() {
+            if s.account == account {
+                s.value = canonical_amount(neg(basis), 2);
+            } else if Some(s.account) == m.other_account {
+                let v = match f.action {
+                    // Realized Gains: −(proceeds − basis).
+                    Action::Sell => minus(basis, m.amount.unwrap_or_default())?,
+                    // Opening Balances: +basis.
+                    _ => basis,
+                };
+                s.value = canonical_amount(v, 2);
+                s.quantity = s.value;
+            }
+        }
+        mc_ledger::sort_splits(&mut new.splits);
+        rewrite(&old, new)?;
+    }
+    for (txn, delta) in &r.split_deltas {
+        let Some(old) = ctx.tx.transaction(*txn)? else {
+            continue;
+        };
+        let mut new = old.clone();
+        match new.splits.iter_mut().find(|s| s.account == account) {
+            Some(s) => s.quantity = canonical_amount(*delta, 0),
+            None if !delta.is_zero() => {
+                new.splits.push(split_of(account, Decimal::ZERO, *delta));
+                mc_ledger::sort_splits(&mut new.splits);
+            }
+            None => {}
+        }
+        rewrite(&old, new)?;
+    }
+    Ok(())
+}
+
+// ----- hooks for plain transaction commands ----------------------------------------
+
+/// `txn.update` may change payee, number and memos of an investment transaction,
+/// but not its date or amounts (`use_investment_action`).
+pub(crate) fn check_plain_update(
+    ctx: &Ctx<'_>,
+    old: &Transaction,
+    new: &Transaction,
+) -> CommandResult<()> {
+    if meta_of(ctx, old.id)?.is_none() {
+        return Ok(());
+    }
+    let key = |t: &Transaction| {
+        let mut v: Vec<(AccountId, Decimal, Decimal)> = t
+            .splits
+            .iter()
+            .map(|s| (s.account, s.value.normalize(), s.quantity.normalize()))
+            .collect();
+        v.sort();
+        v
+    };
+    if old.date != new.date || key(old) != key(new) || old.currency != new.currency {
+        return Err(coded(
+            "use_investment_action",
+            "this is an investment transaction: change its date, shares or amounts with \
+             inv.update (payee and memo edits are allowed)",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse plain commands that would bypass the lot records (`txn.reverse`).
+pub(crate) fn refuse_plain(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<()> {
+    if meta_of(ctx, id)?.is_some() {
+        return Err(coded(
+            "use_investment_action",
+            "this is an investment transaction: use the investment actions instead",
+        ));
+    }
+    Ok(())
+}
+
+/// After a void, unvoid or delete of an investment transaction: drop its record on
+/// delete, and replay the security accounts it affected.
+pub(crate) fn after_plain_change(
+    ctx: &Ctx<'_>,
+    old: &Transaction,
+    deleted: bool,
+) -> CommandResult<()> {
+    let Some(meta) = meta_of(ctx, old.id)? else {
+        return Ok(());
+    };
+    let accounts = accounts_of(ctx, &meta, old)?;
+    if deleted {
+        ctx.save_doc(DocTable::InvTxn, &old.id.to_string(), None)?;
+    }
+    for a in accounts {
+        sync(ctx, a)?;
+    }
+    Ok(())
+}
+
+// ----- valuation -------------------------------------------------------------------
+
+/// Market value of each security account as of a date: shares × latest price on or
+/// before it (rounded to cents), or the cost basis with `priced = false` when there is
+/// no price.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Valued {
+    pub quantity: Decimal,
+    pub basis: Decimal,
+    pub price: Option<(Date, Decimal)>,
+    pub value: Decimal,
+}
+
+pub(crate) fn valuations(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    as_of: Date,
+) -> CommandResult<HashMap<AccountId, Valued>> {
+    let mut qty: HashMap<AccountId, (Decimal, Decimal)> = HashMap::new();
+    for row in ctx.tx.posted_splits(Some(as_of))? {
+        if chart
+            .get(row.account)
+            .is_some_and(|a| a.subtype == AccountSubtype::Security)
+        {
+            let slot = qty.entry(row.account).or_default();
+            slot.0 = slot.0.checked_add(row.quantity).unwrap_or(slot.0);
+            slot.1 = slot.1.checked_add(row.value).unwrap_or(slot.1);
+        }
+    }
+    let secs = securities(ctx)?;
+    let mut prices: HashMap<String, BTreeMap<Date, Decimal>> = HashMap::new();
+    let mut out = HashMap::new();
+    for (id, (q, b)) in qty {
+        let Some(acc) = chart.get(id) else { continue };
+        let sym = acc.commodity.to_string();
+        let price = match secs.iter().find(|s| s.symbol == sym) {
+            Some(s) => {
+                if !prices.contains_key(&s.id) {
+                    prices.insert(s.id.clone(), prices_of(ctx, &s.id)?);
+                }
+                prices
+                    .get(&s.id)
+                    .and_then(|m| m.range(..=as_of).next_back().map(|(d, p)| (*d, *p)))
+            }
+            None => None,
+        };
+        let value = match price {
+            Some((_, p)) => round2(mul(q, p)?),
+            None => b,
+        };
+        out.insert(
+            id,
+            Valued {
+                quantity: q,
+                basis: b,
+                price,
+                value,
+            },
+        );
+    }
+    Ok(out)
+}
+
+pub(crate) fn is_enabled(ctx: &Ctx<'_>) -> CommandResult<bool> {
+    crate::is_module_enabled(ctx.tx, INVESTMENTS)
+}

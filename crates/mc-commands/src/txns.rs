@@ -323,6 +323,7 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     new.void_reason = old.void_reason.clone();
     new.reverses = old.reverses;
     inherit_reconcile(&old.splits, &mut new.splits);
+    crate::investments::check_plain_update(ctx, &old, &new)?;
     validate_change(ctx, Some(&old), Some(&new))?;
     if new != old {
         ctx.save_txn(Some(&old), &new)?;
@@ -350,6 +351,7 @@ fn void(ctx: &Ctx<'_>, a: VoidArgs) -> CommandResult<Value> {
     new.void_reason = clean(a.reason);
     validate_change(ctx, Some(&old), Some(&new))?;
     ctx.save_txn(Some(&old), &new)?;
+    crate::investments::after_plain_change(ctx, &old, false)?;
     respond(ctx, &new)
 }
 
@@ -371,6 +373,7 @@ fn unvoid(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
     new.void_reason = None;
     validate_change(ctx, Some(&old), Some(&new))?;
     ctx.save_txn(Some(&old), &new)?;
+    crate::investments::after_plain_change(ctx, &old, false)?;
     respond(ctx, &new)
 }
 
@@ -389,6 +392,7 @@ fn delete(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let content = txn_json(&chart, &old)?;
     ctx.remove_txn(&old)?;
+    crate::investments::after_plain_change(ctx, &old, true)?;
     // An occurrence entered as this transaction becomes pending again.
     crate::schedules::unlink_txn(ctx, old.id)?;
     Ok(json!({ "deleted": old.id, "transaction": content }))
@@ -405,6 +409,7 @@ struct ReverseArgs {
 
 fn reverse(ctx: &Ctx<'_>, a: ReverseArgs) -> CommandResult<Value> {
     let orig = load(ctx, a.id)?;
+    crate::investments::refuse_plain(ctx, orig.id)?;
     let date = match a.date {
         Some(d) => d,
         None => today_utc()?,

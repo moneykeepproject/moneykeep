@@ -177,6 +177,20 @@ CREATE TABLE budget (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT
 CREATE INDEX schedule_occurrence_grp ON schedule_occurrence (grp, ord);
 "#,
     },
+    Migration {
+        version: 6,
+        name: "securities, prices, investment transaction metadata",
+        sql: r#"
+-- JSON documents like the other module tables. Prices are grouped by security id and
+-- ordered by date; investment metadata is keyed by transaction id and grouped by
+-- security id. Lots are derived data and are not stored.
+CREATE TABLE security (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE price (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE inv_txn (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX price_grp ON price (grp, ord);
+CREATE INDEX inv_txn_grp ON inv_txn (grp, ord);
+"#,
+    },
 ];
 
 /// Latest schema version this build understands.

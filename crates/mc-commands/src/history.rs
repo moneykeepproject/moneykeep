@@ -217,7 +217,10 @@ fn apply(
         | Kind::Reconciliation
         | Kind::Schedule
         | Kind::ScheduleOccurrence
-        | Kind::Budget => 0,
+        | Kind::Budget
+        | Kind::Security
+        | Kind::Price
+        | Kind::InvTxn => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -294,7 +297,10 @@ fn apply(
             | Kind::Reconciliation
             | Kind::Schedule
             | Kind::ScheduleOccurrence
-            | Kind::Budget) => {
+            | Kind::Budget
+            | Kind::Security
+            | Kind::Price
+            | Kind::InvTxn) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

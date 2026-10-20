@@ -1,4 +1,4 @@
-//! import-investments.md acceptance tests 1–22.
+//! import-investments.md acceptance tests 1–24.
 
 use base64::Engine;
 
@@ -199,7 +199,16 @@ fn inv_import_at6_prices_from_the_file() {
     let batch = ofx(&mut b);
     commit(&mut b, &batch);
     let p = b.run("price.list", json!({"security": "VTI"}));
-    assert_eq!(p, json!([{"date": "2026-10-16", "price": "125.00"}]));
+    // The SECLIST price, plus each buy, sell and reinvest trade price (revision 4).
+    assert_eq!(
+        p,
+        json!([
+            {"date": "2025-03-10", "price": "200.00"},
+            {"date": "2026-04-15", "price": "250.00"},
+            {"date": "2026-09-30", "price": "220.00"},
+            {"date": "2026-10-16", "price": "125.00"}
+        ])
+    );
     let mut b = book();
     b.run(
         "setting.set",
@@ -696,4 +705,114 @@ fn inv_import_at22_matured_marker_dropped_from_proposed_names() {
         .find(|s| s["key"] == "CUSIP:44556EXD7")
         .unwrap_or_else(|| panic!("{batch}"));
     assert_eq!(s["proposed"]["name"], "CHARLES SCHWAB B 3.75", "{s}");
+}
+
+fn holding(h: &Value, symbol: &str) -> Value {
+    h["accounts"][0]["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["symbol"] == symbol)
+        .unwrap_or_else(|| panic!("{h}"))
+        .clone()
+}
+
+#[test]
+fn inv_import_at23_trade_prices_stored_and_value_the_cd() {
+    // The fixture's open CD is 25,000 face bought at 100 on 2026-10-01.
+    let (mut b, batch) = cd_book();
+    let lone = inv_rows(&batch)
+        .iter()
+        .find(|r| r["row"]["security"] == "CUSIP:99887EXC3")
+        .unwrap()["id"]
+        .clone();
+    b.run(
+        "import.set_inv_row",
+        json!({"batch": batch["id"], "row": lone, "skip": true}),
+    );
+    commit(&mut b, &batch);
+    let p = b.run(
+        "price.latest",
+        json!({"security": "11223EXA4", "as_of": "2026-10-19"}),
+    );
+    assert_eq!(p["date"], "2026-10-01");
+    let h = b.run("inv.holdings", json!({"as_of": "2026-10-19"}));
+    let cd = holding(&h, "11223EXA4");
+    assert_eq!(cd["price"], "100.00");
+    assert_eq!(cd["price_date"], "2026-10-01");
+    assert!(cd["price_note"].is_null());
+    assert_eq!(cd["market_value"], "25000.00");
+    let acc = &h["accounts"][0];
+    let cash: mc_core::Decimal = acc["cash"].as_str().unwrap().parse().unwrap();
+    let total: mc_core::Decimal = acc["total"].as_str().unwrap().parse().unwrap();
+    assert_eq!(total - cash, mc_core::Decimal::new(25000, 0), "{acc}");
+    assert_eq!(acc["unpriced"], false, "{acc}");
+}
+
+#[test]
+fn inv_import_at23_existing_price_for_the_date_is_kept() {
+    let mut b = book();
+    b.run(
+        "security.create",
+        json!({"symbol": "VTI", "name": "Total Stock Market ETF", "kind": "etf"}),
+    );
+    b.run(
+        "price.set",
+        json!({"security": "VTI", "date": "2026-10-01", "price": "199"}),
+    );
+    b.run(
+        "inv_profile.save",
+        profile(
+            "json",
+            "data.transactions",
+            json!({"date": "tradeDate", "action": "activity", "symbol": "symbol",
+                   "quantity": "shares", "price": "price", "fees": "fees",
+                   "amount": "netAmount", "external_id": "id"}),
+        ),
+    );
+    let args = json!({"name": "a.json", "content_base64": b64(JSON_FILE.as_bytes()),
+                      "account": "Assets:Brokerage", "profile": "Test json"});
+    let batch = b.run("import.stage", args);
+    commit(&mut b, &batch);
+    let p = b.run(
+        "price.latest",
+        json!({"security": "VTI", "as_of": "2026-10-01"}),
+    );
+    assert_eq!(p["price"], "199.00");
+}
+
+#[test]
+fn inv_import_at24_cd_without_price_valued_at_face() {
+    let mut b = book();
+    b.run(
+        "security.create",
+        json!({"symbol": "CD123", "name": "Example Bank CD", "kind": "cd"}),
+    );
+    b.run(
+        "inv.shares_in",
+        json!({"account": "Assets:Brokerage", "security": "CD123", "date": "2026-09-01",
+               "quantity": "10000", "lots": [{"acquired": "2026-09-01", "quantity": "10000", "basis": "9950.00"}]}),
+    );
+    let h = b.run("inv.holdings", json!({"as_of": "2026-10-19"}));
+    let cd = holding(&h, "CD123");
+    assert_eq!(cd["price"], "100.00");
+    assert!(cd["price_date"].is_null());
+    assert_eq!(cd["price_note"], "at face value");
+    assert_eq!(cd["market_value"], "10000.00");
+    assert_eq!(cd["gain"], "50.00");
+    assert_eq!(h["accounts"][0]["market_value"], "10000.00");
+    assert_eq!(h["accounts"][0]["unpriced"], false);
+    // A bond without a price stays "no price".
+    b.run(
+        "security.create",
+        json!({"symbol": "BOND1", "name": "Example Bond", "kind": "bond"}),
+    );
+    b.run(
+        "inv.shares_in",
+        json!({"account": "Assets:Brokerage", "security": "BOND1", "date": "2026-09-01",
+               "quantity": "5000", "lots": [{"acquired": "2026-09-01", "quantity": "5000", "basis": "5000.00"}]}),
+    );
+    let h = b.run("inv.holdings", json!({"as_of": "2026-10-19"}));
+    assert!(holding(&h, "BOND1")["price"].is_null());
+    assert_eq!(h["accounts"][0]["unpriced"], true);
 }

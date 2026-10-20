@@ -1153,8 +1153,19 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                         post(ctx, Action::SharesIn, args, None).map_err(|e| row_error(e, r))?;
                     }
                 }
-                let args = action_args(ctx, r, target, sec_id)?;
+                let args = action_args(ctx, r, target, sec_id.clone())?;
                 let v = post(ctx, action, args, None).map_err(|e| row_error(e, r))?;
+                // The trade price as that day's price, unless one exists (revision 4).
+                if store_prices && matches!(action, Action::Buy | Action::Sell | Action::Reinvest) {
+                    if let (Some(p), Some(sid)) =
+                        (r.row.price.filter(|p| *p > Decimal::ZERO), &sec_id)
+                    {
+                        let s = find_security(ctx, sid)?;
+                        if !prices_of(ctx, &s.id)?.contains_key(&r.row.date) {
+                            store_price(ctx, &s, r.row.date, p.normalize())?;
+                        }
+                    }
+                }
                 let id: TransactionId = v
                     .get("transaction")
                     .and_then(|t| t.get("id"))

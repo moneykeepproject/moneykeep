@@ -161,16 +161,13 @@ pub(crate) fn holdings_data(
             }
             let sec = secs.iter().find(|s| s.symbol == k.commodity.as_str());
             add(&mut basis, v.basis);
-            let (mv, gain, gain_pct) = match v.price {
-                Some(_) => {
-                    add(&mut market, v.value);
-                    let g = v.value.checked_sub(v.basis).unwrap_or_default();
-                    (Some(v.value), Some(g), pct(g, v.basis))
-                }
-                None => {
-                    unpriced = true;
-                    (None, None, None)
-                }
+            let (mv, gain, gain_pct) = if v.valued() {
+                add(&mut market, v.value);
+                let g = v.value.checked_sub(v.basis).unwrap_or_default();
+                (Some(v.value), Some(g), pct(g, v.basis))
+            } else {
+                unpriced = true;
+                (None, None, None)
             };
             priced_rows.push((
                 json!({
@@ -180,8 +177,13 @@ pub(crate) fn holdings_data(
                     "name": sec.map(|s| s.name.clone()),
                     "quantity": qty(v.quantity),
                     "basis": money(v.basis),
-                    "price": v.price.map(|(_, p)| price_text(p)),
+                    "price": match v.price {
+                        Some((_, p)) => Some(price_text(p)),
+                        None if v.at_face => Some(price_text(Decimal::ONE_HUNDRED)),
+                        None => None,
+                    },
                     "price_date": v.price.map(|(d, _)| d),
+                    "price_note": v.at_face.then_some("at face value"),
                     "market_value": mv.map_or(json!("unknown"), |m| json!(money(m))),
                     "gain": gain.map(money),
                     "gain_percent": gain_pct,

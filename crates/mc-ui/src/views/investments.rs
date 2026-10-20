@@ -289,7 +289,12 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 mono(fmt::group(row.str("price"))),
                 "",
             );
-            widgets::text_cell(ui, cell(3), Align::Left, row.str("price_date"), "");
+            let when = if row.at("price_note").is_string() {
+                row.str("price_note")
+            } else {
+                row.str("price_date")
+            };
+            widgets::text_cell(ui, cell(3), Align::Left, when, "");
             widgets::text_cell(
                 ui,
                 cell(4),

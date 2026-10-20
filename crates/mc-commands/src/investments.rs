@@ -2215,13 +2215,22 @@ pub(crate) fn after_plain_change(
 
 /// Market value of each security account as of a date: shares × latest price on or
 /// before it (rounded to cents), or the cost basis with `priced = false` when there is
-/// no price.
+/// no price. A CD without a price is valued at face (price 100) with `at_face` set
+/// (import-investments.md revision 4).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Valued {
     pub quantity: Decimal,
     pub basis: Decimal,
     pub price: Option<(Date, Decimal)>,
     pub value: Decimal,
+    pub at_face: bool,
+}
+
+impl Valued {
+    /// Whether the value is a market value (priced, or a CD at face).
+    pub(crate) fn valued(&self) -> bool {
+        self.price.is_some() || self.at_face
+    }
 }
 
 pub(crate) fn valuations(
@@ -2259,12 +2268,11 @@ pub(crate) fn valuations(
             }
             None => None,
         };
+        let kind = kinds.get(&sym).copied().unwrap_or(SecurityKind::Stock);
+        let at_face = price.is_none() && kind == SecurityKind::Cd;
         let value = match price {
-            Some((_, p)) => value_of(
-                kinds.get(&sym).copied().unwrap_or(SecurityKind::Stock),
-                q,
-                p,
-            )?,
+            Some((_, p)) => value_of(kind, q, p)?,
+            None if at_face => value_of(kind, q, Decimal::ONE_HUNDRED)?,
             None => b,
         };
         out.insert(
@@ -2274,6 +2282,7 @@ pub(crate) fn valuations(
                 basis: b,
                 price,
                 value,
+                at_face,
             },
         );
     }

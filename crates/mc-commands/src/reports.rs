@@ -609,7 +609,7 @@ fn net_worth(ctx: &Ctx<'_>, a: NetWorthArgs) -> CommandResult<Value> {
     for (pi, p) in ps.iter().enumerate() {
         let mut bal = balances_as_of(ctx, &r, p.to)?;
         for (id, v) in crate::investments::valuations(ctx, &r.chart, p.to)? {
-            if v.price.is_none() && !(v.quantity.is_zero() && v.basis.is_zero()) {
+            if !v.valued() && !(v.quantity.is_zero() && v.basis.is_zero()) {
                 unpriced.insert(id);
             }
             bal.insert(id, v.value);

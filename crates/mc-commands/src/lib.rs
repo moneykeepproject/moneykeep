@@ -10,6 +10,7 @@ mod builtin;
 mod changes;
 mod history;
 mod import;
+mod inv_import;
 mod inv_reports;
 mod investments;
 pub use import::auto_committable;
@@ -299,6 +300,7 @@ impl Registry {
         budgets::register(&mut r);
         reports::register(&mut r);
         investments::register(&mut r);
+        inv_import::register(&mut r);
         r
     }
 

@@ -191,6 +191,18 @@ CREATE INDEX price_grp ON price (grp, ord);
 CREATE INDEX inv_txn_grp ON inv_txn (grp, ord);
 "#,
     },
+    Migration {
+        version: 7,
+        name: "investment import rows, security mappings, investment profiles",
+        sql: r#"
+-- Staged investment rows are grouped by batch id; security mappings are keyed by the
+-- file's source security key; investment profiles by their lower-cased name.
+CREATE TABLE inv_import_row (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE import_security_map (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE inv_profile (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX inv_import_row_grp ON inv_import_row (grp, ord);
+"#,
+    },
 ];
 
 /// Latest schema version this build understands.

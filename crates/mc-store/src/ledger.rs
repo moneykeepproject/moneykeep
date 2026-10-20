@@ -482,6 +482,9 @@ pub enum DocTable {
     Security,
     Price,
     InvTxn,
+    InvImportRow,
+    ImportSecurityMap,
+    InvProfile,
 }
 
 impl DocTable {
@@ -500,6 +503,9 @@ impl DocTable {
             DocTable::Security => "security",
             DocTable::Price => "price",
             DocTable::InvTxn => "inv_txn",
+            DocTable::InvImportRow => "inv_import_row",
+            DocTable::ImportSecurityMap => "import_security_map",
+            DocTable::InvProfile => "inv_profile",
         }
     }
 }

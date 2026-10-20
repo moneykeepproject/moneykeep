@@ -13,6 +13,7 @@ mod budgets_spec;
 mod import_cleared;
 mod import_props;
 mod import_spec;
+mod inv_import_spec;
 mod investments_spec;
 mod ofx_spec;
 mod phase0;

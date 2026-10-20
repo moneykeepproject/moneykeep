@@ -203,7 +203,30 @@ pub(crate) enum SecurityKind {
     MutualFund,
     Bond,
     MoneyMarket,
+    /// Certificate of deposit: quantity is the face amount, price per 100 of face.
+    Cd,
     Other,
+}
+
+impl SecurityKind {
+    /// Bonds and CDs are quoted per 100 of face value (import-investments.md rev. 2).
+    pub(crate) fn per_hundred(self) -> bool {
+        matches!(self, SecurityKind::Bond | SecurityKind::Cd)
+    }
+}
+
+/// Market value of `q` units at `price`: round(q × price, 2), or ÷ 100 for kinds
+/// quoted per 100 of face.
+pub(crate) fn value_of(kind: SecurityKind, q: Decimal, price: Decimal) -> CommandResult<Decimal> {
+    let gross = mul(q, price)?;
+    let gross = if kind.per_hundred() {
+        gross
+            .checked_div(Decimal::ONE_HUNDRED)
+            .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))?
+    } else {
+        gross
+    };
+    Ok(round2(gross))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -381,6 +404,34 @@ struct SecurityCreateArgs {
 
 fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
     Ok(ctx.tx.info()?.base_currency)
+}
+
+/// Create a security (shared with the import commit).
+pub(crate) fn create_security(
+    ctx: &Ctx<'_>,
+    symbol: &str,
+    name: &str,
+    kind: SecurityKind,
+    method: Option<BasisMethod>,
+    cusip: Option<String>,
+) -> CommandResult<Security> {
+    let v = security_create(
+        ctx,
+        SecurityCreateArgs {
+            symbol: symbol.to_owned(),
+            name: name.to_owned(),
+            kind,
+            currency: None,
+            basis_method: method,
+            cusip,
+        },
+    )?;
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    find_security(ctx, &id)
 }
 
 fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value> {
@@ -606,7 +657,12 @@ fn check_price(p: Decimal) -> CommandResult<Decimal> {
     Ok(p.normalize())
 }
 
-fn store_price(ctx: &Ctx<'_>, s: &Security, date: Date, price: Decimal) -> CommandResult<()> {
+pub(crate) fn store_price(
+    ctx: &Ctx<'_>,
+    s: &Security,
+    date: Date,
+    price: Decimal,
+) -> CommandResult<()> {
     let id = format!("{}:{date}", s.id);
     ctx.save_doc(
         DocTable::Price,
@@ -998,7 +1054,7 @@ fn new_account(
 }
 
 /// A top-level account named `name` of type `ty`, created on first use.
-fn ensure_top(
+pub(crate) fn ensure_top(
     ctx: &Ctx<'_>,
     chart: &mut Chart,
     name: &str,
@@ -1314,7 +1370,8 @@ fn build_posting(
                 Some(amt) => money_amount(positive(amt, "the amount")?, "the amount")?,
                 None => {
                     let p = positive(need(a.price, "a price")?, "the price")?;
-                    plus(round2(mul(q, p)?), commission)?
+                    let kind = sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind);
+                    plus(value_of(kind, q, p)?, commission)?
                 }
             };
             meta.quantity = Some(q);
@@ -1328,7 +1385,8 @@ fn build_posting(
                 Some(amt) => money_amount(amt, "the amount")?,
                 None => {
                     let p = positive(need(a.price, "a price")?, "the price")?;
-                    minus(round2(mul(q, p)?), commission)?
+                    let kind = sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind);
+                    minus(value_of(kind, q, p)?, commission)?
                 }
             };
             let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
@@ -1376,7 +1434,11 @@ fn build_posting(
                 let q = quantity_arg(a.quantity)?;
                 let amt = match (a.amount, a.price) {
                     (Some(amt), _) => money_amount(positive(amt, "the amount")?, "the amount")?,
-                    (None, Some(p)) => round2(mul(q, positive(p, "the price")?)?),
+                    (None, Some(p)) => value_of(
+                        sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind),
+                        q,
+                        positive(p, "the price")?,
+                    )?,
                     (None, None) => return Err(invalid("give the amount or the price")),
                 };
                 if meta.price.is_none() {
@@ -1501,7 +1563,7 @@ fn build_posting(
 }
 
 /// Shares held per account on a date (posted).
-fn held_on(
+pub(crate) fn held_on(
     ctx: &Ctx<'_>,
     accounts: &[AccountId],
     date: Date,
@@ -1518,7 +1580,7 @@ fn held_on(
 }
 
 /// Post an action as a new transaction (or replace `existing` with it).
-fn post(
+pub(crate) fn post(
     ctx: &Ctx<'_>,
     action: Action,
     a: ActionArgs,
@@ -2180,6 +2242,8 @@ pub(crate) fn valuations(
     }
     let secs = securities(ctx)?;
     let mut prices: HashMap<String, BTreeMap<Date, Decimal>> = HashMap::new();
+    let kinds: HashMap<String, SecurityKind> =
+        secs.iter().map(|s| (s.symbol.clone(), s.kind)).collect();
     let mut out = HashMap::new();
     for (id, (q, b)) in qty {
         let Some(acc) = chart.get(id) else { continue };
@@ -2196,7 +2260,11 @@ pub(crate) fn valuations(
             None => None,
         };
         let value = match price {
-            Some((_, p)) => round2(mul(q, p)?),
+            Some((_, p)) => value_of(
+                kinds.get(&sym).copied().unwrap_or(SecurityKind::Stock),
+                q,
+                p,
+            )?,
             None => b,
         };
         out.insert(

@@ -286,7 +286,8 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
         .map(|l| {
             let per = l.basis.checked_div(l.remaining).map(|x| lots::round(x, 6));
             let unreal = price.map(|(_, p)| {
-                lots::money(l.remaining.checked_mul(p).unwrap_or_default())
+                crate::investments::value_of(s.kind, l.remaining, p)
+                    .unwrap_or_default()
                     .checked_sub(l.basis)
                     .unwrap_or_default()
             });

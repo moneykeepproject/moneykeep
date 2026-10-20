@@ -92,6 +92,20 @@ pub(crate) struct SectionDoc {
     pub period: Option<(Date, Date)>,
     pub account: Option<AccountId>,
     pub statement: Option<String>,
+    /// Investment sections (import-investments.md).
+    #[serde(default)]
+    pub kind: mc_import::SectionKind,
+    #[serde(default)]
+    pub securities: Vec<crate::inv_import::SecRes>,
+    #[serde(default)]
+    pub positions: Vec<mc_import::Position>,
+    #[serde(default)]
+    pub cash_balance: Option<ClosingBalance>,
+    #[serde(default)]
+    pub as_of: Option<Date>,
+    /// The investment profile that read the file.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,7 +249,7 @@ fn batch_ord(ctx: &Ctx<'_>, id: &str) -> CommandResult<i64> {
         .map_or(0, |d| d.ord))
 }
 
-fn save_batch(ctx: &Ctx<'_>, b: &BatchDoc) -> CommandResult<()> {
+pub(crate) fn save_batch(ctx: &Ctx<'_>, b: &BatchDoc) -> CommandResult<()> {
     let ord = batch_ord(ctx, &b.id)?;
     ctx.save_doc(
         DocTable::ImportBatch,
@@ -306,6 +320,8 @@ fn infer_format(name: Option<&str>) -> Option<&'static str> {
         "qif" => Some("qif"),
         "csv" => Some("csv"),
         "ofx" | "qfx" | "qbo" => Some("ofx"),
+        "json" => Some("json"),
+        "xml" => Some("xml"),
         _ => None,
     }
 }
@@ -348,6 +364,8 @@ fn read_input(ctx: &Ctx<'_>, a: &StageArgs) -> CommandResult<Vec<u8>> {
 /// The parser for a format, or the CSV `needs_profile` answer.
 enum Parsed {
     Statement(Statement, Option<CsvProfile>),
+    /// Read with an investment profile (its name).
+    Broker(Statement, String),
     NeedsProfile(Value),
 }
 
@@ -363,7 +381,39 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
             };
             Ok(Parsed::Statement(p.parse(bytes).map_err(invalid)?, None))
         }
+        "json" | "xml" => match crate::inv_import::parse_broker_file(
+            ctx,
+            bytes,
+            format,
+            a.profile.as_deref(),
+            a.name.as_deref(),
+        )? {
+            crate::inv_import::ProfileParse::Parsed(st, name) => Ok(Parsed::Broker(st, name)),
+            crate::inv_import::ProfileParse::NeedsProfile(v) => Ok(Parsed::NeedsProfile(v)),
+            crate::inv_import::ProfileParse::NotInvestment => Err(CommandError::InvalidArgs(
+                "no investment profile reads this file".into(),
+            )),
+        },
         "csv" => {
+            // A broker CSV file matching an investment profile.
+            let named_bank = a.profile.as_deref().is_some_and(|n| {
+                load_profiles(ctx)
+                    .map(|ps| ps.iter().any(|p| p.name.eq_ignore_ascii_case(n.trim())))
+                    .unwrap_or(false)
+            });
+            if !named_bank {
+                if let crate::inv_import::ProfileParse::Parsed(st, name) =
+                    crate::inv_import::parse_broker_file(
+                        ctx,
+                        bytes,
+                        format,
+                        a.profile.as_deref(),
+                        a.name.as_deref(),
+                    )?
+                {
+                    return Ok(Parsed::Broker(st, name));
+                }
+            }
             let profiles = load_profiles(ctx)?;
             let text = mc_import::decode_text(bytes);
             let profile = match &a.profile {
@@ -392,7 +442,7 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
             Ok(Parsed::Statement(st, None))
         }
         other => Err(CommandError::InvalidArgs(format!(
-            "unsupported import format {other:?} (qif, csv or ofx)"
+            "unsupported import format {other:?} (qif, csv, ofx, json or xml)"
         ))),
     }
 }
@@ -427,11 +477,12 @@ fn stage(ctx: &Ctx<'_>, a: StageArgs) -> CommandResult<Value> {
     } else {
         format
     };
-    let (statement, profile) = match parse_input(ctx, &a, &format, &bytes)? {
+    let (statement, profile, broker) = match parse_input(ctx, &a, &format, &bytes)? {
         Parsed::NeedsProfile(v) => return Ok(v),
-        Parsed::Statement(s, p) => (s, p),
+        Parsed::Statement(s, p) => (s, p, None),
+        Parsed::Broker(s, n) => (s, None, Some(n)),
     };
-    stage_statement(
+    stage_statement_with(
         ctx,
         statement,
         &format,
@@ -439,11 +490,29 @@ fn stage(ctx: &Ctx<'_>, a: StageArgs) -> CommandResult<Value> {
         digest,
         a.account.as_deref(),
         profile.as_ref(),
+        broker.as_deref(),
+    )
+}
+
+/// Stage a parsed statement (tests).
+#[cfg(test)]
+pub(crate) fn stage_statement(
+    ctx: &Ctx<'_>,
+    statement: Statement,
+    format: &str,
+    source: Option<String>,
+    digest: String,
+    account: Option<&str>,
+    profile: Option<&CsvProfile>,
+) -> CommandResult<Value> {
+    stage_statement_with(
+        ctx, statement, format, source, digest, account, profile, None,
     )
 }
 
 /// Stage a parsed statement. Shared by every format.
-pub(crate) fn stage_statement(
+#[allow(clippy::too_many_arguments)]
+fn stage_statement_with(
     ctx: &Ctx<'_>,
     mut statement: Statement,
     format: &str,
@@ -451,7 +520,9 @@ pub(crate) fn stage_statement(
     digest: String,
     account: Option<&str>,
     profile: Option<&CsvProfile>,
+    broker: Option<&str>,
 ) -> CommandResult<Value> {
+    crate::inv_import::prepare_statement(ctx, &mut statement, format)?;
     if statement.row_count() > MAX_ROWS {
         return Err(CommandError::InvalidArgs(format!(
             "the file has {} rows; a batch holds at most {MAX_ROWS}",
@@ -487,7 +558,16 @@ pub(crate) fn stage_statement(
             period: s.period,
             account: None,
             statement: None,
+            kind: mc_import::SectionKind::Bank,
+            securities: Vec::new(),
+            positions: Vec::new(),
+            cash_balance: None,
+            as_of: None,
+            profile: None,
         });
+        if let Some(sec) = sections.last_mut() {
+            crate::inv_import::fill_section(sec, s, broker);
+        }
         if let (Some(acc), Some(sec)) = (account, sections.last_mut()) {
             check_section_account(&chart, sec, acc)?;
             sec.account = Some(acc);
@@ -535,10 +615,14 @@ pub(crate) fn stage_statement(
             };
             save_row(ctx, &row)?;
         }
+        if s.kind == mc_import::SectionKind::Investment {
+            crate::inv_import::stage_rows(ctx, &id, si, s)?;
+        }
     }
     capture_statements(ctx, &mut batch)?;
     save_batch(ctx, &batch)?;
     classify(ctx, &batch)?;
+    crate::inv_import::classify(ctx, &mut batch)?;
     batch_json(ctx, &batch.id)
 }
 
@@ -546,6 +630,7 @@ fn check_section_account(chart: &Chart, sec: &SectionDoc, account: AccountId) ->
     let acc = chart
         .get(account)
         .ok_or_else(|| CommandError::NotFound("account".into()))?;
+    crate::inv_import::check_account(chart, sec, account)?;
     if acc.placeholder || acc.archived {
         return Err(CommandError::Rejected(format!(
             "{} is a placeholder or archived account and cannot receive imports",
@@ -1314,6 +1399,29 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
             v
         })
         .collect();
+    let mut sections = sections;
+    for (v, s) in sections.iter_mut().zip(&batch.sections) {
+        let extra = crate::inv_import::section_extra(ctx, s)?;
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            for (k, x) in e {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+    }
+    let inv_rows = crate::inv_import::rows_json(ctx, &batch)?;
+    for r in &inv_rows {
+        if let Some(c) = r.get("class").and_then(Value::as_str) {
+            let k: &'static str = match c {
+                "duplicate" => "duplicate",
+                "match" => "match",
+                "new" => "new",
+                "reverse" => "reverse",
+                "unsupported" => "unsupported",
+                _ => "pending",
+            };
+            *counts.entry(k).or_default() += 1;
+        }
+    }
     let row_values = rows
         .iter()
         .map(|r| row_json(&chart, r))
@@ -1322,7 +1430,7 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
         "id": batch.id, "format": batch.format, "status": batch.status,
         "created_at": batch.created_at, "source": batch.source, "sha256": batch.digest,
         "actor": batch.actor, "warnings": batch.warnings, "sections": sections,
-        "counts": counts, "rows": row_values,
+        "counts": counts, "rows": row_values, "inv_rows": inv_rows,
     }))
 }
 
@@ -1361,7 +1469,7 @@ fn get(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     batch_json(ctx, &a.batch)
 }
 
-fn staged(ctx: &Ctx<'_>, id: &str) -> CommandResult<BatchDoc> {
+pub(crate) fn staged(ctx: &Ctx<'_>, id: &str) -> CommandResult<BatchDoc> {
     let b = load_batch(ctx, id)?;
     if b.status != "staged" {
         return Err(CommandError::Rejected(format!(
@@ -1416,6 +1524,7 @@ fn map_account(ctx: &Ctx<'_>, a: MapArgs) -> CommandResult<Value> {
     capture_statements(ctx, &mut batch)?;
     save_batch(ctx, &batch)?;
     classify(ctx, &batch)?;
+    crate::inv_import::classify(ctx, &mut batch)?;
     batch_json(ctx, &batch.id)
 }
 
@@ -1596,6 +1705,9 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
             "section {} is not resolved to an account; use import.map_account",
             s.index
         )));
+    }
+    if let Some(p) = crate::inv_import::securities_ready(&batch) {
+        return Err(CommandError::Rejected(p));
     }
     let mut rows = load_rows(ctx, &batch.id)?;
     rows.sort_by_key(row_ord);
@@ -1800,11 +1912,14 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     for r in &rows {
         save_row(ctx, r)?;
     }
+    let inv = crate::inv_import::commit(ctx, &mut batch)?;
     batch.status = "committed".into();
     save_batch(ctx, &batch)?;
-    Ok(
-        json!({ "batch": batch.id, "status": batch.status, "created": created, "matched": matched, "skipped": skipped }),
-    )
+    Ok(json!({
+        "batch": batch.id, "status": batch.status,
+        "created": created + inv.created, "matched": matched + inv.matched,
+        "skipped": skipped + inv.skipped, "voided": inv.voided,
+    }))
 }
 
 fn new_len_two(t: &Transaction) -> bool {

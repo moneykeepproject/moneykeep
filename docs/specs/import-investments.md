@@ -369,3 +369,21 @@ but invented values (the owner's files are not committed).
     it once, the next file with `XXX039` resolves automatically.
 20. Money parsing: `-$1,065.66`, `$-1,065.66`, `-$1065.66` and `"40,000"` parse to
     −1065.66, −1065.66, −1065.66 and 40000.
+
+## Revision 3 (2026-10-20) — review of the owner's real files
+
+The owner's three Schwab files staged correctly (17 rows each; CD buys at face value;
+maturities paired into sells; the pre-file maturity flagged "Move shares in first";
+the option row unsupported). Two fixes:
+
+1. `import.stage` with `path` (CLI `import`, watched folder) must pass the path's
+   file name to the parser exactly as `name` does, so `account_from_file_name` works
+   there too (it currently yields no account key, and "Remember" is refused).
+2. Proposed security names drop a trailing maturity marker: `XXX**MATURED**`,
+   `**MATURED**` (and surrounding spaces), so a matured CD first seen in a file is
+   named "CHARLES SCHWAB B 3.75" rather than "CHARLES SCHWAB B 3.75XXX**MATURED**".
+
+21. `import.stage` {`path`: ".../Designated_Bene_Individual_XXX039_Transactions_x.json"}
+    gives account key `039`, and mapping with `remember` succeeds.
+22. A security first seen in a `CD Deposit Adj` row with description
+    `CHARLES SCHWAB B 3.75XXX**MATURED** US` is proposed as "CHARLES SCHWAB B 3.75".

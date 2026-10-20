@@ -544,7 +544,7 @@ fn run_watch(secrets: &Secrets, path: &Path, settle: u64, once: bool) -> Result<
                 }
             };
             // Progress goes to stderr; stdout carries the final JSON only.
-            eprintln!("{v}");
+            eprintln!("{}", mc_core::text::terminal_safe(&v.to_string()));
             all.push(v);
         }
         if once && watcher_idle(&watcher) {
@@ -563,6 +563,21 @@ fn error(code: &str, e: impl std::fmt::Display) -> Value {
     json!({ "error": { "code": code, "message": e.to_string() } })
 }
 
+/// JSON for the terminal: text from the books is filtered so no control or
+/// bidirectional formatting character reaches it (input-safety.md R6).
 fn pretty(v: &Value) -> String {
-    serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+    mc_core::text::terminal_safe(&serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// input-safety.md AT2: the CLI prints no escape or bidirectional characters.
+    #[test]
+    fn input_safety_at2_cli_output_has_no_escape_characters() {
+        let out = pretty(&serde_json::json!({"payee": "Shop\u{1b}[2J\u{9b}31m\u{202E}x"}));
+        assert!(!out.contains(['\u{1b}', '\u{9b}', '\u{202E}']), "{out}");
+        assert!(out.contains("Shop"));
+    }
 }

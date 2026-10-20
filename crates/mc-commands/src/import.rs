@@ -119,6 +119,10 @@ pub(crate) struct BatchDoc {
     pub actor: String,
     pub warnings: Vec<String>,
     pub sections: Vec<SectionDoc>,
+    /// Digest of the reviewed proposal (sections and every staged row), set by each
+    /// review command and re-checked at commit (input-safety.md R4).
+    #[serde(default)]
+    pub proposal: Option<String>,
 }
 
 /// The other side of a proposed split.
@@ -524,6 +528,7 @@ fn stage_statement_with(
     profile: Option<&CsvProfile>,
     broker: Option<&str>,
 ) -> CommandResult<Value> {
+    mc_import::safety::sanitize_statement(&mut statement);
     crate::inv_import::prepare_statement(ctx, &mut statement, format)?;
     if statement.row_count() > MAX_ROWS {
         return Err(CommandError::InvalidArgs(format!(
@@ -586,6 +591,7 @@ fn stage_statement_with(
         actor: ctx.actor.0.clone(),
         warnings: statement.warnings.clone(),
         sections,
+        proposal: None,
     };
     let ord = i64::try_from(n + 1).unwrap_or(i64::MAX);
     ctx.save_doc(
@@ -625,7 +631,7 @@ fn stage_statement_with(
     save_batch(ctx, &batch)?;
     classify(ctx, &batch)?;
     crate::inv_import::classify(ctx, &mut batch)?;
-    batch_json(ctx, &batch.id)
+    sealed_json(ctx, &batch.id)
 }
 
 fn check_section_account(chart: &Chart, sec: &SectionDoc, account: AccountId) -> CommandResult<()> {
@@ -1365,6 +1371,36 @@ fn row_json(chart: &Chart, r: &RowDoc) -> CommandResult<Value> {
     Ok(v)
 }
 
+/// Digest of a batch's proposal: its sections and every staged row (bank and
+/// investment), excluding commit results.
+fn proposal_digest(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<String> {
+    let mut h = Sha256::new();
+    h.update(serde_json::to_vec(&batch.sections)?);
+    for table in [DocTable::ImportRow, DocTable::InvImportRow] {
+        for d in ctx.tx.docs(table, Some(&batch.id))? {
+            let mut j = d.json.clone();
+            if let Some(o) = j.as_object_mut() {
+                o.remove("result");
+            }
+            h.update(d.id.as_bytes());
+            h.update(serde_json::to_vec(&j)?);
+        }
+    }
+    Ok(hex(&h.finalize()))
+}
+
+/// Record the reviewed proposal of a batch and return its review JSON (every review
+/// command ends here).
+pub(crate) fn sealed_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
+    let mut batch = load_batch(ctx, id)?;
+    let digest = proposal_digest(ctx, &batch)?;
+    if batch.proposal.as_deref() != Some(digest.as_str()) {
+        batch.proposal = Some(digest);
+        save_batch(ctx, &batch)?;
+    }
+    batch_json(ctx, id)
+}
+
 pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let batch = load_batch(ctx, id)?;
@@ -1527,7 +1563,7 @@ fn map_account(ctx: &Ctx<'_>, a: MapArgs) -> CommandResult<Value> {
     save_batch(ctx, &batch)?;
     classify(ctx, &batch)?;
     crate::inv_import::classify(ctx, &mut batch)?;
-    batch_json(ctx, &batch.id)
+    sealed_json(ctx, &batch.id)
 }
 
 // ----- set_row -----------------------------------------------------------------
@@ -1617,7 +1653,7 @@ fn set_row(ctx: &Ctx<'_>, a: SetRowArgs) -> CommandResult<Value> {
         crate::rules::learn_rule(ctx, &payee, acc)?;
     }
     classify(ctx, &batch)?;
-    batch_json(ctx, &batch.id)
+    sealed_json(ctx, &batch.id)
 }
 
 // ----- commit / discard -------------------------------------------------------
@@ -1710,6 +1746,14 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     }
     if let Some(p) = crate::inv_import::securities_ready(&batch) {
         return Err(CommandError::Rejected(p));
+    }
+    if let Some(sealed) = &batch.proposal {
+        if *sealed != proposal_digest(ctx, &batch)? {
+            return Err(CommandError::Rejected(
+                "the batch changed after it was reviewed; open the review again before adding it"
+                    .into(),
+            ));
+        }
     }
     let mut rows = load_rows(ctx, &batch.id)?;
     rows.sort_by_key(row_ord);

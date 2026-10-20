@@ -49,6 +49,9 @@ pub struct RawRow {
     pub line: usize,
     /// Original record text.
     pub raw: String,
+    /// What text cleaning changed (input-safety.md R3).
+    #[serde(default)]
+    pub cleaned: Vec<String>,
 }
 
 /// A closing balance carried by the source (OFX ledger balance, CSV balance column).
@@ -150,6 +153,9 @@ pub struct InvRow {
     pub notes: Vec<String>,
     pub line: usize,
     pub raw: String,
+    /// What text cleaning changed (input-safety.md R3).
+    #[serde(default)]
+    pub cleaned: Vec<String>,
 }
 
 /// A holding reported by the file.

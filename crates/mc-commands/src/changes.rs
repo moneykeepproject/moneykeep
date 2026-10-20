@@ -37,6 +37,7 @@ pub(crate) enum Kind {
     InvImportRow,
     ImportSecurityMap,
     InvProfile,
+    Definition,
 }
 
 impl Kind {
@@ -59,6 +60,7 @@ impl Kind {
             Kind::InvImportRow => DocTable::InvImportRow,
             Kind::ImportSecurityMap => DocTable::ImportSecurityMap,
             Kind::InvProfile => DocTable::InvProfile,
+            Kind::Definition => DocTable::Definition,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -81,6 +83,7 @@ impl Kind {
             DocTable::InvImportRow => Kind::InvImportRow,
             DocTable::ImportSecurityMap => Kind::ImportSecurityMap,
             DocTable::InvProfile => Kind::InvProfile,
+            DocTable::Definition => Kind::Definition,
         }
     }
 }

@@ -32,6 +32,23 @@ a desktop session (X11 or Wayland) with OpenGL, and file dialogs use the XDG des
 portal. Per-user settings (recent books, theme, density) are stored in the platform's
 config directory, never inside a book.
 
+## Import and export
+
+Bank and broker files (`.ofx`, `.qfx`, `.qbo`, `.qif`, `.csv`, `.json`, `.xml`) are
+always staged for review first; nothing reaches the books until you choose **Add to
+books**, and every import can be undone. Imported text is cleaned on the way in:
+control characters, bidirectional overrides and invisible characters are removed and
+the row is marked "cleaned".
+
+Definition files (`.mcdef`, TOML) share import layouts, rules, categories and
+securities. They contain data only — nothing in them is ever run — and every install
+is reviewed, audited and undoable.
+
+Reports export as CSV. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a
+carriage return is written with a leading apostrophe (`'`) so spreadsheets show it as
+text instead of running it as a formula; numbers and dates are written as they are
+(a negative amount stays `-12.50`).
+
 ## Contributing
 
 Humans and AI agents: start with [`AGENTS.md`](AGENTS.md). The clean-room protocol in

@@ -21,7 +21,7 @@ impl Parser for OfxParser {
 
     fn parse(&self, bytes: &[u8]) -> ImportResult<Statement> {
         let (body, xml) = decode_body(bytes)?;
-        let root = build_tree(&tokenize(&body, xml)?, xml);
+        let root = build_tree(&tokenize(&body, xml)?, xml)?;
         extract(&root)
     }
 }
@@ -382,7 +382,7 @@ const AGGREGATES: &[&str] = &[
     "IMAGEDATA",
 ];
 
-fn build_tree(tokens: &[Token], xml: bool) -> Node {
+fn build_tree(tokens: &[Token], xml: bool) -> ImportResult<Node> {
     let mut stack: Vec<Node> = vec![Node {
         name: "#root".into(),
         ..Node::default()
@@ -410,6 +410,12 @@ fn build_tree(tokens: &[Token], xml: bool) -> Node {
                         close_top(&mut stack);
                     }
                 }
+                if stack.len() > crate::safety::MAX_DEPTH {
+                    return Err(ImportError::at(
+                        *line,
+                        "elements nest deeper than 64 levels",
+                    ));
+                }
                 stack.push(Node {
                     name: name.clone(),
                     line: *line,
@@ -424,6 +430,9 @@ fn build_tree(tokens: &[Token], xml: bool) -> Node {
                             existing.push_str(s);
                         }
                         None => top.text = Some(s.clone()),
+                    }
+                    if let Some(t) = &top.text {
+                        crate::safety::check_field(t, top.line)?;
                     }
                 }
             }
@@ -442,7 +451,7 @@ fn build_tree(tokens: &[Token], xml: bool) -> Node {
     while stack.len() > 1 {
         close_top(&mut stack);
     }
-    stack.pop().unwrap_or_default()
+    Ok(stack.pop().unwrap_or_default())
 }
 
 // ----- values ------------------------------------------------------------------
@@ -709,6 +718,7 @@ pub(crate) fn transaction(
         payee
     );
     Some(RawRow {
+        cleaned: Vec::new(),
         external_id: Some(fitid),
         date,
         amount,
@@ -765,7 +775,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let root = build_tree(&toks, false);
+        let root = build_tree(&toks, false).unwrap();
         let st = root.child("STATUS").unwrap();
         assert_eq!(st.text_of("CODE").as_deref(), Some("0"));
         assert_eq!(st.text_of("SEVERITY").as_deref(), Some("INFO"));

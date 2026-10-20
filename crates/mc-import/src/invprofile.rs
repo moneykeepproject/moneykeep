@@ -199,6 +199,7 @@ pub fn builtin_profiles() -> Vec<InvProfile> {
 /// Parse a money or number field: currency symbols anywhere, a minus sign before
 /// or after the symbol, thousands separators, parentheses for negative. Empty → None.
 pub fn parse_money(text: &str, nf: &NumberFormat) -> ImportResult<Option<Decimal>> {
+    crate::safety::check_number_len(text)?;
     let bad = || ImportError::Invalid(format!("{text:?} is not a number"));
     let mut t: String = text.trim().to_owned();
     for sym in &nf.currency_symbols {
@@ -367,7 +368,7 @@ fn load(
             })
         }
         ProfileFormat::Json => {
-            let root: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            let root: Value = crate::safety::parse_json(&text)
                 .map_err(|e| ImportError::Invalid(format!("invalid JSON: {e}")))?;
             let arr = json_at(&root, records)
                 .and_then(Value::as_array)
@@ -465,8 +466,7 @@ pub fn profile_matches(bytes: &[u8], p: &InvProfile) -> bool {
             p.signature.iter().all(|s| header.contains(&norm(s)))
         }
         ProfileFormat::Json => {
-            let Ok(root) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
-            else {
+            let Ok(root) = crate::safety::parse_json(&text) else {
                 return false;
             };
             let mut keys: BTreeSet<String> = BTreeSet::new();
@@ -707,6 +707,7 @@ pub fn parse_with_profile(
         }
         if what == Mapped::Cash {
             sec.rows.push(RawRow {
+                cleaned: Vec::new(),
                 external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
                 date,
                 amount: amount.unwrap_or_default(),
@@ -791,6 +792,7 @@ pub fn parse_with_profile(
             .checked_add(fees.unwrap_or_default().abs())
             .unwrap_or_default();
         let mut row = InvRow {
+            cleaned: Vec::new(),
             external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
             date,
             action: InvAction::Unsupported,
@@ -1162,7 +1164,7 @@ pub fn suggest(bytes: &[u8], file_name: Option<&str>) -> ImportResult<Suggestion
     let records = match format {
         ProfileFormat::Csv => String::new(),
         ProfileFormat::Json => {
-            let root: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            let root: Value = crate::safety::parse_json(&text)
                 .map_err(|e| ImportError::Invalid(format!("invalid JSON: {e}")))?;
             find_json_records(&root)
                 .ok_or_else(|| ImportError::Invalid("no list of records found".into()))?

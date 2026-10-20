@@ -134,6 +134,12 @@ pub(crate) fn parse(text: &str) -> ImportResult<Element> {
                         top.children.push(el);
                     }
                 } else {
+                    if stack.len() > crate::safety::MAX_DEPTH {
+                        return Err(ImportError::Invalid(format!(
+                            "XML nesting deeper than {}",
+                            crate::safety::MAX_DEPTH
+                        )));
+                    }
                     stack.push(el);
                 }
             }
@@ -150,11 +156,13 @@ pub(crate) fn parse(text: &str) -> ImportResult<Element> {
             Event::Text(t) => {
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&String::from_utf8_lossy(&t));
+                    crate::safety::check_field(&top.text, line_of(pos))?;
                 }
             }
             Event::CData(t) => {
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&String::from_utf8_lossy(&t));
+                    crate::safety::check_field(&top.text, line_of(pos))?;
                 }
             }
             Event::GeneralRef(r) => {

@@ -319,6 +319,7 @@ pub fn parse_records(text: &str, delim: char) -> ImportResult<Vec<Record>> {
         }
     };
     while let Some(c) = chars.next() {
+        crate::safety::check_field(&field, line)?;
         if in_quotes {
             raw.push(c);
             match c {
@@ -544,6 +545,7 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
         }
         let ext = cols.get("external_id", rec);
         rows.push(RawRow {
+            cleaned: Vec::new(),
             external_id: (!ext.is_empty()).then(|| ext.to_owned()),
             date,
             amount,

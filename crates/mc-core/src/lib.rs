@@ -12,6 +12,7 @@ pub mod ledger;
 mod money;
 pub mod schedule;
 pub mod schema;
+pub mod text;
 
 pub use commodity::CommodityCode;
 pub use date::Date;

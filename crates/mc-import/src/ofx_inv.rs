@@ -124,6 +124,7 @@ fn inv_row(
     let price = amount(body, "UNITPRICE").map(|p| p.abs());
     let total = amount(body, "TOTAL");
     let mut row = InvRow {
+        cleaned: Vec::new(),
         external_id: t.text_of("FITID"),
         date,
         action: InvAction::Unsupported,

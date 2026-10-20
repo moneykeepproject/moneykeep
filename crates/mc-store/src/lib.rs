@@ -307,6 +307,9 @@ impl Store {
         for m in MIGRATIONS.iter().filter(|m| m.version > current) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(m.sql)?;
+            if let Some(fix) = m.fix {
+                fix(&tx)?;
+            }
             tx.execute(
                 "INSERT INTO schema_migration (version, name, applied_at) VALUES (?1, ?2, ?3)",
                 params![m.version, m.name, now_rfc3339()?],
@@ -806,6 +809,53 @@ mod tests {
         let log = store.audit_entries(10).unwrap();
         assert_eq!(log.len(), 1);
         assert!(log[0].before.is_none() && log[0].after.is_none());
+    }
+
+    /// input-safety.md AT9: migration v8 cleans text imported before the rules.
+    #[test]
+    fn input_safety_at9_migration_v8_cleans_text_and_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.moneykeep");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 7) {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.execute(
+                "INSERT INTO book (id, name, base_currency, created_at)
+                 VALUES ('b', 'Old', 'USD', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO txn (id, date, currency, payee, memo, status, entered_at)
+                 VALUES ('t1', '2026-01-02', 'USD', ?1, 'plain', 'posted', '2026-01-02T00:00:00Z')",
+                ["Coffee \u{202E}poT"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO txn (id, date, currency, payee, status, entered_at)
+                 VALUES ('t2', '2026-01-02', 'USD', 'Two  spaces', 'posted', '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.info().unwrap().schema_version, latest_version());
+        let conn = Connection::open(&path).unwrap();
+        let payee: String = conn
+            .query_row("SELECT payee FROM txn WHERE id = 't1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(payee, "Coffee poT");
+        // Text without unsafe characters is left exactly as it was.
+        let other: String = conn
+            .query_row("SELECT payee FROM txn WHERE id = 't2'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(other, "Two  spaces");
+        let log = store.audit_entries(10).unwrap();
+        let entry = log.iter().find(|e| e.actor == "migration").unwrap();
+        assert_eq!(entry.command, "migration.clean_text");
     }
 
     #[test]

@@ -83,6 +83,7 @@ fn parse_qif(text: &str, opts: QifOptions) -> ImportResult<Statement> {
 
     let all = lines(text);
     for (i, line) in all.iter().enumerate() {
+        crate::safety::check_field(line, i + 1)?;
         let lineno = i + 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -332,6 +333,7 @@ fn bank_row(r: &Record, checks: &mut DateCheck, opts: QifOptions) -> ImportResul
         })
         .collect::<ImportResult<Vec<_>>>()?;
     Ok(RawRow {
+        cleaned: Vec::new(),
         external_id: None,
         date,
         amount,

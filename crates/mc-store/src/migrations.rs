@@ -8,12 +8,15 @@ pub(crate) struct Migration {
     pub version: i64,
     pub name: &'static str,
     pub sql: &'static str,
+    /// Data changes that need code, run after `sql` in the same transaction.
+    pub fix: Option<fn(&rusqlite::Connection) -> rusqlite::Result<()>>,
 }
 
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         name: "book, settings, audit log",
+        fix: None,
         sql: r#"
 CREATE TABLE schema_migration (
     version     INTEGER PRIMARY KEY,
@@ -61,6 +64,7 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
     Migration {
         version: 2,
         name: "accounts, transactions, splits",
+        fix: None,
         sql: r#"
 -- Chart of accounts. Name rules (trimmed, no ':', unique among siblings ignoring
 -- case) are enforced by the command layer.
@@ -133,6 +137,7 @@ UPDATE book SET opening_account_id = (SELECT id FROM account LIMIT 1);
     Migration {
         version: 3,
         name: "audit snapshots and undo links",
+        fix: None,
         sql: r#"
 -- Adding columns does not touch existing rows' content; rows stay append-only.
 ALTER TABLE audit_log ADD COLUMN before_json TEXT;
@@ -146,6 +151,7 @@ CREATE INDEX audit_log_actor ON audit_log (actor, seq);
     Migration {
         version: 4,
         name: "import, rules, CSV profiles, statements, reconciliation",
+        fix: None,
         sql: r#"
 -- Fingerprint of the downloaded row a split came from or was matched to.
 ALTER TABLE split ADD COLUMN import_fingerprint TEXT;
@@ -168,6 +174,7 @@ CREATE INDEX reconciliation_grp ON reconciliation (grp, ord);
     Migration {
         version: 5,
         name: "schedules, schedule occurrences, budgets",
+        fix: None,
         sql: r#"
 -- JSON documents like the import tables. Occurrences are grouped by schedule id;
 -- only entered and skipped occurrences are stored.
@@ -180,6 +187,7 @@ CREATE INDEX schedule_occurrence_grp ON schedule_occurrence (grp, ord);
     Migration {
         version: 6,
         name: "securities, prices, investment transaction metadata",
+        fix: None,
         sql: r#"
 -- JSON documents like the other module tables. Prices are grouped by security id and
 -- ordered by date; investment metadata is keyed by transaction id and grouped by
@@ -194,6 +202,7 @@ CREATE INDEX inv_txn_grp ON inv_txn (grp, ord);
     Migration {
         version: 7,
         name: "investment import rows, security mappings, investment profiles",
+        fix: None,
         sql: r#"
 -- Staged investment rows are grouped by batch id; security mappings are keyed by the
 -- file's source security key; investment profiles by their lower-cased name.
@@ -203,7 +212,102 @@ CREATE TABLE inv_profile (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DE
 CREATE INDEX inv_import_row_grp ON inv_import_row (grp, ord);
 "#,
     },
+    Migration {
+        version: 8,
+        name: "definition packages; clean control and invisible characters from text",
+        fix: Some(clean_text_v8),
+        sql: r#"
+-- Installed definition packages (definition-files.md), keyed by package id.
+CREATE TABLE definition (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+"#,
+    },
 ];
+
+/// One text value needing input-safety.md R3 cleaning (control, bidirectional or
+/// invisible characters); other text is left exactly as it was.
+fn cleaned(text: &str) -> Option<String> {
+    let c = mc_core::text::clean(text, usize::MAX);
+    (c.controls || c.invisible).then_some(c.text)
+}
+
+/// Migration v8: clean payees, memos and security names imported before the
+/// input-safety rules, and record what changed in the audit log (actor `migration`).
+fn clean_text_v8(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut changes: Vec<serde_json::Value> = Vec::new();
+    let mut txns: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT id, payee, memo FROM txn")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for r in rows {
+            txns.push(r?);
+        }
+    }
+    for (id, payee, memo) in txns {
+        for (field, value) in [("payee", payee), ("memo", memo)] {
+            if let Some(new) = value.as_deref().and_then(cleaned) {
+                conn.execute(
+                    &format!("UPDATE txn SET {field} = ?1 WHERE id = ?2"),
+                    rusqlite::params![new, id],
+                )?;
+                changes.push(serde_json::json!({"table": "txn", "id": id, "field": field}));
+            }
+        }
+    }
+    let mut splits: Vec<(String, i64, String)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT txn_id, idx, memo FROM split WHERE memo IS NOT NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for r in rows {
+            splits.push(r?);
+        }
+    }
+    for (txn, idx, memo) in splits {
+        if let Some(new) = cleaned(&memo) {
+            conn.execute(
+                "UPDATE split SET memo = ?1 WHERE txn_id = ?2 AND idx = ?3",
+                rusqlite::params![new, txn, idx],
+            )?;
+            changes.push(serde_json::json!({"table": "split", "id": format!("{txn}:{idx}"), "field": "memo"}));
+        }
+    }
+    let mut secs: Vec<(String, String)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT id, json FROM security")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for r in rows {
+            secs.push(r?);
+        }
+    }
+    for (id, json) in secs {
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else {
+            continue;
+        };
+        let Some(new) = v.get("name").and_then(|n| n.as_str()).and_then(cleaned) else {
+            continue;
+        };
+        if let Some(o) = v.as_object_mut() {
+            o.insert("name".into(), serde_json::Value::String(new));
+        }
+        conn.execute(
+            "UPDATE security SET json = ?1 WHERE id = ?2",
+            rusqlite::params![v.to_string(), id],
+        )?;
+        changes.push(serde_json::json!({"table": "security", "id": id, "field": "name"}));
+    }
+    if !changes.is_empty() {
+        let at = crate::now_rfc3339().unwrap_or_default();
+        let n = changes.len();
+        conn.execute(
+            "INSERT INTO audit_log (at, actor, command, args_json, result_json) VALUES (?1, 'migration', 'migration.clean_text', ?2, ?3)",
+            rusqlite::params![
+                at,
+                serde_json::json!({"migration": 8, "cleaned": changes}).to_string(),
+                serde_json::json!({"cleaned": n}).to_string()
+            ],
+        )?;
+    }
+    Ok(())
+}
 
 /// Latest schema version this build understands.
 pub(crate) fn latest_version() -> i64 {

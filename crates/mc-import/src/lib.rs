@@ -14,6 +14,7 @@ mod ofx;
 mod ofx_inv;
 mod qif;
 mod rules;
+pub mod safety;
 mod statement;
 mod xml;
 

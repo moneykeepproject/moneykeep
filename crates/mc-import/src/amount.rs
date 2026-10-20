@@ -14,6 +14,7 @@ pub struct AmountStyle {
 /// Parse amount text: optional sign, currency symbols (`$ € £ ¥`), spaces, thousands
 /// separators, and parentheses for negative. Returns `None` for empty text.
 pub fn parse_amount(text: &str, style: AmountStyle) -> ImportResult<Option<Decimal>> {
+    crate::safety::check_number_len(text)?;
     let bad = || ImportError::Invalid(format!("invalid amount {text:?}"));
     let mut t: String = text
         .chars()

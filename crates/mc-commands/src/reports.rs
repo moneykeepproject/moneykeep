@@ -960,7 +960,25 @@ fn csv_format() -> String {
     "csv".into()
 }
 
+/// Whether a cell is a plain number or ISO date (written as is).
+fn numeric_cell(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && (t.parse::<Decimal>().is_ok()
+            || t.replace(',', "").parse::<Decimal>().is_ok()
+            || t.parse::<mc_core::Date>().is_ok())
+}
+
+/// One CSV cell. A text cell starting with `=`, `+`, `-`, `@`, tab or carriage return
+/// gets a leading apostrophe so spreadsheets show it as text (input-safety.md R6).
 fn field(s: &str) -> String {
+    let guarded;
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) && !numeric_cell(s) {
+        guarded = format!("'{s}");
+        guarded.as_str()
+    } else {
+        s
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {

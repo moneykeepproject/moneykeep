@@ -485,6 +485,7 @@ pub enum DocTable {
     InvImportRow,
     ImportSecurityMap,
     InvProfile,
+    Definition,
 }
 
 impl DocTable {
@@ -506,6 +507,7 @@ impl DocTable {
             DocTable::InvImportRow => "inv_import_row",
             DocTable::ImportSecurityMap => "import_security_map",
             DocTable::InvProfile => "inv_profile",
+            DocTable::Definition => "definition",
         }
     }
 }

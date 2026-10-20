@@ -847,7 +847,7 @@ fn set_security(ctx: &Ctx<'_>, a: SetSecurityArgs) -> CommandResult<Value> {
         r.choice = Some(SecChoice::New(n));
     }
     classify(ctx, &mut batch)?;
-    crate::import::batch_json(ctx, &batch.id)
+    crate::import::sealed_json(ctx, &batch.id)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -914,7 +914,7 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     }
     save_row(ctx, &r)?;
     classify(ctx, &mut batch)?;
-    crate::import::batch_json(ctx, &batch.id)
+    crate::import::sealed_json(ctx, &batch.id)
 }
 
 // ----- commit -------------------------------------------------------------------------

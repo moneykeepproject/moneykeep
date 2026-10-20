@@ -915,3 +915,39 @@ with the usual controls and Export CSV. Net worth uses market values.
 73. Realized gains report for 2026 shows the test-1 rows and subtotals.
 74. With the module off: no Investments group actions, no Securities view, and no
     investment reports in the list.
+
+### Revision 10a — investment form polish (2026-10-20 review)
+
+Found on the release build (1200×800). The figures were all correct; these are
+presentation fixes.
+
+1. **Field hints.** Action forms show internal-looking placeholder text
+   ("Action security", "Action quant…", "Action com…"). Use plain hints: Security
+   "Symbol or name", Shares "Number of shares", Price "Per share", Commission
+   "0.00", Total "Calculated" (amount field), Amount "0.00".
+2. **No premature errors.** The preview's argument errors ("invalid arguments: give
+   the security") must not appear while required fields are still empty; the
+   preview runs only once security, shares and price (or amount) are filled. When a
+   real error remains, it is shown in plain words next to the field ("Enter the
+   number of shares", "You hold 6.1 shares of VTI in this account on that date").
+3. **Titles:** "Buy shares", "Sell shares", "Record a dividend", "Reinvest a
+   dividend", "Record interest", "Record a fee", "Move shares in", "Move shares out",
+   "Record a stock split", "Record a return of capital" (and "Edit …" when editing).
+4. **Sell and Move shares out** offer only securities held in this account on the
+   form's date, each with the shares held (e.g. "VTI — 6.1 held"); no "New security…"
+   there.
+5. **Field widths:** inputs fill the form's field column (at least 240 logical
+   pixels); amount and quantity inputs right-align their text; the lot table's
+   numeric columns are right-aligned like other tables.
+6. **Stable position:** a form keeps its top edge where it opened while its content
+   grows or shrinks (the lot preview appearing must not move the fields under the
+   pointer).
+7. **Number font everywhere:** all amounts and quantities in the Holdings, Activity,
+   Lots, Securities and the three investment reports use the number font, as the
+   register does (today only Gain does).
+
+75. Opening "Sell shares" shows no error text; the security list offers "VTI — 6.1
+    held" and no "New security…"; filling shares and price shows the lot preview and
+    the Shares field stays at the same screen position before and after the preview
+    appears.
+76. No hint text in any action form contains the word "Action".

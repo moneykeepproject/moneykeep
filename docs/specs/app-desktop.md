@@ -773,3 +773,71 @@ describe how screens adapt).
 
 62. A config with a saved window of 900×600 restores as 1000×700; the window cannot be
     resized below 1000×700.
+
+## Revision 9 — "Edit with Pop-Up" (2026-10-19, owner request)
+
+### Setting
+
+Settings gains an **Operation** section (after Display) with one checkbox:
+**Edit with Pop-Up**, ticked by default, described as "Click an uncleared
+transaction to edit it in a pop-up window." Per user (app config), not per book.
+
+### Behaviour when on
+
+- A **single click anywhere on a register row** whose reconcile status is
+  **uncleared** (`n`) and whose status is posted opens the transaction in a modal
+  edit window. This includes clicks on the status cell (the modal has its own status
+  control). The clicked row also becomes the selected row.
+- Rows that are cleared (`c`), reconciled (`r`) or voided, the entry row, and
+  "Show scheduled" rows keep their existing click behaviour (select only; Enter or the
+  row menu still edits inline).
+- Keyboard: Enter on a selected uncleared row opens the pop-up too (instead of inline
+  editing). The row menu's **Edit** opens the pop-up for uncleared rows.
+
+### The pop-up
+
+- A modal window titled "Edit transaction", centred over the register, about
+  480 logical pixels wide, with one field per line, label on the left and field on
+  the right, all fields left-aligned on one edge, in this order: **Date**, **No.**,
+  **Payee** (with suggestions), **Category** (with suggestions; a split transaction
+  shows "Split (n)" with an **Edit splits…** button that opens the split editor),
+  **Memo** (multi-line, 3 lines high), the two amount fields with the account's own
+  titles and order (revision 8 table; typing in one clears the other), and
+  **Status** (Uncleared / Cleared).
+- Buttons along the bottom: **Save** (primary), **Cancel**, and on the left
+  **Delete…** (asks to confirm) and **Void**.
+- Save calls `txn.update` with the edited fields (and `txn.set_reconcile` if Status
+  changed); Delete calls `txn.delete`, Void `txn.void`. Command errors appear inside
+  the pop-up under the field they concern, and the pop-up stays open with the user's
+  values.
+- Keys: Tab / Shift+Tab move between fields in order; Enter in a single-line field
+  saves (Enter in Memo adds a line; Ctrl+Enter saves from anywhere); Esc cancels.
+  Focus starts in the field of the column that was clicked (Payee if the click was
+  on Date, No. or Status), with its text selected. Exactly one focus ring (rule 4).
+- Closing returns focus to the register with the same row selected; the register and
+  balances refresh from the commands.
+- Fits and stays readable at every supported text size (revision 7); at 200 % it may
+  grow taller and scroll inside.
+
+### Behaviour when off
+
+Unchanged from earlier revisions: a click selects, Enter edits inline.
+
+### Also in this round (from the revision 8 review)
+
+At 1000×700 the register's vertical scroll bar covers the last digit of the Balance
+column. The scroll bar gets its own gutter so no column is drawn under it.
+
+### Additional acceptance tests
+
+63. With the setting on (default), clicking the Memo cell of an uncleared row opens
+    the pop-up with Memo focused; fields appear in the listed order, vertically, with
+    a shared left edge.
+64. Changing the amount in the pop-up and pressing Enter saves via `txn.update`; the
+    register shows the new amount and balance; Undo reverts it.
+65. Clicking a cleared row does not open the pop-up; it selects the row.
+66. With the setting off, clicking an uncleared row only selects it.
+67. A credit-card transaction's pop-up shows Charge then Payment.
+68. A command error (e.g. date in the closed period) shows in the pop-up, which stays
+    open with the typed values.
+69. At 1000×700 the Balance column's right edge is left of the vertical scroll bar.

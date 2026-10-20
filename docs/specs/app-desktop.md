@@ -712,3 +712,52 @@ This minimum applies to every table's text columns.
 58. Scheduled table at 130 % and 1200×800: the Payee, Account and Category headers
     are drawn in full and each cell shows at least its first 6 characters; Repeats
     may truncate.
+
+## Revision 8 — owner-reported defects (2026-10-19)
+
+Reported by the owner on Windows with a real (anonymised) credit-card QFX download.
+
+### Credit-card register columns were reversed
+
+The 2c text said Decrease/Increase titles are "Charge"/"Payment" for credit cards.
+That is wrong: on a credit card a **charge increases** the amount owed and a
+**payment decreases** it. Corrected rule, which supersedes the 2c text:
+
+| Account kind | First amount column | Second amount column |
+|---|---|---|
+| bank, cash | **Spent** (decreases the balance) | **Received** (increases it) |
+| credit card | **Charge** (increases the amount owed) | **Payment** (decreases it) |
+| other liabilities (loan, …) | **Increase** | **Payment** |
+| other assets | **Decrease** | **Increase** |
+
+- The entry row's two amount fields follow the same order and titles, and typing in
+  one still clears the other.
+- In these two columns amounts are shown **without a sign**: the column already says
+  which way the money moved. (A charge is never shown as "−", a payment never as a
+  negative number.) Colour is not used for these two columns. The Balance column keeps
+  its sign, and a negative balance keeps the muted red.
+- Schedule forms, the import review Amount column and "Show scheduled" rows use the
+  same per-kind wording where they show a direction.
+
+### Window size and panel widths were not remembered
+
+The app config held a window size but nothing wrote it. Now:
+
+- The window's size, position and maximised state are saved when they change
+  (debounced to at most once a second) and on exit, and restored at start-up. If the
+  saved position would put the window mostly off every connected screen (monitor
+  removed), the window opens centred at the saved size, shrunk to fit the screen.
+- Every panel the user can resize (the sidebar, the Reports list, the Settings
+  section list) remembers its width the same way.
+- Like other display settings these are per user, never in a book; Reset display
+  settings also resets panel widths (not the window).
+
+### Additional acceptance tests
+
+59. A credit-card register with a 35.94 purchase and a 1,003.15 payment: "35.94"
+    appears under **Charge**, "1,003.15" under **Payment** (no minus sign); the
+    entry row's fields are titled Charge then Payment.
+60. A bank register still shows Spent then Received, unsigned.
+61. Config round trip: a window state of 1400×900 at (100, 80), not maximised, and a
+    sidebar width of 320 are restored; a saved position of (−5000, −5000) opens
+    centred.

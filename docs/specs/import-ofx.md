@@ -220,3 +220,12 @@ Fixtures are synthetic, written by the team, and recorded in `examples/README.md
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-19) — memo equal to name
+
+Some institutions send the same text in `<NAME>` and `<MEMO>` (seen in an owner's
+real credit-card download). When the memo, trimmed, equals the name ignoring case,
+the row's memo is left empty so registers do not show the text twice.
+
+Acceptance test: a `STMTTRN` with `NAME` "ALDI INC" and `MEMO` "ALDI INC" stages
+payee "ALDI INC" and an empty memo; `MEMO` "Store 42" is kept.

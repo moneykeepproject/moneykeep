@@ -78,7 +78,7 @@ pub(crate) fn amount(ui: &mut Ui, text: &str) -> egui::Response {
 /// An amount label for a cell that already lays out right to left.
 pub(crate) fn amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Response {
     let rich = amount_text(ui, text, voided);
-    ui.add(egui::Label::new(rich).truncate())
+    ui.add(egui::Label::new(rich).truncate().selectable(false))
 }
 
 /// An unsigned amount in a direction column (Spent, Charge, …): no colour,
@@ -88,7 +88,7 @@ pub(crate) fn plain_amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui:
     if voided {
         rich = rich.strikethrough().color(muted(ui));
     }
-    ui.add(egui::Label::new(rich).truncate())
+    ui.add(egui::Label::new(rich).truncate().selectable(false))
 }
 
 /// The reconcile status mark: empty, half-filled or filled circle, with an

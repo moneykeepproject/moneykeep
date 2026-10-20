@@ -13,6 +13,8 @@ use super::{App, View};
 use crate::fmt;
 use crate::layout::{Align, Col};
 
+mod popup;
+
 const PAGE: usize = 200;
 const FILTER_LIMIT: usize = 5000;
 
@@ -96,6 +98,8 @@ pub(crate) struct RegisterState {
     scheduled: Vec<Value>,
     scheduled_key: String,
     pub scheduled_selected: Option<usize>,
+    /// The "Edit with Pop-Up" window, when open.
+    pub popup: Option<popup::Popup>,
 }
 
 pub(crate) fn today() -> String {
@@ -194,6 +198,7 @@ fn sync(app: &mut App, account: &str) {
         app.register.selected = None;
         app.register.entry = Entry::default();
         app.register.split = None;
+        app.register.popup = None;
     }
     app.register.account = account.to_owned();
     app.register.key = key;
@@ -355,8 +360,10 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     if entry_first {
         entry_row(app, ui, &header, &cols, &spans);
     }
+    ui.spacing_mut().scroll = scroll_style();
     egui::ScrollArea::vertical()
         .id_salt(("register", account))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .max_height(crate::layout::remaining(
             ui.available_height(),
             120.0,
@@ -397,6 +404,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             ui.separator();
         }
     });
+    popup::show(app, ui, &header);
     split_editor(app, ui, &header);
     confirm_dialogs(app, ui);
 }
@@ -421,8 +429,17 @@ fn cols(first: &'static str, second: &'static str) -> [Col; 9] {
 const GAP: f32 = 6.0;
 
 /// The register's column spans for the current width.
+/// The rows' scroll bar has its own gutter (revision 9): no column is drawn under it.
+fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle::solid()
+}
+
+/// The register's column spans for the current width, leaving the scroll bar's
+/// gutter free.
 fn spans(ui: &Ui, cols: &[Col]) -> Vec<(f32, f32)> {
-    crate::layout::columns_in(ui, cols, ui.available_width(), GAP)
+    let width =
+        crate::layout::remaining(ui.available_width(), scroll_style().allocated_width(), 0.0);
+    crate::layout::columns_in(ui, cols, width, GAP)
 }
 
 fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {
@@ -437,8 +454,9 @@ fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {
 
 /// A truncating text cell with the full text as a tooltip.
 fn text_cell(ui: &mut Ui, rect: egui::Rect, align: Align, text: RichText, full: &str) {
+    // Not selectable: a click anywhere on a row belongs to the row.
     let resp = crate::layout::put(ui, rect, align, |ui| {
-        ui.add(egui::Label::new(text).truncate())
+        ui.add(egui::Label::new(text).truncate().selectable(false))
     });
     if !full.is_empty() {
         resp.on_hover_text(full);
@@ -533,11 +551,24 @@ fn row_ui(
         category,
         r.str("balance")
     );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &summary));
     if resp.clicked() {
         app.register.selected = Some(i);
+        if popup::eligible(app, r) {
+            // The pop-up starts in the field of the clicked column.
+            let col = resp
+                .interact_pointer_pos()
+                .and_then(|p| {
+                    spans.iter().position(|s| {
+                        let c = crate::layout::cell(rect, *s);
+                        c.min.x <= p.x && p.x < c.max.x
+                    })
+                })
+                .unwrap_or(2);
+            popup::open(app, i, r, col);
+        }
     }
-    if resp.double_clicked() {
+    if resp.double_clicked() && app.register.popup.is_none() {
         start_edit(app, r);
     }
     resp.context_menu(|ui| row_menu(app, ui, i, r));
@@ -548,7 +579,11 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
     let voided = r.str("status") == "voided";
     let txn = r.str("txn").to_owned();
     if ui.button("Edit").clicked() {
-        start_edit(app, r);
+        if popup::eligible(app, r) {
+            popup::open(app, i, r, 2);
+        } else {
+            start_edit(app, r);
+        }
         ui.close();
     }
     if ui.button("Split…").clicked() {
@@ -644,6 +679,7 @@ fn keys(app: &mut App, ui: &Ui) {
         app.register.focus_filter = true;
     }
     if ctx.text_edit_focused()
+        || app.register.popup.is_some()
         || app.register.split.is_some()
         || app.register.confirm_delete.is_some()
     {
@@ -675,7 +711,11 @@ fn keys(app: &mut App, ui: &Ui) {
     };
     let Some(r) = row(app, sel) else { return };
     if enter {
-        start_edit(app, &r);
+        if popup::eligible(app, &r) {
+            popup::open(app, sel, &r, 2);
+        } else {
+            start_edit(app, &r);
+        }
         let _ = &account;
     }
     if space {
@@ -688,16 +728,26 @@ fn keys(app: &mut App, ui: &Ui) {
 
 /// Load a row's transaction into the entry row (two splits) or the split editor.
 fn start_edit(app: &mut App, r: &Value) {
-    let Some(t) = app.read("txn.get", json!({"id": r.str("txn")})) else {
+    let Some((e, lines)) = load_entry(app, r) else {
         return;
     };
+    app.register.entry = e;
+    if let Some(lines) = lines {
+        app.register.split = Some(SplitEditor { lines, error: None });
+    }
+}
+
+/// A row's transaction as an entry, plus the other side's lines when it has more
+/// than one other split.
+fn load_entry(app: &mut App, r: &Value) -> Option<(Entry, Option<Vec<SplitLine>>)> {
+    let t = app.read("txn.get", json!({"id": r.str("txn")}))?;
     let header = app.register.header.clone();
     let account = app.register.account.clone();
     let splits = t.list("splits").to_vec();
     let mine = splits.iter().find(|s| {
         s.str("account") == account || header.at("account").str("id") == s.str("account")
     });
-    let Some(mine) = mine else { return };
+    let mine = mine?;
     let raw: Decimal = mine.str("value").parse().unwrap_or_default();
     let display = to_raw(&header, raw);
     let mut e = Entry {
@@ -718,7 +768,7 @@ fn start_edit(app: &mut App, r: &Value) {
     let others: Vec<&Value> = splits.iter().filter(|s| !std::ptr::eq(*s, mine)).collect();
     if let [one] = others.as_slice() {
         e.category = one.str("account_name").to_owned();
-        app.register.entry = e;
+        Some((e, None))
     } else {
         let sign = if display.is_sign_negative() {
             -Decimal::ONE
@@ -737,8 +787,7 @@ fn start_edit(app: &mut App, r: &Value) {
                 }
             })
             .collect();
-        app.register.entry = e;
-        app.register.split = Some(SplitEditor { lines, error: None });
+        Some((e, Some(lines)))
     }
 }
 
@@ -841,7 +890,14 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
                 _ => {}
             }
         }
-        after_field(app, ui, f, &resp, &mut save, &mut cancel);
+        after_field(
+            &mut app.register.entry,
+            ui,
+            f,
+            &resp,
+            &mut save,
+            &mut cancel,
+        );
     }
     // Split and Save sit in the Balance column, so they are always inside the window.
     let label = if app.register.entry.editing.is_some() {
@@ -874,7 +930,9 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
     if save_btn.clicked() {
         save = true;
     }
-    suggestions(app, ui, &rects);
+    let mut e = std::mem::take(&mut app.register.entry);
+    suggestions(app, &mut e, ui, &rects, egui::Order::Foreground);
+    app.register.entry = e;
     if let Some(err) = app.register.entry.error.clone() {
         widgets::error_text(ui, &err).on_hover_text("Entry error");
     }
@@ -949,7 +1007,7 @@ fn entry_field(
 }
 
 fn after_field(
-    app: &mut App,
+    e: &mut Entry,
     ui: &Ui,
     f: Field,
     resp: &egui::Response,
@@ -965,7 +1023,6 @@ fn after_field(
             i.key_pressed(Key::ArrowUp),
         )
     });
-    let e = &mut app.register.entry;
     if resp.has_focus() {
         match f {
             Field::Payee if !e.payee_sugg.is_empty() => {
@@ -1016,7 +1073,7 @@ fn after_field(
             Field::Payee if tab || enter => e
                 .payee_hl
                 .and_then(|i| e.payee_sugg.get(i).cloned())
-                .map(|s| accept_payee(app, &s))
+                .map(|s| accept_payee(e, &s))
                 .is_some(),
             Field::Category if tab || enter => {
                 // An exact typed name wins over the highlight.
@@ -1027,9 +1084,9 @@ fn after_field(
                 let pick = e.cat_hl.filter(|_| !exact);
                 pick.and_then(|i| e.cat_sugg.get(i).cloned())
                     .map(|s| {
-                        app.register.entry.category = s.str("full_name").to_owned();
-                        app.register.entry.cat_sugg.clear();
-                        app.register.entry.cat_hl = None;
+                        e.category = s.str("full_name").to_owned();
+                        e.cat_sugg.clear();
+                        e.cat_hl = None;
                     })
                     .is_some()
             }
@@ -1038,7 +1095,7 @@ fn after_field(
         if enter && !accepted {
             *save = true;
         } else if enter && accepted {
-            app.register.entry.focus = Some(if f == Field::Payee {
+            e.focus = Some(if f == Field::Payee {
                 Field::Category
             } else {
                 Field::Memo
@@ -1055,8 +1112,7 @@ fn move_hl(hl: &mut Option<usize>, n: usize, down: bool, up: bool) {
     }
 }
 
-fn accept_payee(app: &mut App, s: &Value) {
-    let e = &mut app.register.entry;
+fn accept_payee(e: &mut Entry, s: &Value) {
     e.payee = s.str("payee").to_owned();
     if !s.at("other").is_null() {
         e.category = s.at("other").str("full_name").to_owned();
@@ -1087,18 +1143,23 @@ fn accept_payee(app: &mut App, s: &Value) {
 
 /// Refresh and draw autocomplete dropdowns directly under the Payee and Category
 /// fields (up to 8 entries).
-fn suggestions(app: &mut App, ui: &mut Ui, rects: &[(Field, egui::Rect)]) {
+fn suggestions(
+    app: &mut App,
+    e: &mut Entry,
+    ui: &mut Ui,
+    rects: &[(Field, egui::Rect)],
+    order: egui::Order,
+) {
     let account = app.register.account.clone();
-    let last = app.register.entry.last_focus;
+    let last = e.last_focus;
     let payee_focused = last == Some(Field::Payee);
     let cat_focused = last == Some(Field::Category);
-    let e = &app.register.entry;
     let payee_query = (payee_focused && e.payee_query != e.payee && e.payee != e.payee_closed)
         .then(|| e.payee.clone());
     let cat_query = (cat_focused && e.cat_query != e.category && e.category != e.cat_closed)
         .then(|| e.category.clone());
     if let Some(q) = payee_query {
-        app.register.entry.payee_sugg = if q.trim().is_empty() {
+        e.payee_sugg = if q.trim().is_empty() {
             Vec::new()
         } else {
             app.read(
@@ -1108,59 +1169,57 @@ fn suggestions(app: &mut App, ui: &mut Ui, rects: &[(Field, egui::Rect)]) {
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
         };
-        app.register.entry.payee_hl = (!app.register.entry.payee_sugg.is_empty()).then_some(0);
-        app.register.entry.payee_query = q;
+        e.payee_hl = (!e.payee_sugg.is_empty()).then_some(0);
+        e.payee_query = q;
     }
     if let Some(q) = cat_query {
-        app.register.entry.cat_sugg = if q.trim().is_empty() {
+        e.cat_sugg = if q.trim().is_empty() {
             Vec::new()
         } else {
             app.read("account.suggest", json!({"prefix": q.trim(), "limit": 8}))
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
         };
-        app.register.entry.cat_hl = (!app.register.entry.cat_sugg.is_empty()).then_some(0);
-        app.register.entry.cat_query = q;
+        e.cat_hl = (!e.cat_sugg.is_empty()).then_some(0);
+        e.cat_query = q;
     }
     let rect_of = |f: Field| rects.iter().find(|(x, _)| *x == f).map(|(_, r)| *r);
     let mut picked_payee = None;
     let mut picked_cat = None;
-    if payee_focused && !app.register.entry.payee_sugg.is_empty() {
+    if payee_focused && !e.payee_sugg.is_empty() {
         if let Some(r) = rect_of(Field::Payee) {
-            let items: Vec<String> = app
-                .register
-                .entry
+            let items: Vec<String> = e
                 .payee_sugg
                 .iter()
                 .map(|s| s.str("payee").to_owned())
                 .collect();
             if let Some(i) = dropdown(
                 ui,
+                order,
                 "payee-suggestions",
                 r,
                 &items,
-                app.register.entry.payee_hl,
+                e.payee_hl,
                 "Payee suggestion",
             ) {
-                picked_payee = app.register.entry.payee_sugg.get(i).cloned();
+                picked_payee = e.payee_sugg.get(i).cloned();
             }
         }
     }
-    if cat_focused && !app.register.entry.cat_sugg.is_empty() {
+    if cat_focused && !e.cat_sugg.is_empty() {
         if let Some(r) = rect_of(Field::Category) {
-            let items: Vec<String> = app
-                .register
-                .entry
+            let items: Vec<String> = e
                 .cat_sugg
                 .iter()
                 .map(|s| s.str("full_name").to_owned())
                 .collect();
             if let Some(i) = dropdown(
                 ui,
+                order,
                 "category-suggestions",
                 r,
                 &items,
-                app.register.entry.cat_hl,
+                e.cat_hl,
                 "Category suggestion",
             ) {
                 picked_cat = items.get(i).cloned();
@@ -1168,19 +1227,20 @@ fn suggestions(app: &mut App, ui: &mut Ui, rects: &[(Field, egui::Rect)]) {
         }
     }
     if let Some(s) = picked_payee {
-        accept_payee(app, &s);
-        app.register.entry.focus = Some(Field::Category);
+        accept_payee(e, &s);
+        e.focus = Some(Field::Category);
     }
     if let Some(c) = picked_cat {
-        app.register.entry.category = c;
-        app.register.entry.cat_sugg.clear();
-        app.register.entry.focus = Some(Field::Memo);
+        e.category = c;
+        e.cat_sugg.clear();
+        e.focus = Some(Field::Memo);
     }
 }
 
 /// A list floating directly under `anchor`; returns the clicked index.
 fn dropdown(
     ui: &Ui,
+    order: egui::Order,
     id: &str,
     anchor: egui::Rect,
     items: &[String],
@@ -1189,7 +1249,7 @@ fn dropdown(
 ) -> Option<usize> {
     let mut picked = None;
     egui::Area::new(egui::Id::unique(("dropdown", id)))
-        .order(egui::Order::Foreground)
+        .order(order)
         .fixed_pos(anchor.left_bottom())
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -1207,26 +1267,20 @@ fn dropdown(
     picked
 }
 
-/// Save the entry row (`txn.create` / `txn.update`). With split lines, the other side
-/// is those lines.
-fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> bool {
-    let e = app.register.entry.clone();
+type FieldError = (String, Option<Field>);
+
+/// The command and arguments that save `e` (`txn.create` / `txn.update`). With
+/// split lines, the other side is those lines.
+fn txn_args(
+    header: &Value,
+    e: &Entry,
+    lines: Option<&[SplitLine]>,
+) -> Result<(&'static str, Value), FieldError> {
     let account = header.at("account").str("id").to_owned();
-    let fail = |app: &mut App, msg: String, field: Option<Field>| {
-        app.register.entry.error = Some(msg);
-        app.register.entry.error_field = field;
-        false
-    };
-    let display = match entry_amount(&e) {
+    let display = match entry_amount(e) {
         Ok(Some(d)) => d,
-        Ok(None) => {
-            return fail(
-                app,
-                "Enter an amount.".into(),
-                Some(first_amount_field(header)),
-            );
-        }
-        Err(m) => return fail(app, m, Some(first_amount_field(header))),
+        Ok(None) => return Err(("Enter an amount.".into(), Some(first_amount_field(header)))),
+        Err(m) => return Err((m, Some(first_amount_field(header)))),
     };
     let raw = to_raw(header, display);
     let mut splits = vec![json!({"account": account, "value": raw.to_string()})];
@@ -1244,14 +1298,14 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
                 let amt = match fmt::parse_entry(&l.amount) {
                     Ok(Some(a)) => a,
                     Ok(None) => Decimal::ZERO,
-                    Err(m) => return fail(app, m, None),
+                    Err(m) => return Err((m, None)),
                 };
                 splits.push(json!({"account": l.category.trim(), "value": (-to_raw(header, amt * sign)).to_string(), "memo": l.memo}));
             }
         }
         None => {
             if e.category.trim().is_empty() {
-                return fail(app, "Choose a category.".into(), Some(Field::Category));
+                return Err(("Choose a category.".into(), Some(Field::Category)));
             }
             splits.push(json!({"account": e.category.trim(), "value": (-raw).to_string()}));
         }
@@ -1263,6 +1317,33 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
             "txn.update"
         }
         None => "txn.create",
+    };
+    Ok((cmd, args))
+}
+
+/// The field a command error concerns.
+fn error_field(msg: &str) -> Option<Field> {
+    if msg.contains("date") || msg.contains("closed period") {
+        Some(Field::Date)
+    } else if msg.contains("split 1") || msg.contains("account") {
+        Some(Field::Category)
+    } else {
+        None
+    }
+}
+
+/// Save the entry row (`txn.create` / `txn.update`). With split lines, the other side
+/// is those lines.
+fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> bool {
+    let e = app.register.entry.clone();
+    let fail = |app: &mut App, msg: String, field: Option<Field>| {
+        app.register.entry.error = Some(msg);
+        app.register.entry.error_field = field;
+        false
+    };
+    let (cmd, args) = match txn_args(header, &e, lines) {
+        Ok(x) => x,
+        Err((m, f)) => return fail(app, m, f),
     };
     match app.run(cmd, args) {
         Ok(_) => {
@@ -1276,13 +1357,7 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
         }
         Err(err) => {
             let msg = err.display();
-            let field = if msg.contains("date") {
-                Some(Field::Date)
-            } else if msg.contains("split 1") || msg.contains("account") {
-                Some(Field::Category)
-            } else {
-                None
-            };
+            let field = error_field(&msg);
             fail(app, msg, field)
         }
     }

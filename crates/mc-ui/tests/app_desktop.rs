@@ -193,6 +193,8 @@ fn select_row(h: &mut egui_kittest::Harness<'static, App>, part: &str) {
 #[test]
 fn app_desktop_at6_space_toggles_status() {
     let (mut h, _book) = harness_with_chart();
+    // Selecting by click is the behaviour with Edit with Pop-Up off (revision 9).
+    h.state_mut().config.edit_popup = false;
     opening(&mut h, "1000.00");
     open_register(&mut h, "Assets:Checking");
     select_row(&mut h, "Row 1:");

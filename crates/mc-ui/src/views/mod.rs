@@ -114,6 +114,13 @@ pub struct UserConfig {
     /// The Settings section shown last.
     #[serde(default)]
     pub settings_section: String,
+    /// Edit with Pop-Up: a click on an uncleared row edits it in a pop-up window.
+    #[serde(default = "default_true")]
+    pub edit_popup: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_text_size() -> u32 {
@@ -133,6 +140,7 @@ impl Default for UserConfig {
             ui_font: None,
             number_font: None,
             settings_section: String::new(),
+            edit_popup: true,
         }
     }
 }

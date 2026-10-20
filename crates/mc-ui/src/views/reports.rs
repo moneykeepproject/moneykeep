@@ -22,16 +22,30 @@ pub(crate) struct ReportsState {
     pub account: String,
     pub drill: Option<(String, Vec<Value>)>,
     cache: Option<(String, Value)>,
+    /// The investments module is on (its reports are listed).
+    pub inv_on: bool,
 }
 
 /// (command name, title)
-pub(crate) const REPORTS: [(&str, &str); 5] = [
+pub(crate) const REPORTS: [(&str, &str); 8] = [
     ("spending", "Spending"),
     ("income_expense", "Income & expenses"),
     ("net_worth", "Net worth"),
     ("cash_flow", "Cash flow"),
     ("payees", "Payees"),
+    ("holdings", "Holdings"),
+    ("realized_gains", "Realized gains"),
+    ("investment_income", "Investment income"),
 ];
+
+/// The reports listed now: the investment ones only with the module on.
+fn listed(app: &App) -> &'static [(&'static str, &'static str)] {
+    if app.reports.inv_on {
+        &REPORTS
+    } else {
+        REPORTS.get(..5).unwrap_or(&REPORTS)
+    }
+}
 
 const PRESETS: [(&str, &str); 9] = [
     ("this_month", "This month"),
@@ -48,7 +62,9 @@ const PRESETS: [(&str, &str); 9] = [
 const INTERVALS: [(&str, &str); 3] = [("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
 
 fn name(app: &App) -> &'static str {
-    REPORTS.get(app.reports.report).map_or("spending", |r| r.0)
+    listed(app)
+        .get(app.reports.report)
+        .map_or("spending", |r| r.0)
 }
 
 /// The report command's arguments from the controls.
@@ -66,9 +82,18 @@ fn args(app: &App) -> Value {
         }
         Some(p) => widgets::set(&mut a, "preset", json!(p)),
     }
-    if matches!(report, "income_expense" | "net_worth") {
+    if matches!(report, "income_expense" | "net_worth" | "investment_income") {
         let i = INTERVALS.get(app.reports.interval).map_or("month", |x| x.0);
         widgets::set(&mut a, "interval", json!(i));
+    }
+    if report == "holdings" {
+        // As of the period's last date (custom To date, else today).
+        let as_of = if app.reports.to.trim().is_empty() {
+            app.today()
+        } else {
+            app.reports.to.trim().to_owned()
+        };
+        return json!({"as_of": as_of});
     }
     if matches!(report, "spending" | "income_expense" | "net_worth") {
         let depth = if app.reports.top_level { 1 } else { 99 };
@@ -96,8 +121,12 @@ fn data(app: &mut App) -> Option<Value> {
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Reports");
+    app.reports.inv_on = super::investments::enabled(app);
+    if app.reports.report >= listed(app).len() {
+        app.reports.report = 0;
+    }
     app.remembered_panel(ui, PanelKind::Reports, 150.0, |app, ui| {
-        for (i, (_, title)) in REPORTS.iter().enumerate() {
+        for (i, (_, title)) in listed(app).iter().enumerate() {
             let selected = app.reports.report == i;
             let resp = ui.selectable_label(selected, *title);
             resp.widget_info(|| {
@@ -127,6 +156,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "income_expense" => income_expense(app, ui, &d),
                     "net_worth" => net_worth(ui, &d),
                     "cash_flow" => cash_flow(ui, &d),
+                    "holdings" => holdings(ui, &d),
+                    "realized_gains" => realized_gains(ui, &d),
+                    "investment_income" => investment_income(ui, &d),
                     _ => payees(app, ui, &d),
                 });
         });
@@ -155,7 +187,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
             widgets::field(ui, "From date", &mut app.reports.from, 96.0);
             widgets::field(ui, "To date", &mut app.reports.to, 96.0);
         }
-        if matches!(report, "income_expense" | "net_worth") {
+        if matches!(report, "income_expense" | "net_worth" | "investment_income") {
             let items: Vec<&str> = INTERVALS.iter().map(|p| p.1).collect();
             combo(ui, "Interval", &mut app.reports.interval, &items);
         }
@@ -752,4 +784,132 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
     if close {
         app.reports.drill = None;
     }
+}
+
+// ----- investment reports ----------------------------------------------------------
+
+fn holdings(ui: &mut Ui, d: &Value) {
+    for acc in d.list("accounts") {
+        ui.label(RichText::new(acc.str("full_name")).strong());
+        egui::Grid::new(("holdings-report", acc.str("account")))
+            .num_columns(7)
+            .striped(true)
+            .show(ui, |ui| {
+                for t in [
+                    "Security",
+                    "Shares",
+                    "Price",
+                    "Market value",
+                    "Cost basis",
+                    "Gain",
+                    "Weight",
+                ] {
+                    ui.label(RichText::new(t).strong());
+                }
+                ui.end_row();
+                for h in acc.list("holdings") {
+                    ui.label(format!("{}  {}", h.str("symbol"), h.str("name")));
+                    ui.label(h.str("quantity"));
+                    if h.at("price").is_null() {
+                        ui.label("no price");
+                        ui.label("");
+                    } else {
+                        ui.label(fmt::group(h.str("price")));
+                        ui.label(fmt::group(h.str("market_value")));
+                    }
+                    ui.label(fmt::group(h.str("basis")));
+                    ui.label(fmt::group(h.str("gain")));
+                    ui.label(h.str("weight"));
+                    ui.end_row();
+                }
+                ui.label("Cash");
+                ui.label("");
+                ui.label("");
+                ui.label(fmt::group(acc.str("cash")));
+                ui.end_row();
+                ui.label(RichText::new("Total").strong());
+                ui.label("");
+                ui.label("");
+                ui.label(fmt::group(acc.str("total")));
+                ui.label(fmt::group(acc.str("basis")));
+                ui.end_row();
+            });
+        if acc.at("unpriced").as_bool() == Some(true) {
+            ui.label(widgets::secondary(
+                ui,
+                "Holdings without a price are left out of the totals.",
+            ));
+        }
+    }
+}
+
+fn realized_gains(ui: &mut Ui, d: &Value) {
+    for sec in d.list("sections") {
+        ui.label(RichText::new(sec.str("title")).strong());
+        egui::Grid::new(("gains-report", sec.str("term")))
+            .num_columns(7)
+            .striped(true)
+            .show(ui, |ui| {
+                for t in [
+                    "Security",
+                    "Shares",
+                    "Acquired",
+                    "Sold",
+                    "Proceeds",
+                    "Cost basis",
+                    "Gain",
+                ] {
+                    ui.label(RichText::new(t).strong());
+                }
+                ui.end_row();
+                for r in sec.list("rows") {
+                    ui.label(r.str("symbol"));
+                    ui.label(r.str("quantity"));
+                    ui.label(r.str("acquired"));
+                    ui.label(r.str("sold"));
+                    ui.label(fmt::group(r.str("proceeds")));
+                    ui.label(fmt::group(r.str("basis")));
+                    ui.label(fmt::group(r.str("gain")));
+                    ui.end_row();
+                }
+            });
+        ui.label(format!(
+            "{} total: proceeds {}, cost basis {}, gain {}",
+            sec.str("title"),
+            fmt::group(sec.str("proceeds")),
+            fmt::group(sec.str("basis")),
+            fmt::group(sec.str("gain"))
+        ));
+        ui.add_space(6.0);
+    }
+    let t = d.at("total");
+    ui.label(RichText::new(format!("Total gain {}", fmt::group(t.str("gain")))).strong());
+    ui.label(widgets::secondary(ui, d.str("note")));
+}
+
+fn investment_income(ui: &mut Ui, d: &Value) {
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
+    egui::Grid::new("inv-income-report")
+        .num_columns(labels.len() + 2)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label(RichText::new("Item").strong());
+            for l in &labels {
+                ui.label(RichText::new(l).strong());
+            }
+            ui.label(RichText::new("Total").strong());
+            ui.end_row();
+            for r in d.list("rows") {
+                ui.label(r.str("label"));
+                for a in r.list("amounts") {
+                    ui.label(fmt::group(a.as_str().unwrap_or("")));
+                }
+                ui.label(fmt::group(r.str("total")));
+                ui.end_row();
+            }
+        });
 }

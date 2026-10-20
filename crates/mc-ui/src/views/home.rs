@@ -343,7 +343,20 @@ fn account_line(app: &mut App, ui: &mut Ui, a: &Value, balances: &[(String, Stri
 
 pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
     let archived = app.sidebar.show_archived;
-    let (list, balances) = accounts_with_balances(app, archived);
+    let (mut list, mut balances) = accounts_with_balances(app, archived);
+    // With investments on, brokerage accounts show their total market value (cash
+    // plus holdings at latest prices) and security accounts are not listed.
+    let mut unpriced = false;
+    if let Some(h) = super::investments::sidebar_holdings(app) {
+        list.retain(|a| a.str("subtype") != "security");
+        for acc in h.list("accounts") {
+            let id = acc.str("account");
+            if let Some(slot) = balances.iter_mut().find(|(i, _)| i == id) {
+                slot.1 = acc.str("total").to_owned();
+            }
+            unpriced |= acc.at("unpriced").as_bool() == Some(true);
+        }
+    }
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (gi, group) in GROUPS.iter().enumerate() {
             let members = group_members(&list, gi);
@@ -358,6 +371,11 @@ pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
             // expenses means nothing), only its Income and Expenses sub-totals.
             let title = if categories {
                 (*group).to_owned()
+            } else if gi == 2 && unpriced {
+                format!(
+                    "{group}  {}  (no price)",
+                    fmt::group(&sum_of(&members, &balances))
+                )
             } else {
                 format!("{group}  {}", fmt::group(&sum_of(&members, &balances)))
             };
@@ -403,12 +421,36 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     let Some(tb) = app.read("report.trial_balance", json!({})) else {
         return;
     };
-    let eq = tb.at("equation").clone();
+    let mut eq = tb.at("equation").clone();
     let assets: mc_core::Decimal = eq.str("assets").parse().unwrap_or_default();
     let liabilities: mc_core::Decimal = eq.str("liabilities").parse().unwrap_or_default();
     let net = assets.checked_sub(liabilities).unwrap_or_default();
     let dp = mc_core::currency::minor_units(eq.str("currency"));
-    let net_text = mc_core::currency::format_amount(net, Some(dp));
+    let mut net_text = mc_core::currency::format_amount(net, Some(dp));
+    // With investments on, net worth counts securities at market value.
+    if super::investments::enabled(app) {
+        let today = app.today();
+        if let Some(nw) = app.read(
+            "report.net_worth",
+            json!({"from": today, "to": today, "today": today}),
+        ) {
+            let first = |v: &Value| {
+                v.as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("0.00")
+                    .to_owned()
+            };
+            net_text = first(nw.at("net_worth"));
+            if let Some(o) = eq.as_object_mut() {
+                o.insert("assets".into(), json!(first(nw.at("assets").at("totals"))));
+                o.insert(
+                    "liabilities".into(),
+                    json!(first(nw.at("liabilities").at("totals"))),
+                );
+            }
+        }
+    }
     ui.heading("Home");
     ui.label(
         RichText::new(format!(

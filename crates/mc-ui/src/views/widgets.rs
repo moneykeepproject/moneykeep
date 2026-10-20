@@ -223,8 +223,9 @@ pub(crate) fn text_cell(
     full: &str,
 ) -> egui::Response {
     let text: RichText = text.into();
+    // Not selectable: a click on a cell belongs to its row.
     let resp = crate::layout::put(ui, rect, align, |ui| {
-        ui.add(egui::Label::new(text).truncate())
+        ui.add(egui::Label::new(text).truncate().selectable(false))
     });
     if full.is_empty() {
         resp

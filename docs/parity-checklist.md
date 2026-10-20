@@ -34,9 +34,9 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Budgets by category and period | budgets | done (Phase 2b: monthly budgets with overrides and rollover, suggestions, report; Budget view) |
 | Loans and amortisation | core | — |
 | Net worth, spending, cash-flow reports | core | done (Phase 2b: spending, income & expenses, net worth, cash flow, payees, CSV export; Reports view with charts) |
-| Securities, lots, cost-basis methods | investments | — |
-| Corporate actions (splits, spin-offs, reinvested dividends) | investments | — |
-| Realised and unrealised gains, performance | investments | — |
+| Securities, lots, cost-basis methods | investments | done (Phase 3a: securities and prices with CSV import, brokerage and security accounts, ten actions, FIFO/average/specific lots with replay; Holdings, Activity, action forms, Securities view) |
+| Corporate actions (splits, spin-offs, reinvested dividends) | investments | partial (Phase 3a: splits, reinvested dividends, return of capital, shares in/out; spin-offs and mergers in 3b) |
+| Realised and unrealised gains, performance | investments | partial (Phase 3a: realised gains short/long-term, unrealised gains in holdings and lots, investment income, net worth at market value; performance/IRR in 3b) |
 | Attachments (receipts, statements) | core | — |
 | Encryption at rest | core | done (Phase 2d: password-protected books — Argon2id + XChaCha20-Poly1305, recovery key, in-memory book with atomic saves, exclusive lock; CLI and desktop screens) |
 

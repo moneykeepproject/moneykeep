@@ -43,9 +43,15 @@ pub(crate) struct AccountsState {
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Accounts");
-    if ui.add(crate::theme::primary("New account…")).clicked() {
-        app.accounts.new = Some(NewAccount::default());
-    }
+    let investments = super::investments::enabled(app);
+    ui.horizontal(|ui| {
+        if ui.add(crate::theme::primary("New account…")).clicked() {
+            app.accounts.new = Some(NewAccount::default());
+        }
+        if investments && ui.button("Securities").clicked() {
+            app.navigate(super::View::Securities);
+        }
+    });
     if let Some(e) = app.accounts.error.clone() {
         widgets::error_text(ui, &e);
     }

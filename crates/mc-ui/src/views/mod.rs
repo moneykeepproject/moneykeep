@@ -8,6 +8,7 @@ mod display;
 mod history;
 mod home;
 mod import;
+mod investments;
 mod period_table;
 mod reconcile;
 mod register;
@@ -29,15 +30,23 @@ pub use import::FileRequest;
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
     Home,
-    Register { account: String },
-    Import { batch: String },
-    Reconcile { account: String },
+    Register {
+        account: String,
+    },
+    Import {
+        batch: String,
+    },
+    Reconcile {
+        account: String,
+    },
     Accounts,
     Settings,
     History,
     Scheduled,
     Budget,
     Reports,
+    /// Securities and prices (investments module).
+    Securities,
 }
 
 /// A link shown after the banner message.
@@ -80,6 +89,8 @@ pub enum AppEvent {
     /// Show a save dialog for an unencrypted copy; the app calls
     /// [`App::save_unencrypted_copy`] with the path.
     ChooseUnencryptedCopyPath { file_name: String },
+    /// Show an "open CSV" dialog for prices; the app calls [`App::import_prices`].
+    ChoosePriceFile,
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -170,6 +181,7 @@ pub struct App {
     scheduled: scheduled::ScheduledState,
     budget: budget::BudgetState,
     reports: reports::ReportsState,
+    inv: investments::InvState,
     security: security::SecurityState,
     fonts: display::FontState,
     /// The sidebar is shown in a narrow window (it collapses to a toggle there).
@@ -249,6 +261,7 @@ impl App {
             scheduled: scheduled::ScheduledState::default(),
             budget: budget::BudgetState::default(),
             reports: reports::ReportsState::default(),
+            inv: investments::InvState::default(),
             security: security::SecurityState::default(),
             fonts: display::FontState::default(),
             sidebar_open: false,
@@ -318,6 +331,7 @@ impl App {
             "scheduled" => self.navigate(View::Scheduled),
             "budget" => self.navigate(View::Budget),
             "reports" => self.navigate(View::Reports),
+            "securities" => self.navigate(View::Securities),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             _ => self.navigate(View::Home),
@@ -749,6 +763,11 @@ impl App {
         import::stage(self, name, bytes, None);
     }
 
+    /// Import prices from the CSV file chosen after [`AppEvent::ChoosePriceFile`].
+    pub fn import_prices(&mut self, name: &str, bytes: &[u8]) {
+        investments::import_prices(self, name, bytes);
+    }
+
     /// Set the watched folder chosen in the folder picker.
     pub fn set_watch_folder(&mut self, path: &str) {
         settings::set_watch_folder(self, path);
@@ -822,6 +841,9 @@ impl App {
                 let reconcile = matches!(self.view, View::Reconcile { .. });
                 self.choose_account(ui, reconcile);
             }
+            View::Register { account } if investments::is_brokerage(self, &account) => {
+                investments::view(self, ui, &account);
+            }
             View::Register { account } => register::view(self, ui, &account),
             View::Import { batch } => import::view(self, ui, &batch),
             View::Reconcile { account } => reconcile::view(self, ui, &account),
@@ -832,6 +854,7 @@ impl App {
             View::Budget if self.budgets_enabled() => budget::view(self, ui),
             View::Budget => home::home(self, ui),
             View::Reports => reports::view(self, ui),
+            View::Securities => investments::securities_view(self, ui),
         });
         scheduled::dialogs(self, ui);
     }
@@ -974,6 +997,16 @@ fn is_mutating(command: &str) -> bool {
             | "budget.get"
             | "budget.suggest"
             | "budget.report"
+            | "security.get"
+            | "security.list"
+            | "price.list"
+            | "price.latest"
+            | "inv.get"
+            | "inv.preview"
+            | "inv.preview_sell"
+            | "inv.holdings"
+            | "inv.lots"
+            | "inv.activity"
     ) && !command.starts_with("report.")
 }
 

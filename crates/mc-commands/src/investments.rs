@@ -140,6 +140,20 @@ pub(crate) fn register(r: &mut Registry) {
         false,
         preview_sell,
     );
+    r.add_in(
+        m,
+        "inv.preview",
+        "What an action (or an edit of one) would post, without posting",
+        false,
+        preview,
+    );
+    r.add_in(
+        m,
+        "inv.activity",
+        "A brokerage account's transactions with their actions and running cash balance",
+        false,
+        activity,
+    );
     crate::inv_reports::register(r);
 }
 
@@ -1712,6 +1726,114 @@ fn return_of_capital(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
 fn preview_sell(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
     let out = post(ctx, Action::Sell, a, None)?;
     Ok(out.get("disposal").cloned().unwrap_or(Value::Null))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PreviewArgs {
+    action: Action,
+    /// Preview an edit of this investment transaction instead of a new one.
+    #[serde(default)]
+    txn: Option<TransactionId>,
+    /// The action arguments (as for the action's own command).
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+/// Run the action in a read transaction (always rolled back) and return what it
+/// would post: the transaction, its metadata (with the computed amount) and, for a
+/// sale, the consumed lots.
+fn preview(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
+    let args: ActionArgs = crate::parse_args(Value::Object(a.rest))?;
+    let existing = match a.txn {
+        Some(id) => {
+            let t = ctx
+                .tx
+                .transaction(id)?
+                .ok_or_else(|| CommandError::NotFound(format!("transaction {id}")))?;
+            let m = meta_of(ctx, id)?
+                .ok_or_else(|| invalid("the transaction is not an investment action"))?;
+            Some((t, m))
+        }
+        None => None,
+    };
+    post(ctx, a.action, args, existing)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ActivityArgs {
+    /// Brokerage account (id, full name or code).
+    account: String,
+}
+
+fn activity(ctx: &Ctx<'_>, a: ActivityArgs) -> CommandResult<Value> {
+    let chart = Chart::load(ctx)?;
+    let b = brokerage(&chart, Some(&a.account))?.id;
+    let ids = chart.subtree(b);
+    let txns = ctx.tx.transactions(&mc_store::TxnFilter {
+        accounts: Some(ids.clone()),
+        from: None,
+        to: None,
+        include_voided: true,
+        limit: None,
+        offset: 0,
+    })?;
+    let metas = all_metas(ctx)?;
+    let secs = securities(ctx)?;
+    let mut balance = Decimal::ZERO;
+    let mut rows = Vec::new();
+    for t in &txns {
+        let posted = t.status == TxnStatus::Posted;
+        let cash = value_in(t, b);
+        if posted {
+            balance = plus(balance, cash)?;
+        }
+        let m = metas.get(&t.id);
+        let symbol = m
+            .and_then(|m| m.security.as_ref())
+            .and_then(|id| secs.iter().find(|s| s.id == *id))
+            .map(|s| s.symbol.clone());
+        let other = if m.is_none() {
+            t.splits
+                .iter()
+                .find(|s| !ids.contains(&s.account))
+                .map(|s| chart.full_name(s.account))
+        } else {
+            None
+        };
+        // Shares moved in this account (a split shows the shares it added here).
+        let shares = t
+            .splits
+            .iter()
+            .filter(|s| {
+                s.account != b
+                    && ids.contains(&s.account)
+                    && chart
+                        .get(s.account)
+                        .is_some_and(|x| x.subtype == AccountSubtype::Security)
+            })
+            .fold(Decimal::ZERO, |acc, s| {
+                acc.checked_add(s.quantity).unwrap_or(acc)
+            });
+        rows.push(json!({
+            "txn": t.id,
+            "date": t.date,
+            "action": m.map(|m| m.action),
+            "label": m.map_or("Transfer", |m| m.action.label()),
+            "symbol": symbol,
+            "shares": (!shares.is_zero()).then(|| format_amount(shares, None)),
+            "price": m.and_then(|m| m.price).map(price_text),
+            "commission": m.filter(|m| !m.commission.is_zero()).map(|m| format_amount(m.commission, Some(2))),
+            "cash": format_amount(cash, Some(2)),
+            "balance": format_amount(balance, Some(2)),
+            "other": other,
+            "payee": t.payee,
+            "memo": t.memo,
+            "voided": !posted,
+            "reconciled": t.splits.iter().any(|s| s.reconcile == Reconcile::Reconciled),
+        }));
+    }
+    Ok(json!({"account": b, "full_name": chart.full_name(b), "rows": rows}))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

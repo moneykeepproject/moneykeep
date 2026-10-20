@@ -2097,6 +2097,7 @@ version = "0.0.1"
 dependencies = [
  "mc-core",
  "proptest",
+ "quick-xml 0.38.4",
  "regex",
  "schemars",
  "serde",

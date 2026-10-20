@@ -37,7 +37,7 @@ pub enum DateFormat {
 }
 
 impl DateFormat {
-    const ALL: [DateFormat; 7] = [
+    pub(crate) const ALL: [DateFormat; 7] = [
         DateFormat::Iso,
         DateFormat::MmDdYyyy,
         DateFormat::DdMmYyyy,

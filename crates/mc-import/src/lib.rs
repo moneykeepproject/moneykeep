@@ -9,11 +9,13 @@ mod csv;
 mod decode;
 mod error;
 mod fingerprint;
+mod invprofile;
 mod ofx;
 mod ofx_inv;
 mod qif;
 mod rules;
 mod statement;
+mod xml;
 
 pub use amount::{AmountStyle, parse_amount};
 pub use csv::{
@@ -23,6 +25,11 @@ pub use csv::{
 pub use decode::{decode_cp1252, decode_latin1, decode_text};
 pub use error::{ImportError, ImportResult};
 pub use fingerprint::{content_fingerprint, external_fingerprint, normalise_payee, occurrences};
+pub use invprofile::{
+    ActionRule, InvProfile, MatchType, NEUTRAL_FIELDS, NumberFormat, PositionsSpec, ProfileFormat,
+    SecurityRule, SourceRecord, Suggestion, account_from_file_name, builtin_profiles,
+    detect_format, parse_money, parse_with_profile, profile_matches, suggest, validate_profile,
+};
 pub use ofx::OfxParser;
 pub use qif::{DateOrder, QifOptions, QifParser};
 pub use rules::{

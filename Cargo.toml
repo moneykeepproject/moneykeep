@@ -41,6 +41,8 @@ rusqlite = { version = "0.37", features = ["bundled", "serialize"] }
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 schemars = "1.2"
+# XML broker files (DTDs and entities are rejected by our reader).
+quick-xml = { version = "0.38.4", default-features = false }
 regex = { version = "1.12", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 sha2 = "0.10"
 base64 = "0.22"

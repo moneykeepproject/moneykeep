@@ -211,15 +211,12 @@ fn ofx_edge_cases() {
     let cc_part = &card[card.find("<CREDITCARDMSGSRSV1>").unwrap()..card.find("</OFX>").unwrap()];
     let both = bank.replace("</OFX>", &format!("{cc_part}</OFX>"));
     assert_eq!(OfxParser.parse(both.as_bytes()).unwrap().sections.len(), 2);
-    // Investment statements are skipped with a count.
+    // Investment statements become investment sections (import-investments.md; the
+    // command layer skips them when the investments module is off).
     let inv = bank.replace("</OFX>", "<INVSTMTMSGSRSV1><INVSTMTTRNRS><TRNUID>9<STATUS><CODE>0<SEVERITY>INFO</STATUS><INVSTMTRS></INVSTMTRS></INVSTMTTRNRS></INVSTMTMSGSRSV1></OFX>");
     let st = OfxParser.parse(inv.as_bytes()).unwrap();
-    assert!(
-        st.warnings
-            .contains(&"skipped: investment statements (1)".to_owned()),
-        "{:?}",
-        st.warnings
-    );
+    assert_eq!(st.sections.len(), 2);
+    assert_eq!(st.sections[1].kind, mc_import::SectionKind::Investment);
     // In-file corrections: a later DELETE drops the earlier row; REPLACE replaces it.
     let corr = bank.replace("</BANKTRANLIST>", "<STMTTRN><TRNTYPE>POS<DTPOSTED>20261006<TRNAMT>-19.00<FITID>CHK-0003B<CORRECTFITID>CHK-0003<CORRECTACTION>REPLACE<NAME>Corner Grocery</STMTTRN><STMTTRN><TRNTYPE>CHECK<DTPOSTED>20261003<TRNAMT>-42.10<FITID>X<CORRECTFITID>CHK-0002<CORRECTACTION>DELETE<NAME>x</STMTTRN></BANKTRANLIST>");
     let st = OfxParser.parse(corr.as_bytes()).unwrap();

@@ -841,3 +841,77 @@ column. The scroll bar gets its own gutter so no column is drawn under it.
 68. A command error (e.g. date in the closed period) shows in the pop-up, which stays
     open with the typed values.
 69. At 1000×700 the Balance column's right edge is left of the vertical scroll bar.
+
+## Revision 10 — investments screens (Phase 3a, 2026-10-20)
+
+Screens for `investments-core.md`. Shown only while the `investments` module is on
+(Settings → Features). Layout rules of revisions 2, 7 and 7a apply.
+
+### Sidebar and Home
+
+- The *Investments* group lists brokerage accounts with their **total market value**
+  (cash + holdings at latest prices); security child accounts are not listed
+  separately in the sidebar. A "no price" marker appears when any holding lacks a
+  price.
+- Home's net worth uses market values.
+
+### Investment account view
+
+Opening a brokerage account shows two tabs, **Holdings** (default) and **Activity**.
+
+- **Holdings:** "as of" date (default today) and a table: Security (symbol and name),
+  Shares, Price, Price date, Market value, Cost basis, Gain, Gain %, and Weight;
+  then a **Cash** row and a **Total** row. Amounts right-aligned; Gain shows its sign;
+  rows with no price show "no price" in Price and are excluded from the totals with
+  a footnote. Clicking a security opens its **Lots** (a modal with the `inv.lots`
+  table).
+- **Activity** (the account's register): Date, Action (Buy, Sell, Dividend,
+  Reinvest, Interest, Fee, Shares in, Shares out, Split, Return of capital, Transfer),
+  Security, Shares, Price, Commission, Cash amount (signed: + into the account's cash,
+  − out), Cash balance. Non-investment transfers show "Transfer" with the other
+  account.
+- Action buttons above both tabs: **Buy**, **Sell**, **Dividend**, **Reinvest**, and
+  **More…** (Interest, Fee, Shares in, Shares out, Split, Return of capital).
+- Each action opens a form laid out like the edit pop-up (revision 9: one field per
+  line, shared left edge): date, security (searchable; "New security…" inline),
+  quantity, price, commission, and a live **Total** computed by the command's rules
+  (shown from `inv.preview_sell` for sales). The total can be overwritten to match the
+  broker's statement (sent as `amount`).
+- **Sell form:** shows the method in use and, below, the lots that will be consumed
+  (acquired, shares, basis, term, gain) from `inv.preview_sell`, updating as the user
+  types. A **Choose lots…** toggle switches to a lot table with a shares-to-sell field
+  per lot (specific identification); the total must equal the quantity before Save is
+  enabled. The estimated short-term and long-term gains are shown, with a small note
+  that MoneyKeep keeps records and does not give tax advice.
+- Errors (e.g. `insufficient_shares`, `would_change_closed`) appear in the form.
+- Clicking an Activity row with "Edit with Pop-Up" on opens the matching action form
+  pre-filled (saved with `inv.update`); Delete and Void are available as in revision 9.
+
+### Securities and prices
+
+A **Securities** view (reached from Accounts and from the investment account view):
+the security list with symbol, name, kind, basis method, latest price and date, and
+total shares held across accounts; **New security…**, **Edit…**, **Update prices…**
+(a grid of every held security with today's date and a price field each; Save calls
+`price.set` per filled row, in one batch), **Import prices…** (CSV file dialog →
+`price.import`, then a summary with any warnings), and a per-security price history
+list.
+
+### Reports
+
+The Reports list gains **Holdings**, **Realized gains** (short-term and long-term
+sections with subtotals, and the not-tax-advice note) and **Investment income**, each
+with the usual controls and Export CSV. Net worth uses market values.
+
+### Additional acceptance tests
+
+70. With the module on and the `investments-core.md` test-5 book, the Holdings tab on
+    2026-10-19 shows VTI 6.1 shares, price 125.00, market value 762.50, cost basis
+    682.00, gain 80.50, and Cash 4,905.00; the sidebar shows the account at 5,667.50.
+71. The Sell form for 12 shares @ 250.00 with 5.00 commission (test-1 state before the
+    sale) shows the FIFO lots and gains 490.83 long-term and 59.17 short-term before
+    saving; choosing lots B 5 and A 7 updates them to 343.58 and 147.92.
+72. Update prices… with one price entered saves it and refreshes Holdings.
+73. Realized gains report for 2026 shows the test-1 rows and subtotals.
+74. With the module off: no Investments group actions, no Securities view, and no
+    investment reports in the list.

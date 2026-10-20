@@ -387,3 +387,22 @@ the option row unsupported). Two fixes:
     gives account key `039`, and mapping with `remember` succeeds.
 22. A security first seen in a `CD Deposit Adj` row with description
     `CHARLES SCHWAB B 3.75XXX**MATURED** US` is proposed as "CHARLES SCHWAB B 3.75".
+
+## Revision 4 (2026-10-20) — valuing holdings from trade-only files
+
+Committing the owner's file left the Ameris CD (40,000 face, bought at 100) with
+market value "unknown", because Schwab transaction files carry no price list, so the
+account total omitted 40,000.00.
+
+1. With `import.store_prices` on, each committed buy, sell or reinvest row also
+   stores its trade price as that security's price for the trade date, unless a
+   price for that date already exists (a price list in the file wins).
+2. (Amends `investments-core.md` holdings.) A `cd` with no price on or before the
+   valuation date is valued at face (price 100), shown as "at face value" instead of
+   "no price", and counted in totals. Bonds without a price stay "no price".
+
+23. After committing the owner-style file, holdings show the 40,000 CD at price
+    100.00 (from the 2026-10-06 buy) and market value 40,000.00; the account total is
+    cash + 40,000.00.
+24. A CD created by `inv.shares_in` with no price anywhere is valued at face with the
+    "at face value" marker.

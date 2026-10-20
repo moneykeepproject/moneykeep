@@ -140,7 +140,6 @@ fn app_desktop_at71_sell_form_lot_preview_and_choose_lots() {
     open_register(&mut h, "Assets:Brokerage");
     click(&mut h, "Sell");
     replace(&mut h, "Date field", "2026-04-15");
-    click(&mut h, "VTI — 15 held");
     type_into(&mut h, "Shares field", "12");
     type_into(&mut h, "Price field", "250.00");
     type_into(&mut h, "Commission field", "5.00");
@@ -295,9 +294,8 @@ fn app_desktop_at75_sell_form_offers_held_securities_and_stays_put() {
             labels_containing(&h, bad)
         );
     }
-    assert!(has(&h, "VTI — 6.1 held"));
+    assert_eq!(value(&h, "Security field"), "VTI — 6.1 held", "preselected");
     assert!(!has(&h, "New security…"));
-    click(&mut h, "VTI — 6.1 held");
     type_into(&mut h, "Shares field", "1");
     assert!(
         labels_containing(&h, "Enter ").is_empty(),
@@ -367,4 +365,59 @@ fn app_desktop_at76_no_hint_mentions_action() {
         click(&mut h, "Cancel");
         click(&mut h, "More…");
     }
+}
+
+#[test]
+fn app_desktop_at77_single_held_security_is_preselected() {
+    let (mut h, _b) = test5();
+    open_register(&mut h, "Assets:Brokerage");
+    click(&mut h, "Sell");
+    type_into(&mut h, "Shares field", "2");
+    type_into(&mut h, "Price field", "130.00");
+    h.run();
+    assert!(
+        !labels_containing(&h, "Long-term gain").is_empty(),
+        "the preview ran without touching Security"
+    );
+    // The lot table's numbers stand in their own columns.
+    let shares = h.get_by_label("2").rect();
+    let basis = h.get_by_label("220.00").rect();
+    assert!(
+        basis.min.x - shares.max.x > 10.0,
+        "columns apart: {shares:?} {basis:?}"
+    );
+}
+
+#[test]
+fn app_desktop_at78_two_held_securities_need_a_choice() {
+    let (mut h, _b) = test5();
+    cmd(
+        &mut h,
+        "security.create",
+        json!({"symbol": "AAPL", "name": "Apple", "kind": "stock"}),
+    );
+    cmd(
+        &mut h,
+        "inv.buy",
+        json!({"account": "Assets:Brokerage", "security": "AAPL", "date": "2026-01-05",
+               "quantity": "3", "price": "100.00"}),
+    );
+    h.run();
+    open_register(&mut h, "Assets:Brokerage");
+    click(&mut h, "Sell");
+    assert_eq!(value(&h, "Security field"), "Choose a security");
+    type_into(&mut h, "Shares field", "1");
+    type_into(&mut h, "Price field", "130.00");
+    assert!(
+        labels_containing(&h, "Long-term gain").is_empty(),
+        "no preview yet"
+    );
+    click(&mut h, "Security field");
+    click(&mut h, "AAPL — 3 held");
+    h.run();
+    assert_eq!(value(&h, "Security field"), "AAPL — 3 held");
+    assert!(
+        !labels_containing(&h, "Short-term gain").is_empty(),
+        "preview after choosing"
+    );
 }

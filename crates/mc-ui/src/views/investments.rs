@@ -98,6 +98,8 @@ pub(crate) struct ActionForm {
     /// Sell / move out: securities held on the form's date (symbol, shares).
     pub held: Vec<(String, String)>,
     pub held_key: String,
+    /// The single qualifying security was preselected (once, on opening).
+    pub preselected: bool,
     pub confirm_delete: bool,
 }
 
@@ -625,6 +627,11 @@ pub(crate) fn form_title(action: &str, editing: bool) -> String {
     if editing { format!("Edit — {t}") } else { t }
 }
 
+/// Lot tables: every column is at least as wide as its widest header plus a
+/// space, and columns are a gap apart, so numbers never touch (revision 10b).
+const LOT_COL_W: f32 = 96.0;
+const LOT_COL_GAP: f32 = 16.0;
+
 /// Field width in the form's field column.
 const FIELD_W: f32 = 300.0;
 
@@ -852,17 +859,43 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     };
     refresh_preview(app, &mut f);
     let held_only = matches!(f.action, "sell" | "shares_out");
-    let symbols: Vec<String> = if held_only {
-        Vec::new()
+    // The Security dropdown (revision 10b): held securities for Sell and Move
+    // shares out, every security otherwise; a single choice is preselected.
+    let mut items: Vec<(String, String)> = if held_only {
+        f.held
+            .iter()
+            .map(|(sym, q)| (sym.clone(), format!("{sym} — {q} held")))
+            .collect()
     } else {
         app.test_invoke("security.list", json!({}))
             .map(|v| {
                 v.as_array()
-                    .map(|a| a.iter().map(|s| s.str("symbol").to_owned()).collect())
+                    .map(|a| {
+                        a.iter()
+                            .map(|s| {
+                                (
+                                    s.str("symbol").to_owned(),
+                                    format!("{} — {}", s.str("symbol"), s.str("name")),
+                                )
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default()
             })
             .unwrap_or_default()
     };
+    if !f.preselected && f.editing.is_none() && f.security.trim().is_empty() {
+        let qualifying = if held_only { items.len() } else { 0 };
+        if qualifying == 1 {
+            if let Some((sym, _)) = items.first() {
+                f.security = sym.clone();
+            }
+        }
+    }
+    f.preselected = true;
+    if !needs_security(&f) {
+        items.insert(0, (String::new(), "No security".to_owned()));
+    }
     let title = form_title(f.action, f.editing.is_some());
     let mut save = false;
     let mut cancel = false;
@@ -896,48 +929,41 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                             let snapshot = f.clone();
                             labelled_field(ui, &snapshot, "security", "Security", |ui| {
                                 ui.vertical(|ui| {
-                                    if held_only {
-                                        if f.held.is_empty() {
-                                            ui.label(widgets::secondary(
-                                                ui,
-                                                "No shares are held in this account on that date.",
-                                            ));
-                                        }
-                                        for (sym, q) in f.held.clone() {
-                                            let text = format!("{sym} — {q} held");
-                                            let on = f.security.trim().eq_ignore_ascii_case(&sym);
-                                            if ui.selectable_label(on, text).clicked() {
-                                                f.security = sym;
-                                            }
-                                        }
-                                        return;
-                                    }
                                     ui.horizontal(|ui| {
-                                        input(
-                                            ui,
-                                            "Security field",
-                                            hint("security"),
-                                            &mut f.security,
-                                            false,
-                                        );
-                                        if ui.small_button("New security…").clicked() {
-                                            f.new_security =
-                                                Some([f.security.clone(), String::new()]);
+                                        let chosen = items
+                                            .iter()
+                                            .find(|(sym, _)| {
+                                                !sym.is_empty()
+                                                    && sym.eq_ignore_ascii_case(f.security.trim())
+                                            })
+                                            .map_or_else(
+                                                || "Choose a security".to_owned(),
+                                                |(_, l)| l.clone(),
+                                            );
+                                        egui::ComboBox::from_id_salt("inv-form-security")
+                                            .width(FIELD_W)
+                                            .selected_text(chosen)
+                                            .show_ui(ui, |ui| {
+                                                for (sym, label) in &items {
+                                                    let on =
+                                                        sym.eq_ignore_ascii_case(f.security.trim());
+                                                    if ui.selectable_label(on, label).clicked() {
+                                                        f.security = sym.clone();
+                                                    }
+                                                }
+                                            })
+                                            .response
+                                            .accessible_name("Security field");
+                                        if !held_only && ui.small_button("New security…").clicked()
+                                        {
+                                            f.new_security = Some([String::new(), String::new()]);
                                         }
                                     });
-                                    let typed = f.security.trim().to_ascii_uppercase();
-                                    if !symbols.contains(&typed) {
-                                        ui.horizontal_wrapped(|ui| {
-                                            for s in symbols
-                                                .iter()
-                                                .filter(|s| s.starts_with(&typed))
-                                                .take(8)
-                                            {
-                                                if ui.small_button(s).clicked() {
-                                                    f.security = s.clone();
-                                                }
-                                            }
-                                        });
+                                    if held_only && f.held.is_empty() {
+                                        ui.label(widgets::secondary(
+                                            ui,
+                                            "No shares are held in this account on that date.",
+                                        ));
                                     }
                                     if let Some(ns) = &mut f.new_security {
                                         ui.horizontal(|ui| {
@@ -1211,6 +1237,8 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
     });
     if f.choose {
         egui::Grid::new("inv-lot-choice")
+            .min_col_width(LOT_COL_W)
+            .spacing([LOT_COL_GAP, 4.0])
             .num_columns(4)
             .show(ui, |ui| {
                 ui.label(RichText::new("Acquired").strong());
@@ -1244,6 +1272,8 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
         return;
     }
     egui::Grid::new("inv-lot-preview")
+        .min_col_width(LOT_COL_W)
+        .spacing([LOT_COL_GAP, 4.0])
         .num_columns(5)
         .show(ui, |ui| {
             ui.label(RichText::new("Acquired").strong());
@@ -1297,6 +1327,8 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
         ui.heading(format!("Lots of {symbol}"));
         if let Some(d) = &data {
             egui::Grid::new("inv-lots-grid")
+                .min_col_width(LOT_COL_W)
+                .spacing([LOT_COL_GAP, 4.0])
                 .num_columns(6)
                 .show(ui, |ui| {
                     for t in [

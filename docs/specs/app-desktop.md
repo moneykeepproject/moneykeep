@@ -951,3 +951,21 @@ presentation fixes.
     the Shares field stays at the same screen position before and after the preview
     appears.
 76. No hint text in any action form contains the word "Action".
+
+### Revision 10b — security choice (2026-10-20 review)
+
+On "Sell shares" the held security is shown as an unselected chip ("VTI — 6.1 held")
+that looks like a filled-in value, so the preview never runs until the user happens
+to click it. Rules for the Security field in every action form:
+
+- When exactly one security qualifies (held in the account for Sell / Move shares
+  out, or the form was opened from a security's row), it is **preselected**.
+- Otherwise the field is a dropdown with the placeholder "Choose a security" and
+  nothing preselected; the chosen value shows as the dropdown's text.
+- The lot preview table gives each column at least the width of its header plus one
+  space, so numbers never touch the next column.
+
+77. With one security held, opening Sell shares, typing 2 shares and 130 price shows
+    the lot preview without touching the Security field.
+78. With two securities held, the Security field shows "Choose a security" until one
+    is chosen.

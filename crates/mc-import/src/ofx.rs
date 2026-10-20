@@ -639,7 +639,12 @@ fn transaction(
         let sym = t.child(agg)?.text_of("CURSYM")?.to_ascii_uppercase();
         (Some(sym.as_str()) != curdef).then_some(sym)
     });
-    let memo = t.text_of("MEMO").unwrap_or_default();
+    let mut memo = t.text_of("MEMO").unwrap_or_default();
+    // Revision 2: a memo that only repeats the name is left empty.
+    let same = |name: &str| memo.trim().to_lowercase() == name.trim().to_lowercase();
+    if !memo.trim().is_empty() && (same(&payee) || t.text_of("NAME").is_some_and(|n| same(&n))) {
+        memo = String::new();
+    }
     let number = t
         .text_of("CHECKNUM")
         .or_else(|| t.text_of("REFNUM"))

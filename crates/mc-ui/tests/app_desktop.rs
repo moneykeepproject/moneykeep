@@ -127,7 +127,7 @@ fn app_desktop_at3_register_entry_from_keyboard() {
     assert!(has(&h, "Spent") && has(&h, "Received"));
     enter_keyboard(&mut h, "2026-10-05", "Corner Grocery", "groc", "50.00");
     assert!(
-        has_contains(&h, "Corner Grocery Expenses:Groceries, Spent -50.00"),
+        has_contains(&h, "Corner Grocery Expenses:Groceries, Spent 50.00"),
         "{:?}",
         labels_containing(&h, "Row 2")
     );
@@ -294,14 +294,14 @@ fn app_desktop_at9_void_row_struck_through_balance_unchanged() {
     open_register(&mut h, "Assets:Checking");
     assert!(has_contains(
         &h,
-        "Corner Grocery Expenses:Groceries, Spent -50.00, status uncleared, balance 950.00"
+        "Corner Grocery Expenses:Groceries, Spent 50.00, status uncleared, balance 950.00"
     ));
     h.get_by_label_contains("Row 2:").click_secondary();
     h.run();
     click(&mut h, "Void");
     assert!(has_contains(
         &h,
-        "Corner Grocery Expenses:Groceries, Spent -50.00, status void, balance 1000.00"
+        "Corner Grocery Expenses:Groceries, Spent 50.00, status void, balance 1000.00"
     ));
     assert!(has(&h, "Closing balance 1,000.00"));
 }
@@ -663,10 +663,11 @@ fn app_desktop_at19_headers_share_the_cell_columns() {
             xs(&h, cell)
         );
     }
-    // Spent and Balance both read -50.00: one cell sits under each header, and
-    // amounts are right-aligned, ending where their right-aligned header ends.
-    let amounts: Vec<egui::Rect> = h.query_all_by_label("-50.00").map(|n| n.rect()).collect();
-    for header in ["Spent", "Balance"] {
+    // Spent reads 50.00 (unsigned, revision 8) and Balance -50.00: one cell sits
+    // under each header, and amounts are right-aligned, ending where their
+    // right-aligned header ends.
+    for (header, text) in [("Spent", "50.00"), ("Balance", "-50.00")] {
+        let amounts: Vec<egui::Rect> = h.query_all_by_label(text).map(|n| n.rect()).collect();
         let hr = xs(&h, header);
         let cr = amounts
             .iter()

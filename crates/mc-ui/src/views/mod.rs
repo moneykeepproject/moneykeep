@@ -91,8 +91,13 @@ pub struct UserConfig {
     pub theme: Theme,
     #[serde(default)]
     pub density: Density,
+    /// The main window's last size, position and maximised state (the app shell
+    /// writes it; per user, never in a book).
     #[serde(default)]
-    pub window: Option<(f32, f32)>,
+    pub window: Option<crate::WindowState>,
+    /// Widths of the panels the user resized.
+    #[serde(default)]
+    pub panels: crate::PanelWidths,
     /// Close a password-protected book after this many minutes without input
     /// (0 = never).
     #[serde(default)]
@@ -122,6 +127,7 @@ impl Default for UserConfig {
             theme: Theme::default(),
             density: Density::default(),
             window: None,
+            panels: crate::PanelWidths::default(),
             lock_after_minutes: 0,
             text_size: display::DEFAULT_SIZE,
             ui_font: None,
@@ -176,6 +182,26 @@ pub struct App {
     blur: bool,
     /// Theme and text sizes applied (done on the first frame).
     themed: bool,
+    /// Bumped by Reset display settings so resizable panels start at their defaults.
+    panel_gen: u32,
+    /// When a debounced config change (a panel width) was first seen.
+    config_dirty_since: Option<f64>,
+}
+
+fn kind_salt(kind: PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Sidebar => "sidebar",
+        PanelKind::Reports => "reports-list",
+        PanelKind::Settings => "settings-list",
+    }
+}
+
+/// The panels whose widths are remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelKind {
+    Sidebar,
+    Reports,
+    Settings,
 }
 
 impl std::fmt::Debug for App {
@@ -228,6 +254,8 @@ impl App {
             watching: false,
             blur: false,
             themed: false,
+            panel_gen: 0,
+            config_dirty_since: None,
         };
         if app.screen == Screen::Main {
             app.after_open();
@@ -635,6 +663,57 @@ impl App {
             Screen::Main => self.main_window(ui),
         }
         security::dialogs(self, ui);
+        self.flush_config(ui.ctx());
+    }
+
+    fn panel_slot(&mut self, kind: PanelKind) -> &mut Option<u32> {
+        match kind {
+            PanelKind::Sidebar => &mut self.config.panels.sidebar,
+            PanelKind::Reports => &mut self.config.panels.reports,
+            PanelKind::Settings => &mut self.config.panels.settings,
+        }
+    }
+
+    /// A resizable left panel that remembers its width (revision 8).
+    pub(crate) fn remembered_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: PanelKind,
+        default: f32,
+        add: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let saved = *self.panel_slot(kind);
+        let panel = egui::Panel::left((kind_salt(kind), self.panel_gen))
+            .resizable(true)
+            .default_size(saved.map_or(default, crate::layout::width_points));
+        let resp = panel.show(ui, |ui| add(self, ui));
+        let width = crate::layout::whole_width(resp.response.rect.width());
+        let current = saved.unwrap_or_else(|| crate::layout::whole_width(default));
+        if width > 0 && width != current {
+            *self.panel_slot(kind) = Some(width);
+            let now = ui.input(|i| i.time);
+            self.config_dirty_since.get_or_insert(now);
+        }
+    }
+
+    /// Save a debounced config change at most once a second.
+    fn flush_config(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.config_dirty_since else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if crate::layout::elapsed_at_least(now, since, 1.0) {
+            self.config_dirty_since = None;
+            self.emit(AppEvent::ConfigChanged);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Forget remembered panel widths (Reset display settings; not the window).
+    pub(crate) fn reset_panels(&mut self) {
+        self.config.panels = crate::PanelWidths::default();
+        self.panel_gen = self.panel_gen.wrapping_add(1);
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
@@ -725,12 +804,7 @@ impl App {
         // In a narrow window (large text) the sidebar collapses to a toggle.
         let narrow = crate::layout::narrow(ui.ctx().content_rect().width());
         if !narrow || self.sidebar_open {
-            egui::Panel::left("sidebar")
-                .resizable(true)
-                .default_size(260.0)
-                .show(ui, |ui| {
-                    home::sidebar(self, ui);
-                });
+            self.remembered_panel(ui, PanelKind::Sidebar, 260.0, home::sidebar);
         }
         egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
             View::Home => home::home(self, ui),

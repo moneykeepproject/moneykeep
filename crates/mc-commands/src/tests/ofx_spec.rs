@@ -329,3 +329,31 @@ fn import_ofx_at15_and_rules_trntype_condition() {
     assert_eq!(b.err("rule.create", json!({"name": "X", "conditions": [{"field": "trntype", "op": "contains", "value": "FE"}],
         "actions": [{"action": "skip"}]})).code(), "invalid_args");
 }
+
+#[test]
+fn import_ofx_r2_memo_equal_to_name_left_empty() {
+    let mut b = book();
+    let body = "OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX><SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20261020<LANGUAGE>ENG</SONRS></SIGNONMSGSRSV1><CREDITCARDMSGSRSV1><CCSTMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><CCSTMTRS><CURDEF>USD<CCACCTFROM><ACCTID>4111000011112222</CCACCTFROM><BANKTRANLIST><DTSTART>20261001<DTEND>20261020<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261002<TRNAMT>-35.94<FITID>CC-1<NAME>ALDI INC<MEMO>ALDI INC</STMTTRN><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261003<TRNAMT>-12.00<FITID>CC-2<NAME>ALDI INC<MEMO> aldi inc </STMTTRN><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261004<TRNAMT>-8.00<FITID>CC-3<NAME>ALDI INC<MEMO>Store 42</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>-55.94<DTASOF>20261020</LEDGERBAL></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>";
+    let content = base64::engine::general_purpose::STANDARD.encode(body);
+    let batch = b.run(
+        "import.stage",
+        json!({"name": "card.ofx", "content_base64": content, "account": "Liabilities:Visa"}),
+    );
+    let rows = batch["rows"].as_array().unwrap();
+    let by_fitid = |id: &str| {
+        rows.iter()
+            .find(|r| {
+                r["fingerprint"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!(":{id}"))
+            })
+            .unwrap_or_else(|| panic!("row {id} in {batch}"))
+    };
+    for id in ["CC-1", "CC-2"] {
+        assert_eq!(by_fitid(id)["payee"], "ALDI INC");
+        assert_eq!(by_fitid(id)["memo"], "");
+    }
+    assert_eq!(by_fitid("CC-3")["payee"], "ALDI INC");
+    assert_eq!(by_fitid("CC-3")["memo"], "Store 42");
+}

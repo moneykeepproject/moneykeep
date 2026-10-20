@@ -23,6 +23,7 @@ mc-ui.workspace = true
 mc-watch.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
+winit.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

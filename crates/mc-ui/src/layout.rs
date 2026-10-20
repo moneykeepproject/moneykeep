@@ -393,3 +393,128 @@ mod tests {
         assert_eq!(c[3].1, 100.0);
     }
 }
+
+// ----- window and panel geometry (revision 8) ------------------------------------
+
+/// The main window's last size and position, in logical (desktop) pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WindowState {
+    pub width: u32,
+    pub height: u32,
+    /// Outer top-left corner; `None` lets the system choose.
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+/// Widths of the panels the user can resize, in points (`None` = default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PanelWidths {
+    #[serde(default)]
+    pub sidebar: Option<u32>,
+    #[serde(default)]
+    pub reports: Option<u32>,
+    #[serde(default)]
+    pub settings: Option<u32>,
+}
+
+/// One connected screen, in logical pixels; the first is the primary screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where and how big to open the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub width: u32,
+    pub height: u32,
+    pub position: Option<(i32, i32)>,
+    pub maximized: bool,
+}
+
+fn overlap(a0: i64, a_len: i64, b0: i64, b_len: i64) -> i64 {
+    (a0 + a_len).min(b0 + b_len) - a0.max(b0)
+}
+
+/// Where to open the window from its saved state. When the saved position would
+/// leave the window mostly (more than half) off every screen, it opens centred on
+/// the primary screen at the saved size, shrunk to fit. With no screen
+/// information the saved state is used as it is.
+pub fn place_window(saved: &WindowState, screens: &[ScreenRect]) -> Placement {
+    let keep = Placement {
+        width: saved.width.max(1),
+        height: saved.height.max(1),
+        position: saved.x.zip(saved.y),
+        maximized: saved.maximized,
+    };
+    let Some(primary) = screens.first() else {
+        return keep;
+    };
+    let (w, h) = (i64::from(keep.width), i64::from(keep.height));
+    let visible = |(x, y): (i32, i32)| {
+        screens
+            .iter()
+            .map(|s| {
+                let ow = overlap(i64::from(x), w, i64::from(s.x), i64::from(s.width));
+                let oh = overlap(i64::from(y), h, i64::from(s.y), i64::from(s.height));
+                ow.max(0) * oh.max(0)
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    match keep.position {
+        None => keep,
+        Some(p) if visible(p) * 2 >= w * h => keep,
+        Some(_) => {
+            let width = keep.width.min(primary.width.max(1));
+            let height = keep.height.min(primary.height.max(1));
+            let cx = i64::from(primary.x) + (i64::from(primary.width) - i64::from(width)) / 2;
+            let cy = i64::from(primary.y) + (i64::from(primary.height) - i64::from(height)) / 2;
+            Placement {
+                width,
+                height,
+                position: Some((
+                    i32::try_from(cx).unwrap_or(0),
+                    i32::try_from(cy).unwrap_or(0),
+                )),
+                maximized: keep.maximized,
+            }
+        }
+    }
+}
+
+/// A length in points as whole logical pixels at `zoom` (points × zoom).
+pub fn to_pixels(points: f32, zoom: f32) -> i32 {
+    let v = (points * zoom).round();
+    if v.is_finite() {
+        #[allow(clippy::cast_possible_truncation)]
+        let px = v.clamp(-1.0e6, 1.0e6) as i32;
+        px
+    } else {
+        0
+    }
+}
+
+/// A panel width in points, rounded to a whole number.
+pub fn whole_width(points: f32) -> u32 {
+    u32::try_from(to_pixels(points, 1.0).max(0)).unwrap_or(0)
+}
+
+/// A saved whole width as points.
+pub fn width_points(width: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let w = width.min(100_000) as f32;
+    w
+}
+
+/// Whether at least `secs` seconds passed from `since` to `now`.
+pub fn elapsed_at_least(now: f64, since: f64, secs: f64) -> bool {
+    now - since >= secs
+}

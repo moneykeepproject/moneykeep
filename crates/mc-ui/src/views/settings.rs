@@ -4,7 +4,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
-use super::{App, AppEvent};
+use super::{App, AppEvent, PanelKind};
 
 #[derive(Debug, Default)]
 pub(crate) struct SettingsState {
@@ -43,20 +43,18 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     } else {
         "Display".to_owned()
     };
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(120.0);
-            for s in SECTIONS {
-                let selected = current == s;
-                let resp = ui.selectable_label(selected, s);
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, s));
-                if resp.clicked() && !selected {
-                    app.config.settings_section = s.to_owned();
-                    app.emit(AppEvent::ConfigChanged);
-                }
+    app.remembered_panel(ui, PanelKind::Settings, 120.0, |app, ui| {
+        for s in SECTIONS {
+            let selected = current == s;
+            let resp = ui.selectable_label(selected, s);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, s));
+            if resp.clicked() && !selected {
+                app.config.settings_section = s.to_owned();
+                app.emit(AppEvent::ConfigChanged);
             }
-        });
-        ui.separator();
+        }
+    });
+    egui::CentralPanel::no_frame().show(ui, |ui| {
         ui.vertical(|ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("settings", current.as_str()))

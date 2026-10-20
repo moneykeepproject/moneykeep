@@ -86,6 +86,20 @@ fn load(app: &mut App, batch: &str) -> Option<Value> {
     Some(v)
 }
 
+/// The two direction words for a row's account, once its section has an account.
+fn direction_titles(app: &App, b: &Value, r: &Value) -> Option<(&'static str, &'static str)> {
+    let section = r
+        .at("section")
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let s = b.list("sections").get(section)?;
+    let id = s.at("account").as_str()?;
+    let a = app.import.accounts.iter().find(|a| a.str("id") == id)?;
+    let (first, second, _) = super::register::directions(a.str("type"), a.str("subtype"));
+    Some((first, second))
+}
+
 /// The chip for a row.
 fn chip_text(r: &Value) -> &'static str {
     if r.at("needs_review").as_bool() == Some(true) {
@@ -292,9 +306,21 @@ fn row(
     text(ui, 0, r.str("date"));
     text(ui, 1, r.str("payee"));
     text(ui, 2, r.str("memo"));
-    crate::layout::put(ui, cell(3), Align::Right, |ui| {
-        widgets::amount_label(ui, r.str("amount"), false)
+    let amount = r.str("amount");
+    let amount_resp = crate::layout::put(ui, cell(3), Align::Right, |ui| {
+        widgets::amount_label(ui, amount, false)
     });
+    // The direction in the account's own words (revision 8): money out of the
+    // account (a negative bank amount) is Spent, Charge, Increase or Decrease.
+    if let Some((first, second)) = direction_titles(app, b, r) {
+        let word = if crate::fmt::is_negative(amount) {
+            first
+        } else {
+            second
+        };
+        let plain = amount.trim().trim_start_matches('-');
+        amount_resp.on_hover_text(format!("{word} {}", crate::fmt::group(plain)));
+    }
     let chip = if resolved {
         chip_text(r)
     } else {

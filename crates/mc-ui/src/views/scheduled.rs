@@ -71,7 +71,7 @@ pub(crate) struct ScheduleForm {
     pub account: String,
     pub category: String,
     pub amount: String,
-    /// Money goes out of the account (Spent / Charge).
+    /// Money goes out of the account (Spent / Charge / Increase / Decrease).
     pub out: bool,
     pub memo: String,
     /// Original splits of a template with more than two splits (kept as they are).
@@ -878,14 +878,14 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         .map(|a| a.str("full_name").to_owned())
         .filter(|n| *n != f.account)
         .collect();
-    let credit = accounts
+    // Money out of the account (a credit on its books) is always the first
+    // direction: Spent, Charge, Increase (other liabilities) or Decrease.
+    let (out_label, in_label, _) = accounts
         .iter()
-        .any(|a| a.str("full_name") == f.account && a.str("subtype") == "credit-card");
-    let (out_label, in_label) = if credit {
-        ("Charge", "Payment")
-    } else {
-        ("Spent", "Received")
-    };
+        .find(|a| a.str("full_name") == f.account)
+        .map_or(("Spent", "Received", false), |a| {
+            super::register::directions(a.str("type"), a.str("subtype"))
+        });
     let mut save = false;
     let mut cancel = false;
     let title = if f.editing.is_some() {

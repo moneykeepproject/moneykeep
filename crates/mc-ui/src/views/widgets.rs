@@ -81,6 +81,16 @@ pub(crate) fn amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Respo
     ui.add(egui::Label::new(rich).truncate())
 }
 
+/// An unsigned amount in a direction column (Spent, Charge, …): no colour,
+/// struck through and muted when voided.
+pub(crate) fn plain_amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Response {
+    let mut rich = RichText::new(fmt::group(text)).monospace();
+    if voided {
+        rich = rich.strikethrough().color(muted(ui));
+    }
+    ui.add(egui::Label::new(rich).truncate())
+}
+
 /// The reconcile status mark: empty, half-filled or filled circle, with an
 /// accessible label.
 pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> egui::Response {

@@ -125,7 +125,7 @@ fn app_desktop_at32_scheduled_groups_enter_and_undo() {
     assert_eq!(txn_count(&mut h), 2);
     open_register(&mut h, "Assets:Checking");
     assert!(
-        has_contains(&h, "2026-10-25 Phone Expenses:Groceries, Spent -45.00"),
+        has_contains(&h, "2026-10-25 Phone Expenses:Groceries, Spent 45.00"),
         "{:?}",
         labels_containing(&h, "Row")
     );
@@ -292,7 +292,7 @@ fn app_desktop_at36_register_shows_scheduled_with_projected_balance() {
     assert_eq!(projected, "3000.00");
     open_register(&mut h, "Assets:Checking");
     let label = format!(
-        "Scheduled row: due 2026-10-30 Employer, amount 2000.00, projected balance {projected}"
+        "Scheduled row: due 2026-10-30 Employer, Received 2000.00, projected balance {projected}"
     );
     assert!(
         has(&h, &label),

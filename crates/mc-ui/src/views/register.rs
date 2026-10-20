@@ -116,13 +116,36 @@ fn field_id(account: &str, f: Field) -> Id {
     Id::unique(("entry", account, f as u8))
 }
 
-/// Column titles for decreases and increases by account kind.
-fn titles(header: &Value) -> (&'static str, &'static str) {
-    match header.at("account").str("subtype") {
-        "bank" | "cash" => ("Spent", "Received"),
-        "credit-card" => ("Charge", "Payment"),
-        _ => ("Decrease", "Increase"),
+/// The two amount columns by account kind (revision 8): the first and second
+/// titles, and whether the first column holds increases of the displayed balance.
+/// On a liability the first column is what raises the amount owed.
+pub(crate) fn directions(kind: &str, subtype: &str) -> (&'static str, &'static str, bool) {
+    match (kind, subtype) {
+        (_, "bank" | "cash") => ("Spent", "Received", false),
+        (_, "credit-card") => ("Charge", "Payment", true),
+        ("liability", _) => ("Increase", "Payment", true),
+        _ => ("Decrease", "Increase", false),
     }
+}
+
+/// The register's two amount columns: first title, second title, and whether
+/// the first holds increases.
+fn titles(header: &Value) -> (&'static str, &'static str, bool) {
+    let a = header.at("account");
+    directions(a.str("type"), a.str("subtype"))
+}
+
+/// The amount column (6 or 7) for a display increase or decrease.
+fn amount_col(first_inc: bool, increase: bool) -> usize {
+    if increase == first_inc { 6 } else { 7 }
+}
+
+/// An amount without its sign: the column already says which way it moved.
+fn unsigned(text: &str) -> &str {
+    let t = text.trim();
+    t.strip_prefix('-')
+        .or_else(|| t.strip_prefix('\u{2212}'))
+        .unwrap_or(t)
 }
 
 fn debit_normal(header: &Value) -> bool {
@@ -290,7 +313,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         return;
     }
     let header = app.register.header.clone();
-    let (dec_title, inc_title) = titles(&header);
+    let (first_title, second_title, _) = titles(&header);
     ui.horizontal_wrapped(|ui| {
         ui.heading(header.at("account").str("full_name"));
         ui.separator();
@@ -316,7 +339,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     load_scheduled(app, account);
     keys(app, ui);
     ui.separator();
-    let cols = cols(dec_title, inc_title);
+    let cols = cols(first_title, second_title);
     let spans = spans(ui, &cols);
     header_row(ui, &cols, &spans);
     let row_h = app.config.density.row_height();
@@ -381,7 +404,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
 /// Register columns, shared by the header, every row and the entry row.
 /// Date, No., Status and amounts keep their width; Payee, Category and Memo share
 /// the rest and truncate.
-fn cols(dec: &'static str, inc: &'static str) -> [Col; 9] {
+fn cols(first: &'static str, second: &'static str) -> [Col; 9] {
     [
         Col::fixed("Date", 92.0, Align::Left),
         Col::fixed("No.", 46.0, Align::Left),
@@ -389,8 +412,8 @@ fn cols(dec: &'static str, inc: &'static str) -> [Col; 9] {
         Col::flex("Category", 90.0, 3.0),
         Col::flex("Memo", 60.0, 2.0),
         Col::fixed("Status", 46.0, Align::Center),
-        Col::fixed(dec, 92.0, Align::Right),
-        Col::fixed(inc, 92.0, Align::Right),
+        Col::fixed(first, 92.0, Align::Right),
+        Col::fixed(second, 92.0, Align::Right),
         Col::fixed("Balance", 100.0, Align::Right),
     ]
 }
@@ -432,10 +455,7 @@ fn row_ui(
     cols: &[Col],
     spans: &[(f32, f32)],
 ) {
-    let (dec_title, inc_title) = (
-        cols.get(6).map_or("", |c| c.title),
-        cols.get(7).map_or("", |c| c.title),
-    );
+    let first_inc = titles(&app.register.header).2;
     let voided = r.str("status") == "voided";
     let muted = widgets::muted(ui);
     let style = move |t: &str| {
@@ -491,9 +511,10 @@ fn row_ui(
             widgets::status_mark(ui, r.str("reconcile"))
         }
     });
-    let amount_cell = if increase { cell(7) } else { cell(6) };
-    crate::layout::put(ui, amount_cell, Align::Right, |ui| {
-        widgets::amount_label(ui, &amount, voided)
+    let k = amount_col(first_inc, increase);
+    let amount = unsigned(&amount).to_owned();
+    crate::layout::put(ui, cell(k), Align::Right, |ui| {
+        widgets::plain_amount_label(ui, &amount, voided)
     });
     crate::layout::put(ui, cell(8), Align::Right, |ui| {
         widgets::amount_label(ui, r.str("balance"), voided)
@@ -503,11 +524,7 @@ fn row_ui(
     } else {
         widgets::status_word(r.str("reconcile"))
     };
-    let money = if increase {
-        format!("{inc_title} {amount}")
-    } else {
-        format!("{dec_title} {amount}")
-    };
+    let money = format!("{} {amount}", cols.get(k).map_or("", |c| c.title));
     let summary = format!(
         "Row {}: {} {} {}, {money}, status {status}, balance {}",
         i + 1,
@@ -727,6 +744,15 @@ fn start_edit(app: &mut App, r: &Value) {
 
 // ----- entry row ----------------------------------------------------------------
 
+/// The entry field under the first amount column.
+fn first_amount_field(header: &Value) -> Field {
+    if titles(header).2 {
+        Field::Increase
+    } else {
+        Field::Decrease
+    }
+}
+
 fn entry_amount(e: &Entry) -> Result<Option<Decimal>, String> {
     let dec = fmt::parse_entry(&e.decrease)?;
     let inc = fmt::parse_entry(&e.increase)?;
@@ -778,14 +804,20 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
     let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
     let title = |k: usize| cols.get(k).map_or("", |c| c.title);
+    // The amount fields follow the columns: on a liability the first is the increase.
+    let (first, second) = if titles(header).2 {
+        (Field::Increase, Field::Decrease)
+    } else {
+        (Field::Decrease, Field::Increase)
+    };
     let fields = [
         (Field::Date, 0, title(0)),
         (Field::Number, 1, title(1)),
         (Field::Payee, 2, title(2)),
         (Field::Category, 3, title(3)),
         (Field::Memo, 4, title(4)),
-        (Field::Decrease, 6, title(6)),
-        (Field::Increase, 7, title(7)),
+        (first, 6, title(6)),
+        (second, 7, title(7)),
     ];
     let mut rects = Vec::new();
     for (f, k, name) in fields {
@@ -1187,8 +1219,14 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
     };
     let display = match entry_amount(&e) {
         Ok(Some(d)) => d,
-        Ok(None) => return fail(app, "Enter an amount.".into(), Some(Field::Decrease)),
-        Err(m) => return fail(app, m, Some(Field::Decrease)),
+        Ok(None) => {
+            return fail(
+                app,
+                "Enter an amount.".into(),
+                Some(first_amount_field(header)),
+            );
+        }
+        Err(m) => return fail(app, m, Some(first_amount_field(header))),
     };
     let raw = to_raw(header, display);
     let mut splits = vec![json!({"account": account, "value": raw.to_string()})];
@@ -1295,14 +1333,20 @@ fn split_editor(app: &mut App, ui: &mut Ui, header: &Value) {
         |l| mc_core::currency::format_amount(l, Some(scale(header))),
     );
     let balanced = !bad && left.is_some_and(|l| l.is_zero());
-    let (dec_title, inc_title) = titles(header);
+    let (first_title, second_title, first_inc) = titles(header);
     let mut keep = true;
     let mut do_save = false;
     egui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
         ui.heading("Split transaction");
         ui.horizontal(|ui| {
-            widgets::field(ui, dec_title, &mut app.register.entry.decrease, 90.0);
-            widgets::field(ui, inc_title, &mut app.register.entry.increase, 90.0);
+            let e = &mut app.register.entry;
+            let (a, b) = if first_inc {
+                (&mut e.increase, &mut e.decrease)
+            } else {
+                (&mut e.decrease, &mut e.increase)
+            };
+            widgets::field(ui, first_title, a, 90.0);
+            widgets::field(ui, second_title, b, 90.0);
         });
         for (i, l) in ed.lines.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -1450,6 +1494,7 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
             .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
     }
     let muted = widgets::muted(ui);
+    let (first_title, second_title, first_inc) = titles(&app.register.header);
     let style = |t: &str| RichText::new(t).italics().color(muted);
     let cell = |c: usize| crate::layout::cell(rect, spans.get(c).copied().unwrap_or((0.0, 0.0)));
     let payee = if o.str("payee").is_empty() {
@@ -1476,8 +1521,8 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
     crate::layout::put(ui, cell(5), Align::Center, widgets::clock_mark);
     let amount = o.str("amount");
     let increase = !amount.starts_with('-');
-    // Signed like real rows (a decrease shows its minus sign).
-    let shown = amount.to_owned();
+    // Unsigned like real rows: the column says which way the money moves.
+    let shown = unsigned(amount).to_owned();
     let prefix = if o.str("amount_kind") == "estimate" {
         "about "
     } else {
@@ -1485,7 +1530,7 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
     };
     text_cell(
         ui,
-        cell(if increase { 7 } else { 6 }),
+        cell(amount_col(first_inc, increase)),
         Align::Right,
         style(&format!("{prefix}{}", fmt::group(&shown))),
         "",
@@ -1498,8 +1543,13 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
         "",
     );
     let label = format!(
-        "Scheduled row: due {} {payee}, amount {amount}, projected balance {}",
+        "Scheduled row: due {} {payee}, {} {shown}, projected balance {}",
         o.str("date"),
+        if amount_col(first_inc, increase) == 6 {
+            first_title
+        } else {
+            second_title
+        },
         o.str("balance")
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Row, true, label.clone()));
@@ -1544,4 +1594,33 @@ fn scheduled_actions(app: &mut App, ui: &mut Ui) {
             app.register.scheduled_selected = None;
         }
     });
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::{amount_col, directions, unsigned};
+
+    #[test]
+    fn per_kind_columns_revision_8() {
+        assert_eq!(directions("asset", "bank"), ("Spent", "Received", false));
+        assert_eq!(directions("asset", "cash"), ("Spent", "Received", false));
+        assert_eq!(
+            directions("liability", "credit-card"),
+            ("Charge", "Payment", true)
+        );
+        assert_eq!(
+            directions("liability", "loan"),
+            ("Increase", "Payment", true)
+        );
+        assert_eq!(directions("liability", ""), ("Increase", "Payment", true));
+        assert_eq!(directions("asset", ""), ("Decrease", "Increase", false));
+        // A charge (display increase on a card) goes in the first column.
+        assert_eq!(amount_col(true, true), 6);
+        assert_eq!(amount_col(true, false), 7);
+        // A bank decrease goes in the first column.
+        assert_eq!(amount_col(false, false), 6);
+        assert_eq!(amount_col(false, true), 7);
+        assert_eq!(unsigned("-1,003.15"), "1,003.15");
+        assert_eq!(unsigned("35.94"), "35.94");
+    }
 }

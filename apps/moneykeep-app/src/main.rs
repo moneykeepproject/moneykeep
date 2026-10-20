@@ -9,6 +9,7 @@
 mod backend;
 mod config;
 mod fonts;
+mod window;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,7 @@ struct DesktopApp {
     book_path: Option<String>,
     watch_stop: Option<Arc<AtomicBool>>,
     watch_rx: Option<Receiver<String>>,
+    window_save: window::Debounce,
 }
 
 impl DesktopApp {
@@ -41,6 +43,7 @@ impl DesktopApp {
             book_path,
             watch_stop: None,
             watch_rx: None,
+            window_save: window::Debounce::default(),
         }
     }
 
@@ -205,6 +208,22 @@ impl DesktopApp {
     }
 }
 
+impl DesktopApp {
+    /// Remember the window's size, position and maximised state (saved at most
+    /// once a second; also on exit).
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let last = self.app.config.window.unwrap_or(window::DEFAULT);
+        let now = window::current(ctx, last);
+        if self.app.config.window != Some(now) {
+            self.app.config.window = Some(now);
+            self.window_save.touch();
+        }
+        if self.window_save.due(ctx) {
+            config::save(&self.app.config);
+        }
+    }
+}
+
 /// Review aid (no effect unless set): open a book and a view at start-up, e.g.
 /// `MONEYKEEP_OPEN=/path/book.moneykeep MONEYKEEP_VIEW=register:Assets:Checking`
 /// (or `import:/path/file.ofx`). Used for screenshots on a virtual display.
@@ -243,6 +262,7 @@ impl eframe::App for DesktopApp {
         for ev in self.app.take_events() {
             self.handle(ev);
         }
+        self.track_window(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -254,17 +274,36 @@ impl eframe::App for DesktopApp {
 }
 
 fn main() -> eframe::Result {
-    let size = config::load().window.unwrap_or((1200.0, 800.0));
+    let saved = config::load().window.unwrap_or(window::DEFAULT);
+    let screens: Arc<std::sync::Mutex<Option<Vec<mc_ui::ScreenRect>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let hook_screens = Arc::clone(&screens);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MoneyKeep")
-            .with_inner_size([size.0, size.1])
             .with_drag_and_drop(true),
+        // Runs as the window is created, once the screens are known.
+        window_builder: Some(Box::new(move |builder| {
+            let known = hook_screens
+                .lock()
+                .ok()
+                .and_then(|s| s.clone())
+                .unwrap_or_default();
+            window::restore(builder, &saved, &known)
+        })),
         ..Default::default()
     };
-    eframe::run_native(
+    let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event()
+        .build()
+        .map_err(eframe::Error::WinitEventLoop)?;
+    let inner = eframe::create_native(
         "MoneyKeep",
         options,
         Box::new(|cc| Ok(Box::new(DesktopApp::new(cc)))),
-    )
+        &event_loop,
+    );
+    let mut app = window::WithScreens { inner, screens };
+    event_loop
+        .run_app(&mut app)
+        .map_err(eframe::Error::WinitEventLoop)
 }

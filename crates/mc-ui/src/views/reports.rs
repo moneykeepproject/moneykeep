@@ -6,7 +6,7 @@ use mc_core::Decimal;
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
-use super::{App, AppEvent, charts};
+use super::{App, AppEvent, PanelKind, charts};
 use crate::fmt;
 use crate::layout::{Align, Col};
 
@@ -96,21 +96,19 @@ fn data(app: &mut App) -> Option<Value> {
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Reports");
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(150.0);
-            for (i, (_, title)) in REPORTS.iter().enumerate() {
-                let selected = app.reports.report == i;
-                let resp = ui.selectable_label(selected, *title);
-                resp.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
-                });
-                if resp.clicked() {
-                    app.reports.report = i;
-                }
+    app.remembered_panel(ui, PanelKind::Reports, 150.0, |app, ui| {
+        for (i, (_, title)) in REPORTS.iter().enumerate() {
+            let selected = app.reports.report == i;
+            let resp = ui.selectable_label(selected, *title);
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
+            });
+            if resp.clicked() {
+                app.reports.report = i;
             }
-        });
-        ui.separator();
+        }
+    });
+    egui::CentralPanel::no_frame().show(ui, |ui| {
         ui.vertical(|ui| {
             controls(app, ui);
             ui.separator();

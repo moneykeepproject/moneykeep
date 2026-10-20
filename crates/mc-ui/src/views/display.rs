@@ -257,6 +257,7 @@ impl App {
         self.config.ui_font = None;
         self.config.number_font = None;
         self.fonts.dirty = true;
+        self.reset_panels();
         theme::apply(ctx, self.config.theme);
         self.set_text_size(ctx, DEFAULT_SIZE);
         self.emit(AppEvent::ConfigChanged);

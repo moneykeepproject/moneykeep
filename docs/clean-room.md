@@ -104,6 +104,7 @@ only to `docs/specs/`.
 | Phase 2d encryption at rest (`book-encryption`, `app-desktop` rev. 6) | Claude session 2026-10-19 (spec-writer; sources: RFC 8439, XChaCha CFRG draft, RFC 9106, OWASP Password Storage Cheat Sheet, SQLite serialize docs, libsqlite3-sys docs; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Display customisation (`app-desktop` rev. 7) | Claude session 2026-10-19 (spec-writer; sources: egui/eframe docs, fontdb docs, WCAG 2.2 SC 1.4.4; owner request) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Phase 3a investments (`investments-core`, `app-desktop` rev. 10) | Claude session 2026-10-20 (spec-writer; sources: IRS Publications 550 and 551, IRS Form 8949 instructions, OpenStax accounting textbook; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
+| Phase 3b investment import (`import-investments`, `app-desktop` rev. 11) | Claude session 2026-10-20 (spec-writer; sources: OFX 2.2 specification ch. 13, RFC 8259, XML 1.0, RFC 4180; owner statement of broker formats; no target product or broker files observed yet) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the template project repository layouts and READMEs (the structural template, not a target

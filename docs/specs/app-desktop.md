@@ -969,3 +969,59 @@ to click it. Rules for the Security field in every action form:
     the lot preview without touching the Security field.
 78. With two securities held, the Security field shows "Choose a security" until one
     is chosen.
+
+## Revision 11 — investment import screens (Phase 3b, 2026-10-20)
+
+Screens for `import-investments.md`. Import… and drag-and-drop now also accept
+`.json` and `.xml` (and `.csv` / `.ofx` / `.qfx` investment files).
+
+### Import review for an investment section
+
+- Section header as for bank sections (description with last four digits, account
+  picker limited to brokerage accounts, Remember for future files).
+- **Securities in this file** panel (shown when any security is new or unmatched):
+  one line per source security — the file's ticker/name/id, then either "Matches VTI"
+  (with Change…) or "New security" with editable Symbol, Name, Kind and Basis method;
+  or "Use existing…" to map it. Commit is disabled while a proposed symbol is empty or
+  clashes with a different existing security.
+- Rows table (one line per row, layout rules apply): Date, Action (word), Security,
+  Shares, Price, Amount, What will happen (chips: New, Matches existing, Already
+  imported, Will void, Not supported, Needs review), Skip. Cash rows show their
+  category picker in place of Security/Shares/Price, as bank rows do. Hovering a row
+  shows its notes and the original record.
+- Rows needing input (e.g. a transfer in without cost basis) show an inline **Enter
+  basis…** link opening a small form (basis, acquired date).
+- **Holdings check** panel under the table: "Holdings agree with the statement" or a
+  list of differences (security, in your book, on the statement), plus cash.
+- Footer counts and **Add to books** / **Discard** as for bank imports.
+
+### Profile editor (CSV, JSON, XML broker files)
+
+Opened when a CSV/JSON/XML investment file matches no profile, or from Settings →
+Import → Investment profiles. It shows:
+
+- the detected format and record path (editable), and the first record's fields;
+- for each MoneyKeep field (Date, Action, Symbol, CUSIP, Security name, Shares,
+  Price, Commission, Fees, Amount, Description, Transaction id, Account) a picker of
+  the file's columns / keys / elements, pre-filled from `inv_profile.suggest`;
+- date and number formats;
+- **Actions**: every distinct action text found in the file, each with a picker
+  (Buy, Sell, Dividend — ordinary / qualified / capital gain long / short / tax
+  exempt, Reinvest, Interest, Fee, Shares in, Shares out, Split, Return of capital,
+  Cash, Ignore) and a match type (equals / starts with / contains);
+- a live preview of the first 20 rows as MoneyKeep will read them, with errors in
+  plain words;
+- **Save profile** (name) then continue to the import review.
+
+### Additional acceptance tests
+
+79. Importing the OFX fixture opens a review with an investment section, the
+    Securities panel showing VTI as "New security" with Symbol VTI, the option row
+    chip "Not supported", and the Holdings check panel.
+80. Committing shows the new transactions in the Activity tab and the holdings in the
+    Holdings tab; Undo removes them.
+81. Importing the JSON fixture with no profile opens the profile editor with Date,
+    Symbol, Shares, Price, Fees and Amount pre-filled and "Bought" listed under
+    Actions; choosing Buy, saving and continuing shows the buy in the review.
+82. A second JSON file with the same keys uses the saved profile without opening the
+    editor.

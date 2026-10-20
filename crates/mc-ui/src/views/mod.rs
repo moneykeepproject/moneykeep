@@ -8,6 +8,7 @@ mod display;
 mod history;
 mod home;
 mod import;
+mod inv_import;
 mod investments;
 mod period_table;
 mod reconcile;
@@ -1007,6 +1008,10 @@ fn is_mutating(command: &str) -> bool {
             | "inv.holdings"
             | "inv.lots"
             | "inv.activity"
+            | "inv_profile.list"
+            | "inv_profile.get"
+            | "inv_profile.suggest"
+            | "inv_profile.preview"
     ) && !command.starts_with("report.")
 }
 

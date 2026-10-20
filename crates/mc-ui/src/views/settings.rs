@@ -175,6 +175,8 @@ fn import(app: &mut App, ui: &mut Ui) {
         app.watching = watching;
         app.emit(AppEvent::Watch(watching));
     }
+    ui.separator();
+    super::inv_import::profiles_settings(app, ui);
 }
 
 fn display(app: &mut App, ui: &mut Ui) {

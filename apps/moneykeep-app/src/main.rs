@@ -70,7 +70,10 @@ impl DesktopApp {
             }
             AppEvent::ChooseImportFile => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Bank files", &["ofx", "qfx", "qbo", "qif", "csv"])
+                    .add_filter(
+                        "Bank and broker files",
+                        &["ofx", "qfx", "qbo", "qif", "csv", "json", "xml"],
+                    )
                     .pick_file();
                 if let Some(p) = file {
                     let name = p

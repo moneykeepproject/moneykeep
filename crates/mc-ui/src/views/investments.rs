@@ -38,11 +38,12 @@ const KINDS: [(&str, &str); 5] = [
     ("tax_exempt", "Tax-exempt"),
 ];
 
-const SEC_KINDS: [(&str, &str); 6] = [
+const SEC_KINDS: [(&str, &str); 7] = [
     ("stock", "Stock"),
     ("etf", "ETF"),
     ("mutual_fund", "Mutual fund"),
     ("bond", "Bond"),
+    ("cd", "CD"),
     ("money_market", "Money market"),
     ("other", "Other"),
 ];

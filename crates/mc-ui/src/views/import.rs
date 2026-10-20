@@ -29,6 +29,10 @@ pub(crate) struct ImportState {
     pub committed: Option<Value>,
     /// CSV profile editor: file name, content, profile JSON text.
     pub csv: Option<(String, Vec<u8>, String)>,
+    /// Investment profile editor (broker CSV/JSON/XML without a profile).
+    pub inv_editor: Option<super::inv_import::ProfileEditor>,
+    /// Investment review state.
+    pub inv: super::inv_import::InvReviewState,
 }
 
 /// Stage file bytes and open the review (or the CSV profile editor).
@@ -41,6 +45,10 @@ pub(crate) fn stage(app: &mut App, name: &str, bytes: &[u8], profile: Option<&st
         widgets::set(&mut args, "profile", json!(p));
     }
     match app.run("import.stage", args) {
+        Ok(v) if !v.at("needs_inv_profile").is_null() => {
+            app.import.csv = None;
+            super::inv_import::open_editor(app, name, bytes, v.at("needs_inv_profile"));
+        }
         Ok(v) if !v.at("needs_profile").is_null() => {
             let suggested = serde_json::to_string_pretty(v.at("needs_profile").at("suggested"))
                 .unwrap_or_default();
@@ -51,6 +59,8 @@ pub(crate) fn stage(app: &mut App, name: &str, bytes: &[u8], profile: Option<&st
             });
         }
         Ok(v) => {
+            app.import.inv_editor = None;
+            app.import.inv = super::inv_import::InvReviewState::default();
             app.import.picks.clear();
             app.import.searches.clear();
             app.import.always.clear();
@@ -115,6 +125,10 @@ fn chip_text(r: &Value) -> &'static str {
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
+    if app.import.inv_editor.is_some() {
+        super::inv_import::profile_editor(app, ui);
+        return;
+    }
     if app.import.csv.is_some() {
         csv_editor(app, ui);
         return;
@@ -159,7 +173,15 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
                 egui::ComboBox::from_id_salt(("section-account", si))
                     .selected_text(if pick.is_empty() { "Choose an account…".to_owned() } else { pick.clone() })
                     .show_ui(ui, |ui| {
-                        for a in accounts.iter().filter(|a| matches!(a.str("type"), "asset" | "liability") && a.at("placeholder").as_bool() != Some(true)) {
+                        let investment = s.str("kind") == "investment";
+                        for a in accounts.iter().filter(|a| {
+                            a.at("placeholder").as_bool() != Some(true)
+                                && if investment {
+                                    a.str("subtype") == "brokerage"
+                                } else {
+                                    matches!(a.str("type"), "asset" | "liability")
+                                }
+                        }) {
                             ui.selectable_value(&mut chosen, a.str("full_name").to_owned(), a.str("full_name"));
                         }
                     })
@@ -186,10 +208,20 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
                     }
                 }
             });
+            if s.str("kind") == "investment" {
+                super::inv_import::securities_panel(app, ui, &b, si, s);
+            }
         });
     }
     if let Some(err) = app.import.error.clone() {
         widgets::error_text(ui, &err);
+    }
+    for (si, s) in b.list("sections").iter().enumerate() {
+        if s.str("kind") == "investment" {
+            ui.separator();
+            super::inv_import::rows_table(app, ui, &b, si);
+            super::inv_import::holdings_check(ui, s);
+        }
     }
     ui.separator();
     let rows: Vec<Value> = b.list("rows").to_vec();
@@ -216,8 +248,8 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         });
     ui.separator();
     let mut counts: Vec<(&str, usize)> = Vec::new();
-    for r in &rows {
-        let c = chip_text(r);
+    let inv_chips = b.list("inv_rows").iter().map(super::inv_import::chip);
+    for c in rows.iter().map(chip_text).chain(inv_chips) {
         match counts.iter_mut().find(|(k, _)| *k == c) {
             Some(x) => x.1 += 1,
             None => counts.push((c, 1)),
@@ -234,7 +266,10 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         .any(|s| s.at("resolved").as_bool() != Some(true));
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(staged && !unresolved, crate::theme::primary("Add to books"))
+            .add_enabled(
+                staged && !unresolved && !super::inv_import::securities_blocked(&b),
+                crate::theme::primary("Add to books"),
+            )
             .clicked()
         {
             match app.run("import.commit", json!({"batch": b.str("id")})) {

@@ -55,6 +55,7 @@ pub fn restore(
     #[allow(clippy::cast_precision_loss)]
     let mut b = builder
         .with_inner_size([p.width as f32, p.height as f32])
+        .with_min_inner_size([p.min_width as f32, p.min_height as f32])
         .with_maximized(p.maximized);
     if let Some((x, y)) = p.position {
         #[allow(clippy::cast_precision_loss)]
@@ -186,5 +187,55 @@ impl ApplicationHandler<UserEvent> for WithScreens<'_> {
 
     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.memory_warning(event_loop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AT62 (revision 8a): a saved 900×600 window restores as 1000×700 and cannot
+    /// be resized below 1000×700.
+    #[test]
+    fn app_desktop_at62_minimum_window_size() {
+        let saved = WindowState {
+            width: 900,
+            height: 600,
+            x: Some(100),
+            y: Some(80),
+            maximized: false,
+        };
+        let screen = [ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        let b = restore(egui::ViewportBuilder::default(), &saved, &screen);
+        assert_eq!(b.inner_size, Some(egui::vec2(1000.0, 700.0)));
+        assert_eq!(b.min_inner_size, Some(egui::vec2(1000.0, 700.0)));
+        assert_eq!(b.position, Some(egui::pos2(100.0, 80.0)));
+        // Without screen information the minimum still applies.
+        let b = restore(egui::ViewportBuilder::default(), &saved, &[]);
+        assert_eq!(b.inner_size, Some(egui::vec2(1000.0, 700.0)));
+        assert_eq!(b.min_inner_size, Some(egui::vec2(1000.0, 700.0)));
+        // A screen smaller than the minimum caps it.
+        let small = [ScreenRect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 640,
+        }];
+        let b = restore(egui::ViewportBuilder::default(), &saved, &small);
+        assert_eq!(b.min_inner_size, Some(egui::vec2(960.0, 640.0)));
+        assert_eq!(b.inner_size, Some(egui::vec2(960.0, 640.0)));
+        // A larger saved size is kept.
+        let big = WindowState {
+            width: 1400,
+            height: 900,
+            ..saved
+        };
+        let b = restore(egui::ViewportBuilder::default(), &big, &screen);
+        assert_eq!(b.inner_size, Some(egui::vec2(1400.0, 900.0)));
     }
 }

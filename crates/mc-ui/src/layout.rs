@@ -437,7 +437,14 @@ pub struct Placement {
     pub height: u32,
     pub position: Option<(i32, i32)>,
     pub maximized: bool,
+    /// The smallest inner size the window may be resized to.
+    pub min_width: u32,
+    pub min_height: u32,
 }
+
+/// The minimum inner window size in logical pixels (revision 8a), whatever the
+/// text size.
+pub const MIN_WINDOW: (u32, u32) = (1000, 700);
 
 fn overlap(a0: i64, a_len: i64, b0: i64, b_len: i64) -> i64 {
     (a0 + a_len).min(b0 + b_len) - a0.max(b0)
@@ -447,12 +454,23 @@ fn overlap(a0: i64, a_len: i64, b0: i64, b_len: i64) -> i64 {
 /// leave the window mostly (more than half) off every screen, it opens centred on
 /// the primary screen at the saved size, shrunk to fit. With no screen
 /// information the saved state is used as it is.
+///
+/// The minimum size is 1000×700, or the primary screen's size if that is smaller;
+/// a saved size below it is raised to it.
 pub fn place_window(saved: &WindowState, screens: &[ScreenRect]) -> Placement {
+    let (min_width, min_height) = screens.first().map_or(MIN_WINDOW, |s| {
+        (
+            MIN_WINDOW.0.min(s.width.max(1)),
+            MIN_WINDOW.1.min(s.height.max(1)),
+        )
+    });
     let keep = Placement {
-        width: saved.width.max(1),
-        height: saved.height.max(1),
+        width: saved.width.max(min_width),
+        height: saved.height.max(min_height),
         position: saved.x.zip(saved.y),
         maximized: saved.maximized,
+        min_width,
+        min_height,
     };
     let Some(primary) = screens.first() else {
         return keep;
@@ -484,7 +502,7 @@ pub fn place_window(saved: &WindowState, screens: &[ScreenRect]) -> Placement {
                     i32::try_from(cx).unwrap_or(0),
                     i32::try_from(cy).unwrap_or(0),
                 )),
-                maximized: keep.maximized,
+                ..keep
             }
         }
     }

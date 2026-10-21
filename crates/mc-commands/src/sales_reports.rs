@@ -277,11 +277,15 @@ struct AsOfArgs {
 fn customer_balances(ctx: &Ctx<'_>, a: AsOfArgs) -> CommandResult<Value> {
     let as_of = today_or(a.as_of)?;
     let l = Ledgerish::load(ctx)?;
-    let mut by: BTreeMap<String, (Decimal, Decimal, usize)> = BTreeMap::new();
+    // customer → (open, credit, invoices, overdue)
+    let mut by: BTreeMap<String, (Decimal, Decimal, usize, Decimal)> = BTreeMap::new();
     for (d, bal) in open_as_of(ctx, &l, as_of)? {
         let e = by.entry(d.customer.clone()).or_default();
         e.0 = plus(e.0, bal);
         e.2 += 1;
+        if bal > Decimal::ZERO && d.due_date.is_some_and(|x| as_of > x) {
+            e.3 = plus(e.3, bal);
+        }
     }
     for (c, amt) in credits_as_of(&l, as_of) {
         let e = by.entry(c).or_default();
@@ -290,14 +294,15 @@ fn customer_balances(ctx: &Ctx<'_>, a: AsOfArgs) -> CommandResult<Value> {
     let mut out = Vec::new();
     let mut total = Decimal::ZERO;
     for p in parties(ctx)? {
-        let Some((open, credit, n)) = by.get(&p.id) else {
+        let Some((open, credit, n, overdue)) = by.get(&p.id) else {
             continue;
         };
         let bal = minus(*open, *credit);
         total = plus(total, bal);
         out.push(
             json!({"customer": p.id, "customer_name": p.name, "open_invoices": n,
-            "open": money(*open), "credits": money(-*credit), "balance": money(bal)}),
+            "open": money(*open), "overdue": money(*overdue), "credits": money(-*credit),
+            "balance": money(bal)}),
         );
     }
     Ok(json!({"as_of": as_of, "customers": out, "total": money(total)}))

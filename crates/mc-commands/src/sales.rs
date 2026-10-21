@@ -201,6 +201,20 @@ pub(crate) fn register(r: &mut Registry) {
     r.add_in(inv, "payment.get", "Get a payment", false, payment_get);
     r.add_in(
         inv,
+        "payment.open_invoices",
+        "A customer's open invoices with the amounts a payment would apply, oldest first",
+        false,
+        payment_open_invoices,
+    );
+    r.add_in(
+        inv,
+        "deposit.preview",
+        "The total of a deposit of the chosen payments",
+        false,
+        deposit_preview,
+    );
+    r.add_in(
+        inv,
         "payment.list",
         "List payments received",
         false,
@@ -2864,6 +2878,72 @@ fn payment_delete(ctx: &Ctx<'_>, a: PaymentRef) -> CommandResult<Value> {
     remove_txn(ctx, Some(p.txn))?;
     ctx.save_doc(DocTable::Payment, &p.id, None)?;
     Ok(json!({"deleted": p.id}))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenInvoicesArgs {
+    customer: String,
+    /// The payment amount to spread (default 0).
+    #[serde(default)]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    amount: Option<Decimal>,
+    #[serde(default)]
+    date: Option<Date>,
+}
+
+fn payment_open_invoices(ctx: &Ctx<'_>, a: OpenInvoicesArgs) -> CommandResult<Value> {
+    let c = find_party(ctx, &a.customer)?;
+    let amount = a.amount.unwrap_or_default().max(Decimal::ZERO);
+    let date = a.date.map_or_else(mc_store::today_utc, Ok)?;
+    let suggested = applications(ctx, &c.id, None, amount, date)?;
+    let l = Ledgerish::load(ctx)?;
+    let mut rows = Vec::new();
+    let mut applied = Decimal::ZERO;
+    for d in docs(ctx, "invoice")?
+        .iter()
+        .filter(|d| d.customer == c.id && !matches!(d.status.as_str(), "draft" | "void"))
+    {
+        let (_, bal, _) = invoice_state(d, &l, None);
+        if bal <= Decimal::ZERO {
+            continue;
+        }
+        let apply = suggested
+            .iter()
+            .find(|x| x.invoice == d.id)
+            .map_or(Decimal::ZERO, |x| x.amount);
+        applied = add(applied, apply)?;
+        rows.push(
+            json!({"id": d.id, "number": d.number, "date": d.date, "due_date": d.due_date,
+            "total": money(d.totals.total), "balance": money(bal), "apply": money(apply)}),
+        );
+    }
+    let credits = credits_of(ctx, &c.id, None)?
+        .iter()
+        .try_fold(Decimal::ZERO, |s, x| add(s, x.2))?;
+    Ok(
+        json!({"customer": c.id, "invoices": rows, "applied": money(applied),
+        "credit_left": money(sub(amount, applied)?), "existing_credit": money(credits)}),
+    )
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DepositPreviewArgs {
+    payments: Vec<String>,
+    #[serde(default)]
+    other_lines: Vec<DepositLine>,
+}
+
+fn deposit_preview(ctx: &Ctx<'_>, a: DepositPreviewArgs) -> CommandResult<Value> {
+    let mut total = Decimal::ZERO;
+    for r in &a.payments {
+        total = add(total, find_payment(ctx, r)?.amount)?;
+    }
+    for l in &a.other_lines {
+        total = add(total, l.amount)?;
+    }
+    Ok(json!({"total": money(total), "count": a.payments.len()}))
 }
 
 fn payment_get(ctx: &Ctx<'_>, a: PaymentRef) -> CommandResult<Value> {

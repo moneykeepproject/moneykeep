@@ -2,18 +2,24 @@
 //! staged through a clearing account. Requests run through the bank-feed network steps
 //! (no book transaction open); answers are parsed by `mc_import::processors`.
 //!
-//! Endpoints, from the vendors' API documentation:
-//! - Stripe (<https://docs.stripe.com/api/balance_transactions/list.md>): Basic auth
-//!   with the restricted key as user name (<https://docs.stripe.com/api/authentication.md>);
-//!   `GET /v1/balance_transactions?type=payout&created[gte]=…&limit=100&starting_after=…`
-//!   lists payouts (their `source` is the payout id), and
+//! Endpoints, from the vendors' API documentation (checked in connectivity-processors.md
+//! revision 2):
+//! - Stripe: Basic auth with the restricted key as user name
+//!   (<https://docs.stripe.com/api/authentication.md>);
+//!   `GET /v1/payouts?created[gte]=…&created[lte]=…&limit=100&starting_after=…` lists
+//!   payouts with their own status (<https://docs.stripe.com/api/payouts/list>);
 //!   `GET /v1/balance_transactions?payout=po_…&limit=100&starting_after=…` lists what a
-//!   payout paid; pages continue while `has_more`.
-//! - Square (<https://developer.squareup.com/docs/payouts-api/overview>,
-//!   <https://developer.squareup.com/docs/payouts-api/list-payout-entries>): Bearer token;
-//!   `GET /v2/locations`, `GET /v2/payouts?location_id=…&begin_time=…&end_time=…&cursor=…`
-//!   and `GET /v2/payouts/{payout_id}/payout-entries?cursor=…`; amounts in the
-//!   currency's smallest unit.
+//!   payout contains, and `GET /v1/balance_transactions?type=stripe_fee&created[gte]=…`
+//!   the fees, of which those in no payout read are staged on their own
+//!   (<https://docs.stripe.com/api/balance_transactions/list.md>); pages continue while
+//!   `has_more`. The connection test is `GET /v1/payouts?limit=1`.
+//! - Square (<https://developer.squareup.com/reference/square/payouts-api/list-payouts>,
+//!   <https://developer.squareup.com/reference/square/payouts-api/list-payout-entries>):
+//!   Bearer token and `Square-Version` on every request; `GET /v2/locations`
+//!   (MERCHANT_PROFILE_READ),
+//!   `GET /v2/payouts?location_id=…&begin_time=…&end_time=…&limit=100&cursor=…` and
+//!   `GET /v2/payouts/{payout_id}/payout-entries?limit=100&cursor=…` (PAYOUTS_READ);
+//!   amounts in the currency's smallest unit.
 //! - PayPal (<https://developer.paypal.com/docs/api/transaction-search/v1/>): a token from
 //!   `POST /v1/oauth2/token` (client credentials, Basic auth with the client id and
 //!   secret, body `grant_type=client_credentials`), then
@@ -37,6 +43,10 @@ use crate::connect::{
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
 pub(crate) const MODULE: &str = "payment-processing";
+/// The Square API version sent with every request
+/// (<https://developer.squareup.com/docs/build-basics/versioning-overview>); bumped
+/// deliberately after checking the changes, never "latest".
+pub const SQUARE_VERSION: &str = "2026-09-16";
 /// Days re-read before the last successful sync.
 const OVERLAP_DAYS: i64 = 10;
 
@@ -187,6 +197,8 @@ pub enum ProcError {
     Fetch(FetchError),
     Parse(String),
     Cancelled,
+    /// Square refused a request (401/403): the permission it needs.
+    Permission(u16, &'static str),
 }
 
 fn url(p: Provider, path_query: &str) -> String {
@@ -207,6 +219,8 @@ fn request(p: Provider, cred: &Credential, token: Option<&str>, path_query: &str
         (Provider::Square, Credential::Key(k)) => {
             r.headers
                 .push(("Authorization".into(), format!("Bearer {k}")));
+            r.headers
+                .push(("Square-Version".into(), SQUARE_VERSION.into()));
         }
         _ => {
             if let Some(t) = token {
@@ -243,7 +257,7 @@ fn token_request(cred: &Credential) -> HttpRequest {
 /// The request that checks a new credential.
 pub(crate) fn verify_request(p: Provider, cred: &Credential) -> HttpRequest {
     match p {
-        Provider::Stripe => request(p, cred, None, "/v1/balance_transactions?limit=1"),
+        Provider::Stripe => request(p, cred, None, "/v1/payouts?limit=1"),
         Provider::Square => request(p, cred, None, "/v2/locations"),
         Provider::PayPal => token_request(cred),
     }
@@ -264,6 +278,48 @@ fn parse_err(e: mc_import::ImportError) -> ProcError {
     ProcError::Parse(e.to_string())
 }
 
+/// A Square call whose refusal names the permission it needs.
+fn square_call(
+    send: &mut Send<'_>,
+    req: HttpRequest,
+    perm: &'static str,
+) -> Result<Vec<u8>, ProcError> {
+    call(send, req).map_err(|e| match e {
+        ProcError::Status(s @ (401 | 403)) => ProcError::Permission(s, perm),
+        e => e,
+    })
+}
+
+/// Every page of a Stripe list (`has_more` / `starting_after`).
+fn stripe_list(job: &ProcJob, send: &mut Send<'_>, base: &str) -> Result<Vec<Value>, ProcError> {
+    let mut out = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut q = base.to_owned();
+        if let Some(a) = &after {
+            q.push_str(&format!(
+                "&starting_after={}",
+                crate::connect::query_escape(a)
+            ));
+        }
+        let (items, more) = pp::stripe_page(&call(
+            send,
+            request(job.provider, &job.credential, None, &q),
+        )?)
+        .map_err(parse_err)?;
+        after = items
+            .last()
+            .and_then(|v| v.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        out.extend(items);
+        if !more || after.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Most pages read per list (a runaway guard).
 const MAX_PAGES: usize = 1000;
 
@@ -277,67 +333,39 @@ pub(crate) fn run(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, P
 }
 
 fn run_stripe(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcError> {
-    let p = job.provider;
     let mut data = ProcessorData::default();
-    let mut heads = Vec::new();
-    let mut after: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut q = format!(
-            "/v1/balance_transactions?type=payout&created%5Bgte%5D={}&created%5Blte%5D={}&limit=100",
-            job.since, job.until
+    let window = format!(
+        "created%5Bgte%5D={}&created%5Blte%5D={}&limit=100",
+        job.since, job.until
+    );
+    let heads = stripe_list(job, send, &format!("/v1/payouts?{window}"))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for v in &heads {
+        let mut po = pp::stripe_payout(v).map_err(parse_err)?;
+        let q = format!(
+            "/v1/balance_transactions?payout={}&limit=100",
+            crate::connect::query_escape(&po.id)
         );
-        if let Some(a) = &after {
-            q.push_str(&format!(
-                "&starting_after={}",
-                crate::connect::query_escape(a)
-            ));
-        }
-        let (items, more) = pp::stripe_page(&call(send, request(p, &job.credential, None, &q))?)
-            .map_err(parse_err)?;
-        after = items
-            .last()
-            .and_then(|v| v.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        for v in &items {
-            heads.push(pp::stripe_payout_head(v).map_err(parse_err)?);
-        }
-        if !more || after.is_none() {
-            break;
-        }
-    }
-    for mut po in heads {
-        let mut after: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let mut q = format!(
-                "/v1/balance_transactions?payout={}&limit=100",
-                crate::connect::query_escape(&po.id)
-            );
-            if let Some(a) = &after {
-                q.push_str(&format!(
-                    "&starting_after={}",
-                    crate::connect::query_escape(a)
-                ));
-            }
-            let (items, more) =
-                pp::stripe_page(&call(send, request(p, &job.credential, None, &q))?)
-                    .map_err(parse_err)?;
-            after = items
-                .last()
-                .and_then(|v| v.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            for v in &items {
-                let e = pp::stripe_entry(v).map_err(parse_err)?;
-                if e.kind != "payout" {
-                    po.entries.push(e);
-                }
-            }
-            if !more || after.is_none() {
-                break;
+        for v in stripe_list(job, send, &q)? {
+            let e = pp::stripe_entry(&v).map_err(parse_err)?;
+            seen.insert(e.id.clone());
+            if e.category != Category::Transfer {
+                po.entries.push(e);
             }
         }
         data.payouts.push(po);
+    }
+    // Fees in no payout read (billed on their own) are staged as their own rows.
+    let fees = stripe_list(
+        job,
+        send,
+        &format!("/v1/balance_transactions?type=stripe_fee&{window}"),
+    )?;
+    for v in &fees {
+        let e = pp::stripe_entry(v).map_err(parse_err)?;
+        if !seen.contains(&e.id) {
+            data.loose.push(e);
+        }
     }
     Ok(data)
 }
@@ -346,7 +374,11 @@ fn run_square(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcE
     let p = job.provider;
     let mut data = ProcessorData::default();
     let (locations, _) = pp::square_page(
-        &call(send, request(p, &job.credential, None, "/v2/locations"))?,
+        &square_call(
+            send,
+            request(p, &job.credential, None, "/v2/locations"),
+            "MERCHANT_PROFILE_READ",
+        )?,
         "locations",
     )
     .map_err(parse_err)?;
@@ -368,7 +400,7 @@ fn run_square(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcE
         let mut payouts = Vec::new();
         for _ in 0..MAX_PAGES {
             let mut q = format!(
-                "/v2/payouts?location_id={}&begin_time={}&end_time={}",
+                "/v2/payouts?location_id={}&begin_time={}&end_time={}&limit=100",
                 crate::connect::query_escape(&lid),
                 crate::connect::query_escape(&pp::rfc3339(job.since)),
                 crate::connect::query_escape(&pp::rfc3339(job.until)),
@@ -377,7 +409,7 @@ fn run_square(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcE
                 q.push_str(&format!("&cursor={}", crate::connect::query_escape(c)));
             }
             let (items, next) = pp::square_page(
-                &call(send, request(p, &job.credential, None, &q))?,
+                &square_call(send, request(p, &job.credential, None, &q), "PAYOUTS_READ")?,
                 "payouts",
             )
             .map_err(parse_err)?;
@@ -396,14 +428,14 @@ fn run_square(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcE
             let mut cursor: Option<String> = None;
             for _ in 0..MAX_PAGES {
                 let mut q = format!(
-                    "/v2/payouts/{}/payout-entries",
+                    "/v2/payouts/{}/payout-entries?limit=100",
                     crate::connect::query_escape(&po.id)
                 );
                 if let Some(c) = &cursor {
-                    q.push_str(&format!("?cursor={}", crate::connect::query_escape(c)));
+                    q.push_str(&format!("&cursor={}", crate::connect::query_escape(c)));
                 }
                 let (items, next) = pp::square_page(
-                    &call(send, request(p, &job.credential, None, &q))?,
+                    &square_call(send, request(p, &job.credential, None, &q), "PAYOUTS_READ")?,
                     "payout_entries",
                 )
                 .map_err(parse_err)?;
@@ -447,10 +479,15 @@ fn run_paypal(job: &ProcJob, send: &mut Send<'_>) -> Result<ProcessorData, ProcE
             page += 1;
         }
     }
-    let (payouts, pending) = pp::paypal_group(entries);
+    let (payouts, rest, mut loose) = pp::paypal_group(entries);
+    // Fees after the last withdrawal are staged on their own; the rest waits.
+    let (fees, pending): (Vec<Entry>, Vec<Entry>) =
+        rest.into_iter().partition(|e| e.category == Category::Fee);
+    loose.extend(fees);
     Ok(ProcessorData {
         payouts,
         pending,
+        loose,
         warnings,
     })
 }
@@ -464,6 +501,12 @@ pub(crate) struct Posted {
     pub totals: BTreeMap<String, String>,
     #[serde(default)]
     pub changes: u32,
+    /// Posted in detailed mode (the payout went through the transit account).
+    #[serde(default)]
+    pub detailed: bool,
+    /// A reversal was staged after the payout failed.
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 /// A processor connection's accounting choices.
@@ -491,6 +534,17 @@ pub(crate) struct ProcSettings {
     /// PayPal: entries pending payout at the last sync.
     #[serde(default)]
     pub pending_count: usize,
+    /// Payouts still on the way at the last sync: the oldest one's creation (epoch
+    /// seconds), so the next sync reads it again.
+    #[serde(default)]
+    pub waiting_since: Option<i64>,
+    /// Entries staged on their own (outside a payout); a later payout that contains
+    /// one does not post it again.
+    #[serde(default)]
+    pub loose: std::collections::BTreeSet<String>,
+    /// The latest withdrawal to the bank (epoch seconds).
+    #[serde(default)]
+    pub last_withdrawal: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -626,7 +680,12 @@ pub(crate) fn plan(
         Some(t) => t.saturating_sub(OVERLAP_DAYS * 86_400),
         None => now.saturating_sub(history * 86_400),
     };
-    if let Some(ps) = conn.processor.as_ref().and_then(|s| s.pending_since) {
+    for ps in conn
+        .processor
+        .iter()
+        .flat_map(|s| [s.pending_since, s.waiting_since])
+        .flatten()
+    {
         since = since.min(ps);
     }
     if p == Provider::PayPal {
@@ -700,6 +759,18 @@ pub(crate) fn apply(
                 &format!("The answer was refused: {m}"),
             );
             backoff(conn, now);
+            return Ok(crate::connect::error_json(conn));
+        }
+        Err(ProcError::Permission(_, perm)) => {
+            conn.status = "needs_attention".into();
+            note_error(
+                conn,
+                "rejected",
+                &format!(
+                    "{} refused access: the access token needs the {perm} permission — reconnect with a token that has it.",
+                    p.title()
+                ),
+            );
             return Ok(crate::connect::error_json(conn));
         }
         Err(ProcError::Cancelled) => {
@@ -797,10 +868,16 @@ fn invoice_in(ctx: &Ctx<'_>, text: &str) -> CommandResult<Option<String>> {
 }
 
 /// Category totals of a payout's entries: gross by category, fees as one negative
-/// total.
-fn totals(entries: &[Entry]) -> BTreeMap<Category, Decimal> {
+/// total. Entries already staged on their own (`skip`) are left out.
+fn totals(
+    entries: &[Entry],
+    skip: &std::collections::BTreeSet<String>,
+) -> BTreeMap<Category, Decimal> {
     let mut t: BTreeMap<Category, Decimal> = BTreeMap::new();
-    for e in entries.iter().filter(|e| e.category != Category::Transfer) {
+    for e in entries
+        .iter()
+        .filter(|e| e.category != Category::Transfer && !skip.contains(&e.id))
+    {
         let x = t.entry(e.category).or_default();
         *x = add(*x, e.gross);
         if !e.fee.is_zero() {
@@ -895,8 +972,78 @@ fn base_row(
     }
 }
 
+/// The section a payout (or entry) goes to, created on first use; the pipeline maps
+/// it to the clearing account by its key.
+#[allow(clippy::too_many_arguments)]
+fn section_key(
+    ctx: &Ctx<'_>,
+    sections: &mut BTreeMap<String, Section>,
+    conn: &ConnDoc,
+    p: Provider,
+    clearing: AccountId,
+    base: &str,
+    location: Option<&str>,
+    location_name: Option<&str>,
+) -> CommandResult<String> {
+    let key = match location {
+        Some(l) => format!("processor:{}:{l}", conn.id),
+        None => format!("processor:{}", conn.id),
+    };
+    if ctx.tx.get_doc(DocTable::ImportAccountMap, &key)?.is_none() {
+        ctx.save_doc(
+            DocTable::ImportAccountMap,
+            &key,
+            Some(&Doc {
+                id: key.clone(),
+                grp: None,
+                ord: 0,
+                json: json!({"key": key, "account": clearing}),
+            }),
+        )?;
+    }
+    let name = match location_name {
+        Some(n) if !n.is_empty() => format!("{} — {n}", p.title()),
+        _ => p.title().to_owned(),
+    };
+    sections.entry(key.clone()).or_insert_with(|| Section {
+        account_key: Some(key.clone()),
+        account_name: Some(name),
+        currency: CommodityCode::new(base).ok(),
+        ..Section::default()
+    });
+    Ok(key)
+}
+
+/// Where a posted payout's money went: the account on the other side of the transfer
+/// out of the clearing account (the matched bank deposit) on or after the payout.
+fn deposit_account(
+    ctx: &Ctx<'_>,
+    clearing: AccountId,
+    net: Decimal,
+    from: Date,
+) -> CommandResult<Option<AccountId>> {
+    for sp in ctx.tx.account_splits(clearing, Some(from), None)? {
+        if sp.quantity != -net {
+            continue;
+        }
+        if let Some(t) = ctx.tx.transaction(sp.txn_id)? {
+            if let Some(o) = t.splits.iter().find(|x| x.account != clearing) {
+                return Ok(Some(o.account));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// "on the way", "failed" and the like: statuses of payouts that are not posted.
+fn is_failed(status: &str) -> bool {
+    matches!(status, "failed" | "canceled" | "cancelled")
+}
+
 /// The statement of a processor fetch: sections per location (Square) or one, rows per
-/// payout (summary) or per entry plus the payout (detailed).
+/// payout (summary) or per entry plus the payout (detailed), reversals of posted
+/// payouts that failed, and entries outside any payout as their own rows.
+#[allow(clippy::too_many_lines)]
 fn build(
     ctx: &Ctx<'_>,
     c: &Connector,
@@ -939,6 +1086,9 @@ fn build(
     st.warnings.extend(data.warnings.iter().cloned());
     let mut sections: BTreeMap<String, Section> = BTreeMap::new();
     let mut line = 0_usize;
+    let mut waiting: Option<i64> = None;
+    // Entries staged on their own before this sync (a payout holding one leaves it out).
+    let earlier_loose = s.loose.clone();
     for po in &data.payouts {
         if po.currency != base {
             st.warnings.push(format!(
@@ -953,46 +1103,128 @@ fn build(
             );
             continue;
         }
-        if matches!(po.status.as_str(), "failed" | "canceled" | "cancelled") {
+        let shown_net = mc_core::currency::format_amount(po.net, Some(po.net.scale()));
+        if is_failed(&po.status) {
+            let why = po
+                .failure_code
+                .as_deref()
+                .map(|f| format!(" ({f})"))
+                .unwrap_or_default();
+            let posted = s.posted.get(&po.id).cloned();
+            match posted {
+                Some(old) if !old.reversed => {
+                    // Posted earlier: the money comes back to the processor balance.
+                    let key = section_key(
+                        ctx,
+                        &mut sections,
+                        conn,
+                        p,
+                        clearing,
+                        &base,
+                        po.location.as_deref(),
+                        po.location_name.as_deref(),
+                    )?;
+                    let old_net: Decimal = old.net.parse().unwrap_or(po.net);
+                    let counter = if old.detailed {
+                        s.transit.as_deref().and_then(account_id)
+                    } else {
+                        deposit_account(ctx, clearing, old_net, date_of(c, po.arrival)?)?
+                    };
+                    let mut row = base_row(
+                        format!("{}:{}#reversal", p.key(), po.id),
+                        date_of(c, c.now())?,
+                        old_net,
+                        format!("{} payout reversal", p.title()),
+                        po.id.clone(),
+                        json!({"payout": po.id, "status": po.status, "failure_code": po.failure_code})
+                            .to_string(),
+                    );
+                    row.splits.push(RawSplit {
+                        category_hint: counter.map(|a| chart.full_name(a)).unwrap_or_default(),
+                        amount: old_net,
+                        memo: "Payout reversed".into(),
+                        class_hint: None,
+                    });
+                    row.review = Some(format!(
+                        "{} payout {} {}{why} after it was posted: {} goes back to {}; check the account it was paid to",
+                        p.title(),
+                        po.id,
+                        po.status,
+                        mc_core::currency::format_amount(old_net, Some(old_net.scale())),
+                        chart.full_name(clearing)
+                    ));
+                    line += 1;
+                    row.line = line;
+                    if let Some(sec) = sections.get_mut(&key) {
+                        sec.rows.push(row);
+                    }
+                    s.posted.insert(
+                        po.id.clone(),
+                        Posted {
+                            reversed: true,
+                            ..old
+                        },
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    st.warnings.push(format!(
+                        "{} payout {} of {shown_net} {}{why}: nothing posted",
+                        p.title(),
+                        po.id,
+                        po.status
+                    ));
+                    listed.push(
+                        json!({"payout": po.id, "status": po.status, "net": po.net.to_string(),
+                        "failure_code": po.failure_code, "reason": "failed"}),
+                    );
+                }
+            }
+            continue;
+        }
+        if po.status != "paid" {
             st.warnings.push(format!(
-                "{} payout {} {}: nothing posted; check the processor",
+                "{} payout {} of {shown_net} is on the way ({})",
                 p.title(),
                 po.id,
                 po.status
             ));
-            listed.push(json!({"payout": po.id, "status": po.status, "reason": "failed"}));
+            listed.push(
+                json!({"payout": po.id, "status": po.status, "net": po.net.to_string(),
+                "reason": "on the way"}),
+            );
+            let since = if po.created > 0 {
+                po.created
+            } else {
+                po.arrival
+            };
+            waiting = Some(waiting.map_or(since, |w| w.min(since)));
             continue;
         }
-        let key = match &po.location {
-            Some(l) => format!("processor:{}:{l}", conn.id),
-            None => format!("processor:{}", conn.id),
+        s.last_withdrawal = Some(s.last_withdrawal.map_or(po.arrival, |w| w.max(po.arrival)));
+        let key = section_key(
+            ctx,
+            &mut sections,
+            conn,
+            p,
+            clearing,
+            &base,
+            po.location.as_deref(),
+            po.location_name.as_deref(),
+        )?;
+        let Some(section) = sections.get_mut(&key) else {
+            continue;
         };
-        let name = match &po.location_name {
-            Some(n) if !n.is_empty() => format!("{} — {n}", p.title()),
-            _ => p.title().to_owned(),
-        };
-        // The pipeline maps the section to the clearing account by its key.
-        if ctx.tx.get_doc(DocTable::ImportAccountMap, &key)?.is_none() {
-            ctx.save_doc(
-                DocTable::ImportAccountMap,
-                &key,
-                Some(&Doc {
-                    id: key.clone(),
-                    grp: None,
-                    ord: 0,
-                    json: json!({"key": key, "account": clearing}),
-                }),
-            )?;
-        }
-        let section = sections.entry(key.clone()).or_insert_with(|| Section {
-            account_key: Some(key.clone()),
-            account_name: Some(name),
-            currency: CommodityCode::new(&base).ok(),
-            ..Section::default()
-        });
         let date = date_of(c, po.arrival)?;
-        let t = totals(&po.entries);
-        let sum = t.values().fold(Decimal::ZERO, |a, v| add(a, *v));
+        let t = totals(&po.entries, &earlier_loose);
+        // Entries of this payout already posted on their own: their net is already in
+        // the clearing account.
+        let already = po
+            .entries
+            .iter()
+            .filter(|e| e.category != Category::Transfer && earlier_loose.contains(&e.id))
+            .fold(Decimal::ZERO, |a, e| add(a, e.net()));
+        let sum = add(t.values().fold(Decimal::ZERO, |a, v| add(a, *v)), already);
         let raw = breakdown(po, &t).to_string();
         let ext = format!("{}:{}", p.key(), po.id);
         // A payout seen before with other amounts: stage the difference for review.
@@ -1003,6 +1235,8 @@ fn build(
                 .map(|(k, v)| (k.key().to_owned(), v.to_string()))
                 .collect(),
             changes: 0,
+            detailed,
+            reversed: false,
         };
         if let Some(old) = s.posted.get(&po.id).cloned() {
             if old.net != posted_now.net || old.totals != posted_now.totals {
@@ -1039,6 +1273,7 @@ fn build(
                     po.id.clone(),
                     Posted {
                         changes: old.changes + 1,
+                        detailed: old.detailed,
                         ..posted_now
                     },
                 );
@@ -1046,7 +1281,7 @@ fn build(
             }
         }
         s.posted.insert(po.id.clone(), posted_now);
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = po.entries.iter().filter_map(|e| e.note.clone()).collect();
         if sum != po.net {
             notes.push(format!(
                 "the entries add up to {sum}, the payout is {}",
@@ -1057,45 +1292,11 @@ fn build(
             for e in po
                 .entries
                 .iter()
-                .filter(|e| e.category != Category::Transfer)
+                .filter(|e| e.category != Category::Transfer && !earlier_loose.contains(&e.id))
             {
-                let mut row = base_row(
-                    format!("{}:{}", p.key(), e.id),
-                    date_of(c, if e.created > 0 { e.created } else { po.arrival })?,
-                    e.net(),
-                    if e.description.is_empty() {
-                        e.kind.clone()
-                    } else {
-                        e.description.clone()
-                    },
-                    e.id.clone(),
-                    json!({"payout": po.id, "entry": e.id, "kind": e.kind}).to_string(),
-                );
-                let (sp, review) = split_for(ctx, &chart, s, e.category, e.gross)?;
-                let mut needs = review;
-                row.splits.push(sp);
-                if !e.fee.is_zero() {
-                    let (f, r2) = split_for(ctx, &chart, s, Category::Fee, -e.fee)?;
-                    needs |= r2;
-                    row.splits.push(f);
-                }
-                if e.category == Category::Sale && s.match_invoices {
-                    if let Some(n) = invoice_in(ctx, &e.description)? {
-                        row.invoices.push(InvoiceApply {
-                            number: n,
-                            amount: e.gross,
-                        });
-                    }
-                }
-                if needs {
-                    row.review = Some(format!(
-                        "map the {} account",
-                        label(e.category).to_lowercase()
-                    ));
-                }
+                let row = entry_row(ctx, c, &chart, s, p, e, Some(&po.id), po.arrival)?;
                 line += 1;
-                row.line = line;
-                section.rows.push(row);
+                section.rows.push(RawRow { line, ..row });
             }
             let mut row = base_row(
                 format!("{ext}:payout"),
@@ -1119,10 +1320,13 @@ fn build(
             section.rows.push(row);
             continue;
         }
+        // Entries posted on their own earlier are already in the clearing account: the
+        // row adds only the rest (the bank deposit still matches the payout's net, see
+        // `deposit_source`).
         let mut row = base_row(
             ext,
             date,
-            po.net,
+            sub(po.net, already),
             format!("{} payout", p.title()),
             po.id.clone(),
             raw,
@@ -1161,6 +1365,25 @@ fn build(
         row.line = line;
         section.rows.push(row);
     }
+    // Entries outside any payout: their own rows against the clearing account.
+    for e in &data.loose {
+        if e.currency != base {
+            st.warnings.push(format!(
+                "{} entry {} is in {}: multi-currency needed; not posted",
+                p.title(),
+                e.id,
+                e.currency
+            ));
+            continue;
+        }
+        let key = section_key(ctx, &mut sections, conn, p, clearing, &base, None, None)?;
+        let row = entry_row(ctx, c, &chart, s, p, e, None, c.now())?;
+        line += 1;
+        if let Some(sec) = sections.get_mut(&key) {
+            sec.rows.push(RawRow { line, ..row });
+        }
+        s.loose.insert(e.id.clone());
+    }
     if !data.pending.is_empty() {
         let n = data.pending.len();
         st.warnings.push(format!(
@@ -1170,8 +1393,20 @@ fn build(
             p.title()
         ));
     }
-    s.pending_since = data.pending.iter().map(|e| e.created).min();
+    // PayPal fees after the last withdrawal are re-read with the pending entries, so
+    // the payout that later holds them is seen whole.
+    s.pending_since = data
+        .pending
+        .iter()
+        .chain(
+            data.loose
+                .iter()
+                .filter(|e| e.category == Category::Fee && p == Provider::PayPal),
+        )
+        .map(|e| e.created)
+        .min();
     s.pending_count = data.pending.len();
+    s.waiting_since = waiting;
     for (_, mut sec) in sections {
         let dates: Vec<Date> = sec.rows.iter().map(|r| r.date).collect();
         sec.period = match (dates.iter().min(), dates.iter().max()) {
@@ -1181,6 +1416,73 @@ fn build(
         st.sections.push(sec);
     }
     Ok((st, listed))
+}
+
+/// One entry as its own row against the clearing account: detailed mode, or an entry
+/// outside any payout.
+#[allow(clippy::too_many_arguments)]
+fn entry_row(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    chart: &Chart,
+    s: &ProcSettings,
+    p: Provider,
+    e: &Entry,
+    payout: Option<&str>,
+    fallback_time: i64,
+) -> CommandResult<RawRow> {
+    let mut row = base_row(
+        format!("{}:{}", p.key(), e.id),
+        date_of(
+            c,
+            if e.created > 0 {
+                e.created
+            } else {
+                fallback_time
+            },
+        )?,
+        e.net(),
+        if e.description.is_empty() {
+            e.kind.clone()
+        } else {
+            e.description.clone()
+        },
+        e.id.clone(),
+        json!({"payout": payout, "entry": e.id, "kind": e.kind}).to_string(),
+    );
+    let (sp, review) = split_for(ctx, chart, s, e.category, e.gross)?;
+    let mut needs = review;
+    row.splits.push(sp);
+    if !e.fee.is_zero() {
+        let (f, r2) = split_for(ctx, chart, s, Category::Fee, -e.fee)?;
+        needs |= r2;
+        row.splits.push(f);
+    }
+    if e.category == Category::Sale && s.match_invoices {
+        if let Some(n) = invoice_in(ctx, &e.description)? {
+            row.invoices.push(InvoiceApply {
+                number: n,
+                amount: e.gross,
+            });
+        }
+    }
+    let mut notes = Vec::new();
+    if payout.is_none() {
+        notes.push(format!("{} {} outside any payout", p.title(), e.kind));
+    }
+    if let Some(n) = &e.note {
+        notes.push(n.clone());
+    }
+    if needs {
+        notes.push(format!(
+            "map the {} account",
+            label(e.category).to_lowercase()
+        ));
+    }
+    if !notes.is_empty() && (needs || e.note.is_some()) {
+        row.review = Some(notes.join("; "));
+    }
+    Ok(row)
 }
 
 // ----- commands ---------------------------------------------------------------------------
@@ -1347,6 +1649,42 @@ pub(crate) fn unmatched_notices(ctx: &Ctx<'_>, today: Date) -> CommandResult<Vec
     Ok(out)
 }
 
+/// Notes for the Accounts list: a PayPal clearing account with a balance and no
+/// withdrawal to the bank in the last 30 days is money "held at PayPal".
+pub(crate) fn account_notes(
+    ctx: &Ctx<'_>,
+    today: Date,
+) -> CommandResult<BTreeMap<AccountId, String>> {
+    let mut out = BTreeMap::new();
+    for conn in crate::connect::connections(ctx)? {
+        if conn.provider != Provider::PayPal.key() {
+            continue;
+        }
+        let Some(s) = &conn.processor else { continue };
+        let Some(acc) = s.clearing.as_deref().and_then(account_id) else {
+            continue;
+        };
+        let recent = match s.last_withdrawal {
+            Some(t) => {
+                mc_import::simplefin::epoch_date(t, 0).is_ok_and(|d| d.days_until(today) <= 30)
+            }
+            None => false,
+        };
+        if recent {
+            continue;
+        }
+        let balance = ctx
+            .tx
+            .account_splits(acc, None, Some(today))?
+            .iter()
+            .fold(Decimal::ZERO, |a, x| add(a, x.quantity));
+        if !balance.is_zero() {
+            out.insert(acc, "held at PayPal".to_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// A bank deposit that equals a processor payout waiting in a clearing account (within
 /// the match window): the clearing account is proposed as the other side.
 pub(crate) fn deposit_source(
@@ -1368,7 +1706,22 @@ pub(crate) fn deposit_source(
             let splits = ctx
                 .tx
                 .account_splits(acc, date.add_days(-w), date.add_days(w))?;
-            let incoming = splits.iter().find(|s| s.quantity == amount);
+            // A payout row's amount, or a payout whose net is the amount (its row may
+            // hold less when some entries were posted on their own earlier).
+            let payouts: Vec<String> = conn
+                .processor
+                .iter()
+                .flat_map(|s| s.posted.iter())
+                .filter(|(_, x)| x.net.parse::<Decimal>().ok() == Some(amount))
+                .map(|(id, _)| format!(":{}:{id}", conn.provider))
+                .collect();
+            let incoming = splits.iter().find(|s| {
+                s.quantity == amount
+                    || (s.quantity > Decimal::ZERO
+                        && s.fingerprint.as_ref().is_some_and(|f| {
+                            f.starts_with("ext:") && payouts.iter().any(|x| f.ends_with(x.as_str()))
+                        }))
+            });
             let Some(inc) = incoming else { continue };
             let taken = splits
                 .iter()
@@ -1396,10 +1749,12 @@ pub type SeenRequest = (HttpMethod, String, Vec<String>, bool, Option<String>);
 
 #[derive(Debug, Default)]
 pub struct FakeProcState {
-    /// Stripe `type=payout` balance transactions.
+    /// Stripe Payout objects (`/v1/payouts`).
     pub stripe_payouts: Vec<Value>,
     /// Stripe balance transactions by payout id.
     pub stripe_entries: BTreeMap<String, Vec<Value>>,
+    /// Stripe `type=stripe_fee` balance transactions (all fees, in payouts or not).
+    pub stripe_fees: Vec<Value>,
     pub square_locations: Vec<Value>,
     /// Square payouts by location id.
     pub square_payouts: BTreeMap<String, Vec<Value>>,
@@ -1411,6 +1766,8 @@ pub struct FakeProcState {
     pub page_size: usize,
     /// Answer every data request with this status.
     pub status: Option<u16>,
+    /// Answer requests whose path ends with the text with the status.
+    pub status_for: Vec<(String, u16)>,
     /// Pad answers to this many bytes (oversize tests).
     pub pad_to: usize,
     /// Requests seen: (method, url, header names, Basic credentials given, body).
@@ -1536,6 +1893,44 @@ impl crate::connect::Fetcher for FakeProcessors {
         if let Some(code) = s.status {
             return status(code);
         }
+        if let Some((_, code)) = s
+            .status_for
+            .iter()
+            .find(|(p, _)| path.ends_with(p.as_str()))
+        {
+            return status(*code);
+        }
+        // Square answers only requests that name the API version.
+        if path.contains("/v2/")
+            && !req
+                .headers
+                .iter()
+                .any(|h| h.0 == "Square-Version" && h.1 == SQUARE_VERSION)
+        {
+            return Ok(HttpResponse {
+                status: 400,
+                body: br#"{"errors":[{"category":"INVALID_REQUEST_ERROR","code":"BAD_REQUEST"}]}"#
+                    .to_vec(),
+            });
+        }
+        if path.ends_with("/v1/payouts") {
+            if !req
+                .basic
+                .as_ref()
+                .is_some_and(|(k, _)| k.starts_with("rk_"))
+            {
+                return status(401);
+            }
+            let after = query(&req.url, "starting_after");
+            let limit = query(&req.url, "limit")
+                .and_then(|l| l.parse().ok())
+                .unwrap_or(size);
+            let (data, more) = page_of(&s.stripe_payouts, size.min(limit), after.as_deref());
+            return answer(
+                json!({"object": "list", "url": "/v1/payouts", "has_more": more, "data": data}),
+                &s,
+            );
+        }
         if path.ends_with("/v1/balance_transactions") {
             let key_ok = req
                 .basic
@@ -1545,8 +1940,8 @@ impl crate::connect::Fetcher for FakeProcessors {
                 return status(401);
             }
             let after = query(&req.url, "starting_after");
-            let items: Vec<Value> = if query(&req.url, "type").as_deref() == Some("payout") {
-                s.stripe_payouts.clone()
+            let items: Vec<Value> = if query(&req.url, "type").as_deref() == Some("stripe_fee") {
+                s.stripe_fees.clone()
             } else if let Some(po) = query(&req.url, "payout") {
                 s.stripe_entries.get(&po).cloned().unwrap_or_default()
             } else {

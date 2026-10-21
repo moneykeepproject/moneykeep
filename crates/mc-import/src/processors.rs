@@ -3,14 +3,17 @@
 //! entries. Pure: the requests are made by the caller.
 //!
 //! Field names, enums and paging come from the vendors' API documentation:
-//! - Stripe balance transactions: <https://docs.stripe.com/api/balance_transactions/list.md>,
+//! - Stripe payouts: <https://docs.stripe.com/api/payouts/list> (the Payout object);
+//!   balance transactions <https://docs.stripe.com/api/balance_transactions/list.md>,
 //!   types <https://docs.stripe.com/reports/balance-transaction-types.md>, reporting
-//!   categories <https://docs.stripe.com/reports/reporting-categories.md>,
+//!   categories <https://docs.stripe.com/reports/reporting-categories>,
 //!   authentication <https://docs.stripe.com/api/authentication.md>.
-//! - Square payouts: <https://developer.squareup.com/docs/payouts-api/overview>, payout
-//!   entries <https://developer.squareup.com/docs/payouts-api/list-payout-entries>.
+//! - Square payouts: <https://developer.squareup.com/reference/square/payouts-api/list-payouts>,
+//!   payout entries <https://developer.squareup.com/reference/square/payouts-api/list-payout-entries>.
 //! - PayPal transaction search: <https://developer.paypal.com/docs/api/transaction-search/v1/>,
-//!   guide <https://developer.paypal.com/docs/transaction-search>.
+//!   event codes <https://developer.paypal.com/docs/transaction-search/transaction-event-codes/>.
+//!
+//! (connectivity-processors.md revision 2 records the vendor details checked.)
 
 use mc_core::Decimal;
 use serde::{Deserialize, Serialize};
@@ -93,6 +96,9 @@ pub struct Entry {
     pub description: String,
     /// The provider's own kind (Stripe type, Square entry type, PayPal event code).
     pub kind: String,
+    /// Why this entry needs a look in review (unmapped code, amounts that disagree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Entry {
@@ -107,6 +113,12 @@ pub struct Payout {
     pub id: String,
     /// Epoch seconds of the arrival (or withdrawal) date.
     pub arrival: i64,
+    /// Epoch seconds the payout was created (re-reads of payouts still on the way).
+    #[serde(default)]
+    pub created: i64,
+    /// Stripe: why a payout failed (`failure_code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<String>,
     pub currency: String,
     /// Amount sent to the bank.
     pub net: Decimal,
@@ -126,6 +138,11 @@ pub struct ProcessorData {
     pub payouts: Vec<Payout>,
     /// PayPal: entries after the last withdrawal ("pending payout").
     pub pending: Vec<Entry>,
+    /// Entries outside any payout, staged as their own rows against the clearing
+    /// account: Stripe fees with no payout, PayPal fees after the last withdrawal, and
+    /// PayPal transfers that are not withdrawals to the bank.
+    #[serde(default)]
+    pub loose: Vec<Entry>,
     pub warnings: Vec<String>,
 }
 
@@ -273,26 +290,32 @@ pub fn stripe_entry(v: &Value) -> ImportResult<Entry> {
         currency,
         kind,
         id,
+        note: None,
     })
 }
 
-/// A payout from its `type=payout` balance transaction: the payout id is the
-/// transaction's `source`, the amount sent is −`amount`, the arrival is `available_on`.
-pub fn stripe_payout_head(v: &Value) -> ImportResult<Payout> {
-    let id = s(v, "source");
+/// A Stripe Payout object (<https://docs.stripe.com/api/payouts/object>): `amount` is
+/// what is sent to the bank (minor units), `arrival_date` when it is expected, `status`
+/// one of `paid`, `pending`, `in_transit`, `canceled`, `failed`, and `failure_code`
+/// says why a payout failed.
+pub fn stripe_payout(v: &Value) -> ImportResult<Payout> {
+    let id = s(v, "id");
     if !id.starts_with("po_") {
-        return Err(invalid("a Stripe payout transaction has no payout id"));
+        return Err(invalid("a Stripe payout has no payout id"));
     }
     let currency = s(v, "currency").to_ascii_uppercase();
-    let arrival = match int(v, "available_on")? {
-        0 => int(v, "created")?,
+    let created = int(v, "created")?;
+    let arrival = match int(v, "arrival_date")? {
+        0 => created,
         t => t,
     };
     Ok(Payout {
-        net: -minor(int(v, "amount")?, &currency),
+        net: minor(int(v, "amount")?, &currency),
         status: s(v, "status").to_lowercase(),
+        failure_code: Some(clean(&s(v, "failure_code"))).filter(|c| !c.is_empty()),
         id,
         arrival,
+        created,
         currency,
         location: None,
         location_name: None,
@@ -383,6 +406,8 @@ pub fn square_payout(v: &Value) -> ImportResult<Payout> {
     Ok(Payout {
         id,
         arrival,
+        created: rfc3339_epoch(&s(v, "created_at")),
+        failure_code: None,
         currency,
         net,
         status: s(v, "status").to_lowercase(),
@@ -392,7 +417,9 @@ pub fn square_payout(v: &Value) -> ImportResult<Payout> {
     })
 }
 
-/// A Square payout entry: the fee is gross − net.
+/// A Square payout entry from `gross_amount_money`, `fee_amount_money` and
+/// `net_amount_money`; gross − fee must equal net, else the entry is noted for review.
+/// Without a fee amount the fee is gross − net.
 pub fn square_entry(v: &Value) -> ImportResult<Entry> {
     let id = s(v, "id");
     if id.is_empty() {
@@ -404,6 +431,12 @@ pub fn square_entry(v: &Value) -> ImportResult<Entry> {
         Some(_) => money(v, "net_amount_money")?.0,
         None => gross,
     };
+    let fee = match v.get("fee_amount_money") {
+        Some(Value::Object(_)) => money(v, "fee_amount_money")?.0,
+        _ => gross.checked_sub(net).unwrap_or_default(),
+    };
+    let note = (gross.checked_sub(fee) != Some(net))
+        .then(|| format!("Square entry {id}: gross {gross} minus fee {fee} is not the net {net}"));
     let payment = v
         .as_object()
         .and_then(|o| {
@@ -419,13 +452,14 @@ pub fn square_entry(v: &Value) -> ImportResult<Entry> {
     };
     Ok(Entry {
         category: square_category(&kind),
-        fee: gross.checked_sub(net).unwrap_or_default(),
+        fee,
         gross,
         created: rfc3339_epoch(&s(v, "effective_at")),
         currency,
         description: clean(&description),
         kind,
         id,
+        note,
     })
 }
 
@@ -441,22 +475,58 @@ pub fn paypal_token(body: &[u8]) -> ImportResult<String> {
     Ok(t)
 }
 
-/// Category of a PayPal transaction event code, by its group (`Txxyy`: the first two
-/// digits name the group in the transaction search reference,
-/// <https://developer.paypal.com/docs/api/transaction-search/v1/>).
-pub fn paypal_category(code: &str, gross: Decimal) -> Category {
+/// PayPal withdrawals to the bank: the only codes that end a payout group.
+pub const PAYPAL_WITHDRAWALS: [&str; 3] = ["T0400", "T0401", "T0403"];
+
+/// Category of a PayPal transaction event code, and why it needs review when it does.
+/// Event codes (<https://developer.paypal.com/docs/transaction-search/transaction-event-codes/>),
+/// as tabled in connectivity-processors.md revision 2 (R2.3):
+///
+/// | Code(s) | Category | Note |
+/// |---|---|---|
+/// | T0000–T0099, gross > 0 | sale | received payments |
+/// | T0000–T0099, gross ≤ 0 | other | money sent from the balance; review |
+/// | T0100–T0199 | fee | |
+/// | T0200–T0299 | other | currency conversion: multi-currency needed |
+/// | T0400, T0401, T0403 | transfer | withdrawal to the bank (payout boundary) |
+/// | other T04xx | transfer | review |
+/// | T1106 | dispute | reversal initiated by PayPal |
+/// | T1107 | refund | refund initiated by the merchant |
+/// | T1108, T1109 | fee | fee reversal / refund (a positive amount reduces fees) |
+/// | other T11xx | refund | review |
+/// | T1201 | dispute | chargeback |
+/// | T1202 | dispute_reversal | chargeback reversal |
+/// | other T12xx | dispute | review |
+/// | T15xx, T21xx | reserve | holds and releases |
+/// | anything else | other | review |
+pub fn paypal_category(code: &str, gross: Decimal) -> (Category, Option<String>) {
     let group = code.get(1..3).unwrap_or("");
+    let review = |why: &str| Some(format!("PayPal event {code}: {why}"));
     match (group, code) {
-        (_, "T1107") => Category::Refund,
-        (_, "T1201") | (_, "T1106") => Category::Dispute,
-        (_, "T1202") => Category::DisputeReversal,
-        ("00", _) if gross > Decimal::ZERO => Category::Sale,
-        ("01", _) => Category::Fee,
-        ("04", _) => Category::Transfer,
-        ("11", _) => Category::Refund,
-        ("12", _) => Category::Adjustment,
-        ("15", _) | ("21", _) => Category::Reserve,
-        _ => Category::Other,
+        ("00", _) if gross > Decimal::ZERO => (Category::Sale, None),
+        ("00", _) => (
+            Category::Other,
+            review("money sent from the PayPal balance"),
+        ),
+        ("01", _) => (Category::Fee, None),
+        ("02", _) => (
+            Category::Other,
+            review("currency conversion; multi-currency needed"),
+        ),
+        (_, c) if PAYPAL_WITHDRAWALS.contains(&c) => (Category::Transfer, None),
+        ("04", _) => (
+            Category::Transfer,
+            review("a transfer that is not a withdrawal to the bank"),
+        ),
+        (_, "T1106") => (Category::Dispute, None),
+        (_, "T1107") => (Category::Refund, None),
+        (_, "T1108" | "T1109") => (Category::Fee, None),
+        ("11", _) => (Category::Refund, review("a reversal of another kind")),
+        (_, "T1201") => (Category::Dispute, None),
+        (_, "T1202") => (Category::DisputeReversal, None),
+        ("12", _) => (Category::Dispute, review("an adjustment of another kind")),
+        ("15" | "21", _) => (Category::Reserve, None),
+        _ => (Category::Other, review("not a mapped event code")),
     }
 }
 
@@ -505,8 +575,10 @@ pub fn paypal_page(body: &[u8]) -> ImportResult<(Vec<Entry>, i64, Vec<String>)> 
                 description.push_str(&extra);
             }
         }
+        let (category, note) = paypal_category(&code, gross);
         out.push(Entry {
-            category: paypal_category(&code, gross),
+            category,
+            note,
             created: rfc3339_epoch(&s(&t, "transaction_initiation_date")),
             currency: s(&amount, "currency_code").to_ascii_uppercase(),
             description: clean(&description),
@@ -519,17 +591,24 @@ pub fn paypal_page(body: &[u8]) -> ImportResult<(Vec<Entry>, i64, Vec<String>)> 
     Ok((out, int(&v, "total_pages")?.max(1), warnings))
 }
 
-/// Group PayPal entries into payouts ending at each withdrawal to the bank; entries
-/// after the last withdrawal stay pending payout.
-pub fn paypal_group(mut entries: Vec<Entry>) -> (Vec<Payout>, Vec<Entry>) {
+/// PayPal entries grouped: payouts ending at each withdrawal to the bank (T0400, T0401,
+/// T0403 only), the entries after the last withdrawal (pending payout), and other
+/// transfers (other T04xx), which are staged on their own.
+pub fn paypal_group(mut entries: Vec<Entry>) -> (Vec<Payout>, Vec<Entry>, Vec<Entry>) {
     entries.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
     let mut payouts = Vec::new();
     let mut current = Vec::new();
+    let mut alone = Vec::new();
     for e in entries {
-        if e.category == Category::Transfer && e.gross < Decimal::ZERO {
+        if e.category == Category::Transfer
+            && e.gross < Decimal::ZERO
+            && PAYPAL_WITHDRAWALS.contains(&e.kind.as_str())
+        {
             payouts.push(Payout {
                 id: e.id.clone(),
                 arrival: e.created,
+                created: e.created,
+                failure_code: None,
                 currency: e.currency.clone(),
                 net: -e.gross,
                 status: "paid".into(),
@@ -537,11 +616,13 @@ pub fn paypal_group(mut entries: Vec<Entry>) -> (Vec<Payout>, Vec<Entry>) {
                 location_name: None,
                 entries: std::mem::take(&mut current),
             });
+        } else if e.category == Category::Transfer {
+            alone.push(e);
         } else {
             current.push(e);
         }
     }
-    (payouts, current)
+    (payouts, current, alone)
 }
 
 /// Search windows of at most 31 days covering `[from, to)` (epoch seconds).
@@ -604,11 +685,29 @@ mod tests {
         assert_eq!(stripe_category("", "stripe_fee"), Category::Fee);
         assert_eq!(square_category("CHARGE"), Category::Sale);
         assert_eq!(square_category("PROCESSING_FEE"), Category::Fee);
-        assert_eq!(
-            paypal_category("T0006", Decimal::ONE_HUNDRED),
-            Category::Sale
+        let e = square_entry(&serde_json::json!({"id": "e1", "type": "CHARGE",
+            "gross_amount_money": {"amount": 1000, "currency_code": "USD"},
+            "fee_amount_money": {"amount": 30, "currency_code": "USD"},
+            "net_amount_money": {"amount": 960, "currency_code": "USD"}}))
+        .unwrap();
+        assert_eq!(e.fee.to_string(), "0.30");
+        assert!(e.note.unwrap().contains("not the net"));
+        let cat = |c: &str, g: Decimal| paypal_category(c, g).0;
+        assert_eq!(cat("T0006", Decimal::ONE_HUNDRED), Category::Sale);
+        assert_eq!(cat("T0006", -Decimal::ONE), Category::Other);
+        assert_eq!(cat("T0400", -Decimal::ONE), Category::Transfer);
+        assert!(paypal_category("T0400", -Decimal::ONE).1.is_none());
+        assert!(paypal_category("T0402", -Decimal::ONE).1.is_some());
+        assert_eq!(cat("T1107", -Decimal::ONE), Category::Refund);
+        assert_eq!(cat("T1108", Decimal::ONE), Category::Fee);
+        assert_eq!(cat("T1202", Decimal::ONE), Category::DisputeReversal);
+        assert!(
+            paypal_category("T0200", Decimal::ONE)
+                .1
+                .unwrap()
+                .contains("multi-currency needed")
         );
-        assert_eq!(paypal_category("T0400", -Decimal::ONE), Category::Transfer);
-        assert_eq!(paypal_category("T1107", -Decimal::ONE), Category::Refund);
+        assert_eq!(cat("T1599", Decimal::ONE), Category::Reserve);
+        assert_eq!(cat("T9999", Decimal::ONE), Category::Other);
     }
 }

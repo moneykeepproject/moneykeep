@@ -130,7 +130,7 @@ impl std::fmt::Debug for Connector {
 }
 
 impl Connector {
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         self.now.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1337,12 +1337,17 @@ impl Registry {
                 match resp.status {
                     200 => {}
                     401 | 403 => {
-                        return Err(CommandError::Coded {
-                            code: "credential_rejected",
-                            message: format!(
+                        let message = if p == crate::processors::Provider::Square {
+                            "Square refused this token: it needs the MERCHANT_PROFILE_READ and PAYOUTS_READ permissions.".to_owned()
+                        } else {
+                            format!(
                                 "{} rejected this credential; check it has read access and try again.",
                                 p.title()
-                            ),
+                            )
+                        };
+                        return Err(CommandError::Coded {
+                            code: "credential_rejected",
+                            message,
                         });
                     }
                     s => return Err(rejected(format!("{} answered with HTTP {s}", p.title()))),

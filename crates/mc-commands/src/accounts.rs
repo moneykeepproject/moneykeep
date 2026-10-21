@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use mc_core::{Account, AccountId, AccountSubtype, AccountType, CommodityCode};
+use mc_core::{Account, AccountId, AccountSubtype, AccountType, CommodityCode, Date};
 use mc_ledger::{check_code, check_description, check_subtype, normalise_name, would_create_cycle};
 use mc_store::now_rfc3339;
 use schemars::JsonSchema;
@@ -566,10 +566,15 @@ struct ListArgs {
     account_type: Option<AccountType>,
     #[serde(default)]
     include_archived: bool,
+    /// The date notes are worked out for (default: today).
+    #[serde(default)]
+    today: Option<Date>,
 }
 
 fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
+    let today = crate::sales_reports::today_or(a.today)?;
+    let notes = crate::processors::account_notes(ctx, today)?;
     let mut out = Vec::new();
     for (acc, depth) in chart.tree_order() {
         if a.account_type.is_some_and(|t| t != acc.account_type) {
@@ -581,6 +586,9 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
         let mut v = account_json(ctx, &chart, acc)?;
         if let Some(o) = v.as_object_mut() {
             o.insert("depth".into(), json!(depth));
+            if let Some(n) = notes.get(&acc.id) {
+                o.insert("note".into(), json!(n));
+            }
         }
         out.push(v);
     }

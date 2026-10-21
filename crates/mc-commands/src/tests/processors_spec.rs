@@ -1,4 +1,4 @@
-//! connectivity-processors.md acceptance tests 1–11 (12 is in mc-mcp). Answers come
+//! connectivity-processors.md acceptance tests 1–11 and 13–18 (12 is in mc-mcp). Answers come
 //! from the scripted processor server (shapes from the vendors' documentation); no
 //! network.
 
@@ -50,6 +50,15 @@ fn bt(id: &str, kind: &str, cat: &str, amount: i64, fee: i64, desc: &str, create
            "source": format!("src_{id}"), "status": "available", "type": kind})
 }
 
+/// A Stripe Payout object (<https://docs.stripe.com/api/payouts/object>).
+fn payout_obj(id: &str, amount: i64, status: &str, arrival: i64) -> Value {
+    json!({"id": id, "object": "payout", "amount": amount, "arrival_date": arrival,
+           "automatic": true, "created": arrival - DAY, "currency": "usd",
+           "description": "STRIPE PAYOUT", "failure_code": null, "failure_message": null,
+           "method": "standard", "source_type": "card", "status": status,
+           "statement_descriptor": null, "type": "bank_account"})
+}
+
 /// The AT1 payout: three charges (1,000.00 with 29.90 in fees), a 0.60 Stripe fee and a
 /// 24.20 refund; net 945.30, arriving Oct 3.
 fn stripe_payout(fake: &FakeProcessors, charge_desc: &str) {
@@ -64,7 +73,7 @@ fn stripe_payout(fake: &FakeProcessors, charge_desc: &str) {
             OCT3,
         );
         payout["source"] = json!("po_1");
-        s.stripe_payouts = vec![payout.clone()];
+        s.stripe_payouts = vec![payout_obj("po_1", 94_530, "paid", OCT3)];
         s.stripe_entries.insert(
             "po_1".into(),
             vec![
@@ -217,7 +226,7 @@ fn at2_resync_is_a_duplicate() {
     p.fake.with(|s| {
         let e = s.stripe_entries.get_mut("po_1").unwrap();
         e.push(bt("txn_f2", "stripe_fee", "fee", -100, 0, "Late fee", OCT3));
-        s.stripe_payouts[0]["amount"] = json!(-94_430);
+        s.stripe_payouts[0]["amount"] = json!(94_430);
     });
     set_now(&mut p, NOW + 4 * 3600);
     let out = sync(&mut p);
@@ -563,8 +572,7 @@ fn at9_rate_limit_and_rejected_key() {
 fn at10_foreign_payout_listed_not_posted() {
     let mut p = proc_book();
     p.fake.with(|s| {
-        let mut po = bt("txn_po9", "payout", "payout", -5_000, 0, "PAYOUT", OCT3);
-        po["source"] = json!("po_9");
+        let mut po = payout_obj("po_9", 5_000, "paid", OCT3);
         po["currency"] = json!("eur");
         s.stripe_payouts = vec![po];
         s.stripe_entries.insert(
@@ -608,4 +616,388 @@ fn at11_cleaned_descriptions_and_oversize_refused() {
         r["error"]["message"].as_str().unwrap().contains("20 MB"),
         "{r}"
     );
+}
+
+// ----- revision 2 (verified vendor details): ATs 13–18 -------------------------------
+
+fn row_other<'a>(row: &'a Value, account: &str) -> Option<&'a Value> {
+    row["other"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["account_name"] == account)
+}
+
+#[test]
+fn at13_stripe_payout_on_the_way_then_paid() {
+    let mut p = proc_book();
+    stripe_payout(&p.fake, "Order 1003");
+    p.fake
+        .with(|s| s.stripe_payouts[0]["status"] = json!("in_transit"));
+    add_stripe(&mut p);
+    // The connection test lists one payout.
+    let verify = p.fake.requests()[0].1.clone();
+    assert_eq!(verify, "https://api.stripe.com/v1/payouts?limit=1");
+    let out = sync(&mut p);
+    let r = &out["connections"][0];
+    assert!(r["batch"].is_null(), "{r}");
+    assert_eq!(r["listed"][0]["reason"], "on the way");
+    assert!(
+        r["warnings"]
+            .to_string()
+            .contains("payout po_1 of 945.30 is on the way (in_transit)"),
+        "{r}"
+    );
+    // Payouts come from the Payouts endpoint, with created filters.
+    assert!(p.fake.requests().iter().any(|q| {
+        q.1.starts_with("https://api.stripe.com/v1/payouts?created%5Bgte%5D=")
+    }));
+    p.fake
+        .with(|s| s.stripe_payouts[0]["status"] = json!("paid"));
+    set_now(&mut p, NOW + 2 * 3600);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    assert_eq!(batch["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(batch["rows"][0]["amount"], "945.30");
+}
+
+#[test]
+fn at14_failed_payout_after_posting_is_reversed() {
+    let mut p = proc_book();
+    stripe_payout(&p.fake, "Order 1003");
+    add_stripe(&mut p);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    p.b.commit(&batch);
+    let bank = p.b.stage_qif(
+        "!Type:Bank\nD10/05/2026\nT945.30\nPSTRIPE TRANSFER\n^\n",
+        "Assets:Checking",
+    );
+    p.b.commit(&bank);
+    assert_eq!(p.b.shown("Stripe Clearing", "USD"), "0.00");
+    p.fake.with(|s| {
+        s.stripe_payouts[0]["status"] = json!("failed");
+        s.stripe_payouts[0]["failure_code"] = json!("account_closed");
+    });
+    set_now(&mut p, NOW + 3 * DAY);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    let rows = batch["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{batch}");
+    let row = &rows[0];
+    assert_eq!(row["amount"], "945.30");
+    assert_eq!(row["needs_review"], true);
+    assert!(
+        row["warnings"].to_string().contains("account_closed"),
+        "{row}"
+    );
+    assert!(
+        row_other(row, "Assets:Checking").is_some() || row_other(row, "Checking").is_some(),
+        "{row}"
+    );
+    p.b.commit(&batch);
+    assert_eq!(p.b.shown("Stripe Clearing", "USD"), "945.30");
+    assert_eq!(p.b.shown("Assets:Checking", "USD"), "0.00");
+    // Seen again: nothing new.
+    set_now(&mut p, NOW + 4 * DAY);
+    let out = sync(&mut p);
+    assert_eq!(out["connections"][0]["new"], 0, "{out}");
+    // A payout that fails before it is posted is listed, not staged.
+    let mut q = proc_book();
+    stripe_payout(&q.fake, "Order 1003");
+    q.fake.with(|s| {
+        s.stripe_payouts[0]["status"] = json!("canceled");
+    });
+    add_stripe(&mut q);
+    let out = sync(&mut q);
+    let r = &out["connections"][0];
+    assert!(r["batch"].is_null(), "{r}");
+    assert_eq!(r["listed"][0]["reason"], "failed");
+}
+
+fn square_book(p: &mut Proc, status: &str) -> Value {
+    p.fake.with(|s| {
+        s.square_locations = vec![json!({"id": "L1", "name": "Main Street", "currency": "USD"})];
+        s.square_payouts.insert(
+            "L1".into(),
+            vec![json!({"id": "po_a", "status": status, "location_id": "L1",
+                "created_at": "2026-10-02T10:00:00Z", "arrival_date": "2026-10-03",
+                "amount_money": {"amount": 14_535, "currency_code": "USD"}, "type": "BATCH"})],
+        );
+        s.square_entries.insert(
+            "po_a".into(),
+            vec![square_entry(
+                "e1",
+                "CHARGE",
+                15_000,
+                14_535,
+                "2026-10-01T03:07:09Z",
+            )],
+        );
+    });
+    p.b.run(
+        "connect.add",
+        json!({"provider": "square", "setup_input": "EAAAEtestsquaretoken1234", "label": "Till", "confirm": true}),
+    )
+}
+
+#[test]
+fn at15_square_version_header_and_permission_message() {
+    let mut p = proc_book();
+    square_book(&mut p, "PAID");
+    let out = sync(&mut p);
+    assert!(out["connections"][0]["batch"].is_string(), "{out}");
+    let reqs = p.fake.requests();
+    assert!(reqs.len() >= 3);
+    for (_, url, headers, _, _) in &reqs {
+        assert!(
+            headers.iter().any(|h| h == "Square-Version"),
+            "{url} without Square-Version"
+        );
+    }
+    assert!(
+        reqs.iter()
+            .any(|r| r.1.contains("/v2/payouts?location_id=L1") && r.1.contains("limit=100"))
+    );
+    // The fake server refuses a request without the version (400), so a good sync
+    // proves every request named 2026-09-16.
+    assert_eq!(crate::processors::SQUARE_VERSION, "2026-09-16");
+    p.fake
+        .with(|s| s.status_for = vec![("/v2/payouts".into(), 403)]);
+    set_now(&mut p, NOW + 2 * 3600);
+    let out = sync(&mut p);
+    let r = &out["connections"][0];
+    assert_eq!(r["status"], "needs_attention");
+    let msg = r["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("PAYOUTS_READ"), "{msg}");
+    // A token refused at connect names the permissions too.
+    let mut q = proc_book();
+    q.fake
+        .with(|s| s.status_for = vec![("/v2/locations".into(), 401)]);
+    let e = q.b.err(
+        "connect.add",
+        json!({"provider": "square", "setup_input": "EAAAEtestsquaretoken1234", "confirm": true}),
+    );
+    assert!(e.to_string().contains("MERCHANT_PROFILE_READ"), "{e}");
+}
+
+#[test]
+fn r2_square_sent_payout_waits_and_entry_amounts_checked() {
+    let mut p = proc_book();
+    square_book(&mut p, "SENT");
+    let out = sync(&mut p);
+    let r = &out["connections"][0];
+    assert!(r["batch"].is_null(), "{r}");
+    assert_eq!(r["listed"][0]["reason"], "on the way");
+    // Paid, with an entry whose gross − fee is not its net: the payout needs review.
+    p.fake.with(|s| {
+        s.square_payouts.get_mut("L1").unwrap()[0]["status"] = json!("PAID");
+        let e = &mut s.square_entries.get_mut("po_a").unwrap()[0];
+        e["fee_amount_money"]["amount"] = json!(400);
+    });
+    set_now(&mut p, NOW + 2 * 3600);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    let row = &batch["rows"][0];
+    assert_eq!(row["needs_review"], true);
+    assert!(row["warnings"].to_string().contains("not the net"), "{row}");
+}
+
+#[test]
+fn at16_paypal_event_codes() {
+    let mut p = proc_book();
+    p.fake.with(|s| {
+        s.paypal = vec![
+            paypal_txn(
+                "S1",
+                "T0006",
+                "2026-09-20T10:00:00Z",
+                "100.00",
+                Some("-3.20"),
+                "Sale 1",
+            ),
+            paypal_txn(
+                "F1",
+                "T1108",
+                "2026-09-21T10:00:00Z",
+                "2.10",
+                None,
+                "Fee reversal",
+            ),
+            paypal_txn(
+                "D1",
+                "T1201",
+                "2026-09-22T10:00:00Z",
+                "-50.00",
+                None,
+                "Chargeback",
+            ),
+            paypal_txn(
+                "X1",
+                "T0402",
+                "2026-09-23T10:00:00Z",
+                "-20.00",
+                None,
+                "Transfer",
+            ),
+            paypal_txn(
+                "D2",
+                "T1202",
+                "2026-09-24T10:00:00Z",
+                "50.00",
+                None,
+                "Chargeback reversal",
+            ),
+            paypal_txn(
+                "W1",
+                "T0400",
+                "2026-09-25T10:00:00Z",
+                "-198.90",
+                None,
+                "Withdrawal",
+            ),
+        ];
+    });
+    add_paypal(&mut p);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    let rows = batch["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{batch}");
+    let payout = rows.iter().find(|r| r["amount"] == "198.90").unwrap();
+    assert_eq!(payout["date"], "2026-09-25", "the group ends at the T0400");
+    let raw: Value = serde_json::from_str(payout["raw"]["raw"].as_str().unwrap()).unwrap();
+    let entries = raw["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{raw}");
+    let cat = |id: &str| {
+        entries.iter().find(|e| e["id"] == id).unwrap()["category"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(cat("F1"), "fee");
+    assert_eq!(cat("D2"), "dispute_reversal");
+    assert_eq!(raw["fees"], "-1.10", "the T1108 reduces the fees");
+    assert_eq!(
+        row_other(payout, "Merchant Fees").unwrap()["value"],
+        "1.10",
+        "{payout}"
+    );
+    // The T0402 is staged on its own, for review.
+    let alone = rows.iter().find(|r| r["amount"] == "-20.00").unwrap();
+    assert_eq!(alone["needs_review"], true);
+    assert!(
+        alone["warnings"]
+            .to_string()
+            .contains("not a withdrawal to the bank"),
+        "{alone}"
+    );
+}
+
+#[test]
+fn at17_stripe_fee_outside_payouts() {
+    let mut p = proc_book();
+    stripe_payout(&p.fake, "Order 1003");
+    p.fake.with(|s| {
+        s.stripe_fees = vec![
+            bt(
+                "txn_f1",
+                "stripe_fee",
+                "fee",
+                -60,
+                0,
+                "Radar",
+                OCT3 - 2 * DAY,
+            ),
+            bt("txn_lf", "stripe_fee", "fee", -500, 0, "Billing fee", OCT3),
+        ];
+    });
+    add_stripe(&mut p);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    let rows = batch["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{batch}");
+    let fee = rows.iter().find(|r| r["amount"] == "-5.00").unwrap();
+    assert_eq!(fee["payee"], "Billing fee");
+    assert!(row_other(fee, "Merchant Fees").is_some(), "{fee}");
+    assert_eq!(batch["sections"][0]["account_name"], "Stripe");
+    p.b.commit(&batch);
+    assert_eq!(p.b.shown("Stripe Clearing", "USD"), "940.30");
+    // A later payout holding that fee does not post it again.
+    p.fake.with(|s| {
+        s.stripe_payouts
+            .push(payout_obj("po_2", 9_500, "paid", NOW + 2 * DAY));
+        s.stripe_entries.insert(
+            "po_2".into(),
+            vec![
+                bt("txn_c9", "charge", "charge", 10_000, 0, "Order 2001", NOW),
+                bt("txn_lf", "stripe_fee", "fee", -500, 0, "Billing fee", OCT3),
+            ],
+        );
+    });
+    set_now(&mut p, NOW + 3 * DAY);
+    let out = sync(&mut p);
+    let batch = batch_of(&mut p, &out);
+    let row = batch["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["memo"] == "po_2")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        row["raw"]["amount"], "100.00",
+        "only what was not posted yet"
+    );
+    p.b.commit(&batch);
+    assert_eq!(p.b.shown("Merchant Fees", "USD"), "35.50", "{row}");
+    assert_eq!(p.b.shown("Stripe Clearing", "USD"), "1040.30", "{row}");
+    // Both bank deposits still match their payouts.
+    let bank = p.b.stage_qif(
+        "!Type:Bank\nD10/05/2026\nT945.30\nPSTRIPE\n^\nD10/07/2026\nT95.00\nPSTRIPE\n^\n",
+        "Assets:Checking",
+    );
+    for r in bank["rows"].as_array().unwrap() {
+        assert_eq!(r["other"][0]["account_name"], "Stripe Clearing", "{r}");
+    }
+    p.b.commit(&bank);
+    assert_eq!(p.b.shown("Stripe Clearing", "USD"), "0.00");
+}
+
+#[test]
+fn at18_held_at_paypal_note() {
+    let mut p = proc_book();
+    add_paypal(&mut p);
+    p.b.transfer("2026-09-01", "PayPal Clearing", "Assets:Checking", "412.00");
+    let note = |p: &mut Proc, today: &str| {
+        let list = p.b.run("account.list", json!({"today": today}));
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "PayPal Clearing")
+            .unwrap()["note"]
+            .clone()
+    };
+    assert_eq!(note(&mut p, "2026-10-04"), "held at PayPal");
+    assert!(
+        p.b.run("account.list", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["name"] != "PayPal Clearing")
+            .all(|a| a["note"].is_null())
+    );
+    // A withdrawal in the last 30 days: no note.
+    p.fake.with(|s| {
+        s.paypal = vec![paypal_txn(
+            "W1",
+            "T0400",
+            "2026-09-25T10:00:00Z",
+            "-10.00",
+            None,
+            "Withdrawal",
+        )];
+    });
+    sync(&mut p);
+    assert!(note(&mut p, "2026-10-04").is_null());
+    assert_eq!(note(&mut p, "2026-10-26"), "held at PayPal");
 }

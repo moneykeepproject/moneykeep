@@ -734,6 +734,7 @@ impl App {
         if self.screen == Screen::Main {
             definitions::dialogs(self, ui);
             let now = ui.input(|i| i.time);
+            connections::poll(self, ui.ctx());
             connections::scheduled(self, now);
         }
         self.flush_config(ui.ctx());
@@ -1145,6 +1146,7 @@ fn is_mutating(command: &str) -> bool {
             | "connect.list"
             | "connect.get"
             | "connect.attention"
+            | "connect.unused"
     ) && !command.starts_with("report.")
 }
 
@@ -1254,6 +1256,8 @@ pub(crate) fn describe_command(command: &str) -> String {
         "connect.set_label" => "connection rename",
         "connect.disable" => "connection off",
         "connect.enable" => "connection on",
+        "connect.resume" => "connection finished",
+        "connect.delete_credential" => "unused credential delete",
         other => return other.to_owned(),
     }
     .to_owned()

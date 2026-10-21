@@ -35,7 +35,7 @@ fn feeds_app(fake: &FakeSimplefin, secrets: &MemorySecrets) -> (H, tempfile::Tem
     let path = dir.path().join("feeds.moneykeep");
     let mut s = Session::create(&path, "Test Books", "USD", "app").unwrap();
     s.set_connector(Connector {
-        fetcher: Box::new(fake.clone()),
+        fetcher: std::sync::Arc::new(fake.clone()),
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),
@@ -79,6 +79,24 @@ fn choose(h: &mut H, combo: &str, option: &str) {
     h.run();
 }
 
+/// Click while a spinner may be showing (the window keeps repainting).
+fn click_s(h: &mut H, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(4);
+}
+
+/// Run frames until a label containing `part` shows (background syncs finish).
+fn wait_for(h: &mut H, part: &str) {
+    for _ in 0..400 {
+        h.run_steps(2);
+        if h.query_all_by_label_contains(part).count() > 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("{part:?} never showed: {:?}", labels_containing(h, ""));
+}
+
 fn all_text(h: &H) -> String {
     let mut out = String::new();
     for n in h.query_all_by_label_contains("") {
@@ -114,6 +132,7 @@ fn app_desktop_at105_add_link_sync_attention() {
     choose(&mut h, "Link Everyday", "Assets:Checking");
     click(&mut h, "Done");
     assert!(!has(&h, "Add connection"), "the dialog closed");
+    wait_for(&mut h, "My bank: 3 new transactions to review.");
     h.state_mut().open_view_spec("home");
     h.run();
     assert!(
@@ -179,7 +198,7 @@ fn app_desktop_at107_revoked_chip_and_message() {
     fake.set_status(Some(403));
     open_connections(&mut h);
     click(&mut h, "Sync now My bank");
-    assert!(has(&h, "Revoked"), "{:?}", labels_containing(&h, "ev"));
+    wait_for(&mut h, "Revoked");
     assert!(
         h.query_all_by_label_contains("reconnect with a new setup token")
             .count()
@@ -233,4 +252,96 @@ fn retype_all(h: &mut H, label: &str, text: &str) {
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();
+}
+
+#[test]
+fn app_desktop_at108_background_sync_keeps_the_window_responsive() {
+    let fake = FakeSimplefin::new(SET);
+    let secrets = MemorySecrets::new(true);
+    let (mut h, _d) = feeds_app(&fake, &secrets);
+    let c = cmd(
+        &mut h,
+        "connect.add",
+        json!({"setup_input": FakeSimplefin::token("bg108"), "label": "My bank", "confirm": true}),
+    );
+    cmd(
+        &mut h,
+        "connect.link_account",
+        json!({"connection": c["id"], "remote_account": "a1", "account": "Assets:Checking", "sync_from": "2026-09-01"}),
+    );
+    fake.state.lock().unwrap().delay_ms = 5000;
+    open_connections(&mut h);
+    let t = std::time::Instant::now();
+    click_s(&mut h, "Sync now My bank");
+    assert!(has(&h, "Syncing…"), "{:?}", labels_containing(&h, "Sync"));
+    assert!(has(&h, "Cancel sync My bank"));
+    // Another view opens at once while the request waits.
+    h.get_by_role_and_label(Role::Tab, "Accounts").click();
+    h.run_steps(4);
+    assert!(has(&h, "New account…"));
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
+    cmd(&mut h, "account.list", json!({}));
+    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    // The sync then finishes with its Home attention line.
+    h.state_mut().open_view_spec("home");
+    wait_for(&mut h, "SimpleFIN: 3 new transactions to review");
+    assert!(t.elapsed() >= std::time::Duration::from_secs(4));
+}
+
+#[test]
+fn app_desktop_r17a_cancel_and_resume() {
+    let fake = FakeSimplefin::new(SET);
+    let secrets = MemorySecrets::new(true);
+    let (mut h, _d) = feeds_app(&fake, &secrets);
+    // A claim whose account listing fails leaves "Not finished — resume".
+    fake.state.lock().unwrap().list_status = Some(500);
+    open_connections(&mut h);
+    click(&mut h, "Add connection…");
+    type_into(&mut h, "Setup token", &FakeSimplefin::token("a17"));
+    type_into(&mut h, "Connection name", "My bank");
+    click(&mut h, "Continue");
+    click(&mut h, "Claim");
+    assert!(
+        h.query_all_by_label_contains("Not finished — resume")
+            .count()
+            >= 1,
+        "{:?}",
+        labels_containing(&h, "finish")
+    );
+    click(&mut h, "Close");
+    assert!(has(&h, "Not finished — resume"));
+    fake.state.lock().unwrap().list_status = None;
+    click(&mut h, "Resume My bank");
+    assert!(has(&h, "Link Everyday"), "resumed without a new token");
+    choose(&mut h, "Link Everyday", "Assets:Checking");
+    fake.state.lock().unwrap().delay_ms = 5000;
+    click_s(&mut h, "Done");
+    assert!(
+        has(&h, "Cancel sync My bank"),
+        "{:?}",
+        labels_containing(&h, "Sync")
+    );
+    let audit = cmd(&mut h, "audit.list", json!({}))
+        .as_array()
+        .unwrap()
+        .len();
+    click_s(&mut h, "Cancel sync My bank");
+    wait_for(&mut h, "Sync cancelled; nothing was recorded.");
+    assert_eq!(
+        cmd(&mut h, "audit.list", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        audit
+    );
+    assert!(
+        cmd(&mut h, "import.list", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -47,6 +47,15 @@ impl std::fmt::Debug for AddFlow {
     }
 }
 
+/// A background sync: its job id, connection ("" for all) and whether its outcome is
+/// shown (Sync now) or quiet (scheduled).
+#[derive(Debug, Clone)]
+pub(crate) struct Job {
+    pub id: u64,
+    pub connection: String,
+    pub report: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ConnState {
     pub add: Option<AddFlow>,
@@ -57,6 +66,8 @@ pub(crate) struct ConnState {
     pub error: Option<String>,
     /// The `ui.input` time of the last scheduled sync check.
     pub last_check: Option<f64>,
+    /// Background syncs.
+    pub jobs: Vec<Job>,
     /// Linked accounts for the generation they were read in.
     linked: Option<(u64, Vec<Linked>)>,
 }
@@ -112,35 +123,121 @@ fn when(t: &str) -> String {
     }
 }
 
-/// Sync one connection now (Sync now buttons); the outcome goes to the banner.
-pub(crate) fn sync_now(app: &mut App, connection: &str) {
-    match app.run(
-        "connect.sync",
-        json!({"connection": connection, "now": true}),
-    ) {
-        Ok(v) => {
-            let r = v
-                .at("connections")
-                .as_array()
-                .and_then(|a| a.first())
-                .cloned();
-            let msg = match r {
-                Some(r) if r.at("error").is_object() => {
-                    format!("{}: {}", r.str("label"), r.at("error").str("message"))
-                }
-                Some(r) if !r.str("skipped").is_empty() => {
-                    format!("{}: {}", r.str("label"), r.str("skipped"))
-                }
-                Some(r) => {
-                    let n = r.at("new").as_u64().unwrap_or(0);
-                    let s = if n == 1 { "" } else { "s" };
-                    format!("{}: {n} new transaction{s} to review.", r.str("label"))
-                }
-                None => "Nothing to sync.".into(),
-            };
-            app.notify(msg);
+/// The result of a sync in words (banner).
+fn sync_message(v: &Value) -> String {
+    let r = v
+        .at("connections")
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned();
+    match r {
+        Some(r) if r.at("error").is_object() => {
+            format!("{}: {}", r.str("label"), r.at("error").str("message"))
         }
-        Err(e) => app.notify_error(&e),
+        Some(r) if !r.str("skipped").is_empty() => {
+            format!("{}: {}", r.str("label"), r.str("skipped"))
+        }
+        Some(r) => {
+            let n = r.at("new").as_u64().unwrap_or(0);
+            let s = if n == 1 { "" } else { "s" };
+            format!("{}: {n} new transaction{s} to review.", r.str("label"))
+        }
+        None => "Nothing to sync.".into(),
+    }
+}
+
+/// Start a sync in the background (revision 17a); `connection` "" syncs every
+/// connection on its schedule. Backends without background jobs run it at once.
+fn start(app: &mut App, connection: &str, args: Value, report: bool) {
+    match app.backend.net_start("connect.sync", args.clone()) {
+        Ok(id) => app.conn.jobs.push(Job {
+            id,
+            connection: connection.to_owned(),
+            report,
+        }),
+        Err(e) if e.code == "unsupported" => match app.run("connect.sync", args) {
+            Ok(v) if report => app.notify(sync_message(&v)),
+            Ok(_) => {}
+            Err(e) if report => app.notify_error(&e),
+            Err(_) => {}
+        },
+        Err(e) if report => app.notify_error(&e),
+        Err(_) => {}
+    }
+}
+
+/// Sync one connection now (Sync now buttons).
+pub(crate) fn sync_now(app: &mut App, connection: &str) {
+    if syncing(app, connection) {
+        return;
+    }
+    start(
+        app,
+        connection,
+        json!({"connection": connection, "now": true}),
+        true,
+    );
+}
+
+/// The running background sync of a connection ("" for a scheduled run of all).
+pub(crate) fn job_of(app: &App, connection: &str) -> Option<u64> {
+    app.conn
+        .jobs
+        .iter()
+        .find(|j| j.connection == connection || j.connection.is_empty())
+        .map(|j| j.id)
+}
+
+pub(crate) fn syncing(app: &App, connection: &str) -> bool {
+    job_of(app, connection).is_some()
+}
+
+pub(crate) fn cancel(app: &mut App, id: u64) {
+    app.backend.net_cancel(id);
+}
+
+/// "Syncing…" with a spinner and Cancel (connection rows, register toolbar).
+pub(crate) fn syncing_row(app: &mut App, ui: &mut Ui, id: u64, label: &str) {
+    ui.add(egui::Spinner::new());
+    ui.label("Syncing…");
+    if ui
+        .button("Cancel")
+        .accessible_name(format!("Cancel sync {label}"))
+        .clicked()
+    {
+        cancel(app, id);
+    }
+}
+
+/// Apply finished background syncs (every frame while any runs).
+pub(crate) fn poll(app: &mut App, ctx: &egui::Context) {
+    if app.conn.jobs.is_empty() {
+        return;
+    }
+    for (id, out) in app.backend.net_poll() {
+        let Some(pos) = app.conn.jobs.iter().position(|j| j.id == id) else {
+            continue;
+        };
+        let job = app.conn.jobs.remove(pos);
+        match out {
+            Ok(v) => {
+                app.generation += 1;
+                app.refresh_history_hints();
+                if job.report {
+                    app.notify(sync_message(&v));
+                }
+            }
+            Err(e) if e.code == "cancelled" => {
+                if job.report {
+                    app.notify("Sync cancelled; nothing was recorded.");
+                }
+            }
+            Err(e) if job.report => app.notify_error(&e),
+            Err(_) => {}
+        }
+    }
+    if !app.conn.jobs.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
@@ -155,11 +252,10 @@ pub(crate) fn scheduled(app: &mut App, now: f64) {
         return;
     }
     app.conn.last_check = Some(now);
-    if !module_on(app) {
+    if !module_on(app) || !app.conn.jobs.is_empty() {
         return;
     }
-    // A front end without network access answers with a refusal; nothing to show.
-    let _ = app.test_invoke("connect.sync", json!({"scheduled": true}));
+    start(app, "", json!({"scheduled": true}), false);
 }
 
 /// Settings → Connections.
@@ -180,6 +276,33 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     let list = conns(app);
     if list.is_empty() {
         ui.label(widgets::secondary(ui, "No connections yet."));
+    }
+    // Credentials stored by a claim whose connection was never saved (after a day).
+    let unused = app
+        .read("connect.unused", json!({}))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    for (i, u) in unused.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label("Unused credential");
+            ui.label(widgets::secondary(
+                ui,
+                "from a connection that was never finished",
+            ));
+            if ui
+                .button("Delete")
+                .accessible_name(format!("Delete unused credential {}", i + 1))
+                .clicked()
+            {
+                app.conn.error = app
+                    .run(
+                        "connect.delete_credential",
+                        json!({"credential": u.str("credential")}),
+                    )
+                    .err()
+                    .map(|e| e.display());
+            }
+        });
     }
     for c in &list {
         let id = c.str("id").to_owned();
@@ -223,9 +346,23 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 }
                 ui.label(widgets::secondary(ui, line));
             }
+            if c.str("status") == "unfinished" {
+                ui.horizontal(|ui| {
+                    ui.label("Not finished — resume");
+                    if ui
+                        .button("Resume")
+                        .accessible_name(format!("Resume {label}"))
+                        .clicked()
+                    {
+                        resume(app, &id);
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 let active = matches!(c.str("status"), "active" | "needs_attention");
-                if ui
+                if let Some(job) = job_of(app, &id) {
+                    syncing_row(app, ui, job, &label);
+                } else if ui
                     .add_enabled(active, egui::Button::new("Sync now"))
                     .accessible_name(format!("Sync now {label}"))
                     .clicked()
@@ -273,6 +410,45 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             });
         });
     }
+}
+
+/// Finish an interrupted connection (no new token): list its accounts and open the
+/// linking step.
+fn resume(app: &mut App, id: &str) {
+    match app.run("connect.resume", json!({"connection": id})) {
+        Ok(v) if v.at("resumable").as_bool() == Some(true) => {
+            app.conn.error = Some(format!(
+                "Not finished: {}",
+                v.at("last_error").str("message")
+            ));
+        }
+        Ok(v) => {
+            app.conn.error = None;
+            app.conn.add = Some(AddFlow {
+                step: 2,
+                connection: Some(id.to_owned()),
+                accounts: remote_choices(&v),
+                start: app
+                    .today()
+                    .get(..8)
+                    .map_or_else(String::new, |m| format!("{m}01")),
+                ..AddFlow::default()
+            });
+        }
+        Err(e) => app.conn.error = Some(e.display()),
+    }
+}
+
+fn remote_choices(v: &Value) -> Vec<RemoteChoice> {
+    v.list("accounts")
+        .iter()
+        .map(|a| RemoteChoice {
+            remote: a.str("remote_account_id").to_owned(),
+            name: a.str("name").to_owned(),
+            currency: a.str("currency").to_owned(),
+            target: String::new(),
+        })
+        .collect()
 }
 
 fn run(app: &mut App, cmd: &str, id: &str) {
@@ -383,6 +559,9 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                     f.host
                 ));
             }
+            4 => {
+                ui.label("The token was claimed and the access is saved. Resume when the provider answers; no new token is needed.");
+            }
             _ => {
                 ui.label("Accounts at this connection");
                 let accounts = app.sales.lists.accounts.clone();
@@ -435,11 +614,14 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
             let go = match f.step {
                 0 => "Continue",
                 1 => "Claim",
+                4 => "Resume",
                 _ => "Done",
             };
             next = ui.add(crate::theme::primary(go)).clicked();
             if f.step < 2 {
                 cancel = ui.button("Cancel").clicked();
+            } else if f.step == 4 {
+                cancel = ui.button("Close").clicked();
             }
         });
     });
@@ -481,24 +663,43 @@ fn advance(app: &mut App, f: &mut AddFlow) {
             // The token is used up either way: forget it.
             f.token.clear();
             match out {
+                Ok(v) if v.at("resumable").as_bool() == Some(true) => {
+                    // The credential is kept: the connection can be resumed later
+                    // without a new token.
+                    f.connection = Some(v.str("id").to_owned());
+                    f.error = Some(format!(
+                        "Not finished — resume: {}",
+                        v.at("last_error").str("message")
+                    ));
+                    f.step = 4;
+                }
                 Ok(v) => {
                     f.connection = Some(v.str("id").to_owned());
-                    f.accounts = v
-                        .list("accounts")
-                        .iter()
-                        .map(|a| RemoteChoice {
-                            remote: a.str("remote_account_id").to_owned(),
-                            name: a.str("name").to_owned(),
-                            currency: a.str("currency").to_owned(),
-                            target: String::new(),
-                        })
-                        .collect();
+                    f.accounts = remote_choices(&v);
                     f.step = 2;
                 }
                 Err(e) => {
                     f.error = Some(e.display());
                     f.step = 0;
                 }
+            }
+        }
+        4 => {
+            let Some(conn) = f.connection.clone() else {
+                return;
+            };
+            match app.run("connect.resume", json!({"connection": conn})) {
+                Ok(v) if v.at("resumable").as_bool() == Some(true) => {
+                    f.error = Some(format!(
+                        "Not finished — resume: {}",
+                        v.at("last_error").str("message")
+                    ));
+                }
+                Ok(v) => {
+                    f.accounts = remote_choices(&v);
+                    f.step = 2;
+                }
+                Err(e) => f.error = Some(e.display()),
             }
         }
         _ => {

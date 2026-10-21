@@ -177,4 +177,16 @@ pub trait Backend {
     fn open_previous(&mut self, _path: &str, _secret: &UiSecret) -> Result<(), UiError> {
         Err(unsupported())
     }
+    /// Start a network command (bank-feed sync) in the background; returns a job id.
+    /// Backends without background jobs return `unsupported` and the app runs the
+    /// command with [`Backend::invoke`] instead.
+    fn net_start(&mut self, _command: &str, _args: Value) -> Result<u64, UiError> {
+        Err(unsupported())
+    }
+    /// Background jobs that ended since the last call, with their results.
+    fn net_poll(&mut self) -> Vec<(u64, Result<Value, UiError>)> {
+        Vec::new()
+    }
+    /// Stop waiting for a background job; it records nothing.
+    fn net_cancel(&mut self, _id: u64) {}
 }

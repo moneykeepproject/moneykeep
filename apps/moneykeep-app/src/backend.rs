@@ -43,6 +43,15 @@ enum Request {
         command: String,
         args: Value,
     },
+    /// Start a bank-feed command in the background (its requests run on their own
+    /// thread; the worker keeps serving).
+    NetStart {
+        command: String,
+        args: Value,
+    },
+    /// Apply finished background answers; returns `[[id, result or error]]`.
+    NetPoll,
+    NetCancel(u64),
     Stop,
 }
 
@@ -108,10 +117,31 @@ fn restore_previous(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Give a session its network access (connectivity.md) once.
+fn networked(s: &mut Session) -> &mut Session {
+    if s.connector_mut().is_none() {
+        s.set_connector(mc_connect::connector());
+    }
+    s
+}
+
 fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
     let mut session: Option<Session> = None;
+    let mut net = mc_commands::connect::NetRunner::default();
     let mut watcher = mc_watch::Watcher::new(std::time::Duration::from_secs(2));
     while let Ok((req, reply)) = rx.recv() {
+        // Background jobs belong to the book that started them.
+        if matches!(
+            req,
+            Request::Create { .. }
+                | Request::Open { .. }
+                | Request::CreateProtected { .. }
+                | Request::OpenWith { .. }
+                | Request::OpenPrevious { .. }
+                | Request::Close
+        ) {
+            net = mc_commands::connect::NetRunner::default();
+        }
         let out = match req {
             Request::CreateProtected {
                 path,
@@ -208,15 +238,29 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 Ok(Value::Null)
             }
             Request::Invoke { command, args } => match session.as_mut() {
-                Some(s) => {
-                    // Bank feeds reach the network through mc-connect (connectivity.md).
-                    if s.connector_mut().is_none() {
-                        s.set_connector(mc_connect::connector());
-                    }
-                    s.invoke(&command, args).map_err(|e| err(&e))
-                }
+                Some(s) => networked(s).invoke(&command, args).map_err(|e| err(&e)),
                 None => Err(UiError::new("no_book", "No book is open.")),
             },
+            Request::NetStart { command, args } => match session.as_mut() {
+                Some(s) => Ok(json!(net.start(networked(s), &command, args))),
+                None => Err(UiError::new("no_book", "No book is open.")),
+            },
+            Request::NetPoll => Ok(match session.as_mut() {
+                Some(s) => json!(
+                    net.poll(s)
+                        .into_iter()
+                        .map(|(id, out)| match out {
+                            Ok(v) => json!([id, {"ok": v}]),
+                            Err(e) => json!([id, {"error": {"code": e.code(), "message": e.to_string()}}]),
+                        })
+                        .collect::<Vec<_>>()
+                ),
+                None => json!([]),
+            }),
+            Request::NetCancel(id) => {
+                net.cancel(id);
+                Ok(Value::Null)
+            }
             Request::Stop => {
                 let _ = reply.send(Ok(Value::Null));
                 return;
@@ -414,6 +458,46 @@ impl Backend for WorkerBackend {
     fn security(&mut self, op: SecurityOp) -> Result<Option<String>, UiError> {
         let v = self.call(Request::Security(op))?;
         Ok(v.as_str().map(str::to_owned))
+    }
+
+    fn net_start(&mut self, command: &str, args: Value) -> Result<u64, UiError> {
+        let v = self.call(Request::NetStart {
+            command: command.to_owned(),
+            args,
+        })?;
+        v.as_u64()
+            .ok_or_else(|| UiError::new("internal", "no job id"))
+    }
+
+    fn net_poll(&mut self) -> Vec<(u64, Result<Value, UiError>)> {
+        let Ok(v) = self.call(Request::NetPoll) else {
+            return Vec::new();
+        };
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        let id = x.get(0)?.as_u64()?;
+                        let r = x.get(1)?;
+                        Some(match (r.get("ok"), r.get("error")) {
+                            (Some(ok), _) => (id, Ok(ok.clone())),
+                            (_, Some(e)) => (
+                                id,
+                                Err(UiError::new(
+                                    e.get("code").and_then(Value::as_str).unwrap_or("error"),
+                                    e.get("message").and_then(Value::as_str).unwrap_or(""),
+                                )),
+                            ),
+                            _ => (id, Ok(Value::Null)),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn net_cancel(&mut self, id: u64) {
+        let _ = self.call(Request::NetCancel(id));
     }
 }
 

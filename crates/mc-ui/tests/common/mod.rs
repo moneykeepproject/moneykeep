@@ -22,6 +22,12 @@ pub struct LocalBackend {
     pub name: Option<String>,
 }
 
+thread_local! {
+    /// Background network jobs of the test backend (one runner per test thread).
+    static RUNNER: std::cell::RefCell<mc_commands::connect::NetRunner> =
+        std::cell::RefCell::new(mc_commands::connect::NetRunner::default());
+}
+
 fn err(e: &mc_commands::CommandError) -> UiError {
     UiError::new(e.code(), e.to_string())
 }
@@ -35,6 +41,28 @@ impl Backend for LocalBackend {
     }
     fn book_name(&self) -> Option<String> {
         self.name.clone()
+    }
+    fn net_start(&mut self, command: &str, args: Value) -> Result<u64, UiError> {
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UiError::new("no_book", "No book is open."))?;
+        Ok(RUNNER.with(|r| r.borrow_mut().start(s, command, args)))
+    }
+    fn net_poll(&mut self) -> Vec<(u64, Result<Value, UiError>)> {
+        let Some(s) = self.session.as_mut() else {
+            return Vec::new();
+        };
+        RUNNER.with(|r| {
+            r.borrow_mut()
+                .poll(s)
+                .into_iter()
+                .map(|(id, out)| (id, out.map_err(|e| err(&e))))
+                .collect()
+        })
+    }
+    fn net_cancel(&mut self, id: u64) {
+        RUNNER.with(|r| r.borrow_mut().cancel(id));
     }
     fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
         self.session = Some(

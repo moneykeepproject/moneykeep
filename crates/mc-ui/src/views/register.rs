@@ -354,7 +354,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             .into_iter()
             .find(|f| f.0 == id);
         if let Some((_, conn, label, _)) = feed {
-            if ui
+            if let Some(job) = super::connections::job_of(app, &conn) {
+                super::connections::syncing_row(app, ui, job, &label);
+            } else if ui
                 .button("Sync now")
                 .on_hover_text(format!("Fetch new transactions from {label}"))
                 .clicked()

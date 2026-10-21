@@ -1194,3 +1194,46 @@ Screens for `business-purchases.md`, shown while `bills` is on.
 98. The 1099 tab for 2026 shows J. Smith Design flagged with 2,400.00 and 400.00
     excluded card payments.
 99. With `bills` off, no Purchases item in the top bar.
+
+## Revision 16 — dimensions, nonprofit reports, statements, templates, IIF (Phase 4c, 2026-10-21)
+
+- **Lists:** Accounts gains tabs **Classes**, **Locations**, **Funds** (each shown
+  while its module is on): name tree, function (classes), restriction (funds), active
+  toggle, and usage count; New…/Edit…/Deactivate.
+- **Tag pickers:** the register entry row, the edit pop-up, split editor, document
+  editors (header and lines), schedule form and rule editor gain Class / Location /
+  Fund pickers for modules that are on (compact, searchable). When `*.required` is
+  on, missing values are marked in the form before saving.
+- **Funds:** a **Release from restriction…** action (fund, amount, date, memo) and
+  **Transfer between funds…** on the Funds tab; overspent funds show a red marker
+  with the amount; auto-created releases appear in registers with a link to their
+  expense.
+- **Reports:** Profit and loss (with Columns: Total / Class / Location / Fund / Month
+  / Quarter / Year), Balance sheet by fund, and — when Funds is on — Statement of
+  activities, Statement of financial position, Functional expenses, Fund activity.
+  Wide column sets scroll horizontally with the row labels and Total fixed
+  (revision 5 rules).
+- **Customer statements:** on the customer view, **Statement…** (period, kind) →
+  preview + PDF…; Sales → **Statements…** batch (date, customers with balances,
+  one PDF or one per customer, folder picker).
+- **Late fees:** Sales → **Late fees…**: as-of date, the preview table (customer,
+  invoice, days late, balance, fee) with checkboxes, Assess selected.
+- **Templates:** Settings → Invoicing gains **Templates** (list, New/Edit: accent
+  colour, font, show options, payment instructions, footer, logo upload with a
+  preview and the size limits stated, Remove logo) and the default template.
+- **IIF:** Import… accepts `.iif`; the review shows an **Accounts in this file**
+  mapping table (map or create with type), classes and names mapping, then the usual
+  rows table. File → **Export IIF…** (dates, accounts) shows the limitations (no
+  memos, numbers or document details; non-ASCII written as `?`) before saving.
+
+### Additional acceptance tests
+
+100. The Statement of activities for `business-dimensions.md` AT1 shows the three
+     columns with change in net assets 5,700.00 / 500.00 / 6,200.00.
+101. Tagging an expense with fund Youth Mission in the edit pop-up creates the linked
+     release (visible in the register) and Undo removes both.
+102. Late fees… for AT8 lists INV-1001 with fee 4.71; Assess creates the late-fee
+     invoice.
+103. Uploading a 3,000 × 3,000 PNG logo shows the size limit error; a valid logo shows
+     in the template preview.
+104. Importing the AT10 IIF file shows the accounts mapping table with three names.

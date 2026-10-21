@@ -329,8 +329,9 @@ fn batch(ctx: &Ctx<'_>, a: BatchArgs) -> CommandResult<Value> {
     let mut summaries = Vec::new();
     for c in &chosen {
         let (data, doc) = statement(ctx, c, from, a.to, &kind)?;
-        summaries
-            .push(json!({"customer": c.id, "customer_name": c.name, "closing": data.get("closing")}));
+        summaries.push(
+            json!({"customer": c.id, "customer_name": c.name, "closing": data.get("closing")}),
+        );
         docs_out.push((c.name.clone(), doc));
     }
     if a.combined {

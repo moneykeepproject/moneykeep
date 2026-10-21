@@ -2025,6 +2025,7 @@ pub(crate) fn doc_json(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
         "memo": d.memo, "message": d.message, "txn": d.txn, "linked": d.linked,
         "totals": totals_json(&chart, &d.totals),
         "exempt": d.exempt, "exemption_note": d.exemption_note,
+        "tag_names": crate::dimensions::tag_names(ctx, &d.tags)?,
     });
     let o = v
         .as_object_mut()

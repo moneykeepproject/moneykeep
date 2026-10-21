@@ -336,11 +336,42 @@ fn list(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
 fn get(ctx: &Ctx<'_>, a: TemplateRef) -> CommandResult<Value> {
     let t = find(ctx, &a.template)?;
     let mut v = template_json(&t);
-    // A small preview of the stored raster for the editor (PNG, re-encoded here).
+    // A small preview of the stored raster for the editor: RGB, at most 240 pixels
+    // wide or 120 high.
     if let (Some(l), Some(o)) = (&t.logo, v.as_object_mut()) {
-        o.insert("logo_rgb_zlib".into(), json!(l.rgb_zlib));
+        if let Some(p) = logo_preview(l, 240, 120) {
+            o.insert("logo_preview".into(), p);
+        }
     }
     Ok(v)
+}
+
+/// The stored logo scaled down (nearest pixel) to fit `max_w` × `max_h`.
+fn logo_preview(l: &StoredLogo, max_w: u32, max_h: u32) -> Option<Value> {
+    let zipped = base64::engine::general_purpose::STANDARD
+        .decode(&l.rgb_zlib)
+        .ok()?;
+    let full = (l.width as usize)
+        .checked_mul(l.height as usize)?
+        .checked_mul(3)?;
+    let rgb = mc_import::image::inflate(&zipped, full).ok()?;
+    if rgb.len() != full || l.width == 0 || l.height == 0 {
+        return None;
+    }
+    // Scale = max(width / max_w, height / max_h), rounded up, at least 1.
+    let step = l.width.div_ceil(max_w).max(l.height.div_ceil(max_h)).max(1);
+    let (w, h) = (l.width.div_ceil(step), l.height.div_ceil(step));
+    let mut out = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (x * step).min(l.width - 1) as usize;
+            let sy = (y * step).min(l.height - 1) as usize;
+            let i = (sy * l.width as usize + sx) * 3;
+            out.extend_from_slice(rgb.get(i..i + 3)?);
+        }
+    }
+    Some(json!({"width": w, "height": h,
+        "rgb_base64": base64::engine::general_purpose::STANDARD.encode(out)}))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

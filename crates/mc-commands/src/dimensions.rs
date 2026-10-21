@@ -756,6 +756,22 @@ pub(crate) fn release_of(ctx: &Ctx<'_>, txn: TransactionId) -> CommandResult<Opt
         }))
 }
 
+/// Every automatic release: release transaction id → expense transaction id.
+pub(crate) fn release_links(
+    ctx: &Ctx<'_>,
+) -> CommandResult<std::collections::HashMap<String, String>> {
+    Ok(ctx
+        .tx
+        .docs(DocTable::TxnLink, Some("release"))?
+        .into_iter()
+        .filter_map(|d| {
+            let r = d.json.get("release")?.as_str()?.to_owned();
+            let e = d.json.get("expense")?.as_str()?.to_owned();
+            Some((r, e))
+        })
+        .collect())
+}
+
 /// Keep an expense's automatic release in step with it (business-dimensions.md: created,
 /// updated and undone with the expense). Runs after every transaction save of a command.
 pub(crate) fn after_save(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<()> {

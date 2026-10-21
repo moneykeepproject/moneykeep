@@ -154,6 +154,15 @@ fn at9_template_with_logo() {
         json!({"template": "Brand", "content_base64": b64(&logo)}),
     );
     assert_eq!(t["logo"], json!({"width": 300, "height": 100}));
+    // The editor's preview is scaled down to fit 240 × 120.
+    let g = b.run("template.get", json!({"template": "Brand"}));
+    assert_eq!(g["logo_preview"]["width"], 150);
+    assert_eq!(g["logo_preview"]["height"], 50);
+    let px = base64::engine::general_purpose::STANDARD
+        .decode(g["logo_preview"]["rgb_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(px.len(), 150 * 50 * 3);
+    assert_eq!(&px[..3], &[0x1F, 0x6F, 0x78]);
     // The audit entry keeps the size, not the file.
     let log = b.s.audit_entries(1).unwrap();
     assert!(log[0].args.to_string().contains("bytes"));

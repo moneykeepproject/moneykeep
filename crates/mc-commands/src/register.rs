@@ -132,6 +132,7 @@ fn account_register(ctx: &Ctx<'_>, a: RegisterArgs) -> CommandResult<Value> {
     if a.order == Order::Desc {
         visible.reverse();
     }
+    let releases = crate::dimensions::release_links(ctx)?;
     let mut page = Vec::new();
     for (i, display, balance) in visible.into_iter().skip(a.offset).take(a.limit) {
         let Some(s) = splits.get(i) else { continue };
@@ -163,6 +164,11 @@ fn account_register(ctx: &Ctx<'_>, a: RegisterArgs) -> CommandResult<Value> {
             "balance": fmt(balance),
             "imported": s.imported,
         }));
+        if let (Some(e), Some(Value::Object(o))) =
+            (releases.get(&s.txn_id.to_string()), page.last_mut())
+        {
+            o.insert("release_for".into(), json!(e));
+        }
     }
     Ok(json!({
         "account": {

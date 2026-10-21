@@ -994,6 +994,7 @@ fn doc_json(ctx: &Ctx<'_>, d: &BillDoc) -> CommandResult<Value> {
         "due_date": d.due_date, "lines": d.lines, "computed": lines_json(&chart, &d.computed),
         "total": money(d.total), "memo": d.memo, "message": d.message, "ship_to": d.ship_to,
         "expected_date": d.expected_date, "txn": d.txn, "po": d.po,
+        "tag_names": crate::dimensions::tag_names(ctx, &d.tags)?,
     });
     let o = out
         .as_object_mut()

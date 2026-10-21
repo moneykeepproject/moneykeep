@@ -48,7 +48,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Area | Module | Status |
 |---|---|---|
 | Module framework and Settings page | core | done (Phase 4a: per-module settings schemas, Settings → Features expands to each module's settings) |
-| Customers, vendors, contacts | business | wip (Phase 4a: customers with terms, tax exemption and default tax rate; vendors in 4b) |
+| Customers, vendors, contacts | business | done (Phase 4a: customers with terms, tax exemption and default tax rate; Phase 4b: vendors with terms, default expense account, 1099 fields and a TIN-on-file flag) |
 | Products and services | items | done (Phase 4a: service, product, other charge and discount items) |
 | Estimates | estimates | done (Phase 4a: statuses, expiry, conversion to invoices) |
 | Progress invoicing | progress-invoicing | — |
@@ -56,10 +56,10 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Recurring invoices | recurring-invoices | — |
 | Customer payments and application to invoices | business | done (Phase 4a: auto-apply oldest first, customer credit) |
 | Undeposited funds and bank deposits | business | done (Phase 4a: Payments to Deposit and grouped deposits) |
-| Bills, vendor credits, bill payments | bills | — |
-| Purchase orders | purchase-orders | — |
+| Bills, vendor credits, bill payments | bills | done (Phase 4b: bills to Accounts Payable, check numbering per bank, pay-bills run, prepayments, voided checks, vendor credits, refunds received) |
+| Purchase orders | purchase-orders | done (Phase 4b: non-posting orders, receipts create linked bills, PDF) |
 | Sales orders | sales-orders | — |
-| AR and AP aging | business | wip (Phase 4a: A/R aging tied to the AR balance; A/P in 4b) |
+| AR and AP aging | business | done (Phase 4a: A/R aging; Phase 4b: A/P aging; both tied to their ledger balances) |
 | Customer statements, late fees | statements | — |
 | Sales tax codes, rates, liability report | sales-tax | done (Phase 4a: rates, groups, per-component tax, liability report, paying the agency) |
 | Classes, locations | classes, locations | — |
@@ -67,7 +67,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Projects and job costing | projects | — |
 | Time tracking, mileage | time, mileage | — |
 | Inventory (average cost) | inventory | — |
-| 1099 tracking | 1099 | — |
+| 1099 tracking | 1099 | done (Phase 4b: NEC and MISC boxes, card payments excluded, account mapping, per-year thresholds; no filing) |
 | P&L, balance sheet, trial balance, general ledger | core | wip (trial balance done in Phase 1; balance sheet with retained earnings and net income in Phase 4a) |
 | Invoice and estimate PDF templates | business | wip (Phase 4a: one built-in layout, standard fonts; templates in 4c) |
 | IIF import/export | business | — |

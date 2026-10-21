@@ -553,6 +553,24 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     if soon > 0 {
         items.push((format!("{soon} due in the next 7 days"), View::Scheduled));
     }
+    // Bills (revision 15): overdue and due in the next 7 days.
+    if super::sales::module_on(app, "bills") {
+        if let Some(a) = app.read("bill.attention", json!({"today": today})) {
+            let overdue = a.at("overdue").as_u64().unwrap_or(0);
+            let soon = a.at("due_next_7_days").as_u64().unwrap_or(0);
+            if overdue > 0 {
+                let s = if overdue == 1 { "" } else { "s" };
+                items.push((format!("{overdue} bill{s} overdue"), View::Purchases));
+            }
+            if soon > 0 {
+                let s = if soon == 1 { "" } else { "s" };
+                items.push((
+                    format!("{soon} bill{s} due in the next 7 days"),
+                    View::Purchases,
+                ));
+            }
+        }
+    }
     let failures = app.schedule_failures.clone();
     if items.is_empty() && failures.is_empty() {
         ui.label("Nothing needs your attention.");

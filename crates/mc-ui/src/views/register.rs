@@ -100,6 +100,12 @@ pub(crate) struct RegisterState {
     pub scheduled_selected: Option<usize>,
     /// The "Edit with Pop-Up" window, when open.
     pub popup: Option<popup::Popup>,
+    /// The Vendor column (1099 module): vendor names and transaction → vendor name,
+    /// loaded once per generation.
+    vendor_gen: u64,
+    vendor_on: bool,
+    vendors: Vec<String>,
+    vendor_links: HashMap<String, String>,
 }
 
 pub(crate) fn today() -> String {
@@ -344,7 +350,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     load_scheduled(app, account);
     keys(app, ui);
     ui.separator();
-    let cols = cols(first_title, second_title);
+    load_vendors(app);
+    let mut cols = cols(first_title, second_title).to_vec();
+    if app.register.vendor_on {
+        cols.push(Col::fixed("Vendor", 130.0, Align::Left));
+    }
     let spans = spans(ui, &cols);
     header_row(ui, &cols, &spans);
     let row_h = app.config.density.row_height();
@@ -407,6 +417,83 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     popup::show(app, ui, &header);
     split_editor(app, ui, &header);
     confirm_dialogs(app, ui);
+}
+
+/// The Vendor column's lists (revision 15), refreshed once per generation.
+fn load_vendors(app: &mut App) {
+    if app.register.vendor_gen == app.generation {
+        return;
+    }
+    app.register.vendor_gen = app.generation;
+    app.register.vendor_on = super::sales::module_on(app, "1099");
+    if !app.register.vendor_on {
+        return;
+    }
+    app.register.vendors = app
+        .test_invoke("party.list", json!({"role": "vendor", "active": true}))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.str("name").to_owned())
+        .collect();
+    app.register.vendor_links = app
+        .test_invoke("txn.vendor_links", json!({}))
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(t, v)| (t, v.str("vendor_name").to_owned()))
+        .collect();
+}
+
+/// The Vendor picker of an expense row.
+fn vendor_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, i: usize, r: &Value) {
+    let other = r.at("other");
+    let expense = other.str("kind") == "split"
+        || account_type(&app.register.accounts, other.str("account")) == "expense";
+    if !expense || r.str("txn").is_empty() {
+        return;
+    }
+    let txn = r.str("txn").to_owned();
+    let current = app
+        .register
+        .vendor_links
+        .get(&txn)
+        .cloned()
+        .unwrap_or_default();
+    let mut picked: Option<String> = None;
+    let vendors = app.register.vendors.clone();
+    crate::layout::put(ui, rect, Align::Left, |ui| {
+        egui::ComboBox::from_id_salt(("register-vendor", txn.as_str()))
+            .selected_text(if current.is_empty() {
+                "—"
+            } else {
+                current.as_str()
+            })
+            .width(rect.width())
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(current.is_empty(), "No vendor")
+                    .clicked()
+                {
+                    picked = Some(String::new());
+                }
+                for v in &vendors {
+                    if ui.selectable_label(*v == current, v).clicked() {
+                        picked = Some(v.clone());
+                    }
+                }
+            })
+            .response
+            .accessible_name(format!("Vendor for row {}", i + 1))
+    });
+    if let Some(v) = picked.filter(|v| *v != current) {
+        let vendor = if v.is_empty() { Value::Null } else { json!(v) };
+        if let Err(e) = app.run("txn.set_vendor", json!({"txn": txn, "vendor": vendor})) {
+            app.notify_error(&e);
+        }
+    }
 }
 
 /// Register columns, shared by the header, every row and the entry row.
@@ -537,6 +624,9 @@ fn row_ui(
     crate::layout::put(ui, cell(8), Align::Right, |ui| {
         widgets::amount_label(ui, r.str("balance"), voided)
     });
+    if cols.len() > 9 {
+        vendor_cell(app, ui, cell(9), i, r);
+    }
     let status = if voided {
         "void"
     } else {

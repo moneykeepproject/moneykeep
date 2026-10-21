@@ -22,7 +22,7 @@ const TABS: [(&str, Option<&str>); 6] = [
 ];
 
 /// Terms choices: label and the terms value (None: the customer's default).
-const TERMS: [(&str, Option<i64>); 6] = [
+pub(super) const TERMS: [(&str, Option<i64>); 6] = [
     ("Customer default", None),
     ("Due on receipt", Some(0)),
     ("Net 15", Some(15)),
@@ -71,6 +71,7 @@ pub(crate) struct Lists {
     pub items: Vec<Value>,
     pub rates: Vec<Value>,
     pub accounts: Vec<Value>,
+    pub vendors: Vec<Value>,
 }
 
 /// One line of the editor as typed.
@@ -221,7 +222,7 @@ pub(crate) struct SalesState {
 
 // ----- helpers --------------------------------------------------------------------------
 
-fn refresh_lists(app: &mut App) {
+pub(super) fn refresh_lists(app: &mut App) {
     if app.sales.lists.generation == app.generation {
         return;
     }
@@ -252,6 +253,11 @@ fn refresh_lists(app: &mut App) {
     } else {
         Vec::new()
     };
+    let vendors = if on("bills") {
+        list(app, "party.list", json!({"role": "vendor"}))
+    } else {
+        Vec::new()
+    };
     let accounts = list(app, "account.list", json!({}));
     app.sales.lists = Lists {
         generation: app.generation,
@@ -260,6 +266,7 @@ fn refresh_lists(app: &mut App) {
         items,
         rates,
         accounts,
+        vendors,
     };
 }
 
@@ -269,14 +276,14 @@ pub(crate) fn module_on(app: &mut App, module: &str) -> bool {
     app.sales.lists.modules.iter().any(|m| m == module)
 }
 
-fn names(list: &[Value], active_only: bool) -> Vec<String> {
+pub(super) fn names(list: &[Value], active_only: bool) -> Vec<String> {
     list.iter()
         .filter(|x| !active_only || x.at("active").as_bool() != Some(false))
         .map(|x| x.str("name").to_owned())
         .collect()
 }
 
-fn accounts_where(app: &App, pred: impl Fn(&Value) -> bool) -> Vec<String> {
+pub(super) fn accounts_where(app: &App, pred: impl Fn(&Value) -> bool) -> Vec<String> {
     app.sales
         .lists
         .accounts
@@ -287,7 +294,7 @@ fn accounts_where(app: &App, pred: impl Fn(&Value) -> bool) -> Vec<String> {
 }
 
 /// A combo box over text options; `none` adds an empty choice with that label.
-fn pick(
+pub(super) fn pick(
     ui: &mut Ui,
     label: &str,
     current: &mut String,
@@ -317,7 +324,7 @@ fn pick(
 }
 
 /// A combo box over a fixed list of (value, label) choices.
-fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) -> bool {
+pub(super) fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) -> bool {
     let before = *selected;
     egui::ComboBox::from_id_salt(("sales-choice", label))
         .selected_text(items.get(*selected).copied().unwrap_or(""))
@@ -331,7 +338,7 @@ fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) -> boo
     *selected != before
 }
 
-fn text_row(ui: &mut Ui, label: &str, text: &mut String, hint: &str) -> egui::Response {
+pub(super) fn text_row(ui: &mut Ui, label: &str, text: &mut String, hint: &str) -> egui::Response {
     widgets::form_label(ui, label);
     let r = ui
         .add(
@@ -344,18 +351,18 @@ fn text_row(ui: &mut Ui, label: &str, text: &mut String, hint: &str) -> egui::Re
     r
 }
 
-fn put(a: &mut Value, key: &str, text: &str) {
+pub(super) fn put(a: &mut Value, key: &str, text: &str) {
     let t = text.trim();
     if !t.is_empty() {
         widgets::set(a, key, json!(t));
     }
 }
 
-fn amount_arg(text: &str) -> String {
+pub(super) fn amount_arg(text: &str) -> String {
     text.trim().replace(',', "")
 }
 
-fn anchored(ui: &Ui, name: &'static str) -> egui::Modal {
+pub(super) fn anchored(ui: &Ui, name: &'static str) -> egui::Modal {
     let top = crate::layout::form_top(ui.ctx().content_rect().height());
     let area = egui::Modal::default_area(Id::unique(name))
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
@@ -379,7 +386,7 @@ pub(crate) fn status_label(status: &str) -> &'static str {
     }
 }
 
-fn terms_value(i: usize) -> Option<Value> {
+pub(super) fn terms_value(i: usize) -> Option<Value> {
     match TERMS.get(i).and_then(|t| t.1) {
         Some(0) => Some(json!({"type": "due_on_receipt"})),
         Some(d) => Some(json!({"type": "net", "days": d})),
@@ -387,7 +394,7 @@ fn terms_value(i: usize) -> Option<Value> {
     }
 }
 
-fn terms_index(v: &Value) -> usize {
+pub(super) fn terms_index(v: &Value) -> usize {
     let days = match v.str("type") {
         "due_on_receipt" => Some(0),
         "net" => v.at("days").as_i64(),
@@ -399,7 +406,7 @@ fn terms_index(v: &Value) -> usize {
         .unwrap_or(0)
 }
 
-fn money_cell(ui: &mut Ui, text: &str) {
+pub(super) fn money_cell(ui: &mut Ui, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.label(RichText::new(fmt::group(text)).monospace());
     });

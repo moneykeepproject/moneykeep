@@ -244,6 +244,40 @@ fn setting_field(
                 save_setting(app, key, v);
             }
         }
+        "check_numbers" | "account_list" | "thresholds" => {
+            // Edited where they are used: Pay… asks for check numbers, the 1099 tab edits
+            // thresholds; shown here for reference.
+            let shown = match (d.str("type"), value) {
+                ("account_list", Value::Null) => d.str("default_label").to_owned(),
+                ("account_list", Value::Array(ids)) => ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|id| accounts.iter().find(|a| a.str("id") == id))
+                    .map(|a| a.str("full_name").to_owned())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ("check_numbers", Value::Object(m)) if !m.is_empty() => m
+                    .iter()
+                    .map(|(id, n)| {
+                        let name = accounts
+                            .iter()
+                            .find(|a| a.str("id") == id)
+                            .map_or(id.as_str(), |a| a.str("full_name"));
+                        format!("{name}: {n}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ("thresholds", Value::Object(m)) if !m.is_empty() => {
+                    format!(
+                        "Edited for {}",
+                        m.keys().cloned().collect::<Vec<_>>().join(", ")
+                    )
+                }
+                ("thresholds", _) => "Built-in (edit in Purchases → 1099)".to_owned(),
+                _ => "Not set yet".to_owned(),
+            };
+            ui.add(egui::Label::new(shown)).accessible_name(label);
+        }
         "account" | "tax_rate" | "terms" => {
             let options: Vec<(Value, String)> = match d.str("type") {
                 "account" => {

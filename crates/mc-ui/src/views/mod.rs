@@ -13,6 +13,7 @@ mod import;
 mod inv_import;
 mod investments;
 mod period_table;
+mod purchases;
 mod reconcile;
 mod register;
 mod reports;
@@ -53,6 +54,8 @@ pub enum View {
     Securities,
     /// Invoices, payments, estimates, customers, items and sales tax (invoicing module).
     Sales,
+    /// Bills, bill payments, purchase orders, vendors and 1099 (bills module).
+    Purchases,
 }
 
 /// A link shown after the banner message.
@@ -195,6 +198,7 @@ pub struct App {
     inv: investments::InvState,
     security: security::SecurityState,
     sales: sales::SalesState,
+    purchases: purchases::PurchasesState,
     defs: definitions::DefState,
     fonts: display::FontState,
     /// The sidebar is shown in a narrow window (it collapses to a toggle there).
@@ -278,6 +282,7 @@ impl App {
             inv: investments::InvState::default(),
             security: security::SecurityState::default(),
             sales: sales::SalesState::default(),
+            purchases: purchases::PurchasesState::default(),
             fonts: display::FontState::default(),
             sidebar_open: false,
             schedule_failures: Vec::new(),
@@ -348,6 +353,7 @@ impl App {
             "reports" => self.navigate(View::Reports),
             "securities" => self.navigate(View::Securities),
             "sales" => self.navigate(View::Sales),
+            "purchases" => self.navigate(View::Purchases),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             _ => self.navigate(View::Home),
@@ -885,6 +891,8 @@ impl App {
             View::Securities => investments::securities_view(self, ui),
             View::Sales if sales::module_on(self, "invoicing") => sales::view(self, ui),
             View::Sales => home::home(self, ui),
+            View::Purchases if sales::module_on(self, "bills") => purchases::view(self, ui),
+            View::Purchases => home::home(self, ui),
         });
         scheduled::dialogs(self, ui);
     }
@@ -959,6 +967,9 @@ impl App {
             }
             if sales::module_on(self, "invoicing") {
                 items.push(("Sales", View::Sales));
+            }
+            if sales::module_on(self, "bills") {
+                items.push(("Purchases", View::Purchases));
             }
             items.push(("Reports", View::Reports));
             match &current {
@@ -1070,6 +1081,21 @@ fn is_mutating(command: &str) -> bool {
             | "deposit.list"
             | "deposit.preview"
             | "customer.summary"
+            | "bill.get"
+            | "bill.list"
+            | "bill.preview"
+            | "bill.open"
+            | "bill.attention"
+            | "bill_payment.get"
+            | "bill_payment.list"
+            | "bill_payment.next_check"
+            | "vendor_credit.get"
+            | "vendor_credit.list"
+            | "vendor.summary"
+            | "txn.vendor_links"
+            | "po.get"
+            | "po.list"
+            | "po.render_pdf"
     ) && !command.starts_with("report.")
 }
 
@@ -1138,6 +1164,18 @@ pub(crate) fn describe_command(command: &str) -> String {
         "deposit.create" => "deposit",
         "customer.refund" => "refund",
         "sales_tax.pay" => "sales tax payment",
+        "bill.create" => "new bill",
+        "bill.update" => "bill edit",
+        "bill.void" => "bill void",
+        "bill.delete" => "bill delete",
+        "bill.pay" => "bill payment",
+        "bill.pay_many" => "bill payments",
+        "bill_payment.void" => "payment void",
+        "vendor_credit.create" => "vendor credit",
+        "po.create" => "new purchase order",
+        "po.update" => "purchase order edit",
+        "po.receive" => "receipt",
+        "txn.set_vendor" => "vendor link",
         other => return other.to_owned(),
     }
     .to_owned()

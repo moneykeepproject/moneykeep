@@ -24,10 +24,12 @@ pub(crate) struct ReportsState {
     cache: Option<(String, Value)>,
     /// The investments module is on (its reports are listed).
     pub inv_on: bool,
+    /// Performance grouping: 0 by account, 1 by security, 2 total.
+    pub perf_group: usize,
 }
 
 /// (command name, title)
-pub(crate) const REPORTS: [(&str, &str); 8] = [
+pub(crate) const REPORTS: [(&str, &str); 9] = [
     ("spending", "Spending"),
     ("income_expense", "Income & expenses"),
     ("net_worth", "Net worth"),
@@ -36,6 +38,13 @@ pub(crate) const REPORTS: [(&str, &str); 8] = [
     ("holdings", "Holdings"),
     ("realized_gains", "Realized gains"),
     ("investment_income", "Investment income"),
+    ("performance", "Performance"),
+];
+
+const GROUPS: [(&str, &str); 3] = [
+    ("account", "By account"),
+    ("security", "By security"),
+    ("total", "Total"),
 ];
 
 /// The reports listed now: the investment ones only with the module on.
@@ -82,9 +91,18 @@ fn args(app: &App) -> Value {
         }
         Some(p) => widgets::set(&mut a, "preset", json!(p)),
     }
-    if matches!(report, "income_expense" | "net_worth" | "investment_income") {
+    if matches!(
+        report,
+        "income_expense" | "net_worth" | "investment_income" | "performance"
+    ) {
         let i = INTERVALS.get(app.reports.interval).map_or("month", |x| x.0);
         widgets::set(&mut a, "interval", json!(i));
+    }
+    if report == "performance" {
+        let g = GROUPS
+            .get(app.reports.perf_group)
+            .map_or("account", |x| x.0);
+        widgets::set(&mut a, "group", json!(g));
     }
     if report == "holdings" {
         // As of the period's last date (custom To date, else today).
@@ -159,6 +177,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "holdings" => holdings(ui, &d),
                     "realized_gains" => realized_gains(ui, &d),
                     "investment_income" => investment_income(ui, &d),
+                    "performance" => performance(ui, &d),
                     _ => payees(app, ui, &d),
                 });
         });
@@ -187,9 +206,16 @@ fn controls(app: &mut App, ui: &mut Ui) {
             widgets::field(ui, "From date", &mut app.reports.from, 96.0);
             widgets::field(ui, "To date", &mut app.reports.to, 96.0);
         }
-        if matches!(report, "income_expense" | "net_worth" | "investment_income") {
+        if matches!(
+            report,
+            "income_expense" | "net_worth" | "investment_income" | "performance"
+        ) {
             let items: Vec<&str> = INTERVALS.iter().map(|p| p.1).collect();
             combo(ui, "Interval", &mut app.reports.interval, &items);
+        }
+        if report == "performance" {
+            let items: Vec<&str> = GROUPS.iter().map(|p| p.1).collect();
+            combo(ui, "Group", &mut app.reports.perf_group, &items);
         }
         if matches!(report, "spending" | "income_expense" | "net_worth") {
             let mut d = usize::from(app.reports.top_level);
@@ -854,7 +880,7 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
     for sec in d.list("sections") {
         ui.label(RichText::new(sec.str("title")).strong());
         egui::Grid::new(("gains-report", sec.str("term")))
-            .num_columns(7)
+            .num_columns(9)
             .striped(true)
             .show(ui, |ui| {
                 for t in [
@@ -865,6 +891,8 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
                     "Proceeds",
                     "Cost basis",
                     "Gain",
+                    "Code",
+                    "Adjustment",
                 ] {
                     ui.label(RichText::new(t).strong());
                 }
@@ -877,6 +905,13 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
                     num(ui, &fmt::group(r.str("proceeds")));
                     num(ui, &fmt::group(r.str("basis")));
                     num(ui, &fmt::group(r.str("gain")));
+                    let tip = wash_tip(r);
+                    let code = ui.label(r.str("adjustment_code"));
+                    let adj = ui.label(RichText::new(fmt::group(r.str("adjustment"))).monospace());
+                    if !tip.is_empty() {
+                        code.on_hover_text(&tip);
+                        adj.on_hover_text(&tip);
+                    }
                     ui.end_row();
                 }
             });
@@ -891,6 +926,133 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
     }
     let t = d.at("total");
     ui.label(RichText::new(format!("Total gain {}", fmt::group(t.str("gain")))).strong());
+    if !t.str("disallowed").is_empty() {
+        ui.label(format!(
+            "Disallowed (wash sales) {}",
+            fmt::group(t.str("disallowed"))
+        ));
+    }
+    ui.label(widgets::secondary(ui, d.str("note")));
+}
+
+/// The tooltip of a wash-sale row: the replacement purchases and the note.
+fn wash_tip(r: &Value) -> String {
+    if r.at("wash_sale").as_bool() != Some(true) {
+        return String::new();
+    }
+    let reps: Vec<String> = r
+        .list("replacements")
+        .iter()
+        .map(|x| {
+            format!(
+                "{} {} shares of {} ({})",
+                x.str("date"),
+                x.str("quantity"),
+                x.str("symbol"),
+                x.str("account")
+            )
+        })
+        .collect();
+    format!(
+        "Replacement purchase: {}\n{}",
+        reps.join("; "),
+        r.str("note")
+    )
+}
+
+/// A return measure: the percent with "not annualised" as a suffix, or "n/a"
+/// with the reason as a tooltip.
+fn measure(ui: &mut Ui, m: &Value) {
+    if m.at("percent").as_str() == Some("n/a") || m.at("percent").is_null() {
+        ui.label("n/a").on_hover_text(m.str("reason"));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{}%", m.str("percent"))).monospace());
+        if m.at("annualised").as_bool() == Some(false) {
+            ui.label(widgets::secondary(ui, "not annualised").small());
+        }
+    });
+}
+
+fn performance(ui: &mut Ui, d: &Value) {
+    let series = d.list("series");
+    let labels: Vec<String> = series
+        .first()
+        .map(|s| {
+            s.list("points")
+                .iter()
+                .map(|p| p.str("date").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let lines: Vec<(&str, Vec<Decimal>)> = series
+        .iter()
+        .map(|s| {
+            (
+                s.str("name"),
+                s.list("points")
+                    .iter()
+                    .map(|p| dec(p.str("value")))
+                    .collect(),
+            )
+        })
+        .collect();
+    let desc = format!(
+        "Value chart: {}",
+        series
+            .iter()
+            .map(|s| format!(
+                "{} ending at {}",
+                s.str("name"),
+                fmt::group(s.list("points").last().map_or("0.00", |p| p.str("value")))
+            ))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    if !labels.is_empty() {
+        charts::lines(ui, &labels, &lines, &desc);
+    }
+    egui::Grid::new("performance-report")
+        .num_columns(9)
+        .striped(true)
+        .show(ui, |ui| {
+            for t in [
+                "Name",
+                "Start value",
+                "Net flows",
+                "Income",
+                "Fees",
+                "End value",
+                "Gain",
+                "Money-weighted",
+                "Time-weighted",
+            ] {
+                ui.label(RichText::new(t).strong());
+            }
+            ui.end_row();
+            for r in d.list("rows") {
+                let mut name = r.str("name").to_owned();
+                if r.at("valued_at_cost").as_bool() == Some(true) {
+                    name.push_str(" (valued at cost)");
+                }
+                ui.label(name);
+                for k in [
+                    "start_value",
+                    "net_flows",
+                    "income",
+                    "fees",
+                    "end_value",
+                    "gain",
+                ] {
+                    num(ui, &fmt::group(r.str(k)));
+                }
+                measure(ui, r.at("mwr"));
+                measure(ui, r.at("twr"));
+                ui.end_row();
+            }
+        });
+    ui.label(widgets::secondary(ui, d.str("explanation")));
     ui.label(widgets::secondary(ui, d.str("note")));
 }
 

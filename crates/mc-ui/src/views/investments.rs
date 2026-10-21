@@ -102,6 +102,8 @@ pub(crate) struct ActionForm {
     /// The single qualifying security was preselected (once, on opening).
     pub preselected: bool,
     pub confirm_delete: bool,
+    /// Sell at a loss: `inv.wash_check` for the 30-day notice.
+    pub wash: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -131,6 +133,10 @@ pub(crate) struct InvState {
     pub prices: Option<Vec<(String, String, String)>>,
     pub prices_error: Option<String>,
     pub more_open: bool,
+    /// An open corporate action form.
+    pub corp: Option<super::corporate::CorpForm>,
+    /// The Wash groups… dialog.
+    pub wash: Option<super::corporate::WashForm>,
     /// (generation, holdings for the sidebar).
     sidebar: Option<(u64, Value)>,
 }
@@ -219,6 +225,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
                     app.inv.more_open = false;
                 }
             }
+            for (key, label) in super::corporate::KINDS {
+                if ui.button(label).clicked() {
+                    super::corporate::open(app, key, account);
+                    app.inv.more_open = false;
+                }
+            }
         });
     }
     ui.horizontal(|ui| {
@@ -239,6 +251,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     }
     form_dialog(app, ui);
     lots_dialog(app, ui);
+    super::corporate::form_dialog(app, ui);
 }
 
 fn holdings_cols() -> [Col; 9] {
@@ -785,6 +798,18 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
             if has(f, "total") && !f.total_edited {
                 f.total = p.at("investment").str("amount").to_owned();
             }
+            // A sale at a loss: purchases in the last 30 days (wash-sale notice).
+            let loss = f.action == "sell" && fmt::is_negative(p.at("disposal").str("gain"));
+            f.wash = if loss {
+                app.test_invoke(
+                    "inv.wash_check",
+                    json!({"security": f.security.trim(), "date": f.date.trim(),
+                           "quantity": f.quantity.trim()}),
+                )
+                .ok()
+            } else {
+                None
+            };
             f.preview = Some(p);
             f.preview_error = None;
         }
@@ -1316,6 +1341,29 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
             fmt::group(d.str("long_term_gain"))
         ));
         ui.label(widgets::secondary(ui, NOTE));
+        if let Some(w) = &f.wash {
+            ui.group(|ui| {
+                ui.label(RichText::new("Possible wash sale").strong());
+                let recent = w.list("recent");
+                if recent.is_empty() {
+                    ui.label(
+                        "No purchases of this security (or its wash group) in the last 30 days.",
+                    );
+                } else {
+                    ui.label("Purchases in the last 30 days:");
+                    for r in recent {
+                        ui.label(format!(
+                            "{}  {} shares of {}  ({})",
+                            r.str("date"),
+                            r.str("quantity"),
+                            r.str("symbol"),
+                            r.str("account")
+                        ));
+                    }
+                }
+                ui.label(w.str("warning"));
+            });
+        }
     }
 }
 
@@ -1429,6 +1477,9 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         if ui.button("Import prices…").clicked() {
             app.emit(AppEvent::ChoosePriceFile);
         }
+        if ui.button("Wash groups…").clicked() {
+            app.inv.wash = Some(super::corporate::WashForm::default());
+        }
     });
     ui.separator();
     let cols = sec_cols();
@@ -1505,6 +1556,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
     }
     security_form(app, ui);
     prices_dialog(app, ui);
+    super::corporate::wash_dialog(app, ui);
 }
 
 fn security_form(app: &mut App, ui: &mut Ui) {

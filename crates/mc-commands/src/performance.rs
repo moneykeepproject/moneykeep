@@ -194,12 +194,7 @@ impl Ctx2<'_, '_> {
 
     /// External flows (date, amount in) of a row within [from, to], plus income and
     /// fees in the period.
-    fn flows(
-        &self,
-        row: &Row,
-        from: Date,
-        to: Date,
-    ) -> CommandResult<Flows> {
+    fn flows(&self, row: &Row, from: Date, to: Date) -> CommandResult<Flows> {
         let mut flows = Vec::new();
         let mut income = Decimal::ZERO;
         let mut fees = Decimal::ZERO;

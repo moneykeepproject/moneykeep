@@ -34,7 +34,7 @@ const METHODS: [(&str, &str); 3] = [
 ];
 
 /// Editor action choices: (action, kind, label).
-const CHOICES: [(&str, &str, &str); 18] = [
+const CHOICES: [(&str, &str, &str); 22] = [
     ("buy", "", "Buy"),
     ("sell", "", "Sell"),
     ("dividend", "ordinary", "Dividend — ordinary"),
@@ -61,6 +61,10 @@ const CHOICES: [(&str, &str, &str); 18] = [
     ("ignore", "", "Ignore"),
     ("sell_quantity", "", "Maturity: position change"),
     ("sell_proceeds", "", "Maturity: cash"),
+    ("merger", "", "Merger"),
+    ("spinoff", "", "Spin-off"),
+    ("symbol_change", "", "Symbol change"),
+    ("cash_in_lieu", "", "Cash in lieu"),
 ];
 
 const MATCH_TYPES: [(&str, &str); 3] = [

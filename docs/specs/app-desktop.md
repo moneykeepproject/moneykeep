@@ -1077,3 +1077,39 @@ a tooltip listing what was removed.
 85. The homepage is not clickable (no link widget in the accessibility tree).
 86. Create definition file… with two rules and a category subtree saves a file that
     the install review then shows as all Unchanged for the same book.
+
+## Revision 13 — performance, wash sales, corporate actions (Phase 3c, 2026-10-20)
+
+- **Reports → Performance** (with the investment reports): period presets, group
+  (By account / By security / Total), and a table: Name, Start value, Net flows,
+  Income, Fees, End value, Gain, **Money-weighted**, **Time-weighted** (percent, with
+  "not annualised" shown as a small suffix when applicable, and "n/a" with a tooltip
+  reason). A line chart of account value over time (one line per account, or the
+  total). A short explanation under the table: money-weighted reflects your timing of
+  deposits and withdrawals; time-weighted removes it, to compare with an index. The
+  not-tax-or-investment-advice note.
+- **Realized gains report** gains **Code** and **Adjustment** columns; rows with a
+  wash sale show "W" and the amount, with a tooltip naming the replacement purchase
+  and the note that MoneyKeep records but does not apply the adjustment.
+- **Sell form:** when the preview shows a loss, a notice lists purchases of the same
+  security (or its wash group) in the last 30 days and reminds that buying again
+  within 30 days would make it a wash sale (`inv.wash_check`).
+- **More… menu** in the investment account view gains **Merger…**, **Spin-off…**,
+  **Symbol change…**, **Cash in lieu…**; each opens a form in the revision 9 style
+  with a live preview of the resulting lots (quantities, bases, acquired dates) and
+  any recognised gain, before saving. The Spin-off form explains in one line that the
+  basis percentage comes from the company's published basis statement (IRS Form
+  8937).
+- **Securities view:** **Wash groups…** to link substantially identical securities
+  (a list of groups with members; add/remove).
+
+### Additional acceptance tests
+
+87. The Performance report for the `investments-advanced.md` AT3 book shows TWR
+    20.00 % and MWR 19.61 % and a value line ending at 2,400.00.
+88. The realized-gains report for AT5 shows code W and adjustment 120.00 on the sale
+    row, and "Disallowed (wash sales) 120.00" in the totals.
+89. The Spin-off form for AT7 previews a 50-share lot with basis 625.00 before saving;
+    saving shows both lots in Lots.
+90. The Sell form for a loss shows the 30-day notice listing a purchase made 10 days
+    earlier.

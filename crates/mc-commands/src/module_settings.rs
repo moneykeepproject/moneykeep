@@ -411,6 +411,32 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Account(&[AccountSubtype::Income]),
         "null",
     ),
+    d(
+        "bank-feeds.sync_interval_hours",
+        "Sync every (hours)",
+        "While the app is open, connections are synced when their last sync is older than this.",
+        Kind::Int { min: 1, max: 168 },
+        "12",
+    ),
+    d(
+        "bank-feeds.date_source",
+        "Transaction date",
+        "Which of the provider's dates a feed transaction takes.",
+        Kind::Choice(DATE_SOURCES),
+        "\"posted\"",
+    ),
+    d(
+        "bank-feeds.history_days_first_sync",
+        "History on first sync (days)",
+        "How far back a newly linked account starts when no start date is given.",
+        Kind::Int { min: 1, max: 730 },
+        "90",
+    ),
+];
+
+const DATE_SOURCES: &[(&str, &str)] = &[
+    ("posted", "Posted date"),
+    ("transacted", "Transaction date when given"),
 ];
 
 fn module_of(key: &str) -> &str {

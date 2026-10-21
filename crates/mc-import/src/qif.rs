@@ -336,6 +336,7 @@ fn bank_row(r: &Record, checks: &mut DateCheck, opts: QifOptions) -> ImportResul
     Ok(RawRow {
         cleaned: Vec::new(),
         class_hint: None,
+        pending: false,
         external_id: None,
         date,
         amount,

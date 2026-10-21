@@ -11,6 +11,7 @@ mod advanced_spec;
 mod audit_spec;
 mod balances_spec;
 mod budgets_spec;
+mod connect_spec;
 mod definitions_spec;
 mod dimensions_spec;
 mod import_cleared;

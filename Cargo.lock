@@ -2096,6 +2096,7 @@ dependencies = [
 name = "mc-import"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "mc-core",
  "miniz_oxide 0.8.9",
  "png",

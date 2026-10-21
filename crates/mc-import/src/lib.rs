@@ -18,6 +18,7 @@ mod ofx_inv;
 mod qif;
 mod rules;
 pub mod safety;
+pub mod simplefin;
 mod statement;
 mod xml;
 

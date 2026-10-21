@@ -8,6 +8,7 @@ mod accounts;
 mod balances;
 mod builtin;
 mod changes;
+pub mod connect;
 mod corporate;
 mod definitions;
 mod dimension_reports;
@@ -143,6 +144,9 @@ impl From<mc_core::CoreError> for CommandError {
 
 pub type CommandResult<T> = Result<T, CommandError>;
 
+/// Commands never offered over MCP: they handle a credential (connectivity.md).
+pub const NOT_OVER_MCP: &[&str] = &["connect.add", "connect.disconnect"];
+
 /// Static description of a command, used for help text, menus and MCP tool listings.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommandSpec {
@@ -231,6 +235,11 @@ pub struct Ctx<'a> {
     pub(crate) quiet_noop: Cell<bool>,
     /// Set while an automatic fund release is being written (no recursion).
     pub(crate) syncing: Cell<bool>,
+    /// Network and credential access for bank feeds (connectivity.md); `None` in front
+    /// ends that cannot reach the network.
+    pub(crate) connector: Option<&'a connect::Connector>,
+    /// The book is password protected (its file is encrypted).
+    pub(crate) encrypted: bool,
 }
 
 impl std::fmt::Debug for dyn FileReader + '_ {
@@ -254,6 +263,8 @@ impl<'a> Ctx<'a> {
             actor_as: RefCell::new(None),
             syncing: Cell::new(false),
             quiet_noop: Cell::new(false),
+            connector: None,
+            encrypted: false,
         }
     }
 }
@@ -287,6 +298,7 @@ pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> CommandResult<T> {
 /// The set of available commands.
 pub struct Registry {
     commands: Vec<Box<dyn Command>>,
+    connector: Option<connect::Connector>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -302,6 +314,7 @@ impl Registry {
     pub fn with_builtins() -> Self {
         let mut r = Self {
             commands: Vec::new(),
+            connector: None,
         };
         builtin::register(&mut r);
         accounts::register(&mut r);
@@ -331,7 +344,17 @@ impl Registry {
         templates::register(&mut r);
         statements::register(&mut r);
         purchase_reports::register(&mut r);
+        connect::register(&mut r);
         r
+    }
+
+    /// Give bank-feed commands their network and credential access.
+    pub fn set_connector(&mut self, c: connect::Connector) {
+        self.connector = Some(c);
+    }
+
+    pub fn connector_mut(&mut self) -> Option<&mut connect::Connector> {
+        self.connector.as_mut()
     }
 
     pub fn register(&mut self, command: Box<dyn Command>) {
@@ -423,6 +446,8 @@ impl Registry {
             .find(|c| c.spec().name == name)
             .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))?;
         let spec = command.spec();
+        let encrypted = store.is_encrypted();
+        let connector = self.connector.as_ref();
 
         let body = |tx: &WriteTx<'_>| -> CommandResult<Value> {
             if !is_module_enabled(tx, spec.module)? {
@@ -433,6 +458,8 @@ impl Registry {
             }
             let mut ctx = Ctx::new(tx, actor);
             ctx.files = files;
+            ctx.connector = connector;
+            ctx.encrypted = encrypted;
             let result = command.run(&ctx, args.clone())?;
             let unchanged = ctx.changes.borrow().is_empty();
             if spec.mutates && !(unchanged && ctx.quiet_noop.get()) {

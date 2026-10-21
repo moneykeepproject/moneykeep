@@ -453,7 +453,15 @@ impl Store {
         if target.exists() {
             return Err(StoreError::AlreadyExists(target.display().to_string()));
         }
+        // The copy is not protected: credentials stay behind (connectivity.md).
         let image = image_of(&self.conn)?;
+        let mut copy = memory_connection()?;
+        load_image(&mut copy, &image)?;
+        drop(image);
+        // Overwrite the deleted rows too, so no credential bytes stay in free pages.
+        copy.pragma_update(None, "secure_delete", "ON")?;
+        copy.execute("DELETE FROM secret", [])?;
+        let image = image_of(&copy)?;
         std::fs::write(target, &*image).map_err(|e| io_err("create", target, &e))?;
         Ok(())
     }
@@ -538,7 +546,13 @@ impl Store {
     /// Replace the encrypted file with a plain book in place and delete `<file>.prev`.
     pub fn remove_encryption(&mut self, current: &Secret, actor: &str) -> StoreResult<()> {
         self.verify(current)?;
-        self.write(|tx| session_audit(tx, actor, "book.decrypted", serde_json::json!({})))?;
+        // A plain book keeps no credentials: they are deleted (connections then ask to
+        // be reconnected).
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        self.write(|tx| {
+            tx.tx.execute("DELETE FROM secret", [])?;
+            session_audit(tx, actor, "book.decrypted", serde_json::json!({}))
+        })?;
         let path = self.path.clone().ok_or(StoreError::NotEncrypted)?;
         let image = image_of(&self.conn)?;
         let new_file = write_atomic(&path, &image, false, false)?;

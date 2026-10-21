@@ -713,6 +713,7 @@ pub fn parse_with_profile(
             sec.rows.push(RawRow {
                 cleaned: Vec::new(),
                 class_hint: None,
+                pending: false,
                 external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
                 date,
                 amount: amount.unwrap_or_default(),

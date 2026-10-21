@@ -516,6 +516,8 @@ pub enum DocTable {
     TxnLink,
     Dimension,
     Template,
+    Connection,
+    AccountLink,
 }
 
 impl DocTable {
@@ -549,6 +551,8 @@ impl DocTable {
             DocTable::TxnLink => "txn_link",
             DocTable::Dimension => "dimension",
             DocTable::Template => "template",
+            DocTable::Connection => "connection",
+            DocTable::AccountLink => "account_link",
         }
     }
 }

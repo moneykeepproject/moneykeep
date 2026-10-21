@@ -402,6 +402,8 @@ impl Server {
             .map_err(|e| RpcError::new(INTERNAL_ERROR, e.to_string()))?
             .into_iter()
             .filter(|s| !self.read_only || !s.mutates)
+            // Commands that handle a credential are never tools (connectivity.md).
+            .filter(|s| !mc_commands::NOT_OVER_MCP.contains(&s.name))
             .collect();
         specs.sort_by_key(|s| tool_name(s.name));
         Ok(specs)

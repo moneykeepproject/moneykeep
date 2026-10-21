@@ -720,6 +720,7 @@ pub(crate) fn transaction(
     Some(RawRow {
         cleaned: Vec::new(),
         class_hint: None,
+        pending: false,
         external_id: Some(fitid),
         date,
         amount,

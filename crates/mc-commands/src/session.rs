@@ -173,6 +173,15 @@ impl Session {
         }
     }
 
+    /// Give bank-feed commands network and credential access.
+    pub fn set_connector(&mut self, c: crate::connect::Connector) {
+        self.registry.set_connector(c);
+    }
+
+    pub fn connector_mut(&mut self) -> Option<&mut crate::connect::Connector> {
+        self.registry.connector_mut()
+    }
+
     /// Run a registry command as this session's actor.
     pub fn invoke(&mut self, command: &str, args: Value) -> CommandResult<Value> {
         self.registry

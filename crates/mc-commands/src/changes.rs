@@ -49,6 +49,8 @@ pub(crate) enum Kind {
     TxnLink,
     Dimension,
     Template,
+    Connection,
+    AccountLink,
 }
 
 impl Kind {
@@ -83,6 +85,8 @@ impl Kind {
             Kind::TxnLink => DocTable::TxnLink,
             Kind::Dimension => DocTable::Dimension,
             Kind::Template => DocTable::Template,
+            Kind::Connection => DocTable::Connection,
+            Kind::AccountLink => DocTable::AccountLink,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -117,6 +121,8 @@ impl Kind {
             DocTable::TxnLink => Kind::TxnLink,
             DocTable::Dimension => Kind::Dimension,
             DocTable::Template => Kind::Template,
+            DocTable::Connection => Kind::Connection,
+            DocTable::AccountLink => Kind::AccountLink,
         }
     }
 }

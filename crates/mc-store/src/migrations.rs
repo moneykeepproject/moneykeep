@@ -268,6 +268,21 @@ CREATE TABLE dimension (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFA
 CREATE TABLE template (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
 "#,
     },
+    Migration {
+        version: 12,
+        name: "bank-feed connections and account links; secrets of encrypted books",
+        fix: None,
+        sql: r#"
+-- Bank-feed connections (connectivity.md): no credentials here, only a reference.
+CREATE TABLE connection (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Remote accounts of a connection (grp = connection id).
+CREATE TABLE account_link (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX account_link_grp ON account_link (grp);
+-- Credentials, written only while the book is password protected (the whole file is
+-- encrypted then). Never audited, never part of undo, never exported.
+CREATE TABLE secret (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

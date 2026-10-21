@@ -702,3 +702,62 @@ fn book_encryption_at12_no_encryption_operations_as_tools() {
         assert!(!n.starts_with("book_encrypt") && !n.starts_with("book_decrypt"));
     }
 }
+
+/// connectivity.md AT11: feeds are tools, credential handling is not.
+#[test]
+fn connect_tools_without_credentials() {
+    use mc_commands::connect::{Connector, FakeSimplefin, MemorySecrets};
+    let fake = FakeSimplefin::new(
+        r#"{"accounts": [{"id": "a1", "name": "Everyday", "conn_id": "c1",
+        "currency": "USD", "balance": "1.00", "balance-date": 1790812800,
+        "transactions": [{"id": "t1", "posted": 1790553600, "amount": "-4.00", "description": "Shop"}]}],
+        "connections": [{"conn_id": "c1", "name": "Bank"}]}"#,
+    );
+    let secrets = MemorySecrets::new(true);
+    let mut r = Registry::with_builtins();
+    r.set_connector(Connector {
+        fetcher: Box::new(fake.clone()),
+        secrets: Box::new(secrets.clone()),
+        utc_offset_secs: 0,
+        now: Some(1_790_812_800),
+    });
+    let mut store = store();
+    let actor = mc_commands::Actor("app".into());
+    for (c, a) in [
+        ("module.enable", json!({"module": "bank-feeds"})),
+        (
+            "account.create",
+            json!({"name": "Checking", "type": "asset", "subtype": "bank"}),
+        ),
+    ] {
+        r.invoke(&mut store, &actor, c, a).unwrap();
+    }
+    let conn = r
+        .invoke(
+            &mut store,
+            &actor,
+            "connect.add",
+            json!({"setup_input": FakeSimplefin::token("m"), "confirm": true}),
+        )
+        .unwrap();
+    r.invoke(&mut store, &actor, "connect.link_account",
+        json!({"connection": conn["id"], "remote_account": "a1", "account": "Checking", "sync_from": "2026-09-01"}))
+        .unwrap();
+    let mut s = Server::with_registry(r, store, false);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    assert!(names.contains(&"connect_sync".to_owned()), "{names:?}");
+    assert!(names.contains(&"connect_list".to_owned()));
+    assert!(!names.contains(&"connect_add".to_owned()));
+    assert!(!names.contains(&"connect_disconnect".to_owned()));
+    let out = modern_call(&mut s, 2, "connect_add", json!({"setup_input": "x"}));
+    assert!(out[0].get("error").is_some(), "{}", out[0]);
+    let out = modern_call(&mut s, 3, "connect_sync", json!({"now": true}));
+    let text = out[0].to_string();
+    assert!(text.contains("\"new\":1"), "{text}");
+    assert!(
+        !text.contains("s3cret") && !text.contains("demo:"),
+        "{text}"
+    );
+    let listed = modern_call(&mut s, 4, "connect_list", json!({}))[0].to_string();
+    assert!(!listed.contains("s3cret"));
+}

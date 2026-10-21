@@ -58,6 +58,10 @@ pub struct RawRow {
     /// The source's class for the row (IIF `CLASS` on the `TRNS` row).
     #[serde(default)]
     pub class_hint: Option<String>,
+    /// A bank feed's pending transaction (connectivity.md): never committed without
+    /// review, replaced by its posted version.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// A closing balance carried by the source (OFX ledger balance, CSV balance column).

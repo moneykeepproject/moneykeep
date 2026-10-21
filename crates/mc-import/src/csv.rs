@@ -547,6 +547,7 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
         rows.push(RawRow {
             cleaned: Vec::new(),
             class_hint: None,
+            pending: false,
             external_id: (!ext.is_empty()).then(|| ext.to_owned()),
             date,
             amount,

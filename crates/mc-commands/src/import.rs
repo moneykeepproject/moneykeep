@@ -129,6 +129,9 @@ pub(crate) struct BatchDoc {
     /// IIF: list records offered for creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<mc_import::ListItem>,
+    /// Bank feeds: the connection that staged the batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
 }
 
 /// The other side of a proposed split.
@@ -271,7 +274,7 @@ pub(crate) fn save_batch(ctx: &Ctx<'_>, b: &BatchDoc) -> CommandResult<()> {
     )
 }
 
-fn load_rows(ctx: &Ctx<'_>, batch: &str) -> CommandResult<Vec<RowDoc>> {
+pub(crate) fn load_rows(ctx: &Ctx<'_>, batch: &str) -> CommandResult<Vec<RowDoc>> {
     ctx.tx
         .docs(DocTable::ImportRow, Some(batch))?
         .iter()
@@ -283,7 +286,7 @@ fn row_ord(r: &RowDoc) -> i64 {
     i64::try_from(r.section * 1_000_000 + r.index).unwrap_or(i64::MAX)
 }
 
-fn save_row(ctx: &Ctx<'_>, r: &RowDoc) -> CommandResult<()> {
+pub(crate) fn save_row(ctx: &Ctx<'_>, r: &RowDoc) -> CommandResult<()> {
     let doc = to_doc(&r.id, Some(&r.batch), row_ord(r), r)?;
     if ctx.tx.get_doc(DocTable::ImportRow, &r.id)?.as_ref() == Some(&doc) {
         return Ok(());
@@ -534,7 +537,7 @@ pub(crate) fn stage_statement(
 
 /// Stage a parsed statement. Shared by every format.
 #[allow(clippy::too_many_arguments)]
-fn stage_statement_with(
+pub(crate) fn stage_statement_with(
     ctx: &Ctx<'_>,
     mut statement: Statement,
     format: &str,
@@ -610,6 +613,7 @@ fn stage_statement_with(
         proposal: None,
         names: Vec::new(),
         lists: Vec::new(),
+        feed: None,
     };
     if format == "iif" {
         crate::iif::init_names(ctx, &mut batch, &statement)?;
@@ -1799,6 +1803,16 @@ fn attach(
     }
     validate_change(ctx, Some(&old), Some(&new))?;
     ctx.save_txn(Some(&old), &new)
+}
+
+/// Commit a staged batch (bank feeds' automatic commit).
+pub(crate) fn commit_batch(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
+    commit(
+        ctx,
+        BatchRef {
+            batch: id.to_owned(),
+        },
+    )
 }
 
 fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {

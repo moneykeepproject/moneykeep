@@ -392,6 +392,31 @@ impl WriteTx<'_> {
         read_audit(self.tx, limit)
     }
 
+    /// Store a credential (encrypted books only; the caller checks). Not audited.
+    pub fn put_secret(&self, id: &str, value: &str) -> StoreResult<()> {
+        self.tx.execute(
+            "INSERT INTO secret (id, value) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET value = excluded.value",
+            params![id, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_secret(&self, id: &str) -> StoreResult<Option<String>> {
+        Ok(self
+            .tx
+            .query_row("SELECT value FROM secret WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn delete_secret(&self, id: &str) -> StoreResult<()> {
+        self.tx
+            .execute("DELETE FROM secret WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn set_setting(
         &self,
         module: &str,

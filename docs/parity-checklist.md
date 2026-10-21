@@ -60,17 +60,17 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Purchase orders | purchase-orders | done (Phase 4b: non-posting orders, receipts create linked bills, PDF) |
 | Sales orders | sales-orders | — |
 | AR and AP aging | business | done (Phase 4a: A/R aging; Phase 4b: A/P aging; both tied to their ledger balances) |
-| Customer statements, late fees | statements | — |
+| Customer statements, late fees | statements | done (Phase 4c: activity and open-item statements with aging, batch PDFs, late fees by percent or flat amount with grace days and a minimum, assessed as invoices) |
 | Sales tax codes, rates, liability report | sales-tax | done (Phase 4a: rates, groups, per-component tax, liability report, paying the agency) |
-| Classes, locations | classes, locations | — |
-| Funds and restricted net assets (nonprofit) | funds | — |
+| Classes, locations | classes, locations | done (Phase 4c: name trees, class functions, tags on splits and document lines, required-tag settings, P&L by class or location, rules that set tags) |
+| Funds and restricted net assets (nonprofit) | funds | done (Phase 4c: General plus restricted funds, automatic releases linked to their expense, transfers, overspent warnings, statements of activities and financial position, functional expenses, fund activity) |
 | Projects and job costing | projects | — |
 | Time tracking, mileage | time, mileage | — |
 | Inventory (average cost) | inventory | — |
 | 1099 tracking | 1099 | done (Phase 4b: NEC and MISC boxes, card payments excluded, account mapping, per-year thresholds; no filing) |
-| P&L, balance sheet, trial balance, general ledger | core | wip (trial balance done in Phase 1; balance sheet with retained earnings and net income in Phase 4a) |
-| Invoice and estimate PDF templates | business | wip (Phase 4a: one built-in layout, standard fonts; templates in 4c) |
-| IIF import/export | business | — |
+| P&L, balance sheet, trial balance, general ledger | core | wip (trial balance done in Phase 1; balance sheet with retained earnings and net income in Phase 4a; profit and loss by total, class, location, fund, month, quarter or year and balance sheet by fund in Phase 4c; general ledger not started) |
+| Invoice and estimate PDF templates | business | done (Phase 4a: built-in layout; Phase 4c: templates with accent colour, Helvetica or Times, show options, payment instructions, footer, title overrides and a PNG/JPEG logo checked for size; shared by statements and purchase orders and by definition files without the logo) |
+| IIF import/export | business | done (Phase 4c: TRNS/SPL/ENDTRNS import with account, class and name mapping, list records created on request; general-journal export with stated limits) |
 
 ## Connectivity (Phase 5)
 

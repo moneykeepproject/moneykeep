@@ -3,7 +3,7 @@
 - **Area / module:** `payment-processing` (already in the catalog); providers in `mc-connect`
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
-- **Status:** draft
+- **Status:** draft — revision 2 (vendor details verified against the fetched references, 2026-10-21)
 
 ## Sources
 
@@ -155,6 +155,111 @@ taken from the vendor docs); no internet.
     refused.
 12. MCP lists `processor.settings`, `processor.set`, `connect.sync`; never
     `connect.add`.
+
+## Revision 2 — verified vendor details (2026-10-21)
+
+The spec writer read the vendor references below on 2026-10-21 and checked the 5b
+implementation against them. These are corrections; everything else stands.
+
+| # | Reference read |
+|---|---|
+| 1a | Stripe — List payouts, https://docs.stripe.com/api/payouts/list ; the Payout object |
+| 1b | Stripe — Reporting categories, https://docs.stripe.com/reports/reporting-categories |
+| 2a | Square — List payouts, https://developer.squareup.com/reference/square/payouts-api/list-payouts |
+| 2b | Square — List payout entries, https://developer.squareup.com/reference/square/payouts-api/list-payout-entries ; List locations |
+| 3a | PayPal — Transaction event codes, https://developer.paypal.com/docs/transaction-search/transaction-event-codes/ |
+
+### R2.1 Stripe: list payouts from the Payouts endpoint
+
+- **Payout list:** `GET /v1/payouts` with `created[gte]`/`created[lte]` (or
+  `arrival_date` filters), `limit=100`, `starting_after` paging. Today the code lists
+  `balance_transactions?type=payout`; that transaction's `status` is the *balance*
+  status (pending/available), not the payout's, so failed or cancelled payouts are
+  never seen. Use the Payout object's `id`, `amount`, `currency`, `arrival_date`,
+  `status` (`paid`, `pending`, `in_transit`, `canceled`, `failed`), `failure_code`,
+  `type` and `method`.
+- **Entries:** keep `GET /v1/balance_transactions?payout=po_…` for what a payout
+  contains.
+- **Status handling:** only `paid` payouts are staged for posting; `pending` and
+  `in_transit` are listed as "on the way" (not posted, re-checked next sync).
+  `failed` or `canceled` after posting → stage a reversal of the posted payout
+  transaction (needs review) showing `failure_code`; before posting → not staged,
+  listed with the reason. This closes the "failed-payout reversal" gap.
+- **Connection test:** `GET /v1/payouts?limit=1` (also proves the restricted key has
+  payout read permission).
+- **Categories** (reporting category → MoneyKeep): `charge` → sale; `refund`,
+  `refund_failure` → refund; `fee` → fee; `dispute` → dispute; `dispute_reversal` →
+  dispute_reversal; `partial_capture_reversal` → sale (it reduces a charge);
+  `payout`, `payout_reversal` → transfer; `risk_reserved_funds`,
+  `connect_reserved_funds` → reserve; `tax` → tax; `other_adjustment` → adjustment;
+  `transfer`, `transfer_reversal`, `platform_earning` and anything unknown → other
+  (needs review). The current table matches; keep the `type` fallback.
+
+### R2.2 Square: version header and permissions
+
+- Send `Square-Version: 2026-09-16` on every request (a constant in the provider
+  module with the doc link; bumped deliberately, never "latest").
+- Required permissions: `PAYOUTS_READ` and `MERCHANT_PROFILE_READ` (for
+  `/v2/locations`). A 401/403 names the missing permission in the "needs attention"
+  message.
+- Payout list params: `location_id`, `begin_time`/`end_time` (RFC 3339),
+  `sort_order`, `cursor`, `limit` ≤ 100; payout statuses other than `PAID` are listed
+  but not posted (same rule as Stripe).
+- Entry amounts: use `gross_amount_money`, `fee_amount_money`, `net_amount_money`;
+  check gross − fee = net per entry and flag the payout needs review when not.
+- Unknown entry types → `other` (needs review). The current table stands.
+
+### R2.3 PayPal: map by specific event code
+
+Replace the group-only rule for codes the reference lists; groups remain the
+fallback.
+
+| Code(s) | MoneyKeep category | Note |
+|---|---|---|
+| T0000–T0099 with gross > 0 | sale | received payments |
+| T0000–T0099 with gross ≤ 0 | other | money sent from the PayPal balance; needs review |
+| T0100–T0199 | fee | |
+| T0200–T0299 | other | currency conversion; listed "multi-currency needed" |
+| T0400, T0401, T0403 | transfer | withdrawal to bank = **payout boundary** |
+| other T04xx | transfer | needs review |
+| T1106 | dispute | reversal initiated by PayPal |
+| T1107 | refund | refund initiated by merchant |
+| T1108, T1109 | fee | fee reversal / fee refund (positive amount reduces fees) |
+| other T11xx | refund | needs review |
+| T1201 | dispute | chargeback |
+| T1202 | dispute_reversal | chargeback reversal |
+| other T12xx | dispute | needs review |
+| T15xx, T21xx | reserve | holds and releases |
+| anything else | other | needs review |
+
+Payout grouping: a group ends at a **T0400/T0401/T0403** withdrawal only (other T04xx
+codes are staged on their own, needs review). Transactions with `transaction_status`
+other than `S` stay excluded.
+
+### R2.4 Gaps carried from 5b (now in scope)
+
+- **Fees outside payouts:** Stripe `fee` balance transactions with no payout, Square
+  fee entries on no payout, and PayPal T01xx after the last withdrawal are staged as
+  their own rows against the clearing account (edge case above), fingerprinted by
+  entry id.
+- **Held at PayPal:** when a PayPal clearing account has a balance and no withdrawal
+  in the last 30 days, the Accounts list shows the note "held at PayPal" beside it.
+
+### Added acceptance tests
+
+13. Stripe: a payout listed with `status: in_transit` is shown "on the way" and not
+    staged; next sync with `paid` stages it.
+14. Stripe: a posted payout later reported `failed` with `failure_code:
+    account_closed` stages a reversal row (needs review); committing returns the
+    945.30 to Stripe Clearing.
+15. Square: every request carries `Square-Version: 2026-09-16` (asserted by the fake
+    server); a 403 shows a message naming `PAYOUTS_READ`.
+16. PayPal: T1108 of +2.10 maps to fee (reducing Merchant Fees); T1202 maps to
+    dispute_reversal; a T0402 is staged on its own and does not close a payout group.
+17. A Stripe `fee` transaction with no payout is staged as its own row against
+    Stripe Clearing.
+18. A PayPal clearing account with 412.00 and no withdrawal for 30 days shows "held at
+    PayPal" on the Accounts list.
 
 ## Clean-room check
 

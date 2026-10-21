@@ -1156,3 +1156,41 @@ rules of revisions 2, 7, 7a and the revision 9 form style apply.
 94. Make deposit with two payments creates one 1,200.00 transaction in Checking's
     register.
 95. With `invoicing` off, no Sales item in the top bar.
+
+## Revision 15 — purchasing screens (Phase 4b, 2026-10-21)
+
+Screens for `business-purchases.md`, shown while `bills` is on.
+
+- **Top bar:** **Purchases**, with tabs **Bills**, **Payments**, **Purchase orders**
+  (module on), **Vendors**, and **1099** (module on).
+- **Bills list:** vendor, number, date, due, total, balance, status chip; filters
+  (open, overdue, due in 7 days, vendor). **Pay bills…** opens the payment run.
+- **Bill editor** (revision 9 form style, document layout like the invoice editor):
+  vendor (with New vendor…), number, date, terms, due date, expense lines and item
+  lines, memo, live total; buttons Save, Pay…, Duplicate, Void…, Delete….
+- **Pay bills (payment run):** pick bank/card account, date, method, starting check
+  number; a table of open bills (vendor, number, due, balance, pay amount with
+  checkbox; quick filters "Due by …", "Overdue"); total; Pay selected → one payment
+  per vendor.
+- **Payments tab:** date, vendor, method, check number, amount, unapplied; void.
+- **Purchase order editor** with **Receive…** (quantities per line, creating a bill)
+  and **PDF…**.
+- **Vendor view:** details incl. 1099 fields (TIN on file as a checkbox — no TIN
+  field), open bills, payments, credits, Refund received….
+- **1099 tab:** year picker, the `report.1099` table with flags, threshold table
+  editor (per year), note that MoneyKeep does not file forms, Export CSV….
+- **Register:** a **Vendor** column picker on expense transactions (optional link for
+  1099), visible when the `1099` module is on.
+- **Home Attention:** bills overdue / due in the next 7 days.
+- **Reports:** A/P aging, Vendor balances, Unpaid bills, Expenses by vendor, Open
+  purchase orders, Check register, 1099 summary.
+
+### Additional acceptance tests
+
+96. Creating the AT1 bill in the editor posts it; Pay… with a check from Checking
+    shows check 1001 in the Checking register.
+97. Pay bills with three bills from two vendors creates two payments with consecutive
+    check numbers.
+98. The 1099 tab for 2026 shows J. Smith Design flagged with 2,400.00 and 400.00
+    excluded card payments.
+99. With `bills` off, no Purchases item in the top bar.

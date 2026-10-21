@@ -18,6 +18,8 @@ mod investments;
 mod module_settings;
 mod pdf;
 mod performance;
+mod purchase_reports;
+mod purchases;
 mod sales;
 mod sales_reports;
 pub use import::auto_committable;
@@ -314,6 +316,8 @@ impl Registry {
         module_settings::register(&mut r);
         sales::register(&mut r);
         sales_reports::register(&mut r);
+        purchases::register(&mut r);
+        purchase_reports::register(&mut r);
         r
     }
 
@@ -455,12 +459,29 @@ pub(crate) fn is_module_enabled(tx: &WriteTx<'_>, module: &str) -> CommandResult
     if module == modules::CORE {
         return Ok(true);
     }
+    // `a|b`: commands shared by modules (parties serve invoicing and bills).
+    if module.contains('|') {
+        for m in module.split('|') {
+            if is_module_enabled(tx, m)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     Ok(tx.get_setting(module, ENABLED_KEY)? == Some(Value::Bool(true)))
 }
 
 fn is_module_enabled_store(store: &Store, module: &str) -> CommandResult<bool> {
     if module == modules::CORE {
         return Ok(true);
+    }
+    if module.contains('|') {
+        for m in module.split('|') {
+            if is_module_enabled_store(store, m)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     Ok(store.get_setting(module, ENABLED_KEY)? == Some(Value::Bool(true)))
 }

@@ -36,6 +36,8 @@ pub(crate) struct SalesPdf {
     pub exemption: Option<String>,
     pub message: String,
     pub a4: bool,
+    /// The heading over the party block ("Bill to" when empty).
+    pub party_heading: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,7 +305,11 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
     l.y = y.min(ry) - 16;
 
     // Bill to.
-    let bt = wr.encode("Bill to");
+    let bt = wr.encode(if d.party_heading.is_empty() {
+        "Bill to"
+    } else {
+        d.party_heading
+    });
     let yy = l.y;
     l.page().text(MARGIN, yy, Font::Bold, BODY, &bt);
     l.y -= LEAD;

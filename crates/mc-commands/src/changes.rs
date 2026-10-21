@@ -44,6 +44,9 @@ pub(crate) enum Kind {
     SalesDoc,
     Payment,
     Deposit,
+    BillDoc,
+    BillPayment,
+    TxnLink,
 }
 
 impl Kind {
@@ -73,6 +76,9 @@ impl Kind {
             Kind::SalesDoc => DocTable::SalesDoc,
             Kind::Payment => DocTable::Payment,
             Kind::Deposit => DocTable::Deposit,
+            Kind::BillDoc => DocTable::BillDoc,
+            Kind::BillPayment => DocTable::BillPayment,
+            Kind::TxnLink => DocTable::TxnLink,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -102,6 +108,9 @@ impl Kind {
             DocTable::SalesDoc => Kind::SalesDoc,
             DocTable::Payment => Kind::Payment,
             DocTable::Deposit => Kind::Deposit,
+            DocTable::BillDoc => Kind::BillDoc,
+            DocTable::BillPayment => Kind::BillPayment,
+            DocTable::TxnLink => Kind::TxnLink,
         }
     }
 }

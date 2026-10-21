@@ -230,7 +230,10 @@ fn apply(
         | Kind::TaxRate
         | Kind::SalesDoc
         | Kind::Payment
-        | Kind::Deposit => 0,
+        | Kind::Deposit
+        | Kind::BillDoc
+        | Kind::BillPayment
+        | Kind::TxnLink => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -354,7 +357,10 @@ fn apply(
             | Kind::TaxRate
             | Kind::SalesDoc
             | Kind::Payment
-            | Kind::Deposit) => {
+            | Kind::Deposit
+            | Kind::BillDoc
+            | Kind::BillPayment
+            | Kind::TxnLink) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

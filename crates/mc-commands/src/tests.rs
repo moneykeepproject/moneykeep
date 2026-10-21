@@ -21,6 +21,7 @@ mod investments_spec;
 mod ofx_spec;
 mod phase0;
 mod props;
+mod purchases_spec;
 mod reconcile_spec;
 mod register_spec;
 mod reports_spec;

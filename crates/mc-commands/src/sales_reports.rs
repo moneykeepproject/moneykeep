@@ -65,15 +65,15 @@ pub(crate) fn register(r: &mut Registry) {
     );
 }
 
-fn plus(a: Decimal, b: Decimal) -> Decimal {
+pub(crate) fn plus(a: Decimal, b: Decimal) -> Decimal {
     a.checked_add(b).unwrap_or(a)
 }
 
-fn minus(a: Decimal, b: Decimal) -> Decimal {
+pub(crate) fn minus(a: Decimal, b: Decimal) -> Decimal {
     a.checked_sub(b).unwrap_or(a)
 }
 
-fn pct(part: Decimal, of: Decimal) -> String {
+pub(crate) fn pct(part: Decimal, of: Decimal) -> String {
     if of.is_zero() {
         return String::new();
     }
@@ -83,7 +83,7 @@ fn pct(part: Decimal, of: Decimal) -> String {
         .unwrap_or_default()
 }
 
-fn today_or(d: Option<Date>) -> CommandResult<Date> {
+pub(crate) fn today_or(d: Option<Date>) -> CommandResult<Date> {
     d.map_or_else(|| Ok(mc_store::today_utc()?), Ok)
 }
 
@@ -160,9 +160,9 @@ fn credits_as_of(l: &Ledgerish, as_of: Date) -> BTreeMap<String, Decimal> {
 /// Per customer: bucket balances, unapplied credit, invoice detail rows.
 type AgingRow = ([Decimal; 5], Decimal, Vec<Value>);
 
-const BUCKETS: [&str; 5] = ["Current", "1-30", "31-60", "61-90", "Over 90"];
+pub(crate) const BUCKETS: [&str; 5] = ["Current", "1-30", "31-60", "61-90", "Over 90"];
 
-fn bucket(days: i64) -> usize {
+pub(crate) fn bucket(days: i64) -> usize {
     match days {
         i64::MIN..=0 => 0,
         1..=30 => 1,
@@ -587,7 +587,7 @@ fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
 
 // ----- CSV ----------------------------------------------------------------------------
 
-fn s(v: &Value) -> String {
+pub(crate) fn s(v: &Value) -> String {
     match v {
         Value::String(x) => x.clone(),
         Value::Null => String::new(),
@@ -595,15 +595,15 @@ fn s(v: &Value) -> String {
     }
 }
 
-fn at<'a>(v: &'a Value, k: &str) -> &'a Value {
+pub(crate) fn at<'a>(v: &'a Value, k: &str) -> &'a Value {
     v.get(k).unwrap_or(&Value::Null)
 }
 
-fn list(v: &Value) -> Vec<Value> {
+pub(crate) fn list(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
 
-fn h(cols: &[&str]) -> Vec<String> {
+pub(crate) fn h(cols: &[&str]) -> Vec<String> {
     cols.iter().map(|c| (*c).to_owned()).collect()
 }
 

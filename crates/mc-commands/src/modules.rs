@@ -44,7 +44,11 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Orders to vendors before bills",
         &["bills"],
     ),
-    m("bills", "Vendor bills, credits and bill payments (AP)", &[]),
+    m(
+        "bills",
+        "Vendors, bills, bill payments and vendor credits (accounts payable)",
+        &[],
+    ),
     m(
         "recurring-invoices",
         "Invoices generated on a schedule",

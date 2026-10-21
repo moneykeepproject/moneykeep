@@ -492,6 +492,9 @@ pub enum DocTable {
     SalesDoc,
     Payment,
     Deposit,
+    BillDoc,
+    BillPayment,
+    TxnLink,
 }
 
 impl DocTable {
@@ -520,6 +523,9 @@ impl DocTable {
             DocTable::SalesDoc => "sales_doc",
             DocTable::Payment => "payment",
             DocTable::Deposit => "deposit",
+            DocTable::BillDoc => "bill_doc",
+            DocTable::BillPayment => "bill_payment",
+            DocTable::TxnLink => "txn_link",
         }
     }
 }

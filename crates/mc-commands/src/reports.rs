@@ -1039,10 +1039,15 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     let args = a.args.unwrap_or_else(|| json!({}));
     let other = match crate::inv_reports::export(ctx, &name, args.clone())? {
         Some(x) => Some(x),
-        None => crate::sales_reports::export(ctx, &name, args.clone())?,
+        None => match crate::sales_reports::export(ctx, &name, args.clone())? {
+            Some(x) => Some(x),
+            None => crate::purchase_reports::export(ctx, &name, args.clone())?,
+        },
     };
     if let Some((data, content)) = other {
-        let file_name = if at(&data, "as_of").is_null() {
+        let file_name = if let Some(y) = at(&data, "year").as_i64() {
+            format!("{}-{y}.csv", name.replace('_', "-"))
+        } else if at(&data, "as_of").is_null() {
             format!(
                 "{}-{}-to-{}.csv",
                 name.replace('_', "-"),

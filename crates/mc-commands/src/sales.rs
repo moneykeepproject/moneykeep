@@ -26,28 +26,31 @@ pub(crate) const INVOICING: &str = "invoicing";
 pub(crate) const ITEMS: &str = "items";
 pub(crate) const SALES_TAX: &str = "sales-tax";
 pub(crate) const ESTIMATES: &str = "estimates";
+/// Parties serve customers (invoicing) and vendors (bills).
+pub(crate) const PARTIES: &str = "invoicing|bills";
 
 pub(crate) fn register(r: &mut Registry) {
     let inv = INVOICING;
+    let pm = PARTIES;
     r.add_in(
-        inv,
+        pm,
         "party.create",
-        "Create a customer (party)",
+        "Create a customer or vendor (party)",
         true,
         party_create,
     );
-    r.add_in(inv, "party.update", "Change a party", true, party_update);
-    r.add_in(inv, "party.get", "Get a party", false, party_get);
-    r.add_in(inv, "party.list", "List parties", false, party_list);
+    r.add_in(pm, "party.update", "Change a party", true, party_update);
+    r.add_in(pm, "party.get", "Get a party", false, party_get);
+    r.add_in(pm, "party.list", "List parties", false, party_list);
     r.add_in(
-        inv,
+        pm,
         "party.set_active",
         "Make a party active or inactive",
         true,
         party_set_active,
     );
     r.add_in(
-        inv,
+        pm,
         "party.delete",
         "Delete a party that was never used",
         true,
@@ -362,11 +365,11 @@ pub(crate) fn invalid(m: impl Into<String>) -> CommandError {
     CommandError::InvalidArgs(m.into())
 }
 
-fn rejected(m: impl Into<String>) -> CommandError {
+pub(crate) fn rejected(m: impl Into<String>) -> CommandError {
     CommandError::Rejected(m.into())
 }
 
-fn bad_doc(e: impl std::fmt::Display) -> CommandError {
+pub(crate) fn bad_doc(e: impl std::fmt::Display) -> CommandError {
     CommandError::Integrity(format!("bad stored record: {e}"))
 }
 
@@ -374,17 +377,17 @@ pub(crate) fn round2(v: Decimal) -> Decimal {
     v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
-fn add(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn add(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_add(b)
         .ok_or_else(|| rejected("arithmetic overflow"))
 }
 
-fn sub(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn sub(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_sub(b)
         .ok_or_else(|| rejected("arithmetic overflow"))
 }
 
-fn mul(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn mul(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_mul(b)
         .ok_or_else(|| rejected("arithmetic overflow"))
 }
@@ -393,11 +396,11 @@ pub(crate) fn money(v: Decimal) -> String {
     mc_core::currency::format_amount(round2(v), Some(2))
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     mc_core::Id::<()>::new().to_string()
 }
 
-fn text(v: Option<String>, max: usize, what: &str) -> CommandResult<Option<String>> {
+pub(crate) fn text(v: Option<String>, max: usize, what: &str) -> CommandResult<Option<String>> {
     let Some(s) = v else { return Ok(None) };
     let c = mc_core::text::clean(&s, usize::MAX).text;
     if c.chars().count() > max {
@@ -406,7 +409,7 @@ fn text(v: Option<String>, max: usize, what: &str) -> CommandResult<Option<Strin
     Ok(Some(c).filter(|x| !x.is_empty()))
 }
 
-fn lines_text(v: Option<Vec<String>>, what: &str) -> CommandResult<Vec<String>> {
+pub(crate) fn lines_text(v: Option<Vec<String>>, what: &str) -> CommandResult<Vec<String>> {
     let v = v.unwrap_or_default();
     if v.len() > 5 {
         return Err(invalid(format!("{what}: at most 5 lines")));
@@ -420,15 +423,15 @@ fn lines_text(v: Option<Vec<String>>, what: &str) -> CommandResult<Vec<String>> 
     Ok(out)
 }
 
-fn decimals(v: Decimal) -> u32 {
+pub(crate) fn decimals(v: Decimal) -> u32 {
     v.normalize().scale()
 }
 
-fn date_ord(d: Date) -> i64 {
+pub(crate) fn date_ord(d: Date) -> i64 {
     i64::from(d.year()) * 10_000 + i64::from(d.month()) * 100 + i64::from(d.day())
 }
 
-fn load<T: serde::de::DeserializeOwned>(
+pub(crate) fn load<T: serde::de::DeserializeOwned>(
     ctx: &Ctx<'_>,
     t: DocTable,
     grp: Option<&str>,
@@ -440,7 +443,7 @@ fn load<T: serde::de::DeserializeOwned>(
         .collect()
 }
 
-fn save<T: Serialize>(
+pub(crate) fn save<T: Serialize>(
     ctx: &Ctx<'_>,
     t: DocTable,
     id: &str,
@@ -460,11 +463,11 @@ fn save<T: Serialize>(
     )
 }
 
-fn base_currency(ctx: &Ctx<'_>) -> CommandResult<CommodityCode> {
+pub(crate) fn base_currency(ctx: &Ctx<'_>) -> CommandResult<CommodityCode> {
     Ok(ctx.tx.info()?.base_currency.parse()?)
 }
 
-fn cash(account: AccountId, value: Decimal, memo: Option<String>) -> Split {
+pub(crate) fn cash(account: AccountId, value: Decimal, memo: Option<String>) -> Split {
     Split {
         account,
         value,
@@ -476,13 +479,26 @@ fn cash(account: AccountId, value: Decimal, memo: Option<String>) -> Split {
 }
 
 /// Post (or rewrite) a transaction; `existing` keeps the id and reconcile flags.
-fn post_txn(
+pub(crate) fn post_txn(
     ctx: &Ctx<'_>,
     existing: Option<TransactionId>,
     date: Date,
     payee: &str,
     memo: Option<String>,
     splits: Vec<Split>,
+) -> CommandResult<TransactionId> {
+    post_txn_numbered(ctx, existing, date, payee, memo, splits, None)
+}
+
+/// Like [`post_txn`], setting the transaction's number (a check number) when given.
+pub(crate) fn post_txn_numbered(
+    ctx: &Ctx<'_>,
+    existing: Option<TransactionId>,
+    date: Date,
+    payee: &str,
+    memo: Option<String>,
+    splits: Vec<Split>,
+    number: Option<String>,
 ) -> CommandResult<TransactionId> {
     let mut splits: Vec<Split> = splits.into_iter().filter(|s| !s.value.is_zero()).collect();
     if splits.is_empty() {
@@ -511,12 +527,15 @@ fn post_txn(
         t.number = o.number.clone();
         mc_ledger::inherit_reconcile(&o.splits, &mut t.splits);
     }
+    if number.is_some() {
+        t.number = number;
+    }
     validate_change(ctx, old.as_ref(), Some(&t))?;
     ctx.save_txn(old.as_ref(), &t)?;
     Ok(t.id)
 }
 
-fn remove_txn(ctx: &Ctx<'_>, id: Option<TransactionId>) -> CommandResult<()> {
+pub(crate) fn remove_txn(ctx: &Ctx<'_>, id: Option<TransactionId>) -> CommandResult<()> {
     if let Some(id) = id {
         if let Some(t) = ctx.tx.transaction(id)? {
             validate_change(ctx, Some(&t), None)?;
@@ -600,6 +619,34 @@ pub(crate) struct Party {
     pub notes: Option<String>,
     pub active: bool,
     pub created_at: String,
+    // Vendor fields (business-purchases.md).
+    #[serde(default)]
+    pub vendor_terms: Option<Value>,
+    #[serde(default)]
+    pub default_expense_account: Option<AccountId>,
+    #[serde(default)]
+    pub account_number_at_vendor: Option<String>,
+    #[serde(default)]
+    pub tracks_1099: bool,
+    /// `nec` or `misc`.
+    #[serde(default = "default_form")]
+    pub form_1099: String,
+    /// MISC box: rents, royalties, other_income, medical, attorney_gross_proceeds.
+    #[serde(default)]
+    pub misc_box: Option<String>,
+    /// Whether the vendor's taxpayer id is on file (the number itself is never stored).
+    #[serde(default)]
+    pub tin_on_file: bool,
+}
+
+fn default_form() -> String {
+    "nec".into()
+}
+
+impl Party {
+    pub(crate) fn is(&self, role: &str) -> bool {
+        self.roles.iter().any(|r| r == role)
+    }
 }
 
 pub(crate) fn parties(ctx: &Ctx<'_>) -> CommandResult<Vec<Party>> {
@@ -613,7 +660,7 @@ pub(crate) fn find_party(ctx: &Ctx<'_>, r: &str) -> CommandResult<Party> {
     parties(ctx)?
         .into_iter()
         .find(|p| p.id == r || p.name.eq_ignore_ascii_case(r))
-        .ok_or_else(|| CommandError::NotFound(format!("customer {r:?}")))
+        .ok_or_else(|| CommandError::NotFound(format!("party {r:?}")))
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -651,6 +698,23 @@ struct PartyArgs {
     tax_rate: Option<String>,
     #[serde(default)]
     notes: Option<String>,
+    /// Default terms for bills.
+    #[serde(default)]
+    vendor_terms: Option<Value>,
+    #[serde(default)]
+    default_expense_account: Option<String>,
+    #[serde(default)]
+    account_number_at_vendor: Option<String>,
+    #[serde(default)]
+    tracks_1099: Option<bool>,
+    /// `nec` or `misc`.
+    #[serde(default)]
+    form_1099: Option<String>,
+    /// For MISC: rents, royalties, other_income, medical or attorney_gross_proceeds.
+    #[serde(default)]
+    misc_box: Option<String>,
+    #[serde(default)]
+    tin_on_file: Option<bool>,
 }
 
 fn apply_party(ctx: &Ctx<'_>, p: &mut Party, a: PartyArgs) -> CommandResult<()> {
@@ -725,10 +789,56 @@ fn apply_party(ctx: &Ctx<'_>, p: &mut Party, a: PartyArgs) -> CommandResult<()> 
     if a.notes.is_some() {
         p.notes = text(a.notes, 4000, "notes")?;
     }
+    if let Some(t) = a.vendor_terms {
+        p.vendor_terms = if t.is_null() {
+            None
+        } else {
+            Some(check_terms(&t)?)
+        };
+    }
+    if let Some(acc) = a.default_expense_account {
+        p.default_expense_account = if acc.trim().is_empty() {
+            None
+        } else {
+            Some(Chart::load(ctx)?.resolve(&acc)?.id)
+        };
+    }
+    if a.account_number_at_vendor.is_some() {
+        p.account_number_at_vendor = text(a.account_number_at_vendor, 40, "account number")?;
+    }
+    if let Some(x) = a.tracks_1099 {
+        p.tracks_1099 = x;
+    }
+    if let Some(f) = a.form_1099 {
+        if !matches!(f.as_str(), "nec" | "misc") {
+            return Err(invalid("form_1099 is nec or misc"));
+        }
+        p.form_1099 = f;
+    }
+    if let Some(b) = a.misc_box {
+        p.misc_box = if b.trim().is_empty() {
+            None
+        } else if matches!(
+            b.as_str(),
+            "rents" | "royalties" | "other_income" | "medical" | "attorney_gross_proceeds"
+        ) {
+            Some(b)
+        } else {
+            return Err(invalid(
+                "misc_box is rents, royalties, other_income, medical or attorney_gross_proceeds",
+            ));
+        };
+    }
+    if p.form_1099 == "misc" && p.misc_box.is_none() {
+        p.misc_box = Some("other_income".into());
+    }
+    if let Some(x) = a.tin_on_file {
+        p.tin_on_file = x;
+    }
     Ok(())
 }
 
-fn save_party(ctx: &Ctx<'_>, p: &Party) -> CommandResult<()> {
+pub(crate) fn save_party(ctx: &Ctx<'_>, p: &Party) -> CommandResult<()> {
     save(ctx, DocTable::Party, &p.id, None, 0, p)
 }
 
@@ -746,7 +856,12 @@ fn party_create(ctx: &Ctx<'_>, mut a: PartyArgs) -> CommandResult<Value> {
         return Err(invalid("give the name"));
     }
     if a.roles.is_none() {
-        a.roles = Some(vec!["customer".into()]);
+        let role = if module_on(ctx, INVOICING)? {
+            "customer"
+        } else {
+            "vendor"
+        };
+        a.roles = Some(vec![role.into()]);
     }
     let mut p = Party {
         id: new_id(),
@@ -765,6 +880,13 @@ fn party_create(ctx: &Ctx<'_>, mut a: PartyArgs) -> CommandResult<Value> {
         notes: None,
         active: true,
         created_at: now_rfc3339()?,
+        vendor_terms: None,
+        default_expense_account: None,
+        account_number_at_vendor: None,
+        tracks_1099: false,
+        form_1099: default_form(),
+        misc_box: None,
+        tin_on_file: false,
     };
     apply_party(ctx, &mut p, a)?;
     save_party(ctx, &p)?;
@@ -841,13 +963,18 @@ fn party_set_active(ctx: &Ctx<'_>, a: ActiveArgs) -> CommandResult<Value> {
     party_json(ctx, &p)
 }
 
-fn party_used(ctx: &Ctx<'_>, id: &str) -> CommandResult<bool> {
+pub(crate) fn party_used(ctx: &Ctx<'_>, id: &str) -> CommandResult<bool> {
     let docs: Vec<SalesDoc> = load(ctx, DocTable::SalesDoc, None)?;
     let pays: Vec<Value> = load(ctx, DocTable::Payment, None)?;
+    let bills: Vec<Value> = load(ctx, DocTable::BillDoc, None)?;
+    let bill_pays: Vec<Value> = load(ctx, DocTable::BillPayment, None)?;
+    let vendor_of = |v: &Value| v.get("vendor").and_then(Value::as_str) == Some(id);
     Ok(docs.iter().any(|d| d.customer == id)
         || pays
             .iter()
-            .any(|p| p.get("customer").and_then(Value::as_str) == Some(id)))
+            .any(|p| p.get("customer").and_then(Value::as_str) == Some(id))
+        || bills.iter().any(vendor_of)
+        || bill_pays.iter().any(vendor_of))
 }
 
 fn party_delete(ctx: &Ctx<'_>, a: PartyRef) -> CommandResult<Value> {
@@ -862,7 +989,7 @@ fn party_delete(ctx: &Ctx<'_>, a: PartyRef) -> CommandResult<Value> {
     Ok(json!({"deleted": p.id}))
 }
 
-fn effective_terms(ctx: &Ctx<'_>, p: &Party) -> CommandResult<Value> {
+pub(crate) fn effective_terms(ctx: &Ctx<'_>, p: &Party) -> CommandResult<Value> {
     match &p.terms {
         Some(t) => Ok(t.clone()),
         None => Ok(if module_on(ctx, INVOICING)? {
@@ -873,7 +1000,7 @@ fn effective_terms(ctx: &Ctx<'_>, p: &Party) -> CommandResult<Value> {
     }
 }
 
-fn due_from(terms: &Value, date: Date) -> Date {
+pub(crate) fn due_from(terms: &Value, date: Date) -> Date {
     match terms.get("type").and_then(Value::as_str) {
         Some("net") => {
             let days = terms.get("days").and_then(Value::as_i64).unwrap_or(30);
@@ -903,6 +1030,12 @@ pub(crate) struct Item {
     pub income_account: AccountId,
     pub taxable: bool,
     pub active: bool,
+    /// Purchase side (bills, purchase orders): the account debited when bought.
+    #[serde(default)]
+    pub expense_account: Option<AccountId>,
+    /// Default purchase cost.
+    #[serde(default)]
+    pub cost: Option<Decimal>,
 }
 
 pub(crate) fn items(ctx: &Ctx<'_>) -> CommandResult<Vec<Item>> {
@@ -911,7 +1044,7 @@ pub(crate) fn items(ctx: &Ctx<'_>) -> CommandResult<Vec<Item>> {
     Ok(v)
 }
 
-fn find_item(ctx: &Ctx<'_>, r: &str) -> CommandResult<Item> {
+pub(crate) fn find_item(ctx: &Ctx<'_>, r: &str) -> CommandResult<Item> {
     let r = r.trim();
     items(ctx)?
         .into_iter()
@@ -945,6 +1078,13 @@ struct ItemArgs {
     income_account: Option<String>,
     #[serde(default)]
     taxable: Option<bool>,
+    /// Account debited when the item is bought (expense or asset); "" clears it.
+    #[serde(default)]
+    expense_account: Option<String>,
+    /// Default purchase cost.
+    #[serde(default)]
+    #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
+    cost: Option<Decimal>,
 }
 
 fn apply_item(ctx: &Ctx<'_>, it: &mut Item, a: ItemArgs) -> CommandResult<()> {
@@ -1016,6 +1156,28 @@ fn apply_item(ctx: &Ctx<'_>, it: &mut Item, a: ItemArgs) -> CommandResult<()> {
     if let Some(t) = a.taxable {
         it.taxable = t;
     }
+    if let Some(acc) = a.expense_account {
+        if acc.trim().is_empty() {
+            it.expense_account = None;
+        } else {
+            let chart = Chart::load(ctx)?;
+            let x = chart.resolve(&acc)?;
+            if !matches!(x.account_type, AccountType::Expense | AccountType::Asset) || x.placeholder
+            {
+                return Err(invalid(format!(
+                    "{} is not an expense or asset account",
+                    chart.full_name(x.id)
+                )));
+            }
+            it.expense_account = Some(x.id);
+        }
+    }
+    if let Some(c) = a.cost {
+        if c.is_sign_negative() || decimals(c) > 4 {
+            return Err(invalid("cost: zero or more with at most 4 decimals"));
+        }
+        it.cost = Some(c.normalize());
+    }
     Ok(())
 }
 
@@ -1028,6 +1190,11 @@ fn item_json(ctx: &Ctx<'_>, it: &Item) -> CommandResult<Value> {
             json!(chart.full_name(it.income_account)),
         );
         o.insert("price".into(), json!(it.price.to_string()));
+        o.insert("cost".into(), json!(it.cost.map(|c| c.to_string())));
+        o.insert(
+            "expense_account_name".into(),
+            json!(it.expense_account.map(|a| chart.full_name(a))),
+        );
     }
     Ok(v)
 }
@@ -1053,6 +1220,8 @@ fn item_create(ctx: &Ctx<'_>, a: ItemArgs) -> CommandResult<Value> {
         income_account: AccountId::default(),
         taxable: taxable_default,
         active: true,
+        expense_account: None,
+        cost: None,
     };
     apply_item(ctx, &mut it, a)?;
     save(ctx, DocTable::Item, &it.id, None, 0, &it)?;
@@ -1131,6 +1300,9 @@ pub(crate) struct TaxRate {
     pub rate: Option<Decimal>,
     #[serde(default)]
     pub agency: Option<String>,
+    /// The agency as a vendor party (business-purchases.md), when it is one.
+    #[serde(default)]
+    pub agency_vendor: Option<String>,
     #[serde(default)]
     pub members: Vec<String>,
     pub active: bool,
@@ -1142,7 +1314,7 @@ pub(crate) fn tax_rates(ctx: &Ctx<'_>) -> CommandResult<Vec<TaxRate>> {
     Ok(v)
 }
 
-fn find_tax(ctx: &Ctx<'_>, r: &str) -> CommandResult<TaxRate> {
+pub(crate) fn find_tax(ctx: &Ctx<'_>, r: &str) -> CommandResult<TaxRate> {
     let r = r.trim();
     tax_rates(ctx)?
         .into_iter()
@@ -1183,7 +1355,7 @@ struct TaxArgs {
     #[serde(default)]
     #[schemars(schema_with = "mc_core::schema::optional_decimal_string")]
     rate: Option<Decimal>,
-    /// The tax agency (free text in this version).
+    /// The tax agency: a vendor (id or name) or free text.
     #[serde(default)]
     agency: Option<String>,
     /// Member rates (groups).
@@ -1218,6 +1390,16 @@ fn apply_tax(ctx: &Ctx<'_>, t: &mut TaxRate, a: TaxArgs) -> CommandResult<()> {
     }
     if a.agency.is_some() {
         t.agency = text(a.agency, 100, "agency")?;
+        t.agency_vendor = match &t.agency {
+            Some(n) => parties(ctx)?
+                .into_iter()
+                .find(|p| p.is("vendor") && (p.id == *n || p.name.eq_ignore_ascii_case(n)))
+                .map(|p| {
+                    t.agency = Some(p.name.clone());
+                    p.id
+                }),
+            None => None,
+        };
     }
     if let Some(m) = a.members {
         if t.kind != "group" {
@@ -1256,6 +1438,7 @@ fn tax_json(ctx: &Ctx<'_>, t: &TaxRate) -> CommandResult<Value> {
         "id": t.id, "kind": t.kind, "name": t.name,
         "rate": total.normalize().to_string(),
         "agency": t.agency,
+        "agency_vendor": t.agency_vendor,
         "members": t.members.iter().filter_map(|m| all.iter().find(|x| x.id == *m)).map(|x| json!({"id": x.id, "name": x.name, "rate": x.rate.map(|r| r.to_string())})).collect::<Vec<_>>(),
         "active": t.active,
     }))
@@ -1291,6 +1474,7 @@ fn tax_create(ctx: &Ctx<'_>, a: TaxCreateArgs) -> CommandResult<Value> {
         name: String::new(),
         rate: None,
         agency: None,
+        agency_vendor: None,
         members: Vec::new(),
         active: true,
     };
@@ -2114,7 +2298,7 @@ fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
     Ok(())
 }
 
-fn require_open_period(ctx: &Ctx<'_>, date: Date) -> CommandResult<()> {
+pub(crate) fn require_open_period(ctx: &Ctx<'_>, date: Date) -> CommandResult<()> {
     if ctx.tx.closing_date()?.is_some_and(|c| date <= c) {
         return Err(rejected(format!("{date} is in the closed period")));
     }
@@ -2449,6 +2633,7 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
         }),
         message: d.message.clone().unwrap_or_default(),
         a4: paper == "a4",
+        party_heading: "",
     };
     let (bytes, replaced) = crate::pdf::render(&doc);
     let mut warnings = Vec::new();
@@ -2466,7 +2651,7 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
     }))
 }
 
-fn fmt_rate(r: Decimal) -> String {
+pub(crate) fn fmt_rate(r: Decimal) -> String {
     let r = r.normalize();
     if r.scale() < 2 {
         group(&mc_core::currency::format_amount(r, Some(2)))
@@ -2550,6 +2735,9 @@ pub(crate) struct TaxPayment {
     pub from_account: AccountId,
     pub amounts: Vec<TaxPaid>,
     pub txn: TransactionId,
+    /// The agency vendor paid, when every rate paid names the same one.
+    #[serde(default)]
+    pub vendor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3420,11 +3608,27 @@ fn tax_pay(ctx: &Ctx<'_>, a: TaxPayArgs) -> CommandResult<Value> {
         .map(|x| cash(liab, x.amount, Some(format!("Sales tax: {}", x.name))))
         .collect();
     splits.push(cash(from, -total, None));
+    let vendors: Vec<Option<String>> = amounts
+        .iter()
+        .map(|x| {
+            rates
+                .iter()
+                .find(|r| r.id == x.rate)
+                .and_then(|r| r.agency_vendor.clone())
+        })
+        .collect();
+    let vendor = match vendors.first() {
+        Some(Some(v)) if vendors.iter().all(|x| x.as_deref() == Some(v.as_str())) => {
+            find_party(ctx, v).ok()
+        }
+        _ => None,
+    };
+    let payee = vendor.as_ref().map_or("Sales tax", |v| v.name.as_str());
     let txn = post_txn(
         ctx,
         None,
         a.date,
-        "Sales tax",
+        payee,
         Some("Sales tax payment".into()),
         splits,
     )?;
@@ -3434,6 +3638,7 @@ fn tax_pay(ctx: &Ctx<'_>, a: TaxPayArgs) -> CommandResult<Value> {
         from_account: from,
         amounts,
         txn,
+        vendor: vendor.as_ref().map(|v| v.id.clone()),
     };
     save(
         ctx,
@@ -3443,8 +3648,10 @@ fn tax_pay(ctx: &Ctx<'_>, a: TaxPayArgs) -> CommandResult<Value> {
         date_ord(p.date),
         &p,
     )?;
-    Ok(json!({"id": p.id, "txn": txn, "total": money(total),
-              "amounts": p.amounts.iter().map(|x| json!({"rate": x.rate, "name": x.name, "amount": money(x.amount)})).collect::<Vec<_>>()}))
+    Ok(
+        json!({"id": p.id, "txn": txn, "total": money(total), "vendor": p.vendor,
+              "amounts": p.amounts.iter().map(|x| json!({"rate": x.rate, "name": x.name, "amount": money(x.amount)})).collect::<Vec<_>>()}),
+    )
 }
 
 // ----- estimates ----------------------------------------------------------------------

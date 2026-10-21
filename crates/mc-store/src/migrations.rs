@@ -238,6 +238,21 @@ CREATE INDEX sales_doc_grp ON sales_doc (grp, ord);
 CREATE INDEX payment_grp ON payment (grp, ord);
 "#,
     },
+    Migration {
+        version: 10,
+        name: "bills, vendor credits, purchase orders, bill payments, transaction vendor links",
+        fix: None,
+        sql: r#"
+-- Business purchases (business-purchases.md). Bills, vendor credits and purchase
+-- orders are grouped by kind; bill payments and refunds received likewise.
+CREATE TABLE bill_doc (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE bill_payment (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Optional vendor link of an ordinary transaction (1099), keyed by transaction id.
+CREATE TABLE txn_link (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX bill_doc_grp ON bill_doc (grp, ord);
+CREATE INDEX bill_payment_grp ON bill_payment (grp, ord);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

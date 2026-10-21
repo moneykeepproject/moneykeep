@@ -53,6 +53,12 @@ pub(crate) enum Kind {
     Date,
     /// A day of the year as `MM-DD`.
     MonthDay,
+    /// Next check number per bank account: `{account id: number}`.
+    CheckNumbers,
+    /// A list of accounts of these types (stored as ids); null: all of them.
+    AccountList(&'static [AccountType]),
+    /// 1099 thresholds by year: `{"2026": {"nec": "2000.00", ...}}`.
+    Thresholds,
 }
 
 /// One setting of a module's schema.
@@ -251,6 +257,76 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Account(&[AccountSubtype::TaxPayable]),
         "null",
     ),
+    d(
+        "bills.default_terms",
+        "Default bill terms",
+        "Payment terms for vendors without their own.",
+        Kind::Terms,
+        "{\"type\":\"net\",\"days\":30}",
+    ),
+    d(
+        "bills.payable_account",
+        "Accounts payable account",
+        "The liability account bills are owed in.",
+        Kind::Account(&[AccountSubtype::Payable]),
+        "null",
+    ),
+    d(
+        "bills.default_payment_account",
+        "Pay bills from",
+        "The bank, cash or card account bill payments start with.",
+        Kind::Account(&[
+            AccountSubtype::Bank,
+            AccountSubtype::Cash,
+            AccountSubtype::CreditCard,
+        ]),
+        "null",
+    ),
+    d(
+        "bills.next_check_number",
+        "Next check numbers",
+        "The next check number of each bank account; asked for on the first check.",
+        Kind::CheckNumbers,
+        "{}",
+    ),
+    d(
+        "purchase-orders.number_prefix",
+        "Purchase order number prefix",
+        "Put before the next number when a purchase order takes one.",
+        Kind::Text { max: 10 },
+        "\"PO-\"",
+    ),
+    d(
+        "purchase-orders.next_number",
+        "Next purchase order number",
+        "The number the next purchase order takes.",
+        Kind::Int {
+            min: 1,
+            max: 999_999_999,
+        },
+        "1001",
+    ),
+    d(
+        "purchase-orders.default_message",
+        "Default purchase order message",
+        "Printed on new purchase orders.",
+        Kind::Text { max: 2000 },
+        "\"\"",
+    ),
+    d(
+        "1099.accounts",
+        "Accounts that count for 1099",
+        "Expense accounts whose payments count toward 1099 totals; leave out goods and materials.",
+        Kind::AccountList(&[AccountType::Expense]),
+        "null",
+    ),
+    d(
+        "1099.thresholds",
+        "1099 thresholds",
+        "Reporting thresholds by year and form; check them each year (the law indexes them for inflation after 2026).",
+        Kind::Thresholds,
+        "{}",
+    ),
 ];
 
 fn module_of(key: &str) -> &str {
@@ -313,6 +389,9 @@ fn kind_json(k: &Kind) -> Value {
         Kind::Party => json!({"type": "party"}),
         Kind::Date => json!({"type": "date"}),
         Kind::MonthDay => json!({"type": "month_day"}),
+        Kind::CheckNumbers => json!({"type": "check_numbers"}),
+        Kind::AccountList(t) => json!({"type": "account_list", "account_types": t}),
+        Kind::Thresholds => json!({"type": "thresholds"}),
     }
 }
 
@@ -461,12 +540,141 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
                 .map_err(|_| invalid("must be a date (YYYY-MM-DD)".into()))?;
             json!(dt)
         }
+        Kind::CheckNumbers => {
+            let o = v
+                .as_object()
+                .ok_or_else(|| invalid("an object of account: next number".into()))?;
+            let chart = Chart::load(ctx)?;
+            let mut out = serde_json::Map::new();
+            for (k, n) in o {
+                let a = chart.resolve(k)?;
+                if !matches!(a.subtype, AccountSubtype::Bank | AccountSubtype::Cash) {
+                    return Err(invalid(format!(
+                        "{} is not a bank account",
+                        chart.full_name(a.id)
+                    )));
+                }
+                let n = n
+                    .as_i64()
+                    .or_else(|| n.as_str().and_then(|s| s.trim().parse().ok()))
+                    .filter(|n| (1..=999_999_999).contains(n))
+                    .ok_or_else(|| invalid("check numbers are whole numbers from 1".into()))?;
+                out.insert(a.id.to_string(), json!(n));
+            }
+            Value::Object(out)
+        }
+        Kind::AccountList(types) => {
+            let list = v
+                .as_array()
+                .ok_or_else(|| invalid("a list of accounts".into()))?;
+            let chart = Chart::load(ctx)?;
+            let mut ids = Vec::new();
+            for r in list {
+                let a = chart.resolve(r.as_str().unwrap_or_default())?;
+                if !types.contains(&a.account_type) {
+                    return Err(invalid(format!(
+                        "{} is not an expense account",
+                        chart.full_name(a.id)
+                    )));
+                }
+                let id = json!(a.id);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Value::Array(ids)
+        }
+        Kind::Thresholds => {
+            let o = v
+                .as_object()
+                .ok_or_else(|| invalid("an object of year: thresholds".into()))?;
+            let mut out = serde_json::Map::new();
+            for (year, row) in o {
+                let y: i32 = year
+                    .parse()
+                    .ok()
+                    .filter(|y| (2000..=2100).contains(y))
+                    .ok_or_else(|| invalid(format!("{year} is not a year")))?;
+                let r = row
+                    .as_object()
+                    .ok_or_else(|| invalid("each year maps forms to amounts".into()))?;
+                let mut clean = serde_json::Map::new();
+                for (form, amount) in r {
+                    if !THRESHOLD_KEYS.contains(&form.as_str()) {
+                        return Err(invalid(format!(
+                            "unknown form {form}; use {}",
+                            THRESHOLD_KEYS.join(", ")
+                        )));
+                    }
+                    let text = amount
+                        .as_str()
+                        .map_or_else(|| amount.to_string(), str::to_owned);
+                    let n: Decimal = text
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|n: &Decimal| !n.is_sign_negative())
+                        .ok_or_else(|| invalid(format!("{form}: an amount of zero or more")))?;
+                    clean.insert(form.clone(), json!(n.round_dp(2).to_string()));
+                }
+                out.insert(y.to_string(), Value::Object(clean));
+            }
+            Value::Object(out)
+        }
         Kind::MonthDay => {
             let s = v.as_str().ok_or_else(|| invalid("must be MM-DD".into()))?;
             let (m, day) =
                 month_day(s).ok_or_else(|| invalid("must be a day of the year as MM-DD".into()))?;
             json!(format!("{m:02}-{day:02}"))
         }
+    })
+}
+
+/// The forms and MISC boxes that have a 1099 threshold.
+pub(crate) const THRESHOLD_KEYS: [&str; 6] = [
+    "nec",
+    "rents",
+    "royalties",
+    "other_income",
+    "medical",
+    "attorney_gross_proceeds",
+];
+
+/// The built-in 1099 threshold: 600.00 up to 2025 and 2,000.00 from 2026 for NEC and
+/// MISC boxes 1, 3, 6 and 10; royalties 10.00 every year.
+pub(crate) fn default_threshold(year: i32, form: &str) -> Decimal {
+    match form {
+        "royalties" => Decimal::TEN,
+        _ if year >= 2026 => Decimal::from(2000),
+        _ => Decimal::from(600),
+    }
+}
+
+/// The 1099 threshold of a year and form/box: the user's row for that year, else the
+/// user's latest earlier row when it is not older than the law change that applies to
+/// the year, else the built-in default.
+pub(crate) fn threshold(ctx: &Ctx<'_>, year: i32, form: &str) -> CommandResult<Decimal> {
+    let table = get(ctx, "1099.thresholds")?;
+    let mut best: Option<(i32, Decimal)> = None;
+    if let Some(o) = table.as_object() {
+        for (y, row) in o {
+            let Ok(y) = y.parse::<i32>() else { continue };
+            if y > year || best.is_some_and(|b| b.0 >= y) {
+                continue;
+            }
+            if let Some(n) = row
+                .get(form)
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+            {
+                best = Some((y, n));
+            }
+        }
+    }
+    let law_year = if year >= 2026 { 2026 } else { i32::MIN };
+    Ok(match best {
+        Some((y, n)) if y >= law_year => n,
+        _ => default_threshold(year, form),
     })
 }
 
@@ -495,6 +703,9 @@ fn default_label(d: &Def) -> Option<&'static str> {
         "invoicing.deposit_to" => Some("Payments to Deposit"),
         "invoicing.receivable_account" => Some("Accounts Receivable"),
         "sales-tax.liability_account" => Some("Sales Tax Payable"),
+        "bills.payable_account" => Some("Accounts Payable"),
+        "bills.default_payment_account" => Some("None"),
+        "1099.accounts" => Some("All expense accounts"),
         "sales-tax.default_rate" => Some("None"),
         _ => None,
     }

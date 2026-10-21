@@ -1,0 +1,612 @@
+//! Module settings (business-sales.md Part A and Part H): per-module schemas,
+//! `module.settings` and `module.set_setting`. Values are stored per book under the
+//! module's name; unset keys read as the default. Changes are audited and undoable
+//! like every setting.
+
+use mc_core::{AccountSubtype, AccountType, Date, Decimal};
+use mc_store::DocTable;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::accounts::Chart;
+use crate::{CommandError, CommandResult, Ctx, Registry, is_module_enabled};
+
+pub(crate) fn register(r: &mut Registry) {
+    r.add(
+        "module.settings",
+        "A module's settings with their current values",
+        false,
+        settings,
+    );
+    r.add(
+        "module.set_setting",
+        "Change one module setting (validated against its schema)",
+        true,
+        set_setting,
+    );
+}
+
+/// The kind of value a setting holds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Kind {
+    Bool,
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Text {
+        max: usize,
+    },
+    Choice(&'static [(&'static str, &'static str)]),
+    /// An account of one of these subtypes (stored as its id).
+    Account(&'static [AccountSubtype]),
+    /// Payment terms: `{"type": "due_on_receipt"}` or `{"type": "net", "days": n}`.
+    Terms,
+    /// A sales tax rate or group (stored as its id).
+    TaxRate,
+    #[allow(dead_code)]
+    Decimal,
+    #[allow(dead_code)]
+    Party,
+    #[allow(dead_code)]
+    Date,
+    /// A day of the year as `MM-DD`.
+    MonthDay,
+}
+
+/// One setting of a module's schema.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Def {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub kind: Kind,
+    /// The default as JSON text (`null`: none, or an account created on first use).
+    pub default: &'static str,
+}
+
+const fn d(
+    key: &'static str,
+    label: &'static str,
+    description: &'static str,
+    kind: Kind,
+    default: &'static str,
+) -> Def {
+    Def {
+        key,
+        label,
+        description,
+        kind,
+        default,
+    }
+}
+
+const PAPER: &[(&str, &str)] = &[("letter", "Letter"), ("a4", "A4")];
+const CONVERT_AS: &[(&str, &str)] = &[("draft", "Draft"), ("open", "Open")];
+
+/// Every module setting (business-sales.md Part H).
+pub(crate) const SCHEMA: &[Def] = &[
+    d(
+        "book.fiscal_year_start",
+        "Fiscal year starts",
+        "The first day of the book's fiscal year (MM-DD); the balance sheet's net income starts here.",
+        Kind::MonthDay,
+        "\"01-01\"",
+    ),
+    d(
+        "invoicing.number_prefix",
+        "Invoice number prefix",
+        "Put before the next number when an invoice takes one.",
+        Kind::Text { max: 10 },
+        "\"INV-\"",
+    ),
+    d(
+        "invoicing.next_number",
+        "Next invoice number",
+        "The number the next invoice takes; numbers are never reused.",
+        Kind::Int {
+            min: 1,
+            max: 999_999_999,
+        },
+        "1001",
+    ),
+    d(
+        "invoicing.default_terms",
+        "Default terms",
+        "Payment terms for customers without their own.",
+        Kind::Terms,
+        "{\"type\":\"net\",\"days\":30}",
+    ),
+    d(
+        "invoicing.deposit_to",
+        "Deposit payments to",
+        "Where received payments go: a bank or cash account, or Payments to Deposit to group them into one deposit later.",
+        Kind::Account(&[
+            AccountSubtype::Bank,
+            AccountSubtype::Cash,
+            AccountSubtype::Clearing,
+        ]),
+        "null",
+    ),
+    d(
+        "invoicing.receivable_account",
+        "Accounts receivable account",
+        "The asset account invoices are owed in.",
+        Kind::Account(&[AccountSubtype::Receivable]),
+        "null",
+    ),
+    d(
+        "invoicing.business_name",
+        "Business name",
+        "Printed at the top of invoices and estimates.",
+        Kind::Text { max: 100 },
+        "\"\"",
+    ),
+    d(
+        "invoicing.business_address",
+        "Business address",
+        "Printed under the business name (one line per line).",
+        Kind::Text { max: 500 },
+        "\"\"",
+    ),
+    d(
+        "invoicing.business_email",
+        "Business email",
+        "Printed on invoices and estimates.",
+        Kind::Text { max: 254 },
+        "\"\"",
+    ),
+    d(
+        "invoicing.business_phone",
+        "Business phone",
+        "Printed on invoices and estimates.",
+        Kind::Text { max: 40 },
+        "\"\"",
+    ),
+    d(
+        "invoicing.default_message",
+        "Default invoice message",
+        "Printed on new invoices; editable per invoice.",
+        Kind::Text { max: 2000 },
+        "\"\"",
+    ),
+    d(
+        "invoicing.paper",
+        "Paper size",
+        "Page size of invoice and estimate PDFs.",
+        Kind::Choice(PAPER),
+        "\"letter\"",
+    ),
+    d(
+        "estimates.number_prefix",
+        "Estimate number prefix",
+        "Put before the next number when an estimate takes one.",
+        Kind::Text { max: 10 },
+        "\"EST-\"",
+    ),
+    d(
+        "estimates.next_number",
+        "Next estimate number",
+        "The number the next estimate takes.",
+        Kind::Int {
+            min: 1,
+            max: 999_999_999,
+        },
+        "1001",
+    ),
+    d(
+        "estimates.default_valid_days",
+        "Default days valid",
+        "How long a new estimate is valid.",
+        Kind::Int { min: 1, max: 365 },
+        "30",
+    ),
+    d(
+        "estimates.require_acceptance",
+        "Require acceptance before converting",
+        "Only accepted estimates can become invoices.",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "estimates.convert_as",
+        "Converted invoices start as",
+        "Whether an estimate converts to a draft or an open invoice.",
+        Kind::Choice(CONVERT_AS),
+        "\"draft\"",
+    ),
+    d(
+        "estimates.default_message",
+        "Default estimate message",
+        "Printed on new estimates.",
+        Kind::Text { max: 2000 },
+        "\"\"",
+    ),
+    d(
+        "items.default_service_taxable",
+        "Services taxable by default",
+        "New service items start taxable.",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "items.default_product_taxable",
+        "Products taxable by default",
+        "New product items start taxable.",
+        Kind::Bool,
+        "true",
+    ),
+    d(
+        "sales-tax.default_rate",
+        "Default tax rate",
+        "Used on documents for customers without their own rate.",
+        Kind::TaxRate,
+        "null",
+    ),
+    d(
+        "sales-tax.liability_account",
+        "Sales tax liability account",
+        "The liability account sales tax is owed in.",
+        Kind::Account(&[AccountSubtype::TaxPayable]),
+        "null",
+    ),
+];
+
+fn module_of(key: &str) -> &str {
+    key.split_once('.').map_or(key, |(m, _)| m)
+}
+
+pub(crate) fn def(key: &str) -> Option<&'static Def> {
+    SCHEMA.iter().find(|d| d.key == key)
+}
+
+/// Whether a module declares settings.
+pub(crate) fn has_settings(module: &str) -> bool {
+    SCHEMA.iter().any(|d| module_of(d.key) == module)
+}
+
+fn default_of(d: &Def) -> Value {
+    serde_json::from_str(d.default).unwrap_or(Value::Null)
+}
+
+/// A setting's value: the stored one, else the default.
+pub(crate) fn get(ctx: &Ctx<'_>, key: &str) -> CommandResult<Value> {
+    let d = def(key).ok_or_else(|| CommandError::Integrity(format!("unknown setting {key}")))?;
+    Ok(ctx
+        .tx
+        .get_setting(module_of(key), key)?
+        .unwrap_or_else(|| default_of(d)))
+}
+
+pub(crate) fn get_str(ctx: &Ctx<'_>, key: &str) -> CommandResult<String> {
+    Ok(get(ctx, key)?.as_str().unwrap_or_default().to_owned())
+}
+
+pub(crate) fn get_i64(ctx: &Ctx<'_>, key: &str) -> CommandResult<i64> {
+    Ok(get(ctx, key)?.as_i64().unwrap_or_default())
+}
+
+pub(crate) fn get_bool(ctx: &Ctx<'_>, key: &str) -> CommandResult<bool> {
+    Ok(get(ctx, key)?.as_bool().unwrap_or_default())
+}
+
+/// Store a setting directly (number sequences); audited like any setting.
+pub(crate) fn put(ctx: &Ctx<'_>, key: &str, value: Value) -> CommandResult<()> {
+    ctx.save_setting(module_of(key), key, Some(&value))
+}
+
+fn kind_json(k: &Kind) -> Value {
+    match k {
+        Kind::Bool => json!({"type": "bool"}),
+        Kind::Int { min, max } => json!({"type": "int", "min": min, "max": max}),
+        Kind::Text { max } => json!({"type": "text", "max": max}),
+        Kind::Choice(c) => {
+            json!({"type": "choice", "choices": c.iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>()})
+        }
+        Kind::Account(s) => {
+            json!({"type": "account", "subtypes": s.iter().map(|x| x.to_string()).collect::<Vec<_>>()})
+        }
+        Kind::Terms => json!({"type": "terms"}),
+        Kind::TaxRate => json!({"type": "tax_rate"}),
+        Kind::Decimal => json!({"type": "decimal"}),
+        Kind::Party => json!({"type": "party"}),
+        Kind::Date => json!({"type": "date"}),
+        Kind::MonthDay => json!({"type": "month_day"}),
+    }
+}
+
+/// Validate payment terms.
+pub(crate) fn check_terms(v: &Value) -> CommandResult<Value> {
+    let bad = || {
+        CommandError::InvalidArgs(
+            "terms are {\"type\": \"due_on_receipt\"} or {\"type\": \"net\", \"days\": 1-365}"
+                .into(),
+        )
+    };
+    match v.get("type").and_then(Value::as_str) {
+        Some("due_on_receipt") => Ok(json!({"type": "due_on_receipt"})),
+        Some("net") => {
+            let days = v.get("days").and_then(Value::as_i64).ok_or_else(bad)?;
+            if !(1..=365).contains(&days) {
+                return Err(bad());
+            }
+            Ok(json!({"type": "net", "days": days}))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// "Due on receipt" or "Net 30".
+pub(crate) fn terms_label(v: &Value) -> String {
+    match v.get("type").and_then(Value::as_str) {
+        Some("net") => format!(
+            "Net {}",
+            v.get("days").and_then(Value::as_i64).unwrap_or(30)
+        ),
+        _ => "Due on receipt".into(),
+    }
+}
+
+fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
+    let invalid = |m: String| CommandError::InvalidArgs(format!("{}: {m}", d.label));
+    Ok(match d.kind {
+        Kind::Bool => Value::Bool(
+            v.as_bool()
+                .ok_or_else(|| invalid("must be true or false".into()))?,
+        ),
+        Kind::Int { min, max } => {
+            let n = v
+                .as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .ok_or_else(|| invalid("must be a whole number".into()))?;
+            if n < min || n > max {
+                return Err(invalid(format!("must be from {min} to {max}")));
+            }
+            json!(n)
+        }
+        Kind::Text { max } => {
+            let s = v.as_str().ok_or_else(|| invalid("must be text".into()))?;
+            let s = mc_core::text::clean(s, usize::MAX);
+            if s.text.chars().count() > max {
+                return Err(invalid(format!("at most {max} characters")));
+            }
+            // Multi-line text keeps its line breaks.
+            let raw = v.as_str().unwrap_or_default();
+            if raw.contains('\n') {
+                json!(
+                    raw.lines()
+                        .map(|l| mc_core::text::clean(l, max).text)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            } else {
+                json!(s.text)
+            }
+        }
+        Kind::Choice(c) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| invalid("must be one of the choices".into()))?;
+            let hit = c
+                .iter()
+                .find(|(val, label)| val.eq_ignore_ascii_case(s) || label.eq_ignore_ascii_case(s))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "one of {}",
+                        c.iter().map(|x| x.1).collect::<Vec<_>>().join(", ")
+                    ))
+                })?;
+            json!(hit.0)
+        }
+        Kind::Account(subtypes) => {
+            let r = v
+                .as_str()
+                .ok_or_else(|| invalid("must name an account".into()))?;
+            let chart = Chart::load(ctx)?;
+            let a = chart.resolve(r)?;
+            if !subtypes.contains(&a.subtype) {
+                return Err(invalid(format!(
+                    "{} is not a {} account",
+                    chart.full_name(a.id),
+                    subtypes
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                )));
+            }
+            json!(a.id)
+        }
+        Kind::Terms => check_terms(v)?,
+        Kind::TaxRate => {
+            let r = v
+                .as_str()
+                .ok_or_else(|| invalid("must name a tax rate or group".into()))?;
+            let found = ctx
+                .tx
+                .docs(DocTable::TaxRate, None)?
+                .into_iter()
+                .find(|x| {
+                    x.id == r
+                        || x.json
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| n.eq_ignore_ascii_case(r.trim()))
+                })
+                .ok_or_else(|| invalid(format!("no tax rate or group named {r:?}")))?;
+            json!(found.id)
+        }
+        Kind::Decimal => {
+            let s = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            let n: Decimal = s
+                .trim()
+                .parse()
+                .map_err(|_| invalid("must be a number".into()))?;
+            json!(n.normalize().to_string())
+        }
+        Kind::Party => {
+            let r = v
+                .as_str()
+                .ok_or_else(|| invalid("must name a party".into()))?;
+            json!(crate::sales::find_party(ctx, r)?.id)
+        }
+        Kind::Date => {
+            let s = v.as_str().ok_or_else(|| invalid("must be a date".into()))?;
+            let dt: Date = s
+                .parse()
+                .map_err(|_| invalid("must be a date (YYYY-MM-DD)".into()))?;
+            json!(dt)
+        }
+        Kind::MonthDay => {
+            let s = v.as_str().ok_or_else(|| invalid("must be MM-DD".into()))?;
+            let (m, day) =
+                month_day(s).ok_or_else(|| invalid("must be a day of the year as MM-DD".into()))?;
+            json!(format!("{m:02}-{day:02}"))
+        }
+    })
+}
+
+/// The display form of a stored value (account full names, tax rate names).
+fn shown(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
+    Ok(match (d.kind, v.as_str()) {
+        (Kind::Account(_), Some(id)) => {
+            let chart = Chart::load(ctx)?;
+            chart
+                .resolve(id)
+                .map(|a| json!(chart.full_name(a.id)))
+                .unwrap_or(Value::Null)
+        }
+        (Kind::TaxRate, Some(id)) => ctx
+            .tx
+            .get_doc(DocTable::TaxRate, id)?
+            .and_then(|x| x.json.get("name").cloned())
+            .unwrap_or(Value::Null),
+        (Kind::Terms, _) => json!(terms_label(v)),
+        _ => v.clone(),
+    })
+}
+
+fn default_label(d: &Def) -> Option<&'static str> {
+    match d.key {
+        "invoicing.deposit_to" => Some("Payments to Deposit"),
+        "invoicing.receivable_account" => Some("Accounts Receivable"),
+        "sales-tax.liability_account" => Some("Sales Tax Payable"),
+        "sales-tax.default_rate" => Some("None"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SettingsArgs {
+    module: String,
+}
+
+/// `MM-DD` → (month, day); 02-29 is rejected (not every year has it).
+pub(crate) fn month_day(s: &str) -> Option<(u8, u8)> {
+    let (m, d) = s.trim().split_once('-')?;
+    let m: u8 = m.parse().ok()?;
+    let d: u8 = d.parse().ok()?;
+    ((1..=12).contains(&m) && d >= 1 && d <= Date::days_in_month(2025, m)).then_some((m, d))
+}
+
+/// Core (`book.*`) settings are always available; module settings need the module on.
+fn module_on(ctx: &Ctx<'_>, module: &str) -> CommandResult<bool> {
+    if module == "book" {
+        return Ok(true);
+    }
+    is_module_enabled(ctx.tx, module)
+}
+
+fn settings(ctx: &Ctx<'_>, a: SettingsArgs) -> CommandResult<Value> {
+    if a.module != "book" {
+        crate::builtin::known_module(&a.module)?;
+    }
+    if !module_on(ctx, &a.module)? {
+        return Err(CommandError::Rejected(format!(
+            "module {} is off; turn it on to see its settings",
+            a.module
+        )));
+    }
+    let mut out = Vec::new();
+    for d in SCHEMA.iter().filter(|d| module_of(d.key) == a.module) {
+        let value = get(ctx, d.key)?;
+        let mut v = json!({
+            "key": d.key,
+            "label": d.label,
+            "description": d.description,
+            "default": default_of(d),
+            "value": value,
+            "shown": shown(ctx, d, &value)?,
+            "default_label": default_label(d),
+        });
+        if let (Some(o), Some(k)) = (v.as_object_mut(), kind_json(&d.kind).as_object()) {
+            for (kk, vv) in k {
+                o.insert(kk.clone(), vv.clone());
+            }
+        }
+        out.push(v);
+    }
+    Ok(json!({"module": a.module, "settings": out}))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetArgs {
+    key: String,
+    /// The new value; null resets to the default.
+    value: Value,
+}
+
+fn set_setting(ctx: &Ctx<'_>, a: SetArgs) -> CommandResult<Value> {
+    let d = def(&a.key)
+        .ok_or_else(|| CommandError::InvalidArgs(format!("unknown module setting {:?}", a.key)))?;
+    let module = module_of(d.key);
+    if !module_on(ctx, module)? {
+        return Err(CommandError::Rejected(format!(
+            "module {module} is off; turn it on to change its settings"
+        )));
+    }
+    let stored = if a.value.is_null() {
+        None
+    } else {
+        Some(validate(ctx, d, &a.value)?)
+    };
+    ctx.save_setting(module, d.key, stored.as_ref())?;
+    let value = get(ctx, d.key)?;
+    Ok(json!({"key": d.key, "value": value, "shown": shown(ctx, d, &value)?}))
+}
+
+/// The account a setting names, or the default account created on first use.
+pub(crate) fn account_or_create(
+    ctx: &Ctx<'_>,
+    key: &str,
+    name: &str,
+    ty: AccountType,
+    subtype: AccountSubtype,
+) -> CommandResult<mc_core::AccountId> {
+    let chart = Chart::load(ctx)?;
+    if let Some(id) = get(ctx, key)?.as_str() {
+        if let Ok(a) = chart.resolve(id) {
+            return Ok(a.id);
+        }
+    }
+    // An existing top-level account of that name and subtype, else a new one.
+    if let Some(a) = chart
+        .accounts
+        .iter()
+        .find(|a| a.parent.is_none() && a.name.eq_ignore_ascii_case(name) && a.subtype == subtype)
+    {
+        return Ok(a.id);
+    }
+    let v =
+        crate::accounts::create_json(ctx, json!({"name": name, "type": ty, "subtype": subtype}))?;
+    v.get("id")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| CommandError::Integrity("account without id".into()))
+}

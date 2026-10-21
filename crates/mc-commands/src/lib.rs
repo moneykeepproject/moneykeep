@@ -15,7 +15,11 @@ mod import;
 mod inv_import;
 mod inv_reports;
 mod investments;
+mod module_settings;
+mod pdf;
 mod performance;
+mod sales;
+mod sales_reports;
 pub use import::auto_committable;
 mod budgets;
 pub mod modules;
@@ -307,6 +311,9 @@ impl Registry {
         reports::register(&mut r);
         investments::register(&mut r);
         inv_import::register(&mut r);
+        module_settings::register(&mut r);
+        sales::register(&mut r);
+        sales_reports::register(&mut r);
         r
     }
 

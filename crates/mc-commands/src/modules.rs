@@ -20,16 +20,25 @@ pub struct ModuleSpec {
 /// Phase 0 catalog. Each module gains commands and a settings schema in later phases.
 pub const CATALOG: &[ModuleSpec] = &[
     m(
+        "invoicing",
+        "Customers, invoices and payments received",
+        &[],
+    ),
+    m(
         "estimates",
         "Quotes to customers that can convert to invoices",
-        &[],
+        &["invoicing"],
     ),
     m(
         "progress-invoicing",
         "Invoice an estimate in several parts",
-        &["estimates"],
+        &["invoicing", "estimates"],
     ),
-    m("sales-orders", "Customer orders before invoicing", &[]),
+    m(
+        "sales-orders",
+        "Customer orders before invoicing",
+        &["invoicing"],
+    ),
     m(
         "purchase-orders",
         "Orders to vendors before bills",
@@ -39,7 +48,7 @@ pub const CATALOG: &[ModuleSpec] = &[
     m(
         "recurring-invoices",
         "Invoices generated on a schedule",
-        &[],
+        &["invoicing"],
     ),
     m("items", "Products and services lists", &[]),
     m("inventory", "Quantity on hand and average cost", &["items"]),
@@ -66,7 +75,11 @@ pub const CATALOG: &[ModuleSpec] = &[
     ),
     m("budgets", "Budgets by account and period", &[]),
     m("investments", "Securities, lots and cost basis", &[]),
-    m("statements", "Customer statements and late fees", &[]),
+    m(
+        "statements",
+        "Customer statements and late fees",
+        &["invoicing"],
+    ),
     m(
         "payment-processing",
         "Processor payouts and fees (Stripe, Square, PayPal)",

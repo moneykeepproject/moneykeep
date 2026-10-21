@@ -70,6 +70,7 @@ fn module_list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
             "name": m.name,
             "description": m.description,
             "requires": m.requires,
+            "has_settings": crate::module_settings::has_settings(m.name),
             "enabled": is_module_enabled(ctx.tx, m.name)?,
         }));
     }

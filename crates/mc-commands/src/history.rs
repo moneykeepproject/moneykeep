@@ -224,7 +224,13 @@ fn apply(
         | Kind::InvImportRow
         | Kind::ImportSecurityMap
         | Kind::InvProfile
-        | Kind::Definition => 0,
+        | Kind::Definition
+        | Kind::Party
+        | Kind::Item
+        | Kind::TaxRate
+        | Kind::SalesDoc
+        | Kind::Payment
+        | Kind::Deposit => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -342,7 +348,13 @@ fn apply(
             | Kind::InvImportRow
             | Kind::ImportSecurityMap
             | Kind::InvProfile
-            | Kind::Definition) => {
+            | Kind::Definition
+            | Kind::Party
+            | Kind::Item
+            | Kind::TaxRate
+            | Kind::SalesDoc
+            | Kind::Payment
+            | Kind::Deposit) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

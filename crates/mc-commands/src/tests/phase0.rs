@@ -47,7 +47,10 @@ fn enable_module_is_audited() {
 fn enabling_a_module_enables_its_requirements() {
     let mut b = Book::new();
     let out = b.run("module.enable", json!({"module": "progress-invoicing"}));
-    assert_eq!(out["enabled"], json!(["estimates", "progress-invoicing"]));
+    assert_eq!(
+        out["enabled"],
+        json!(["invoicing", "estimates", "progress-invoicing"])
+    );
     assert_eq!(
         b.s.get_setting("estimates", ENABLED_KEY).unwrap(),
         Some(json!(true))

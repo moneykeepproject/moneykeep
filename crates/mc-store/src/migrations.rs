@@ -221,6 +221,23 @@ CREATE INDEX inv_import_row_grp ON inv_import_row (grp, ord);
 CREATE TABLE definition (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
 "#,
     },
+    Migration {
+        version: 9,
+        name: "parties, items, sales tax rates, sales documents, payments, deposits",
+        fix: None,
+        sql: r#"
+-- Business sales (business-sales.md). Sales documents (invoices, estimates, credit
+-- memos, refunds, sales tax payments) and payments are grouped by kind.
+CREATE TABLE party (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE item (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE tax_rate (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE sales_doc (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE payment (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE deposit (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX sales_doc_grp ON sales_doc (grp, ord);
+CREATE INDEX payment_grp ON payment (grp, ord);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

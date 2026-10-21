@@ -486,6 +486,12 @@ pub enum DocTable {
     ImportSecurityMap,
     InvProfile,
     Definition,
+    Party,
+    Item,
+    TaxRate,
+    SalesDoc,
+    Payment,
+    Deposit,
 }
 
 impl DocTable {
@@ -508,6 +514,12 @@ impl DocTable {
             DocTable::ImportSecurityMap => "import_security_map",
             DocTable::InvProfile => "inv_profile",
             DocTable::Definition => "definition",
+            DocTable::Party => "party",
+            DocTable::Item => "item",
+            DocTable::TaxRate => "tax_rate",
+            DocTable::SalesDoc => "sales_doc",
+            DocTable::Payment => "payment",
+            DocTable::Deposit => "deposit",
         }
     }
 }

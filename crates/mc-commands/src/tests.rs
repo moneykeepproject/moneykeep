@@ -25,6 +25,7 @@ mod reconcile_spec;
 mod register_spec;
 mod reports_spec;
 mod rules_spec;
+mod sales_spec;
 mod schedules_spec;
 mod txns_spec;
 

@@ -1037,13 +1037,21 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     }
     let name = a.report.trim_start_matches("report.").to_owned();
     let args = a.args.unwrap_or_else(|| json!({}));
-    if let Some((data, content)) = crate::inv_reports::export(ctx, &name, args.clone())? {
-        let file_name = format!(
-            "{}-{}-to-{}.csv",
-            name.replace('_', "-"),
-            s(at(&data, "from")),
-            s(at(&data, "to"))
-        );
+    let other = match crate::inv_reports::export(ctx, &name, args.clone())? {
+        Some(x) => Some(x),
+        None => crate::sales_reports::export(ctx, &name, args.clone())?,
+    };
+    if let Some((data, content)) = other {
+        let file_name = if at(&data, "as_of").is_null() {
+            format!(
+                "{}-{}-to-{}.csv",
+                name.replace('_', "-"),
+                s(at(&data, "from")),
+                s(at(&data, "to"))
+            )
+        } else {
+            format!("{}-{}.csv", name.replace('_', "-"), s(at(&data, "as_of")))
+        };
         let mut out = Map::new();
         out.insert("file_name".into(), json!(file_name));
         out.insert("content".into(), json!(content));

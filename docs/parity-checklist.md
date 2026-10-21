@@ -80,7 +80,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | SimpleFIN | bank-feeds | done (Phase 5a: v2 with v1 fallback, setup-token claim with confirmation, host-locked HTTPS with the OS trust store, credentials in the encrypted book or OS store, 10-day overlap, rate limits and backoff, pending rows, errlist, auto-commit like watched folders; Settings > Connections, feed markers, Sync now, Home attention, `moneykeep sync`) |
 | Brokerage APIs (SnapTrade, exports) | investments | — |
 | Optional aggregator plugin | bank-feeds | — |
-| Payment-processor payouts and fees | payment-processing | — |
+| Payment-processor payouts and fees | payment-processing | done (Phase 5b: Stripe restricted keys, Square access tokens, PayPal client credentials with the token never stored; host-locked, rate-limit backoff; payouts through a clearing account in summary or detailed mode with per-category accounts; changed payouts flagged with the difference; deposits matched from the clearing account; invoice-number matching to `payment.receive`; Processor settings, payout review rows, Home notice for unmatched clearing balances). Not yet: fees billed outside payouts, failed-payout reversals, "held at PayPal" Accounts note |
 
 ## Infrastructure
 

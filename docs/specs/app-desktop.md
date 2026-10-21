@@ -1279,3 +1279,27 @@ interrupted connections, and "Unused credential" rows offer Delete.
 
 108. During a 5 s fake-server delay, clicking another view responds immediately and
      the sync then finishes with its Home attention line.
+
+## Revision 18 — payment processors (Phase 5b, 2026-10-21)
+
+Shown while `payment-processing` is on.
+
+- **Add connection…** offers Stripe, Square and PayPal alongside SimpleFIN, each with
+  short instructions for creating the read-only credential (Stripe restricted key with
+  read access only; Square personal access token with payout read; PayPal REST app
+  client id and secret), masked fields, and the confirm step.
+- **Processor settings** (from the connection row): mode (Summary / Detailed), the
+  clearing account, and an account picker per category (Sales, Refunds, Fees,
+  Disputes, Adjustments, Reserves, Tax, Other), plus "Match invoice numbers".
+- **Import review for processor batches:** one row per payout (date, payout id
+  shortened, gross, refunds, fees, other, **net**), expandable to its entries; rows
+  proposing "Apply to INV-…" show that action with Accept / Use sales instead.
+- **Home Attention:** clearing balances not matched to a bank deposit after the match
+  window.
+
+### Additional acceptance tests
+
+109. Adding a Stripe connection against the fake server and syncing shows one payout
+     row with net 945.30 expandable to its five entries.
+110. Processor settings change the fees account; the next staged batch uses it.
+111. A clearing balance older than the match window shows on Home.

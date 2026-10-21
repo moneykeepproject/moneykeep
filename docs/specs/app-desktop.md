@@ -1303,3 +1303,45 @@ Shown while `payment-processing` is on.
      row with net 945.30 expandable to its five entries.
 110. Processor settings change the fees account; the next staged batch uses it.
 111. A clearing balance older than the match window shows on Home.
+
+## Revision 19 — OFX Direct Connect and SnapTrade (Phase 5c, 2026-10-21)
+
+Spec: `connectivity-brokerage.md`.
+
+- **Add connection…** gains **Bank (OFX Direct Connect)** and **Brokerage
+  (SnapTrade)**.
+  - OFX: pick an installed institution profile or "Enter details" (name, URL, ORG,
+    FID, broker id, OFX version, application id/version under "Advanced"). The next
+    step shows the **host** in large type with "Your user id and password will be
+    sent to <host>." and the tick-box "I recognise this address as my bank's";
+    Connect stays disabled until it is ticked. Then user id, password (masked), extra
+    credential fields when the profile asks for them, "Ask for my password each
+    time", and the client id with a Copy button. After connecting: the account list
+    from the bank (inactive ones greyed with their status) and "Add an account by
+    hand…".
+  - SnapTrade: three short steps (create a personal key in the SnapTrade dashboard;
+    connect your brokerages there; paste the client id and consumer key), two masked
+    fields, then the account list with numbers masked to the last 4 and each
+    account's sync status.
+- **Extra questions dialog** (OFX status 3000/15512): the bank's questions, one answer
+  field each (masked), or a one-time code field; Cancel leaves the connection needing
+  attention.
+- **Password prompt** for connections set to "Ask for my password each time", shown on
+  Sync now.
+- **Connection row** (OFX): host, OFX version, "Profile changed" notice with "Switch to
+  <new host>…" (same tick-box).
+- **Import review for brokerage batches:** a **Holdings check** panel above the rows:
+  per security, provider quantity vs MoneyKeep quantity after this import, and cash;
+  differences highlighted with "Add a shares-in/out row for the difference".
+- **Home Attention:** "<account>: N holdings differ from <provider>", "Sync needs your
+  password", "Your bank asks extra questions".
+
+### Additional acceptance tests
+
+112. Adding an OFX connection against the fake server: Connect stays disabled until the
+     host tick-box is ticked; after connecting, the pending investment account is
+     greyed.
+113. A status 3000 during Sync now opens the extra questions dialog; answering
+     completes the sync.
+114. A SnapTrade sync with a quantity difference shows the Holdings check panel with
+     the difference highlighted and a Home Attention entry.

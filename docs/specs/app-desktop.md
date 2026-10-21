@@ -1269,3 +1269,13 @@ Shown while `bank-feeds` is on.
 106. The setup token field is masked and the token does not appear in any label after
      the dialog closes.
 107. A revoked connection shows the Revoked chip and the reconnect message.
+
+### Revision 17a — background sync (2026-10-21)
+
+Syncs run in the background (`connectivity.md` revision 2): a "Syncing…" status with
+a spinner and **Cancel** on the connection row and on the register's Sync now button;
+the window and other commands stay usable. A "Not finished — resume" row appears for
+interrupted connections, and "Unused credential" rows offer Delete.
+
+108. During a 5 s fake-server delay, clicking another view responds immediately and
+     the sync then finishes with its Home attention line.

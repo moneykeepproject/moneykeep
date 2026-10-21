@@ -209,3 +209,31 @@ recorded responses through the injected fetcher; no test touches the internet.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-21) — responsiveness and claim safety
+
+Review of the implementation found two problems:
+
+1. **No network inside a book write.** `connect.sync` and `connect.add` must perform
+   their HTTP requests **before** opening the book's write transaction: fetch (or
+   claim) first, holding no lock on the book, then stage/save in a short write. If
+   the book changed meanwhile, staging works as usual (fingerprints and matching
+   handle it). The desktop app runs syncs in the background: the window stays
+   responsive, the connection shows "Syncing…" with a spinner, other commands
+   continue (they queue behind only the short write), and a finished sync updates
+   Home Attention. The user can cancel a running sync; cancelling discards the fetched
+   data and records nothing.
+2. **Claim safety.** After a successful claim, the Access URL is written to the
+   credential store **immediately** and, if anything later fails (book save, account
+   listing), the dialog keeps the connection as "Not finished — resume" with the
+   stored credential so the user can finish linking without a new token. A credential
+   with no connection record after 24 hours is listed under Settings → Connections as
+   "Unused credential" with Delete.
+
+### Additional acceptance tests
+
+14. With a fake server that delays `/accounts` by 5 s, another command (e.g. a
+    register query) issued during the sync completes in under 1 s.
+15. Cancelling a sync during the delay records no batch and no audit entry.
+16. A failure injected after the claim leaves a resumable connection whose credential
+    is in the store; resuming lists accounts without a new claim.

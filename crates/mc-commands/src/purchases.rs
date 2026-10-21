@@ -2381,9 +2381,11 @@ fn po_pdf(ctx: &Ctx<'_>, a: BillRef) -> CommandResult<Value> {
         message.push(m.clone());
     }
     let paper = ms::get_str(ctx, "invoicing.paper").unwrap_or_default();
+    let tpl = crate::templates::for_document(ctx, None)?;
     let number = d.number.clone().unwrap_or_default();
     let doc = crate::pdf::SalesPdf {
-        title: "Purchase order",
+        title: crate::templates::title(tpl.as_ref(), "purchase_order", "Purchase order"),
+        style: crate::templates::style(tpl.as_ref()),
         business_name: ms::get_str(ctx, "invoicing.business_name").unwrap_or_default(),
         business_lines: ms::get_str(ctx, "invoicing.business_address")
             .unwrap_or_default()
@@ -2424,6 +2426,7 @@ fn po_pdf(ctx: &Ctx<'_>, a: BillRef) -> CommandResult<Value> {
         message: message.join("\n"),
         a4: paper == "a4",
         party_heading: "Vendor",
+        ..crate::pdf::SalesPdf::default()
     };
     let (bytes, replaced) = crate::pdf::render(&doc);
     let mut warnings = Vec::new();

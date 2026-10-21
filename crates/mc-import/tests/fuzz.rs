@@ -117,6 +117,29 @@ fn input() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
+/// A valid PNG logo with random byte flips, truncations and insertions.
+fn logo_png() -> impl Strategy<Value = Vec<u8>> {
+    let seed = mc_import::image::solid_png(40, 20, [10, 200, 30]);
+    (
+        proptest::collection::vec((any::<usize>(), any::<u8>()), 0..8),
+        any::<usize>(),
+        proptest::collection::vec(any::<u8>(), 0..64),
+    )
+        .prop_map(move |(flips, cut, extra)| {
+            let mut v = seed.clone();
+            for (i, x) in flips {
+                let n = v.len();
+                if n > 0 {
+                    v[i % n] ^= x;
+                }
+            }
+            let keep = 8 + cut % v.len().saturating_sub(7).max(1);
+            v.truncate(keep.min(v.len()));
+            v.extend(extra);
+            v
+        })
+}
+
 fn config() -> Config {
     Config {
         cases: CASES,
@@ -197,6 +220,32 @@ proptest! {
             if let Ok(d) = mc_import::definition::parse_definition(&b) {
                 let out = mc_import::definition::write_definition(&d.header, &d.items, &d.extensions);
                 assert!(mc_import::definition::parse_definition(out.as_bytes()).is_ok(), "{out}");
+            }
+        });
+    }
+
+    #[test]
+    fn fuzz_iif(b in input()) {
+        timed("iif", || sanitized(mc_import::IifParser::default().parse(&b)));
+    }
+
+    #[test]
+    fn fuzz_logo_png(b in logo_png()) {
+        timed("png logo", || {
+            if let Ok(rgb) = mc_import::image::decode_logo(&b) {
+                assert_eq!(rgb.data.len(), (rgb.width * rgb.height * 3) as usize);
+                assert!(rgb.width <= 2000 && rgb.height <= 2000);
+            }
+        });
+    }
+
+    #[test]
+    fn fuzz_logo_jpeg(b in input()) {
+        let mut j = vec![0xFF, 0xD8, 0xFF];
+        j.extend_from_slice(&b);
+        timed("jpeg logo", || {
+            if let Ok(rgb) = mc_import::image::decode_logo(&j) {
+                assert_eq!(rgb.data.len(), (rgb.width * rgb.height * 3) as usize);
             }
         });
     }

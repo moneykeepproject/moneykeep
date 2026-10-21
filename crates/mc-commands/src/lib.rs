@@ -35,6 +35,8 @@ mod reports;
 mod rules;
 mod schedules;
 mod session;
+mod statements;
+mod templates;
 mod txns;
 
 pub use mc_store::{BookKind, KdfParams, Secret, prev_path};
@@ -326,6 +328,8 @@ impl Registry {
         dimensions::register(&mut r);
         dimension_reports::register(&mut r);
         iif::register(&mut r);
+        templates::register(&mut r);
+        statements::register(&mut r);
         purchase_reports::register(&mut r);
         r
     }

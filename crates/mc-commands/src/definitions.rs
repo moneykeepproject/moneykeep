@@ -224,6 +224,7 @@ struct Book {
     securities: Vec<crate::investments::Security>,
     /// Class, location and fund id → name.
     tag_names: HashMap<String, String>,
+    templates: Vec<crate::templates::Template>,
 }
 
 impl Book {
@@ -261,6 +262,7 @@ impl Book {
             rules,
             securities,
             tag_names,
+            templates: crate::templates::templates(ctx)?,
         })
     }
 
@@ -312,6 +314,11 @@ impl Book {
                 .iter()
                 .find(|r| r.id.to_string() == object)
                 .and_then(|r| rule_canonical(&self.chart, &self.tag_names, r).ok()),
+            ItemKind::DocumentTemplate => self
+                .templates
+                .iter()
+                .find(|t| t.id == object)
+                .map(template_canonical),
         }
     }
 
@@ -342,8 +349,20 @@ impl Book {
                     (c == comparable(item)).then(|| (r.id.to_string(), Some(c)))
                 })
             }
+            ItemKind::DocumentTemplate => self
+                .templates
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(&item.name))
+                .map(|t| (t.id.clone(), Some(template_canonical(t)))),
         }
     }
+}
+
+/// A template's definition form (never the logo).
+fn template_canonical(t: &crate::templates::Template) -> Value {
+    let v = crate::templates::template_json(t);
+    let m = v.as_object().cloned().unwrap_or_default();
+    mc_import::definition::canonical_template(&m)
 }
 
 /// An item's fields as compared with the book (category codes are not compared).
@@ -557,6 +576,7 @@ fn summary_rank(k: ItemKind) -> usize {
         ItemKind::Category => 2,
         ItemKind::Rule => 3,
         ItemKind::Security => 4,
+        ItemKind::DocumentTemplate => 5,
     }
 }
 
@@ -886,6 +906,29 @@ fn apply(
     };
     let f = &item.fields;
     match item.kind {
+        ItemKind::DocumentTemplate => {
+            let name = rename.unwrap_or_else(|| item.name.clone());
+            let mut args = f.clone();
+            if let Some(o) = args.as_object_mut() {
+                o.insert("name".into(), json!(name));
+                o.remove("key");
+            }
+            if let (Op::Replace, Some(obj)) = (op, &p.existing) {
+                if let Some(o) = args.as_object_mut() {
+                    o.insert("template".into(), json!(obj));
+                }
+                crate::templates::update_json(ctx, args)?;
+                return Ok((obj.clone(), None));
+            }
+            let v = crate::templates::create_json(ctx, args)?;
+            Ok((
+                v.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                None,
+            ))
+        }
         ItemKind::Category => {
             let path = rename.unwrap_or_else(|| item.name.clone());
             let kind = f.get("type").and_then(Value::as_str).unwrap_or("expense");
@@ -1258,6 +1301,9 @@ fn uninstall(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
             continue;
         }
         match kind {
+            ItemKind::DocumentTemplate => {
+                ctx.save_doc(DocTable::Template, &it.object, None)?;
+            }
             ItemKind::Rule => {
                 ctx.save_doc(DocTable::Rule, &it.object, None)?;
             }
@@ -1339,6 +1385,9 @@ struct ExportArgs {
     /// Security symbols.
     #[serde(default)]
     securities: Vec<String>,
+    /// Document template names (without their logos).
+    #[serde(default)]
+    document_templates: Vec<String>,
 }
 
 fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
@@ -1476,6 +1525,21 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
             key,
             name: s.symbol.clone(),
             fields: Book::security_canonical(s),
+            priority: None,
+        });
+    }
+    for name in &a.document_templates {
+        let t = book
+            .templates
+            .iter()
+            .find(|t| t.id == *name || t.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| CommandError::NotFound(format!("template {name:?}")))?;
+        let key = key_for(ItemKind::DocumentTemplate, &t.id, &t.name, &mut used);
+        items.push(DefItem {
+            kind: ItemKind::DocumentTemplate,
+            key,
+            name: t.name.clone(),
+            fields: template_canonical(t),
             priority: None,
         });
     }

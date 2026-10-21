@@ -2097,6 +2097,8 @@ name = "mc-import"
 version = "0.0.1"
 dependencies = [
  "mc-core",
+ "miniz_oxide 0.8.9",
+ "png",
  "proptest",
  "quick-xml 0.38.4",
  "regex",
@@ -2106,6 +2108,7 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "toml",
+ "zune-jpeg",
 ]
 
 [[package]]

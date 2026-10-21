@@ -29,6 +29,7 @@ mod reports_spec;
 mod rules_spec;
 mod sales_spec;
 mod schedules_spec;
+mod statements_spec;
 mod txns_spec;
 
 /// Test harness: a fresh in-memory book plus helpers.

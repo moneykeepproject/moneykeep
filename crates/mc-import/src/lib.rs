@@ -11,6 +11,7 @@ pub mod definition;
 mod error;
 mod fingerprint;
 mod iif;
+pub mod image;
 mod invprofile;
 mod ofx;
 mod ofx_inv;

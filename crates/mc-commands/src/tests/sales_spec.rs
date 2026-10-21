@@ -12,7 +12,7 @@ fn dec(v: &Value) -> Decimal {
 }
 
 /// The acceptance-test setup.
-fn book() -> Book {
+pub(super) fn book() -> Book {
     let mut b = Book::new();
     b.standard();
     for m in ["invoicing", "items", "sales-tax", "estimates"] {
@@ -56,14 +56,14 @@ fn lines() -> Value {
 }
 
 /// Test 2's invoice.
-fn invoice(b: &mut Book) -> Value {
+pub(super) fn invoice(b: &mut Book) -> Value {
     b.run(
         "invoice.create",
         json!({"customer": "Acme LLC", "date": "2026-09-01", "lines": lines()}),
     )
 }
 
-fn pay(b: &mut Book, customer: &str, date: &str, amount: &str) -> Value {
+pub(super) fn pay(b: &mut Book, customer: &str, date: &str, amount: &str) -> Value {
     b.run(
         "payment.receive",
         json!({"customer": customer, "date": date, "amount": amount}),

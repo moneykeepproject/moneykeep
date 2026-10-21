@@ -34,15 +34,18 @@ pub enum ItemKind {
     BankProfile,
     InvestmentProfile,
     Rule,
+    /// Document template presentation options (never the logo).
+    DocumentTemplate,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 5] = [
+    pub const ALL: [ItemKind; 6] = [
         ItemKind::Category,
         ItemKind::Security,
         ItemKind::BankProfile,
         ItemKind::InvestmentProfile,
         ItemKind::Rule,
+        ItemKind::DocumentTemplate,
     ];
 
     /// The TOML table name (`[[rule]]`).
@@ -53,6 +56,7 @@ impl ItemKind {
             ItemKind::BankProfile => "bank_profile",
             ItemKind::InvestmentProfile => "investment_profile",
             ItemKind::Rule => "rule",
+            ItemKind::DocumentTemplate => "document_template",
         }
     }
 
@@ -68,6 +72,7 @@ impl ItemKind {
             ItemKind::BankProfile => ("bank profile", "bank profiles"),
             ItemKind::InvestmentProfile => ("broker profile", "broker profiles"),
             ItemKind::Rule => ("rule", "rules"),
+            ItemKind::DocumentTemplate => ("document template", "document templates"),
         }
     }
 
@@ -121,6 +126,7 @@ impl ItemKind {
                 "actions",
                 "stop",
             ],
+            ItemKind::DocumentTemplate => &TEMPLATE_KEYS,
         }
     }
 
@@ -170,8 +176,119 @@ impl ItemKind {
                 "conditions",
                 "actions",
             ],
+            ItemKind::DocumentTemplate => &[
+                "key",
+                "name",
+                "accent_color",
+                "font",
+                "show",
+                "payment_instructions",
+                "footer",
+                "title_overrides",
+            ],
         }
     }
+}
+
+/// Fields of a `[[document_template]]` (the logo is never part of a definition).
+const TEMPLATE_KEYS: [&str; 7] = [
+    "name",
+    "accent_color",
+    "font",
+    "show",
+    "payment_instructions",
+    "footer",
+    "title_overrides",
+];
+
+const TEMPLATE_SHOW: [&str; 6] = [
+    "terms",
+    "due_date",
+    "sku",
+    "quantity_rate",
+    "customer_email",
+    "payment_instructions",
+];
+
+const TEMPLATE_TITLES: [&str; 5] = [
+    "invoice",
+    "estimate",
+    "credit_memo",
+    "statement",
+    "purchase_order",
+];
+
+/// The canonical form of a document template item (sorted, only known fields).
+pub fn canonical_template(m: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    for k in TEMPLATE_KEYS {
+        if let Some(v) = m.get(k).filter(|v| !v.is_null()) {
+            out.insert(k.to_owned(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn check_template(m: &Map<String, Value>, path: &str, p: &mut Problems) -> Option<String> {
+    let name = get_str(m, "name").unwrap_or_default().trim().to_owned();
+    if name.is_empty() || name.chars().count() > 100 {
+        p.error(format!("{path}.name: required, 1-100 characters"));
+    }
+    if let Some(c) = m.get("accent_color") {
+        let ok = c.as_str().is_some_and(|c| {
+            c.len() == 7 && c.starts_with('#') && c.chars().skip(1).all(|x| x.is_ascii_hexdigit())
+        });
+        if !ok {
+            p.error(format!("{path}.accent_color: #RRGGBB"));
+        }
+    }
+    if let Some(f) = m.get("font") {
+        if !matches!(f.as_str(), Some("helvetica" | "times")) {
+            p.error(format!("{path}.font: \"helvetica\" or \"times\""));
+        }
+    }
+    for (k, max) in [("payment_instructions", 1000), ("footer", 500)] {
+        if let Some(v) = m.get(k) {
+            if v.as_str().is_none_or(|s| s.chars().count() > max) {
+                p.error(format!("{path}.{k}: text of at most {max} characters"));
+            }
+        }
+    }
+    if let Some(s) = m.get("show") {
+        match s.as_object() {
+            Some(o) => {
+                for (k, v) in o {
+                    if !TEMPLATE_SHOW.contains(&k.as_str()) || !v.is_boolean() {
+                        p.error(format!(
+                            "{path}.show.{k}: one of {} set to true or false",
+                            TEMPLATE_SHOW.join(", ")
+                        ));
+                    }
+                }
+            }
+            None => p.error(format!("{path}.show: a table of true/false options")),
+        }
+    }
+    if let Some(t) = m.get("title_overrides") {
+        match t.as_object() {
+            Some(o) => {
+                for (k, v) in o {
+                    if !TEMPLATE_TITLES.contains(&k.as_str())
+                        || v.as_str().is_none_or(|s| s.chars().count() > 40)
+                    {
+                        p.error(format!("{path}.title_overrides.{k}: one of {} with a title of at most 40 characters", TEMPLATE_TITLES.join(", ")));
+                    }
+                }
+            }
+            None => p.error(format!("{path}.title_overrides: a table of titles")),
+        }
+    }
+    if m.contains_key("logo") {
+        p.error(format!(
+            "{path}.logo: logos are not shared through definition files"
+        ));
+    }
+    Some(name)
 }
 
 /// The package header.
@@ -816,6 +933,10 @@ fn parse_item(
     p: &mut Problems,
 ) -> Option<(String, Value, Option<i64>)> {
     match kind {
+        ItemKind::DocumentTemplate => {
+            let name = check_template(&m, path, p)?;
+            Some((name, canonical_template(&m), None))
+        }
         ItemKind::Category => {
             let Some(cat_path) = get_str(&m, "path").map(str::to_owned) else {
                 p.error(format!("{path}.path: required"));

@@ -275,6 +275,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         inv,
+        "credit_memo.render_pdf",
+        "The credit memo as a PDF",
+        false,
+        credit_pdf,
+    );
+    r.add_in(
+        inv,
         "credit_memo.list",
         "List credit memos",
         false,
@@ -1655,6 +1662,12 @@ pub(crate) struct SalesDoc {
     /// Document-level class, location and fund (ids).
     #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
     pub tags: SplitTags,
+    /// The template the document prints with (id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Late-fee invoices: the invoices the fee was charged on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late_fee_for: Vec<String>,
 }
 
 pub(crate) fn docs(ctx: &Ctx<'_>, kind: &str) -> CommandResult<Vec<SalesDoc>> {
@@ -1663,7 +1676,7 @@ pub(crate) fn docs(ctx: &Ctx<'_>, kind: &str) -> CommandResult<Vec<SalesDoc>> {
     Ok(v)
 }
 
-fn find_doc(ctx: &Ctx<'_>, kind: &str, r: &str) -> CommandResult<SalesDoc> {
+pub(crate) fn find_doc(ctx: &Ctx<'_>, kind: &str, r: &str) -> CommandResult<SalesDoc> {
     let r = r.trim();
     docs(ctx, kind)?
         .into_iter()
@@ -1671,7 +1684,7 @@ fn find_doc(ctx: &Ctx<'_>, kind: &str, r: &str) -> CommandResult<SalesDoc> {
         .ok_or_else(|| CommandError::NotFound(format!("{} {r:?}", kind.replace('_', " "))))
 }
 
-fn save_doc(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<()> {
+pub(crate) fn save_doc(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<()> {
     save(
         ctx,
         DocTable::SalesDoc,
@@ -1999,7 +2012,7 @@ fn estimate_status(d: &SalesDoc, today: Date) -> String {
     }
 }
 
-fn doc_json(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
+pub(crate) fn doc_json(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let customer = find_party(ctx, &d.customer).ok();
     let l = Ledgerish::load(ctx)?;
@@ -2096,6 +2109,9 @@ pub(crate) struct DocArgs {
     pub location: Option<String>,
     #[serde(default)]
     pub fund: Option<String>,
+    /// The template to print with (id or name; "" for the default).
+    #[serde(default)]
+    pub template: Option<String>,
 }
 
 /// The number for a new document: typed (must be unique) or the next in sequence.
@@ -2159,7 +2175,7 @@ fn resolve_tax(
 }
 
 /// Build (or rebuild) a document from arguments.
-fn build_doc(
+pub(crate) fn build_doc(
     ctx: &Ctx<'_>,
     kind: &str,
     a: DocArgs,
@@ -2286,11 +2302,20 @@ fn build(
             a.fund.as_deref(),
             base.as_ref().map(|b| &b.tags),
         )?,
+        template: match &a.template {
+            Some(t) if t.trim().is_empty() => None,
+            Some(t) => Some(crate::templates::find(ctx, t)?.id),
+            None => base.as_ref().and_then(|b| b.template.clone()),
+        },
+        late_fee_for: base
+            .as_ref()
+            .map(|b| b.late_fee_for.clone())
+            .unwrap_or_default(),
     })
 }
 
 /// Post an invoice (or credit memo, reversed) as one transaction.
-fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
+pub(crate) fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
     let sign = if d.kind == "credit_memo" {
         Decimal::NEGATIVE_ONE
     } else {
@@ -2612,19 +2637,11 @@ fn invoice_preview(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
     }))
 }
 
-fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
-    let customer = find_party(ctx, &d.customer)?;
-    let l = Ledgerish::load(ctx)?;
-    let (applied, balance, _) = invoice_state(d, &l, None);
-    let paper = ms::get_str(ctx, "invoicing.paper").unwrap_or_default();
-    let doc = crate::pdf::SalesPdf {
-        title: if d.kind == "estimate" {
-            "Estimate"
-        } else {
-            "Invoice"
-        },
-        business_name: ms::get_str(ctx, "invoicing.business_name").unwrap_or_default(),
-        business_lines: ms::get_str(ctx, "invoicing.business_address")
+/// The book's business name and address lines for PDFs.
+pub(crate) fn business_header(ctx: &Ctx<'_>) -> (String, Vec<String>) {
+    (
+        ms::get_str(ctx, "invoicing.business_name").unwrap_or_default(),
+        ms::get_str(ctx, "invoicing.business_address")
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -2634,23 +2651,97 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
             ])
             .filter(|s| !s.trim().is_empty())
             .collect(),
+    )
+}
+
+/// The `{file_name, content_base64, warnings}` answer for a rendered PDF.
+pub(crate) fn pdf_answer(file: &str, bytes: Vec<u8>, replaced: &[char]) -> Value {
+    let mut warnings = Vec::new();
+    if !replaced.is_empty() {
+        warnings.push(format!(
+            "these characters cannot be printed with the standard PDF fonts and were replaced with '?': {}",
+            replaced.iter().collect::<String>()
+        ));
+    }
+    use base64::Engine;
+    json!({
+        "file_name": format!("{}.pdf", file.replace(['/', '\\', ':'], "-")),
+        "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "warnings": warnings,
+    })
+}
+
+fn render(ctx: &Ctx<'_>, d: &SalesDoc, template: Option<&str>) -> CommandResult<Value> {
+    let customer = find_party(ctx, &d.customer)?;
+    let l = Ledgerish::load(ctx)?;
+    let (applied, balance, _) = invoice_state(d, &l, None);
+    let paper = ms::get_str(ctx, "invoicing.paper").unwrap_or_default();
+    let tpl = crate::templates::for_document(ctx, template.or(d.template.as_deref()))?;
+    let show = tpl.as_ref().map(|t| t.show.clone()).unwrap_or_default();
+    let (kind, default_title) = match d.kind.as_str() {
+        "estimate" => ("estimate", "Estimate"),
+        "credit_memo" => ("credit_memo", "Credit memo"),
+        _ => ("invoice", "Invoice"),
+    };
+    let title = crate::templates::title(tpl.as_ref(), kind, default_title);
+    let mut facts = vec![
+        (format!("{default_title} number"), d.number.clone()),
+        ("Date".to_owned(), d.date.to_string()),
+    ];
+    match d.kind.as_str() {
+        "estimate" => {
+            if let Some(e) = d.expires {
+                facts.push(("Valid until".into(), e.to_string()));
+            }
+        }
+        "invoice" if show.due_date => {
+            if let Some(e) = d.due_date {
+                facts.push(("Due date".into(), e.to_string()));
+            }
+        }
+        _ => {}
+    }
+    if show.terms {
+        if let Some(t) = &d.terms {
+            facts.push(("Terms".into(), terms_label(t)));
+        }
+    }
+    let skus: BTreeMap<String, String> = if show.sku && module_on(ctx, ITEMS)? {
+        items(ctx)?
+            .into_iter()
+            .filter_map(|i| i.sku.map(|s| (i.id, s)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let (business_name, business_lines) = business_header(ctx);
+    let mut notes = Vec::new();
+    if show.payment_instructions && d.kind == "invoice" {
+        if let Some(p) = tpl.as_ref().and_then(|t| t.payment_instructions.clone()) {
+            notes.push(p);
+        }
+    }
+    let doc = crate::pdf::SalesPdf {
+        title,
+        business_name,
+        business_lines,
         number: d.number.clone(),
         date: d.date.to_string(),
-        second_date: match d.kind.as_str() {
-            "estimate" => d.expires.map(|e| ("Valid until".to_owned(), e.to_string())),
-            _ => d.due_date.map(|e| ("Due date".to_owned(), e.to_string())),
-        },
-        terms: d.terms.as_ref().map(terms_label),
+        facts: Some(facts),
         bill_to: std::iter::once(customer.name.clone())
             .chain(customer.company.clone())
             .chain(customer.billing_address.iter().cloned())
+            .chain(customer.email.clone().filter(|_| show.customer_email))
             .collect(),
         lines: d
             .totals
             .lines
             .iter()
             .map(|x| crate::pdf::PdfLine {
-                description: x.description.clone(),
+                description: match x.item.as_ref().and_then(|i| skus.get(i)) {
+                    Some(sku) => format!("{} (SKU {sku})", x.description),
+                    None => x.description.clone(),
+                },
                 quantity: x
                     .quantity
                     .map(|q| q.normalize().to_string())
@@ -2664,6 +2755,7 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
                 emphasis: x.kind == "subtotal",
             })
             .collect(),
+        hide_qty_rate: !show.quantity_rate,
         subtotal: group(&money(d.totals.subtotal)),
         taxes: d
             .totals
@@ -2689,23 +2781,13 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
             )
         }),
         message: d.message.clone().unwrap_or_default(),
+        notes,
         a4: paper == "a4",
-        party_heading: "",
+        style: crate::templates::style(tpl.as_ref()),
+        ..crate::pdf::SalesPdf::default()
     };
     let (bytes, replaced) = crate::pdf::render(&doc);
-    let mut warnings = Vec::new();
-    if !replaced.is_empty() {
-        warnings.push(format!(
-            "these characters cannot be printed with the standard PDF fonts and were replaced with '?': {}",
-            replaced.iter().collect::<String>()
-        ));
-    }
-    use base64::Engine;
-    Ok(json!({
-        "file_name": format!("{}.pdf", d.number.replace(['/', '\\', ':'], "-")),
-        "content_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
-        "warnings": warnings,
-    }))
+    Ok(pdf_answer(&d.number, bytes, &replaced))
 }
 
 pub(crate) fn fmt_rate(r: Decimal) -> String {
@@ -2737,8 +2819,30 @@ pub(crate) fn group(s: &str) -> String {
     }
 }
 
-fn invoice_pdf(ctx: &Ctx<'_>, a: InvoiceRef) -> CommandResult<Value> {
-    render(ctx, &find_doc(ctx, "invoice", &a.invoice)?)
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PdfArgs {
+    #[serde(alias = "estimate", alias = "credit_memo")]
+    invoice: String,
+    /// A template (id or name) instead of the document's or the default.
+    #[serde(default)]
+    template: Option<String>,
+}
+
+fn invoice_pdf(ctx: &Ctx<'_>, a: PdfArgs) -> CommandResult<Value> {
+    render(
+        ctx,
+        &find_doc(ctx, "invoice", &a.invoice)?,
+        a.template.as_deref(),
+    )
+}
+
+fn credit_pdf(ctx: &Ctx<'_>, a: PdfArgs) -> CommandResult<Value> {
+    render(
+        ctx,
+        &find_doc(ctx, "credit_memo", &a.invoice)?,
+        a.template.as_deref(),
+    )
 }
 
 // ----- payments -----------------------------------------------------------------------
@@ -3870,6 +3974,21 @@ fn estimate_duplicate(ctx: &Ctx<'_>, a: DuplicateArgs) -> CommandResult<Value> {
     duplicate(ctx, "estimate", a)
 }
 
-fn estimate_pdf(ctx: &Ctx<'_>, a: InvoiceRef) -> CommandResult<Value> {
-    render(ctx, &find_doc(ctx, "estimate", &a.invoice)?)
+fn estimate_pdf(ctx: &Ctx<'_>, a: PdfArgs) -> CommandResult<Value> {
+    render(
+        ctx,
+        &find_doc(ctx, "estimate", &a.invoice)?,
+        a.template.as_deref(),
+    )
+}
+
+/// A customer's unapplied credits and payments as of a date.
+pub(crate) fn credits_total(
+    ctx: &Ctx<'_>,
+    customer: &str,
+    as_of: Option<Date>,
+) -> CommandResult<Decimal> {
+    credits_of(ctx, customer, as_of)?
+        .iter()
+        .try_fold(Decimal::ZERO, |s, x| add(s, x.2))
 }

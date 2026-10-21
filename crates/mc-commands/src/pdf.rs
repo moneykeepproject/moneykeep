@@ -1,8 +1,9 @@
 //! A minimal PDF 1.4 writer for invoices and estimates (business-sales.md Part E).
 //!
-//! Only the standard Helvetica and Helvetica-Bold fonts (not embedded) with
-//! WinAnsiEncoding, text and lines. No JavaScript, actions, links, forms, annotations
-//! or embedded files are ever written. All layout is integer points.
+//! Only the standard Helvetica or Times fonts (not embedded) with WinAnsiEncoding,
+//! text, lines and an optional logo raster (FlateDecode RGB image XObject from a
+//! template). No JavaScript, actions, links, forms, annotations or embedded files are
+//! ever written. All layout is integer points.
 
 /// One table row.
 #[derive(Debug, Clone, Default)]
@@ -18,7 +19,7 @@ pub(crate) struct PdfLine {
 /// Everything printed on a sales document.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SalesPdf {
-    pub title: &'static str,
+    pub title: String,
     pub business_name: String,
     pub business_lines: Vec<String>,
     pub number: String,
@@ -38,13 +39,68 @@ pub(crate) struct SalesPdf {
     pub a4: bool,
     /// The heading over the party block ("Bill to" when empty).
     pub party_heading: &'static str,
+    /// Replaces the number/date/due/terms facts when set.
+    pub facts: Option<Vec<(String, String)>>,
+    /// Replaces the table headings (Description, Quantity, Rate, Amount).
+    pub headers: Option<[String; 4]>,
+    /// Hide the quantity and rate columns.
+    pub hide_qty_rate: bool,
+    /// Replaces the totals block: (label, amount, bold).
+    pub totals: Option<Vec<(String, String, bool)>>,
+    /// Further text blocks after the message (payment instructions).
+    pub notes: Vec<String>,
+    pub style: Style,
+}
+
+/// Template presentation (business-dimensions.md Part C).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Style {
+    /// Title and rule colour.
+    pub accent: Option<(u8, u8, u8)>,
+    /// Times instead of Helvetica.
+    pub times: bool,
+    /// Printed at the foot of every page.
+    pub footer: Option<String>,
+    pub logo: Option<Logo>,
+}
+
+/// A logo raster: 8-bit RGB, zlib-compressed (the PDF FlateDecode stream).
+#[derive(Debug, Clone)]
+pub(crate) struct Logo {
+    pub width: u32,
+    pub height: u32,
+    pub flate_rgb: Vec<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Font {
     Regular,
     Bold,
+    TimesRegular,
+    TimesBold,
 }
+
+impl Font {
+    fn bold(self) -> bool {
+        matches!(self, Font::Bold | Font::TimesBold)
+    }
+}
+
+// Times-Roman and Times-Bold advance widths for ASCII 32..=126.
+const TIMES: [u16; 95] = [
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500,
+    500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611,
+    556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722,
+    722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500,
+    278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+];
+const TIMES_BOLD: [u16; 95] = [
+    250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 250, 278, 500, 500, 500,
+    500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500, 930, 722, 667, 722, 722, 667,
+    611, 778, 778, 389, 500, 778, 667, 944, 722, 778, 611, 778, 722, 556, 667, 722, 722, 1000, 722,
+    722, 667, 333, 278, 333, 581, 500, 333, 500, 556, 444, 556, 444, 333, 500, 556, 278, 333, 556,
+    278, 833, 556, 500, 556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520,
+];
 
 // Advance widths (1/1000 em) for ASCII 32..=126 from the standard Helvetica metrics.
 const HELV: [u16; 95] = [
@@ -101,7 +157,12 @@ fn win_ansi(c: char) -> Option<u8> {
 }
 
 fn width_of(b: u8, f: Font) -> i64 {
-    let table = if f == Font::Bold { &HELV_BOLD } else { &HELV };
+    let table = match f {
+        Font::Bold => &HELV_BOLD,
+        Font::Regular => &HELV,
+        Font::TimesRegular => &TIMES,
+        Font::TimesBold => &TIMES_BOLD,
+    };
     usize::from(b)
         .checked_sub(32)
         .and_then(|i| table.get(i))
@@ -199,7 +260,7 @@ struct Page {
 
 impl Page {
     fn text(&mut self, x: i64, y: i64, f: Font, size: i64, bytes: &[u8]) {
-        let name = if f == Font::Bold { "F2" } else { "F1" };
+        let name = if f.bold() { "F2" } else { "F1" };
         self.ops
             .extend_from_slice(format!("BT /{name} {size} Tf {x} {y} Td ").as_bytes());
         self.ops.extend_from_slice(&literal(bytes));
@@ -252,8 +313,48 @@ impl Layout {
 
 /// Render the document: the PDF bytes and the characters replaced with `?`.
 pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
+    render_many(std::slice::from_ref(d))
+}
+
+/// Several documents in one file (statement batches); the first one's paper, font
+/// and logo apply to the file.
+pub(crate) fn render_many(docs: &[SalesPdf]) -> (Vec<u8>, Vec<char>) {
     let mut wr = Writer {
         replaced: Vec::new(),
+    };
+    let mut pages = Vec::new();
+    for d in docs {
+        pages.extend(render_pages(d, &mut wr));
+    }
+    let first = docs.first();
+    let (w, h) = if first.is_some_and(|d| d.a4) {
+        (595, 842)
+    } else {
+        (612, 792)
+    };
+    let style = first.map(|d| d.style.clone()).unwrap_or_default();
+    (assemble(&pages, w, h, &style), wr.replaced)
+}
+
+fn color(rgb: (u8, u8, u8), stroke: bool) -> String {
+    let c = |v: u8| {
+        let m = u32::from(v) * 1000 / 255;
+        format!("{}.{:03}", m / 1000, m % 1000)
+    };
+    format!(
+        "{} {} {} {}\n",
+        c(rgb.0),
+        c(rgb.1),
+        c(rgb.2),
+        if stroke { "RG" } else { "rg" }
+    )
+}
+
+fn render_pages(d: &SalesPdf, wr: &mut Writer) -> Vec<Page> {
+    let (reg, bold) = if d.style.times {
+        (Font::TimesRegular, Font::TimesBold)
+    } else {
+        (Font::Regular, Font::Bold)
     };
     let (w, h) = if d.a4 { (595, 842) } else { (612, 792) };
     let mut l = Layout {
@@ -267,39 +368,67 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
     let col_amount = right;
     let col_rate = right - 90;
     let col_qty = right - 175;
-    let desc_width = col_qty - 60 - MARGIN;
+    let desc_width = if d.hide_qty_rate {
+        col_amount - 110 - MARGIN
+    } else {
+        col_qty - 60 - MARGIN
+    };
+    if let Some((r, g, b)) = d.style.accent {
+        l.page()
+            .ops
+            .extend_from_slice(color((r, g, b), true).as_bytes());
+    }
 
-    // Header: business on the left, title on the right.
+    // Header: logo and business on the left, title on the right.
     let top = l.y;
     let mut y = top;
+    if let Some(logo) = &d.style.logo {
+        let (lw, lh) = logo_box(logo);
+        l.page().ops.extend_from_slice(
+            format!("q {lw} 0 0 {lh} {MARGIN} {} cm /Im1 Do Q\n", y - lh).as_bytes(),
+        );
+        y -= lh + 8;
+    }
     if !d.business_name.is_empty() {
         let b = wr.encode(&d.business_name);
-        l.page().text(MARGIN, y - 14, Font::Bold, 14, &b);
+        l.page().text(MARGIN, y - 14, bold, 14, &b);
         y -= 20;
     }
     for line in &d.business_lines {
         let b = wr.encode(line);
-        l.page().text(MARGIN, y - BODY, Font::Regular, BODY, &b);
+        l.page().text(MARGIN, y - BODY, reg, BODY, &b);
         y -= LEAD;
     }
-    let title = wr.encode(d.title);
-    l.page().right(right, top - 20, Font::Bold, 20, &title);
+    let title = wr.encode(&d.title);
+    if let Some(c) = d.style.accent {
+        l.page().ops.extend_from_slice(color(c, false).as_bytes());
+    }
+    l.page().right(right, top - 20, bold, 20, &title);
+    if d.style.accent.is_some() {
+        l.page().ops.extend_from_slice(b"0 0 0 rg\n");
+    }
     let mut ry = top - 44;
-    let mut facts: Vec<(String, String)> = vec![
-        (format!("{} number", d.title), d.number.clone()),
-        ("Date".into(), d.date.clone()),
-    ];
-    if let Some(x) = &d.second_date {
-        facts.push(x.clone());
-    }
-    if let Some(t) = &d.terms {
-        facts.push(("Terms".into(), t.clone()));
-    }
+    let facts: Vec<(String, String)> = match &d.facts {
+        Some(f) => f.clone(),
+        None => {
+            let mut f = vec![
+                (format!("{} number", d.title), d.number.clone()),
+                ("Date".into(), d.date.clone()),
+            ];
+            if let Some(x) = &d.second_date {
+                f.push(x.clone());
+            }
+            if let Some(t) = &d.terms {
+                f.push(("Terms".into(), t.clone()));
+            }
+            f
+        }
+    };
     for (k, v) in &facts {
         let kb = wr.encode(k);
         let vb = wr.encode(v);
-        l.page().right(right - 110, ry, Font::Bold, BODY, &kb);
-        l.page().right(right, ry, Font::Regular, BODY, &vb);
+        l.page().right(right - 110, ry, bold, BODY, &kb);
+        l.page().right(right, ry, reg, BODY, &vb);
         ry -= LEAD;
     }
     l.y = y.min(ry) - 16;
@@ -311,46 +440,52 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
         d.party_heading
     });
     let yy = l.y;
-    l.page().text(MARGIN, yy, Font::Bold, BODY, &bt);
+    l.page().text(MARGIN, yy, bold, BODY, &bt);
     l.y -= LEAD;
     for line in &d.bill_to {
         let b = wr.encode(line);
         let yy = l.y;
-        l.page().text(MARGIN, yy, Font::Regular, BODY, &b);
+        l.page().text(MARGIN, yy, reg, BODY, &b);
         l.y -= LEAD;
     }
     l.y -= 16;
 
+    let heads: [String; 4] = d
+        .headers
+        .clone()
+        .unwrap_or_else(|| ["Description", "Quantity", "Rate", "Amount"].map(str::to_owned));
+    let hide = d.hide_qty_rate;
     let header = |l: &mut Layout, wr: &mut Writer| {
         let y = l.y;
         let p = l.page();
-        p.text(MARGIN, y, Font::Bold, BODY, &wr.encode("Description"));
-        p.right(col_qty, y, Font::Bold, BODY, &wr.encode("Quantity"));
-        p.right(col_rate, y, Font::Bold, BODY, &wr.encode("Rate"));
-        p.right(col_amount, y, Font::Bold, BODY, &wr.encode("Amount"));
+        let [h0, h1, h2, h3] = &heads;
+        p.text(MARGIN, y, bold, BODY, &wr.encode(h0));
+        if !hide {
+            p.right(col_qty, y, bold, BODY, &wr.encode(h1));
+            p.right(col_rate, y, bold, BODY, &wr.encode(h2));
+        }
+        p.right(col_amount, y, bold, BODY, &wr.encode(h3));
         p.rule(MARGIN, right, y - 4);
         l.y -= LEAD + 4;
     };
-    header(&mut l, &mut wr);
+    header(&mut l, wr);
     for row in &d.lines {
-        let f = if row.emphasis {
-            Font::Bold
-        } else {
-            Font::Regular
-        };
+        let f = if row.emphasis { bold } else { reg };
         let desc = wr.encode(&row.description);
         let wrapped = wrap(&desc, f, BODY, desc_width);
         let rows = i64::try_from(wrapped.len()).unwrap_or(1).max(1);
         if l.need(rows * LEAD) {
-            header(&mut l, &mut wr);
+            header(&mut l, wr);
         }
         let y = l.y;
         let q = wr.encode(&row.quantity);
         let r = wr.encode(&row.rate);
         let a = wr.encode(&row.amount);
         let p = l.page();
-        p.right(col_qty, y, f, BODY, &q);
-        p.right(col_rate, y, f, BODY, &r);
+        if !hide {
+            p.right(col_qty, y, f, BODY, &q);
+            p.right(col_rate, y, f, BODY, &r);
+        }
         p.right(col_amount, y, f, BODY, &a);
         for (i, part) in wrapped.iter().enumerate() {
             let dy = i64::try_from(i).unwrap_or(0) * LEAD;
@@ -363,17 +498,26 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
     l.y -= 6;
 
     // Totals.
-    let mut totals: Vec<(String, String, Font)> =
-        vec![("Subtotal".into(), d.subtotal.clone(), Font::Regular)];
-    for (k, v) in &d.taxes {
-        totals.push((k.clone(), v.clone(), Font::Regular));
-    }
-    totals.push(("Total".into(), d.total.clone(), Font::Bold));
-    if let Some(a) = &d.applied {
-        totals.push(("Payments and credits".into(), a.clone(), Font::Regular));
-    }
-    if let Some(b) = &d.balance {
-        totals.push(("Balance due".into(), b.clone(), Font::Bold));
+    let mut totals: Vec<(String, String, Font)> = Vec::new();
+    match &d.totals {
+        Some(list) => {
+            for (k, v, b) in list {
+                totals.push((k.clone(), v.clone(), if *b { bold } else { reg }));
+            }
+        }
+        None => {
+            totals.push(("Subtotal".into(), d.subtotal.clone(), reg));
+            for (k, v) in &d.taxes {
+                totals.push((k.clone(), v.clone(), reg));
+            }
+            totals.push(("Total".into(), d.total.clone(), bold));
+            if let Some(a) = &d.applied {
+                totals.push(("Payments and credits".into(), a.clone(), reg));
+            }
+            if let Some(b) = &d.balance {
+                totals.push(("Balance due".into(), b.clone(), bold));
+            }
+        }
     }
     for (k, v, f) in &totals {
         l.need(LEAD);
@@ -385,15 +529,20 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
         l.y -= LEAD;
     }
     l.y -= 10;
-    for extra in d.exemption.iter().chain(std::iter::once(&d.message)) {
+    for extra in d
+        .exemption
+        .iter()
+        .chain(std::iter::once(&d.message))
+        .chain(d.notes.iter())
+    {
         if extra.trim().is_empty() {
             continue;
         }
         let b = wr.encode(extra);
-        for part in wrap(&b, Font::Regular, BODY, right - MARGIN) {
+        for part in wrap(&b, reg, BODY, right - MARGIN) {
             l.need(LEAD);
             let y = l.y;
-            l.page().text(MARGIN, y, Font::Regular, BODY, &part);
+            l.page().text(MARGIN, y, reg, BODY, &part);
             l.y -= LEAD;
         }
         l.y -= 6;
@@ -403,17 +552,32 @@ pub(crate) fn render(d: &SalesPdf) -> (Vec<u8>, Vec<char>) {
     let mut pages = std::mem::take(&mut l.done);
     pages.push(std::mem::replace(&mut l.cur, Page { ops: Vec::new() }));
     let n = pages.len();
-    if n > 1 {
-        for (i, p) in pages.iter_mut().enumerate() {
+    let footer = d.style.footer.as_deref().map(|f| wr.encode(f));
+    for (i, p) in pages.iter_mut().enumerate() {
+        if n > 1 {
             let t = format!("Page {} of {n}", i + 1);
-            p.right(right, MARGIN - 20, Font::Regular, 8, t.as_bytes());
+            p.right(right, MARGIN - 20, reg, 8, t.as_bytes());
+        }
+        if let Some(f) = &footer {
+            p.text(MARGIN, MARGIN - 20, reg, 8, f);
         }
     }
-    (assemble(&pages, l.w, l.h), wr.replaced)
+    let _ = (l.w, l.h);
+    pages
+}
+
+/// The logo's size on the page: within 160 × 60 points, keeping its shape.
+fn logo_box(logo: &Logo) -> (i64, i64) {
+    let (w, h) = (i64::from(logo.width.max(1)), i64::from(logo.height.max(1)));
+    if w * 60 > h * 160 {
+        (160, (h * 160 / w).max(1))
+    } else {
+        ((w * 60 / h).max(1), 60)
+    }
 }
 
 /// Write the file: catalog, page tree, two font dictionaries, pages, xref.
-fn assemble(pages: &[Page], w: i64, h: i64) -> Vec<u8> {
+fn assemble(pages: &[Page], w: i64, h: i64, style: &Style) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {
@@ -424,7 +588,11 @@ fn assemble(pages: &[Page], w: i64, h: i64) -> Vec<u8> {
         out.extend_from_slice(b"\nendobj\n");
     };
     let count = pages.len();
-    let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 5 + i * 2)).collect();
+    // 1 catalog, 2 pages, 3-4 fonts, 5 logo (when any), then page and content pairs.
+    let first = if style.logo.is_some() { 6 } else { 5 };
+    let kids: Vec<String> = (0..count)
+        .map(|i| format!("{} 0 R", first + i * 2))
+        .collect();
     obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
     obj(
         &mut out,
@@ -434,20 +602,40 @@ fn assemble(pages: &[Page], w: i64, h: i64) -> Vec<u8> {
         )
         .as_bytes(),
     );
-    obj(
-        &mut out,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    );
-    obj(
-        &mut out,
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-    );
-    for (i, p) in pages.iter().enumerate() {
-        let content = 6 + i * 2;
+    let (regular, bold) = if style.times {
+        ("Times-Roman", "Times-Bold")
+    } else {
+        ("Helvetica", "Helvetica-Bold")
+    };
+    for name in [regular, bold] {
         obj(
             &mut out,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content} 0 R >>"
+                "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>"
+            )
+            .as_bytes(),
+        );
+    }
+    let mut xobject = String::new();
+    if let Some(logo) = &style.logo {
+        let mut body = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+            logo.width,
+            logo.height,
+            logo.flate_rgb.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(&logo.flate_rgb);
+        body.extend_from_slice(b"\nendstream");
+        obj(&mut out, &body);
+        xobject = " /XObject << /Im1 5 0 R >>".into();
+    }
+    for (i, p) in pages.iter().enumerate() {
+        let content = first + 1 + i * 2;
+        obj(
+            &mut out,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{xobject} >> /Contents {content} 0 R >>"
             )
             .as_bytes(),
         );
@@ -475,7 +663,7 @@ mod tests {
     #[test]
     fn replaces_and_wraps() {
         let d = SalesPdf {
-            title: "Invoice",
+            title: "Invoice".into(),
             number: "INV-1".into(),
             bill_to: vec!["Café 東京".into()],
             lines: (0..120)

@@ -59,6 +59,8 @@ pub(crate) enum Kind {
     AccountList(&'static [AccountType]),
     /// 1099 thresholds by year: `{"2026": {"nec": "2000.00", ...}}`.
     Thresholds,
+    /// A document template (stored as its id).
+    Template,
 }
 
 /// One setting of a module's schema.
@@ -90,6 +92,11 @@ const fn d(
 
 const PAPER: &[(&str, &str)] = &[("letter", "Letter"), ("a4", "A4")];
 const CONVERT_AS: &[(&str, &str)] = &[("draft", "Draft"), ("open", "Open")];
+const LATE_KINDS: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("percent", "Percentage"),
+    ("flat", "Flat amount"),
+];
 
 /// Every module setting (business-sales.md Part H).
 pub(crate) const SCHEMA: &[Def] = &[
@@ -355,6 +362,55 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Bool,
         "false",
     ),
+    d(
+        "invoicing.default_template",
+        "Default template",
+        "The template invoices, estimates, statements and purchase orders print with.",
+        Kind::Template,
+        "null",
+    ),
+    d(
+        "statements.late_fee_kind",
+        "Late fees",
+        "Charge late fees on overdue invoices: none, a monthly percentage of the balance, or a flat amount.",
+        Kind::Choice(LATE_KINDS),
+        "\"none\"",
+    ),
+    d(
+        "statements.late_fee_percent",
+        "Late fee percent (monthly)",
+        "For percentage fees: the monthly rate, e.g. 1.5.",
+        Kind::Decimal,
+        "\"1.5\"",
+    ),
+    d(
+        "statements.late_fee_flat",
+        "Flat late fee",
+        "For flat fees: the amount per overdue invoice.",
+        Kind::Decimal,
+        "\"0\"",
+    ),
+    d(
+        "statements.late_fee_min",
+        "Minimum late fee",
+        "Percentage fees are at least this amount.",
+        Kind::Decimal,
+        "\"0\"",
+    ),
+    d(
+        "statements.grace_days",
+        "Grace days",
+        "Days after the due date before a fee is charged.",
+        Kind::Int { min: 0, max: 365 },
+        "0",
+    ),
+    d(
+        "statements.late_fee_account",
+        "Late fee income account",
+        "The income account late fees go to.",
+        Kind::Account(&[AccountSubtype::Income]),
+        "null",
+    ),
 ];
 
 fn module_of(key: &str) -> &str {
@@ -420,6 +476,7 @@ fn kind_json(k: &Kind) -> Value {
         Kind::CheckNumbers => json!({"type": "check_numbers"}),
         Kind::AccountList(t) => json!({"type": "account_list", "account_types": t}),
         Kind::Thresholds => json!({"type": "thresholds"}),
+        Kind::Template => json!({"type": "template"}),
     }
 }
 
@@ -612,6 +669,12 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
             }
             Value::Array(ids)
         }
+        Kind::Template => {
+            let r = v
+                .as_str()
+                .ok_or_else(|| invalid("must name a template".into()))?;
+            json!(crate::templates::find(ctx, r)?.id)
+        }
         Kind::Thresholds => {
             let o = v
                 .as_object()
@@ -724,6 +787,7 @@ fn shown(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
             .and_then(|x| x.json.get("name").cloned())
             .unwrap_or(Value::Null),
         (Kind::Terms, _) => json!(terms_label(v)),
+        (Kind::Template, Some(id)) => json!(crate::templates::find(ctx, id).ok().map(|t| t.name)),
         _ => v.clone(),
     })
 }
@@ -736,6 +800,8 @@ fn default_label(d: &Def) -> Option<&'static str> {
         "bills.payable_account" => Some("Accounts Payable"),
         "bills.default_payment_account" => Some("None"),
         "1099.accounts" => Some("All expense accounts"),
+        "invoicing.default_template" => Some("None"),
+        "statements.late_fee_account" => Some("Late Fee Income"),
         "sales-tax.default_rate" => Some("None"),
         _ => None,
     }

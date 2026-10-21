@@ -582,7 +582,7 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     // Bank feeds (revision 17): staged feed batches and connections needing attention.
     let mut conn_items: Vec<String> = Vec::new();
     if super::connections::module_on(app) {
-        if let Some(a) = app.read("connect.attention", json!({})) {
+        if let Some(a) = app.read("connect.attention", json!({"today": today})) {
             for it in a.as_array().into_iter().flatten() {
                 let msg = it.str("message").to_owned();
                 if it.str("kind") == "batch" {
@@ -590,6 +590,13 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
                         msg,
                         View::Import {
                             batch: it.str("batch").to_owned(),
+                        },
+                    ));
+                } else if it.str("kind") == "clearing" {
+                    items.push((
+                        msg,
+                        View::Register {
+                            account: it.str("account").to_owned(),
                         },
                     ));
                 } else {

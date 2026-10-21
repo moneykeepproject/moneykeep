@@ -24,8 +24,12 @@ pub(crate) struct RemoteChoice {
 pub(crate) struct AddFlow {
     /// 0 token, 1 confirm, 2 accounts.
     pub step: u8,
-    /// The pasted setup token (cleared once claimed or cancelled).
+    /// "" (SimpleFIN), `stripe`, `square` or `paypal`.
+    pub provider: String,
+    /// The pasted setup token, key or client id (cleared once used or cancelled).
     pub token: String,
+    /// PayPal: the client secret (cleared once used).
+    pub secret: String,
     pub show: bool,
     pub label: String,
     pub host: String,
@@ -56,8 +60,23 @@ pub(crate) struct Job {
     pub report: bool,
 }
 
+/// Processor settings (revision 18).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProcForm {
+    pub connection: String,
+    pub label: String,
+    /// 0 summary, 1 detailed.
+    pub mode: usize,
+    pub clearing: String,
+    /// (category key, label, chosen account full name or "" for the default, default text)
+    pub accounts: Vec<(String, String, String, String)>,
+    pub match_invoices: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ConnState {
+    pub proc_form: Option<ProcForm>,
     pub add: Option<AddFlow>,
     /// (connection id, new label) being renamed.
     pub rename: Option<(String, String)>,
@@ -72,8 +91,37 @@ pub(crate) struct ConnState {
     linked: Option<(u64, Vec<Linked>)>,
 }
 
+/// Bank feeds or payment processors are on (Settings → Connections shows).
 pub(crate) fn module_on(app: &mut App) -> bool {
-    super::sales::module_on(app, "bank-feeds")
+    super::sales::module_on(app, "bank-feeds") || super::sales::module_on(app, "payment-processing")
+}
+
+/// (provider key, title) offered by Add connection.
+fn providers(app: &mut App) -> Vec<(&'static str, &'static str)> {
+    let mut v = Vec::new();
+    if super::sales::module_on(app, "bank-feeds") {
+        v.push(("", "SimpleFIN Bridge (bank and card feeds)"));
+    }
+    if super::sales::module_on(app, "payment-processing") {
+        v.extend([
+            ("stripe", "Stripe"),
+            ("square", "Square"),
+            ("paypal", "PayPal"),
+        ]);
+    }
+    v
+}
+
+fn masked(ui: &mut Ui, label: &str, text: &mut String, show: bool) {
+    ui.horizontal(|ui| {
+        widgets::form_label(ui, label);
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .password(!show)
+                .desired_width(320.0),
+        )
+        .accessible_name(label);
+    });
 }
 
 fn conns(app: &mut App) -> Vec<Value> {
@@ -312,7 +360,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(&label).strong());
                 ui.label(widgets::secondary(
                     ui,
-                    format!("SimpleFIN · {}", c.str("host")),
+                    format!("{} · {}", provider_title(c.str("provider")), c.str("host")),
                 ));
                 let chip = c.str("status_label");
                 let resp = if c.str("status") == "active" {
@@ -376,6 +424,14 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 {
                     app.conn.rename = Some((id.clone(), label.clone()));
                 }
+                if c.str("provider") != "simplefin"
+                    && ui
+                        .button("Processor settings…")
+                        .accessible_name(format!("Processor settings {label}"))
+                        .clicked()
+                {
+                    open_proc_form(app, &id);
+                }
                 match c.str("status") {
                     "disabled" => {
                         if ui
@@ -409,6 +465,139 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+    }
+}
+
+fn provider_title(p: &str) -> &'static str {
+    match p {
+        "stripe" => "Stripe",
+        "square" => "Square",
+        "paypal" => "PayPal",
+        _ => "SimpleFIN",
+    }
+}
+
+const MODES: [(&str, &str); 2] = [("summary", "Summary"), ("detailed", "Detailed")];
+
+fn open_proc_form(app: &mut App, id: &str) {
+    let Some(v) = app.read("processor.settings", json!({"connection": id})) else {
+        return;
+    };
+    let accounts = v
+        .at("accounts")
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, x)| {
+                    (
+                        k.clone(),
+                        x.str("label").to_owned(),
+                        x.at("account").str("name").to_owned(),
+                        x.str("default").to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Categories in their natural order.
+    let order = [
+        "sale",
+        "refund",
+        "fee",
+        "dispute",
+        "dispute_reversal",
+        "adjustment",
+        "reserve",
+        "tax",
+        "other",
+    ];
+    let mut accounts: Vec<(String, String, String, String)> = accounts;
+    accounts.sort_by_key(|a| order.iter().position(|o| *o == a.0).unwrap_or(99));
+    app.conn.proc_form = Some(ProcForm {
+        connection: id.to_owned(),
+        label: v.str("label").to_owned(),
+        mode: MODES.iter().position(|m| m.0 == v.str("mode")).unwrap_or(0),
+        clearing: v.at("clearing").str("name").to_owned(),
+        accounts,
+        match_invoices: v.at("match_invoices").as_bool() != Some(false),
+        error: None,
+    });
+}
+
+fn proc_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(mut f) = app.conn.proc_form.take() else {
+        return;
+    };
+    super::sales::refresh_lists(app);
+    let all: Vec<Value> = app.sales.lists.accounts.clone();
+    let names = |pred: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        all.iter()
+            .filter(|a| a.at("placeholder").as_bool() != Some(true) && pred(a))
+            .map(|a| a.str("full_name").to_owned())
+            .collect()
+    };
+    let assets = names(&|a| a.str("type") == "asset");
+    let any = names(&|_| true);
+    let (mut save, mut close) = (false, false);
+    anchored(ui, "processor-settings").show(ui.ctx(), |ui| {
+        ui.set_width(560.0);
+        ui.heading(format!("Processor settings: {}", f.label));
+        egui::Grid::new("processor-settings-grid")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                widgets::form_label(ui, "Mode");
+                let items: Vec<&str> = MODES.iter().map(|m| m.1).collect();
+                super::sales::choice(ui, "Posting mode", &mut f.mode, &items);
+                ui.end_row();
+                widgets::form_label(ui, "Clearing account");
+                super::sales::pick(ui, "Clearing account", &mut f.clearing, &assets, None);
+                ui.end_row();
+                for (_, label, chosen, default) in &mut f.accounts {
+                    widgets::form_label(ui, label);
+                    let none = format!("Default ({default})");
+                    super::sales::pick(ui, &format!("{label} account"), chosen, &any, Some(&none));
+                    ui.end_row();
+                }
+            });
+        ui.checkbox(&mut f.match_invoices, "Match invoice numbers");
+        ui.label(widgets::secondary(
+            ui,
+            "Summary posts one transaction per payout; detailed posts every sale, refund and fee.",
+        ));
+        if let Some(e) = &f.error {
+            widgets::error_text(ui, e);
+        }
+        ui.horizontal(|ui| {
+            save = ui.add(crate::theme::primary("Save settings")).clicked();
+            close = ui.button("Cancel").clicked();
+        });
+    });
+    if save {
+        let accounts: serde_json::Map<String, Value> = f
+            .accounts
+            .iter()
+            .map(|(k, _, chosen, _)| {
+                (
+                    k.clone(),
+                    if chosen.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(chosen)
+                    },
+                )
+            })
+            .collect();
+        let mut a = json!({"connection": f.connection, "accounts": accounts,
+            "mode": MODES.get(f.mode).map_or("summary", |m| m.0), "match_invoices": f.match_invoices});
+        put(&mut a, "clearing_account", &f.clearing);
+        match app.run("processor.set", a) {
+            Ok(_) => return,
+            Err(e) => f.error = Some(e.display()),
+        }
+    }
+    if !close {
+        app.conn.proc_form = Some(f);
     }
 }
 
@@ -461,6 +650,7 @@ fn run(app: &mut App, cmd: &str, id: &str) {
 /// The dialogs (drawn from Settings).
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     add_dialog(app, ui);
+    proc_dialog(app, ui);
     rename_dialog(app, ui);
     disconnect_dialog(app, ui);
 }
@@ -523,10 +713,66 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
         .and_then(|p| p.as_array().and_then(|a| a.first()).cloned())
         .is_some_and(|p| p.at("secure_storage").as_bool() == Some(true));
     let (mut next, mut cancel, mut security) = (false, false, false);
+    let offered = providers(app);
+    if !offered.iter().any(|p| p.0 == f.provider) {
+        f.provider = offered.first().map(|p| p.0.to_owned()).unwrap_or_default();
+    }
     anchored(ui, "add-connection").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading("Add connection");
+        if f.step == 0 && offered.len() > 1 {
+            let shown = offered
+                .iter()
+                .find(|p| p.0 == f.provider)
+                .map_or("", |p| p.1);
+            egui::ComboBox::from_id_salt("connection-provider")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (k, t) in &offered {
+                        ui.selectable_value(&mut f.provider, (*k).to_owned(), *t);
+                    }
+                })
+                .response
+                .accessible_name("Provider");
+        }
         match f.step {
+            0 if !f.provider.is_empty() => {
+                match f.provider.as_str() {
+                    "stripe" => {
+                        ui.label("Stripe payouts arrive in your bank as one deposit; MoneyKeep splits them into sales, refunds and fees.");
+                        ui.label("Create a restricted key with read access only (Stripe Dashboard: Developers, API keys, Create restricted key). A secret key is refused.");
+                        masked(ui, "Restricted key", &mut f.token, f.show);
+                    }
+                    "square" => {
+                        ui.label("Square payouts arrive as one deposit; MoneyKeep splits them into sales, refunds and fees.");
+                        ui.label("Create a personal access token with payout read permission (Square Developer Dashboard) and paste it here.");
+                        masked(ui, "Access token", &mut f.token, f.show);
+                    }
+                    _ => {
+                        ui.label("PayPal withdrawals arrive as one deposit; MoneyKeep splits them into sales, refunds and fees.");
+                        ui.label("Create a REST app with Transaction Search (PayPal Developer Dashboard) and copy its client id and secret. MoneyKeep never stores the short-lived token.");
+                        ui.horizontal(|ui| {
+                            widgets::form_label(ui, "Client id");
+                            ui.add(egui::TextEdit::singleline(&mut f.token).desired_width(320.0))
+                                .accessible_name("Client id");
+                        });
+                        masked(ui, "Client secret", &mut f.secret, f.show);
+                    }
+                }
+                ui.checkbox(&mut f.show, "Show");
+                if !secure {
+                    widgets::error_text(
+                        ui,
+                        "This connection can't be saved securely: the book has no password and this computer has no credential store.",
+                    );
+                    security = ui.button("Open Settings, Security").clicked();
+                }
+                ui.horizontal(|ui| {
+                    widgets::form_label(ui, "Name");
+                    ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
+                        .accessible_name("Connection name");
+                });
+            }
             0 => {
                 ui.label("SimpleFIN Bridge connects to your bank for you and gives MoneyKeep read-only access to transactions.");
                 ui.label("MoneyKeep never sees your bank password: paste the setup token from your SimpleFIN Bridge account.");
@@ -552,6 +798,12 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                     ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
                         .accessible_name("Connection name");
                 });
+            }
+            1 if !f.provider.is_empty() => {
+                ui.label(format!(
+                    "MoneyKeep will contact {} to check this credential. Continue?",
+                    f.host
+                ));
             }
             1 => {
                 ui.label(format!(
@@ -613,6 +865,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let go = match f.step {
                 0 => "Continue",
+                1 if !f.provider.is_empty() => "Connect",
                 1 => "Claim",
                 4 => "Resume",
                 _ => "Done",
@@ -644,10 +897,16 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
 
 fn advance(app: &mut App, f: &mut AddFlow) {
     f.error = None;
+    let input = if f.provider == "paypal" {
+        format!("{}:{}", f.token.trim(), f.secret.trim())
+    } else {
+        f.token.clone()
+    };
     match f.step {
         0 => {
-            let mut a = json!({"setup_input": f.token});
+            let mut a = json!({"setup_input": input});
             put(&mut a, "label", &f.label);
+            put(&mut a, "provider", &f.provider);
             match app.test_invoke("connect.add", a) {
                 Ok(v) => {
                     f.host = v.at("confirm").str("host").to_owned();
@@ -657,12 +916,20 @@ fn advance(app: &mut App, f: &mut AddFlow) {
             }
         }
         1 => {
-            let mut a = json!({"setup_input": f.token, "confirm": true});
+            let mut a = json!({"setup_input": input, "confirm": true});
             put(&mut a, "label", &f.label);
+            put(&mut a, "provider", &f.provider);
             let out = app.run("connect.add", a);
             // The token is used up either way: forget it.
             f.token.clear();
+            f.secret.clear();
             match out {
+                Ok(v) if !f.provider.is_empty() => {
+                    // A processor connection is ready: sync it in the background.
+                    let id = v.str("id").to_owned();
+                    sync_now(app, &id);
+                    f.step = 3;
+                }
                 Ok(v) if v.at("resumable").as_bool() == Some(true) => {
                     // The credential is kept: the connection can be resumed later
                     // without a new token.

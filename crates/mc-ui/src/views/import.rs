@@ -239,11 +239,28 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         .map(|s| s.at("resolved").as_bool() == Some(true))
         .collect();
     let spans = crate::layout::columns_in(ui, &IMPORT_COLS, ui.available_width(), IMPORT_GAP);
-    import_header(ui, &spans);
+    if b.str("format") == "processor" {
+        // Payment-processor batches (revision 18): one row per payout with its
+        // breakdown, expandable to its entries.
+        egui::ScrollArea::vertical()
+            .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for r in &rows {
+                    processor_row(app, ui, &b, r, staged);
+                }
+            });
+    } else {
+        import_header(ui, &spans);
+    }
     egui::ScrollArea::vertical()
+        .id_salt("import-rows")
         .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            if b.str("format") == "processor" {
+                return;
+            }
             for (i, r) in rows.iter().enumerate() {
                 let section = r
                     .at("section")
@@ -654,4 +671,116 @@ fn preview_rows(bytes: &[u8]) -> Vec<String> {
         .take(6)
         .map(str::to_owned)
         .collect()
+}
+
+/// "po_1MiN3gLkdIwHu7ix" → "po_1MiN…".
+fn short_id(id: &str) -> String {
+    if id.chars().count() > 10 {
+        format!("{}…", id.chars().take(7).collect::<String>())
+    } else {
+        id.to_owned()
+    }
+}
+
+/// One processor row: the payout breakdown (or one entry in detailed mode), what will
+/// happen, warnings, and the invoice proposal with Accept / Use sales instead.
+fn processor_row(app: &mut App, ui: &mut Ui, b: &Value, r: &Value, staged: bool) {
+    let raw: Value = serde_json::from_str(r.at("raw").str("raw")).unwrap_or(Value::Null);
+    let g = |k: &str| crate::fmt::group(raw.str(k));
+    ui.group(|ui| {
+        let chip = chip_text(r);
+        if raw.at("entries").is_array() && r.str("payee").ends_with("payout") {
+            let line = format!(
+                "{} · payout {} · gross {} · refunds {} · fees {} · other {} · net {}",
+                r.str("date"),
+                short_id(raw.str("payout")),
+                g("gross"),
+                g("refunds"),
+                g("fees"),
+                g("other"),
+                g("net"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&line).strong())
+                    .on_hover_text(raw.str("payout"));
+                ui.label(widgets::secondary(ui, chip));
+            });
+            let entries = raw.list("entries");
+            egui::CollapsingHeader::new(format!("Entries ({})", entries.len()))
+                .id_salt(("payout-entries", r.str("id")))
+                .show(ui, |ui| {
+                    egui::Grid::new(("payout-entry-grid", r.str("id")))
+                        .num_columns(5)
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            for t in ["Entry", "Description", "Gross", "Fee", "Net"] {
+                                widgets::form_label(ui, t);
+                            }
+                            ui.end_row();
+                            for e in entries {
+                                ui.label(e.str("kind"));
+                                ui.label(e.str("description"));
+                                ui.label(
+                                    RichText::new(crate::fmt::group(e.str("gross"))).monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(crate::fmt::group(e.str("fee"))).monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(crate::fmt::group(e.str("net"))).monospace(),
+                                )
+                                .on_hover_text(format!("{} net", e.str("id")));
+                                ui.end_row();
+                            }
+                        });
+                });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} · {} · {}",
+                    r.str("date"),
+                    r.str("payee"),
+                    crate::fmt::group(r.str("amount"))
+                ));
+                ui.label(widgets::secondary(ui, chip));
+            });
+        }
+        for w in r.list("warnings") {
+            ui.label(widgets::secondary(ui, w.as_str().unwrap_or("")));
+        }
+        let invoices: Vec<String> = r
+            .at("raw")
+            .list("invoices")
+            .iter()
+            .map(|i| i.str("number").to_owned())
+            .collect();
+        if !invoices.is_empty() && staged {
+            let names = invoices.join(", ");
+            let decided = r.at("overrides").at("invoice").as_bool();
+            ui.horizontal(|ui| {
+                match decided {
+                    Some(true) => ui.label(format!("Applies to {names}")),
+                    Some(false) => ui.label("Posts as sales"),
+                    None => ui.label(format!("Apply to {names}?")),
+                };
+                if decided != Some(true)
+                    && ui
+                        .button("Accept")
+                        .accessible_name(format!("Accept {names}"))
+                        .clicked()
+                {
+                    set_row(app, b, r.str("id"), json!({"apply_invoices": true}));
+                }
+                if decided != Some(false)
+                    && ui
+                        .button("Use sales instead")
+                        .accessible_name(format!("Use sales instead of {names}"))
+                        .clicked()
+                {
+                    set_row(app, b, r.str("id"), json!({"apply_invoices": false}));
+                }
+            });
+        }
+    });
 }

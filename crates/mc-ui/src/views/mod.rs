@@ -1147,6 +1147,7 @@ fn is_mutating(command: &str) -> bool {
             | "connect.get"
             | "connect.attention"
             | "connect.unused"
+            | "processor.settings"
     ) && !command.starts_with("report.")
 }
 
@@ -1258,6 +1259,7 @@ pub(crate) fn describe_command(command: &str) -> String {
         "connect.enable" => "connection on",
         "connect.resume" => "connection finished",
         "connect.delete_credential" => "unused credential delete",
+        "processor.set" => "processor settings",
         other => return other.to_owned(),
     }
     .to_owned()

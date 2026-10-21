@@ -76,8 +76,8 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 
 | Area | Module | Status |
 |---|---|---|
-| Provider trait and plugin interface | bank-feeds | — |
-| SimpleFIN | bank-feeds | — |
+| Provider trait and plugin interface | bank-feeds | wip (Phase 5a: injected fetcher and credential-store interfaces, `mc-connect` as the only network crate; plugin interface not started) |
+| SimpleFIN | bank-feeds | done (Phase 5a: v2 with v1 fallback, setup-token claim with confirmation, host-locked HTTPS with the OS trust store, credentials in the encrypted book or OS store, 10-day overlap, rate limits and backoff, pending rows, errlist, auto-commit like watched folders; Settings > Connections, feed markers, Sync now, Home attention, `moneykeep sync`) |
 | Brokerage APIs (SnapTrade, exports) | investments | — |
 | Optional aggregator plugin | bank-feeds | — |
 | Payment-processor payouts and fees | payment-processing | — |

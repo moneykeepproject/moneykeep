@@ -59,7 +59,23 @@ fn serve(handler: Arc<Handler>) -> u16 {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let head = String::from_utf8_lossy(&buf).into_owned();
+                // Read any request body too, so closing never resets unread data.
+                let end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0) + 4;
+                let want = String::from_utf8_lossy(&buf[..end])
+                    .lines()
+                    .find_map(|l| {
+                        let l = l.to_ascii_lowercase();
+                        l.strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while buf.len() < end + want {
+                    match tls.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf[..end]).into_owned();
                 let mut first = head.lines().next().unwrap_or("").split(' ');
                 let method = first.next().unwrap_or("").to_owned();
                 let path = first.next().unwrap_or("").to_owned();

@@ -840,15 +840,23 @@ fn split_for(
 }
 
 fn breakdown(po: &Payout, t: &BTreeMap<Category, Decimal>) -> Value {
-    let get = |c: Category| t.get(&c).copied().unwrap_or_default();
+    // Every total is shown at the payout's own scale (e.g. "0.00", not "0").
+    let scale = po.net.scale();
+    let fixed = |mut d: Decimal| {
+        if d.scale() < scale {
+            d.rescale(scale);
+        }
+        d.to_string()
+    };
+    let get = |c: Category| fixed(t.get(&c).copied().unwrap_or_default());
     let other = t
         .iter()
         .filter(|(c, _)| !matches!(c, Category::Sale | Category::Refund | Category::Fee))
         .fold(Decimal::ZERO, |s, (_, v)| add(s, *v));
     json!({
-        "payout": po.id, "gross": get(Category::Sale).to_string(),
-        "refunds": get(Category::Refund).to_string(), "fees": get(Category::Fee).to_string(),
-        "other": other.to_string(), "net": po.net.to_string(),
+        "payout": po.id, "gross": get(Category::Sale),
+        "refunds": get(Category::Refund), "fees": get(Category::Fee),
+        "other": fixed(other), "net": po.net.to_string(),
         "entries": po.entries.iter().filter(|e| e.category != Category::Transfer).map(|e| json!({
             "id": e.id, "kind": e.kind, "category": e.category.key(), "gross": e.gross.to_string(),
             "fee": e.fee.to_string(), "net": e.net().to_string(), "description": e.description,

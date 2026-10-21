@@ -157,6 +157,16 @@ impl DesktopApp {
                     self.app.save_unencrypted_copy(&p);
                 }
             }
+            AppEvent::SaveBytes { file_name, data } => {
+                if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
+                    match std::fs::write(&p, data) {
+                        Ok(()) => self.app.watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                    }
+                }
+            }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {

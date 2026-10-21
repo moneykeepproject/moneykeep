@@ -12,6 +12,11 @@ pub(crate) struct SettingsState {
     pub refusals: Vec<(String, String)>,
     pub window: String,
     pub loaded: u64,
+    /// Module setting key → text being edited (revision 14).
+    pub drafts: Vec<(String, String)>,
+    pub drafts_gen: u64,
+    /// Module setting key → refusal message.
+    pub field_errors: Vec<(String, String)>,
 }
 
 fn setting(app: &mut App, key: &str) -> Value {
@@ -90,6 +95,8 @@ fn operation(app: &mut App, ui: &mut Ui) {
         ui,
         "Click an uncleared transaction to edit it in a pop-up window.",
     ));
+    ui.separator();
+    module_settings(app, ui, "book");
 }
 
 fn features(app: &mut App, ui: &mut Ui) {
@@ -122,6 +129,215 @@ fn features(app: &mut App, ui: &mut Ui) {
                 widgets::error_text(ui, msg).on_hover_text("Refused");
             }
         });
+        if on && m.at("has_settings").as_bool() == Some(true) {
+            ui.indent(("module-settings", name.as_str()), |ui| {
+                module_settings(app, ui, &name);
+            });
+        }
+    }
+}
+
+fn draft(app: &App, key: &str) -> Option<String> {
+    app.settings
+        .drafts
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+fn set_draft(app: &mut App, key: &str, text: String) {
+    app.settings.drafts.retain(|(k, _)| k != key);
+    app.settings.drafts.push((key.to_owned(), text));
+}
+
+fn save_setting(app: &mut App, key: &str, value: Value) {
+    app.settings.field_errors.retain(|(k, _)| k != key);
+    if let Err(e) = app.run("module.set_setting", json!({"key": key, "value": value})) {
+        app.settings
+            .field_errors
+            .push((key.to_owned(), e.display()));
+    }
+}
+
+/// A module's settings as labelled fields that save immediately (revision 14).
+pub(crate) fn module_settings(app: &mut App, ui: &mut Ui, module: &str) {
+    if app.settings.drafts_gen != app.generation {
+        app.settings.drafts.clear();
+        app.settings.drafts_gen = app.generation;
+    }
+    let Some(s) = app.read("module.settings", json!({"module": module})) else {
+        return;
+    };
+    let accounts = app
+        .read("account.list", json!({}))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let rates = if module == "sales-tax" || module == "invoicing" {
+        app.read("tax_rate.list", json!({}))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    egui::Grid::new(("module-settings-grid", module))
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            for d in s.list("settings") {
+                let key = d.str("key").to_owned();
+                let label = d.str("label").to_owned();
+                widgets::form_label(ui, &label);
+                ui.vertical(|ui| {
+                    setting_field(app, ui, d, &key, &label, &accounts, &rates);
+                    ui.label(widgets::secondary(ui, d.str("description")));
+                    if let Some((_, e)) = app.settings.field_errors.iter().find(|(k, _)| *k == key)
+                    {
+                        widgets::error_text(ui, e);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setting_field(
+    app: &mut App,
+    ui: &mut Ui,
+    d: &Value,
+    key: &str,
+    label: &str,
+    accounts: &[Value],
+    rates: &[Value],
+) {
+    let value = d.at("value");
+    match d.str("type") {
+        "bool" => {
+            let mut on = value.as_bool() == Some(true);
+            if ui.checkbox(&mut on, "").accessible_name(label).changed() {
+                save_setting(app, key, json!(on));
+            }
+        }
+        "choice" => {
+            let choices = d.list("choices").to_vec();
+            let current = choices
+                .iter()
+                .find(|c| c.at("value") == value)
+                .map(|c| c.str("label").to_owned())
+                .unwrap_or_default();
+            let mut picked = None;
+            egui::ComboBox::from_id_salt(("setting", key))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for c in &choices {
+                        if ui
+                            .selectable_label(c.at("value") == value, c.str("label"))
+                            .clicked()
+                        {
+                            picked = Some(c.at("value").clone());
+                        }
+                    }
+                })
+                .response
+                .accessible_name(label);
+            if let Some(v) = picked {
+                save_setting(app, key, v);
+            }
+        }
+        "account" | "tax_rate" | "terms" => {
+            let options: Vec<(Value, String)> = match d.str("type") {
+                "account" => {
+                    let subtypes: Vec<&str> = d
+                        .list("subtypes")
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    accounts
+                        .iter()
+                        .filter(|a| subtypes.contains(&a.str("subtype")))
+                        .map(|a| (json!(a.str("id")), a.str("full_name").to_owned()))
+                        .collect()
+                }
+                "tax_rate" => rates
+                    .iter()
+                    .map(|r| (json!(r.str("id")), r.str("name").to_owned()))
+                    .collect(),
+                _ => {
+                    let mut v = vec![(
+                        json!({"type": "due_on_receipt"}),
+                        "Due on receipt".to_owned(),
+                    )];
+                    for days in [15, 30, 45, 60] {
+                        v.push((json!({"type": "net", "days": days}), format!("Net {days}")));
+                    }
+                    v
+                }
+            };
+            let shown = if value.is_null() {
+                d.str("default_label").to_owned()
+            } else {
+                d.at("shown").as_str().unwrap_or_default().to_owned()
+            };
+            let mut picked = None;
+            egui::ComboBox::from_id_salt(("setting", key))
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if d.str("type") != "terms"
+                        && ui
+                            .selectable_label(value.is_null(), d.str("default_label"))
+                            .clicked()
+                    {
+                        picked = Some(Value::Null);
+                    }
+                    for (v, l) in &options {
+                        if ui.selectable_label(v == value, l).clicked() {
+                            picked = Some(v.clone());
+                        }
+                    }
+                })
+                .response
+                .accessible_name(label);
+            if let Some(v) = picked {
+                save_setting(app, key, v);
+            }
+        }
+        kind => {
+            let current = match value {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let mut text = draft(app, key).unwrap_or(current.clone());
+            let multiline = key.ends_with("_address") || key.ends_with("_message");
+            let edit = if multiline {
+                egui::TextEdit::multiline(&mut text)
+                    .desired_rows(2)
+                    .desired_width(300.0)
+            } else {
+                egui::TextEdit::singleline(&mut text).desired_width(220.0)
+            };
+            let resp = ui.add(edit).accessible_name(label);
+            if resp.changed() {
+                set_draft(app, key, text.clone());
+            }
+            let enter = resp.lost_focus()
+                || (resp.has_focus()
+                    && !multiline
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if enter && text != current {
+                let v = if kind == "int" {
+                    text.trim()
+                        .parse::<i64>()
+                        .map_or_else(|_| json!(text.trim()), |n| json!(n))
+                } else {
+                    json!(text)
+                };
+                save_setting(app, key, v);
+                if app.settings.field_errors.iter().all(|(k, _)| k != key) {
+                    app.settings.drafts.retain(|(k, _)| k != key);
+                }
+            }
+        }
     }
 }
 

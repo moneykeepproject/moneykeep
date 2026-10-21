@@ -249,3 +249,13 @@ pub(crate) fn cleaned_marker(ui: &mut Ui, notes: &[Value]) {
     ui.add(egui::Label::new(RichText::new("cleaned").small().color(muted(ui))).selectable(false))
         .on_hover_text(lines.join("\n"));
 }
+
+/// A form label drawn without its own accessibility node: the field next to it carries
+/// the same name, so screen readers (and tests) find one node per field.
+pub(crate) fn form_label(ui: &mut Ui, text: &str) {
+    let color = ui.visuals().text_color();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+}

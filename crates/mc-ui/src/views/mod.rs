@@ -16,6 +16,7 @@ mod period_table;
 mod reconcile;
 mod register;
 mod reports;
+mod sales;
 mod scheduled;
 mod security;
 mod settings;
@@ -50,6 +51,8 @@ pub enum View {
     Reports,
     /// Securities and prices (investments module).
     Securities,
+    /// Invoices, payments, estimates, customers, items and sales tax (invoicing module).
+    Sales,
 }
 
 /// A link shown after the banner message.
@@ -97,6 +100,8 @@ pub enum AppEvent {
     /// Show an "open definition file" dialog (`.mcdef`); the app calls
     /// [`App::open_definition`].
     ChooseDefinitionFile,
+    /// Show a save dialog suggesting `file_name` and write the bytes (invoice PDFs).
+    SaveBytes { file_name: String, data: Vec<u8> },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -189,6 +194,7 @@ pub struct App {
     reports: reports::ReportsState,
     inv: investments::InvState,
     security: security::SecurityState,
+    sales: sales::SalesState,
     defs: definitions::DefState,
     fonts: display::FontState,
     /// The sidebar is shown in a narrow window (it collapses to a toggle there).
@@ -271,6 +277,7 @@ impl App {
             reports: reports::ReportsState::default(),
             inv: investments::InvState::default(),
             security: security::SecurityState::default(),
+            sales: sales::SalesState::default(),
             fonts: display::FontState::default(),
             sidebar_open: false,
             schedule_failures: Vec::new(),
@@ -340,6 +347,7 @@ impl App {
             "budget" => self.navigate(View::Budget),
             "reports" => self.navigate(View::Reports),
             "securities" => self.navigate(View::Securities),
+            "sales" => self.navigate(View::Sales),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             _ => self.navigate(View::Home),
@@ -875,6 +883,8 @@ impl App {
             View::Budget => home::home(self, ui),
             View::Reports => reports::view(self, ui),
             View::Securities => investments::securities_view(self, ui),
+            View::Sales if sales::module_on(self, "invoicing") => sales::view(self, ui),
+            View::Sales => home::home(self, ui),
         });
         scheduled::dialogs(self, ui);
     }
@@ -946,6 +956,9 @@ impl App {
                 vec![("Home", View::Home), ("Scheduled", View::Scheduled)];
             if self.budgets_enabled() {
                 items.push(("Budget", View::Budget));
+            }
+            if sales::module_on(self, "invoicing") {
+                items.push(("Sales", View::Sales));
             }
             items.push(("Reports", View::Reports));
             match &current {
@@ -1036,6 +1049,27 @@ fn is_mutating(command: &str) -> bool {
             | "inv_profile.get"
             | "inv_profile.suggest"
             | "inv_profile.preview"
+            | "module.settings"
+            | "party.get"
+            | "party.list"
+            | "item.get"
+            | "item.list"
+            | "tax_rate.list"
+            | "invoice.get"
+            | "invoice.list"
+            | "invoice.preview"
+            | "invoice.render_pdf"
+            | "estimate.get"
+            | "estimate.list"
+            | "estimate.render_pdf"
+            | "credit_memo.get"
+            | "credit_memo.list"
+            | "payment.get"
+            | "payment.list"
+            | "payment.open_invoices"
+            | "deposit.list"
+            | "deposit.preview"
+            | "customer.summary"
     ) && !command.starts_with("report.")
 }
 
@@ -1084,6 +1118,26 @@ pub(crate) fn describe_command(command: &str) -> String {
         "budget.set_month" => "budget change",
         "budget.remove_line" => "budget change",
         "budget.apply_suggestion" => "budget fill",
+        "module.set_setting" => "setting change",
+        "party.create" => "new customer",
+        "party.update" => "customer edit",
+        "item.create" => "new item",
+        "item.update" => "item edit",
+        "tax_rate.create" => "new tax rate",
+        "tax_rate.update" => "tax rate edit",
+        "invoice.create" => "new invoice",
+        "invoice.update" => "invoice edit",
+        "invoice.finalize" => "invoice finalise",
+        "invoice.void" => "invoice void",
+        "invoice.delete" => "invoice delete",
+        "invoice.duplicate" => "invoice copy",
+        "estimate.create" => "new estimate",
+        "estimate.update" => "estimate edit",
+        "estimate.convert" => "estimate conversion",
+        "payment.receive" => "payment",
+        "deposit.create" => "deposit",
+        "customer.refund" => "refund",
+        "sales_tax.pay" => "sales tax payment",
         other => return other.to_owned(),
     }
     .to_owned()

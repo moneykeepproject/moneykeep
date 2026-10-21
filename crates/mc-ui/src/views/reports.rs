@@ -26,10 +26,16 @@ pub(crate) struct ReportsState {
     pub inv_on: bool,
     /// Performance grouping: 0 by account, 1 by security, 2 total.
     pub perf_group: usize,
+    /// Invoicing and sales tax modules on (their reports are listed).
+    pub sales_on: bool,
+    pub tax_on: bool,
+    /// A/R aging by invoice date instead of due date; with invoice detail.
+    pub aging_by_invoice: bool,
+    pub aging_detail: bool,
 }
 
 /// (command name, title)
-pub(crate) const REPORTS: [(&str, &str); 9] = [
+pub(crate) const REPORTS: [(&str, &str); 16] = [
     ("spending", "Spending"),
     ("income_expense", "Income & expenses"),
     ("net_worth", "Net worth"),
@@ -39,7 +45,22 @@ pub(crate) const REPORTS: [(&str, &str); 9] = [
     ("realized_gains", "Realized gains"),
     ("investment_income", "Investment income"),
     ("performance", "Performance"),
+    ("balance_sheet", "Balance sheet"),
+    ("ar_aging", "A/R aging"),
+    ("customer_balances", "Customer balances"),
+    ("open_invoices", "Open invoices"),
+    ("sales_by_customer", "Sales by customer"),
+    ("sales_by_item", "Sales by item"),
+    ("sales_tax_liability", "Sales tax liability"),
 ];
+
+/// Reports that show a position as of a date.
+fn as_of_report(name: &str) -> bool {
+    matches!(
+        name,
+        "ar_aging" | "customer_balances" | "open_invoices" | "balance_sheet"
+    )
+}
 
 const GROUPS: [(&str, &str); 3] = [
     ("account", "By account"),
@@ -48,12 +69,20 @@ const GROUPS: [(&str, &str); 3] = [
 ];
 
 /// The reports listed now: the investment ones only with the module on.
-fn listed(app: &App) -> &'static [(&'static str, &'static str)] {
-    if app.reports.inv_on {
-        &REPORTS
-    } else {
-        REPORTS.get(..5).unwrap_or(&REPORTS)
-    }
+fn listed(app: &App) -> Vec<(&'static str, &'static str)> {
+    REPORTS
+        .iter()
+        .copied()
+        .filter(|(n, _)| match *n {
+            "holdings" | "realized_gains" | "investment_income" | "performance" => {
+                app.reports.inv_on
+            }
+            "ar_aging" | "customer_balances" | "open_invoices" | "sales_by_customer"
+            | "sales_by_item" => app.reports.sales_on,
+            "sales_tax_liability" => app.reports.tax_on,
+            _ => true,
+        })
+        .collect()
 }
 
 const PRESETS: [(&str, &str); 9] = [
@@ -104,6 +133,28 @@ fn args(app: &App) -> Value {
             .map_or("account", |x| x.0);
         widgets::set(&mut a, "group", json!(g));
     }
+    if as_of_report(report) {
+        let as_of = if app.reports.to.trim().is_empty() {
+            app.today()
+        } else {
+            app.reports.to.trim().to_owned()
+        };
+        let mut b = json!({"as_of": as_of});
+        if report == "ar_aging" {
+            let basis = if app.reports.aging_by_invoice {
+                "invoice_date"
+            } else {
+                "due_date"
+            };
+            widgets::set(&mut b, "basis", json!(basis));
+            widgets::set(&mut b, "detail", json!(app.reports.aging_detail));
+        }
+        if report == "balance_sheet" {
+            let depth = if app.reports.top_level { 1 } else { 99 };
+            widgets::set(&mut b, "depth", json!(depth));
+        }
+        return b;
+    }
     if report == "holdings" {
         // As of the period's last date (custom To date, else today).
         let as_of = if app.reports.to.trim().is_empty() {
@@ -140,6 +191,8 @@ fn data(app: &mut App) -> Option<Value> {
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Reports");
     app.reports.inv_on = super::investments::enabled(app);
+    app.reports.sales_on = super::sales::module_on(app, "invoicing");
+    app.reports.tax_on = super::sales::module_on(app, "sales-tax");
     if app.reports.report >= listed(app).len() {
         app.reports.report = 0;
     }
@@ -162,10 +215,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             let Some(d) = data(app) else {
                 return;
             };
-            ui.label(widgets::secondary(
-                ui,
-                format!("{} to {}", d.str("from"), d.str("to")),
-            ));
+            let span = if d.at("as_of").is_string() {
+                format!("As of {}", d.str("as_of"))
+            } else {
+                format!("{} to {}", d.str("from"), d.str("to"))
+            };
+            ui.label(widgets::secondary(ui, span));
             egui::ScrollArea::vertical()
                 .id_salt("report-body")
                 .auto_shrink([false, true])
@@ -178,6 +233,68 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "realized_gains" => realized_gains(ui, &d),
                     "investment_income" => investment_income(ui, &d),
                     "performance" => performance(ui, &d),
+                    "balance_sheet" => balance_sheet(ui, &d),
+                    "ar_aging" => ar_aging(ui, &d),
+                    "customer_balances" => simple_table(
+                        ui,
+                        &d,
+                        "customers",
+                        &[
+                            ("Customer", "customer_name"),
+                            ("Open", "open"),
+                            ("Overdue", "overdue"),
+                            ("Credits", "credits"),
+                            ("Balance", "balance"),
+                        ],
+                    ),
+                    "open_invoices" => simple_table(
+                        ui,
+                        &d,
+                        "invoices",
+                        &[
+                            ("Number", "number"),
+                            ("Customer", "customer_name"),
+                            ("Date", "date"),
+                            ("Due", "due_date"),
+                            ("Days overdue", "days_overdue"),
+                            ("Total", "total"),
+                            ("Balance", "balance"),
+                        ],
+                    ),
+                    "sales_by_customer" => simple_table(
+                        ui,
+                        &d,
+                        "customers",
+                        &[
+                            ("Customer", "customer_name"),
+                            ("Amount", "amount"),
+                            ("Percent", "percent"),
+                        ],
+                    ),
+                    "sales_by_item" => simple_table(
+                        ui,
+                        &d,
+                        "items",
+                        &[
+                            ("Item", "item"),
+                            ("Quantity", "quantity"),
+                            ("Amount", "amount"),
+                            ("Percent", "percent"),
+                        ],
+                    ),
+                    "sales_tax_liability" => simple_table(
+                        ui,
+                        &d,
+                        "rates",
+                        &[
+                            ("Rate", "name"),
+                            ("Taxable sales", "taxable_sales"),
+                            ("Non-taxable sales", "nontaxable_sales"),
+                            ("Collected", "collected"),
+                            ("Paid", "paid"),
+                            ("Balance", "balance"),
+                        ],
+                    ),
                     _ => payees(app, ui, &d),
                 });
         });
@@ -217,7 +334,17 @@ fn controls(app: &mut App, ui: &mut Ui) {
             let items: Vec<&str> = GROUPS.iter().map(|p| p.1).collect();
             combo(ui, "Group", &mut app.reports.perf_group, &items);
         }
-        if matches!(report, "spending" | "income_expense" | "net_worth") {
+        if as_of_report(report) {
+            widgets::field(ui, "As of date", &mut app.reports.to, 96.0);
+        }
+        if report == "ar_aging" {
+            ui.checkbox(&mut app.reports.aging_by_invoice, "Age by invoice date");
+            ui.checkbox(&mut app.reports.aging_detail, "Show invoices");
+        }
+        if matches!(
+            report,
+            "spending" | "income_expense" | "net_worth" | "balance_sheet"
+        ) {
             let mut d = usize::from(app.reports.top_level);
             combo(ui, "Depth", &mut d, &["All levels", "Top-level only"]);
             app.reports.top_level = d == 1;
@@ -1081,4 +1208,156 @@ fn investment_income(ui: &mut Ui, d: &Value) {
                 ui.end_row();
             }
         });
+}
+
+// ----- sales reports and the balance sheet --------------------------------------------
+
+/// A plain table of `rows_key` rows; columns after the first that hold numbers are
+/// right-aligned. A `total` value, when present, closes the table.
+fn simple_table(ui: &mut Ui, d: &Value, rows_key: &str, cols: &[(&str, &str)]) {
+    egui::Grid::new(("simple-report", rows_key))
+        .num_columns(cols.len())
+        .striped(true)
+        .spacing([16.0, 6.0])
+        .show(ui, |ui| {
+            for (t, _) in cols {
+                ui.label(RichText::new(*t).strong());
+            }
+            ui.end_row();
+            for r in d.list(rows_key) {
+                for (i, (_, k)) in cols.iter().enumerate() {
+                    let v = match r.at(k) {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    if i > 0 && numeric(&v) {
+                        num(ui, &fmt::group(&v));
+                    } else {
+                        ui.label(v);
+                    }
+                }
+                ui.end_row();
+            }
+            if d.at("total").is_string() {
+                ui.label(RichText::new("Total").strong());
+                for _ in 2..cols.len() {
+                    ui.label("");
+                }
+                num(ui, &fmt::group(d.str("total")));
+                ui.end_row();
+            }
+        });
+}
+
+fn numeric(s: &str) -> bool {
+    !s.is_empty() && s.replace(',', "").parse::<Decimal>().is_ok()
+}
+
+fn ar_aging(ui: &mut Ui, d: &Value) {
+    let cols: Vec<String> = strs(d.at("columns"));
+    egui::Grid::new("aging-report")
+        .num_columns(cols.len() + 3)
+        .striped(true)
+        .spacing([16.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("Customer").strong());
+            for c in &cols {
+                ui.label(RichText::new(c).strong());
+            }
+            ui.label(RichText::new("Credits").strong());
+            ui.label(RichText::new("Total").strong());
+            ui.end_row();
+            for r in d.list("customers") {
+                ui.label(r.str("customer_name"));
+                for b in strs(r.at("buckets")) {
+                    num(ui, &fmt::group(&b));
+                }
+                num(ui, &fmt::group(r.str("credits")));
+                num(ui, &fmt::group(r.str("total")));
+                ui.end_row();
+                for i in r.list("invoices") {
+                    ui.label(format!("    {} due {}", i.str("number"), i.str("due_date")));
+                    for c in &cols {
+                        if i.str("bucket") == c {
+                            num(ui, &fmt::group(i.str("balance")));
+                        } else {
+                            ui.label("");
+                        }
+                    }
+                    ui.label("");
+                    ui.label("");
+                    ui.end_row();
+                }
+            }
+            let t = d.at("totals");
+            ui.label(RichText::new("Total").strong());
+            for b in strs(t.at("buckets")) {
+                num(ui, &fmt::group(&b));
+            }
+            num(ui, &fmt::group(t.str("credits")));
+            num(ui, &fmt::group(t.str("total")));
+            ui.end_row();
+        });
+    let balance = format!(
+        "Accounts receivable balance {}",
+        fmt::group(d.str("ar_balance"))
+    );
+    ui.label(balance);
+    if d.at("balanced").as_bool() == Some(false) {
+        widgets::error_text(
+            ui,
+            &format!(
+                "The aging differs from the accounts receivable balance by {} (entries made outside invoices and payments).",
+                fmt::group(d.str("difference"))
+            ),
+        );
+    }
+}
+
+fn balance_sheet(ui: &mut Ui, d: &Value) {
+    egui::Grid::new("balance-sheet")
+        .num_columns(2)
+        .striped(true)
+        .spacing([24.0, 6.0])
+        .show(ui, |ui| {
+            for (title, key, total, total_label) in [
+                ("Assets", "assets", "total_assets", "Total assets"),
+                (
+                    "Liabilities",
+                    "liabilities",
+                    "total_liabilities",
+                    "Total liabilities",
+                ),
+                ("Equity", "equity", "total_equity", "Total equity"),
+            ] {
+                ui.label(RichText::new(title).strong());
+                ui.label("");
+                ui.end_row();
+                for r in d.list(key) {
+                    let level = r.at("level").as_u64().unwrap_or(0) + 1;
+                    ui.horizontal(|ui| {
+                        ui.add_space(crate::layout::indent(level, 14.0));
+                        ui.label(r.str("name"));
+                    });
+                    num(ui, &fmt::group(r.str("balance")));
+                    ui.end_row();
+                }
+                ui.label(RichText::new(total_label).strong());
+                num(ui, &fmt::group(d.str(total)));
+                ui.end_row();
+            }
+            ui.label(RichText::new("Total liabilities and equity").strong());
+            num(ui, &fmt::group(d.str("total_liabilities_and_equity")));
+            ui.end_row();
+        });
+    if d.at("balanced").as_bool() == Some(false) {
+        widgets::error_text(
+            ui,
+            &format!(
+                "Assets differ from liabilities and equity by {}.",
+                fmt::group(d.str("difference"))
+            ),
+        );
+    }
 }

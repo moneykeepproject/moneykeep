@@ -1113,3 +1113,46 @@ a tooltip listing what was removed.
     saving shows both lots in Lots.
 90. The Sell form for a loss shows the 30-day notice listing a purchase made 10 days
     earlier.
+
+## Revision 14 — business sales screens (Phase 4a, 2026-10-20)
+
+Screens for `business-sales.md`; visible only while the related modules are on. Layout
+rules of revisions 2, 7, 7a and the revision 9 form style apply.
+
+- **Settings → Features:** each module row expands, when switched on, to show its
+  settings (from `module.settings`) as labelled fields with their descriptions;
+  changes save immediately (`module.set_setting`) with field-level errors.
+- **Top bar:** **Sales** (when `invoicing` is on). Sales has tabs: **Invoices**,
+  **Payments**, **Estimates** (module on), **Customers**, **Items** (module on), and
+  **Sales tax** (module on).
+- **Lists:** Invoices (number, customer, date, due, total, balance, status chip;
+  filters by status/customer/overdue); Payments (date, customer, method, amount,
+  unapplied, deposited?); Estimates (number, customer, date, expires, total,
+  status); Customers (name, open balance, overdue, credit); Items; Sales tax (rates,
+  groups, liability per rate, **Pay sales tax…**).
+- **Invoice editor:** a document view: customer picker (with "New customer…"),
+  terms, date, due date, number; a lines grid (item/account, description, qty, rate,
+  amount, taxable) with add/remove/reorder, subtotal and discount lines; tax picker;
+  live totals from `invoice.preview`; message and memo. Buttons: **Save draft**,
+  **Save and finalise**, **PDF…** (save dialog), **Record payment…**, **Duplicate**,
+  **Void…**, **Delete…**. Estimates use the same editor with **Convert to invoice**.
+- **Record payment:** customer, date, amount, method, reference, deposit to; a list
+  of the customer's open invoices with "apply" amounts pre-filled oldest first; shows
+  any credit left.
+- **Make deposit:** lists undeposited payments with checkboxes, the bank account and
+  date, running total; saves one deposit.
+- **Customer view:** details form, open invoices, payments, credits, and **Refund…**.
+- **Reports:** A/R aging (summary and detail), Customer balances, Open invoices, Sales
+  by customer, Sales by item, Sales tax liability, Balance sheet.
+
+### Additional acceptance tests
+
+91. Turning on Estimates in Settings shows its settings list; changing "Default days
+    valid" to 45 persists.
+92. Creating the `business-sales.md` AT2 invoice in the editor shows total 1,314.32
+    from the preview; Save and finalise posts it; PDF… writes a file.
+93. Record payment of 1,000.00 pre-applies to INV-1001 and the list then shows balance
+    314.32 and status Partly paid.
+94. Make deposit with two payments creates one 1,200.00 transaction in Checking's
+    register.
+95. With `invoicing` off, no Sales item in the top bar.

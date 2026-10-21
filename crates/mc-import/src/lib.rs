@@ -14,12 +14,14 @@ mod iif;
 pub mod image;
 mod invprofile;
 mod ofx;
+pub mod ofx_dc;
 mod ofx_inv;
 pub mod processors;
 mod qif;
 mod rules;
 pub mod safety;
 pub mod simplefin;
+pub mod snaptrade;
 mod statement;
 mod xml;
 

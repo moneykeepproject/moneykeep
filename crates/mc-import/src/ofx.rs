@@ -380,6 +380,50 @@ const AGGREGATES: &[&str] = &[
     "LOANSTMTRS",
     "MKTGINFO",
     "IMAGEDATA",
+    // Direct Connect replies (connectivity-brokerage.md): signup, profile, challenge.
+    "SIGNUPMSGSRSV1",
+    "ACCTINFOTRNRS",
+    "ACCTINFORS",
+    "ACCTINFO",
+    "BANKACCTINFO",
+    "CCACCTINFO",
+    "INVACCTINFO",
+    "BPACCTINFO",
+    "HOLDERINFO",
+    "PRIMARYHOLDER",
+    "SECONDARYHOLDER",
+    "MFACHALLENGETRNRS",
+    "MFACHALLENGERS",
+    "MFACHALLENGE",
+    "PROFMSGSRSV1",
+    "PROFTRNRS",
+    "PROFRS",
+    "MSGSETLIST",
+    "SIGNONINFOLIST",
+    "SIGNONINFO",
+    // Requests (MoneyKeep reads its own requests back in tests).
+    "SIGNONMSGSRQV1",
+    "SONRQ",
+    "MFACHALLENGETRNRQ",
+    "MFACHALLENGERQ",
+    "MFACHALLENGEANSWER",
+    "SIGNUPMSGSRQV1",
+    "ACCTINFOTRNRQ",
+    "ACCTINFORQ",
+    "BANKMSGSRQV1",
+    "STMTTRNRQ",
+    "STMTRQ",
+    "INCTRAN",
+    "CREDITCARDMSGSRQV1",
+    "CCSTMTTRNRQ",
+    "CCSTMTRQ",
+    "INVSTMTMSGSRQV1",
+    "INVSTMTTRNRQ",
+    "INVSTMTRQ",
+    "INCPOS",
+    "PROFMSGSRQV1",
+    "PROFTRNRQ",
+    "PROFRQ",
 ];
 
 fn build_tree(tokens: &[Token], xml: bool) -> ImportResult<Node> {
@@ -541,6 +585,35 @@ fn balance(node: Option<&Node>) -> Option<ClosingBalance> {
     })
 }
 
+/// The section key of a bank (`bank`) or card (`cc`) statement.
+pub(crate) fn bank_key(
+    org: &str,
+    fid: &str,
+    bankid: &str,
+    branchid: &str,
+    acctid: &str,
+    kind: &str,
+) -> String {
+    let key_material = format!("{org}|{fid}|{bankid}|{branchid}|{acctid}|{kind}");
+    format!("ofx:{}", hex(&Sha256::digest(key_material.as_bytes())))
+}
+
+/// The section key of an investment statement.
+pub(crate) fn inv_key(org: &str, broker: &str, acctid: &str) -> String {
+    format!(
+        "ofx:{}",
+        hex(&Sha256::digest(
+            format!("{org}|{broker}|{acctid}|investment").as_bytes()
+        ))
+    )
+}
+
+/// The element tree of an OFX document (1.x or 2.x).
+pub(crate) fn parse_tree(bytes: &[u8]) -> ImportResult<Node> {
+    let (body, xml) = decode_body(bytes)?;
+    build_tree(&tokenize(&body, xml)?, xml)
+}
+
 fn extract(root: &Node) -> ImportResult<Statement> {
     let ofx = root.child("OFX").ok_or_else(not_ofx)?;
     let fi = ofx.path(&["SIGNONMSGSRSV1", "SONRS", "FI"]);
@@ -596,8 +669,7 @@ fn extract(root: &Node) -> ImportResult<Statement> {
             ),
         };
         let acctid = from.and_then(|x| x.text_of("ACCTID")).unwrap_or_default();
-        let key_material = format!("{org}|{fid}|{bankid}|{branchid}|{acctid}|{kind}");
-        let key = format!("ofx:{}", hex(&Sha256::digest(key_material.as_bytes())));
+        let key = bank_key(&org, &fid, &bankid, &branchid, &acctid, kind);
         let hint = last_four(&acctid);
         let name = [org.as_str(), accttype.as_str()]
             .iter()

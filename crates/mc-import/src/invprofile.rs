@@ -787,6 +787,7 @@ pub fn parse_with_profile(
                         kind: Some(kind.clone()),
                         price: None,
                         price_date: None,
+                        figi: None,
                     });
                 }
                 Some(key)

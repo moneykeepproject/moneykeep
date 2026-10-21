@@ -36,16 +36,20 @@ pub enum ItemKind {
     Rule,
     /// Document template presentation options (never the logo).
     DocumentTemplate,
+    /// An OFX Direct Connect server (connectivity-brokerage.md): where a bank password
+    /// would be sent, so inspect lists its host.
+    OfxInstitution,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 6] = [
+    pub const ALL: [ItemKind; 7] = [
         ItemKind::Category,
         ItemKind::Security,
         ItemKind::BankProfile,
         ItemKind::InvestmentProfile,
         ItemKind::Rule,
         ItemKind::DocumentTemplate,
+        ItemKind::OfxInstitution,
     ];
 
     /// The TOML table name (`[[rule]]`).
@@ -57,6 +61,7 @@ impl ItemKind {
             ItemKind::InvestmentProfile => "investment_profile",
             ItemKind::Rule => "rule",
             ItemKind::DocumentTemplate => "document_template",
+            ItemKind::OfxInstitution => "ofx_institution",
         }
     }
 
@@ -73,6 +78,7 @@ impl ItemKind {
             ItemKind::InvestmentProfile => ("broker profile", "broker profiles"),
             ItemKind::Rule => ("rule", "rules"),
             ItemKind::DocumentTemplate => ("document template", "document templates"),
+            ItemKind::OfxInstitution => ("bank connection address", "bank connection addresses"),
         }
     }
 
@@ -127,6 +133,7 @@ impl ItemKind {
                 "stop",
             ],
             ItemKind::DocumentTemplate => &TEMPLATE_KEYS,
+            ItemKind::OfxInstitution => &OFX_KEYS,
         }
     }
 
@@ -176,6 +183,18 @@ impl ItemKind {
                 "conditions",
                 "actions",
             ],
+            ItemKind::OfxInstitution => &[
+                "key",
+                "name",
+                "url",
+                "org",
+                "fid",
+                "broker_id",
+                "ofx_version",
+                "app_id",
+                "app_ver",
+                "notes",
+            ],
             ItemKind::DocumentTemplate => &[
                 "key",
                 "name",
@@ -188,6 +207,24 @@ impl ItemKind {
             ],
         }
     }
+}
+
+/// Fields of an `[[ofx_institution]]`.
+const OFX_KEYS: [&str; 9] = [
+    "name",
+    "url",
+    "org",
+    "fid",
+    "broker_id",
+    "ofx_version",
+    "app_id",
+    "app_ver",
+    "notes",
+];
+
+/// The canonical form of an OFX institution profile.
+pub fn canonical_ofx_institution(i: &crate::ofx_dc::Institution) -> Value {
+    serde_json::to_value(i).unwrap_or(Value::Null)
 }
 
 /// Fields of a `[[document_template]]` (the logo is never part of a definition).
@@ -936,6 +973,20 @@ fn parse_item(
         ItemKind::DocumentTemplate => {
             let name = check_template(&m, path, p)?;
             Some((name, canonical_template(&m), None))
+        }
+        ItemKind::OfxInstitution => {
+            match serde_json::from_value::<crate::ofx_dc::Institution>(Value::Object(m)) {
+                Ok(mut inst) => {
+                    if let Err(e) = inst.check() {
+                        p.error(format!("{path}: {e}"));
+                    }
+                    Some((inst.name.clone(), canonical_ofx_institution(&inst), None))
+                }
+                Err(e) => {
+                    p.error(format!("{path}: {e}"));
+                    None
+                }
+            }
         }
         ItemKind::Category => {
             let Some(cat_path) = get_str(&m, "path").map(str::to_owned) else {

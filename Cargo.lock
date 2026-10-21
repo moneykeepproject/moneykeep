@@ -2272,6 +2272,7 @@ name = "mc-import"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "hmac",
  "mc-core",
  "miniz_oxide 0.8.9",
  "png",

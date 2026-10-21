@@ -518,6 +518,7 @@ pub enum DocTable {
     Template,
     Connection,
     AccountLink,
+    OfxInstitution,
 }
 
 impl DocTable {
@@ -553,6 +554,7 @@ impl DocTable {
             DocTable::Template => "template",
             DocTable::Connection => "connection",
             DocTable::AccountLink => "account_link",
+            DocTable::OfxInstitution => "ofx_institution",
         }
     }
 }

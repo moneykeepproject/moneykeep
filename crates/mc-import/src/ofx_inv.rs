@@ -5,11 +5,8 @@
 //! values; the action carries the direction (§13.9.1 sign rules).
 
 use mc_core::{CommodityCode, Date, Decimal};
-use sha2::{Digest, Sha256};
 
-use crate::ofx::{
-    Node, hex, last_four, parse_ofx_amount, parse_ofx_date, status_error, transaction,
-};
+use crate::ofx::{Node, last_four, parse_ofx_amount, parse_ofx_date, status_error, transaction};
 use crate::statement::{
     ClosingBalance, InvAction, InvRow, Position, Section, SectionKind, SourceSecurity, Statement,
 };
@@ -63,6 +60,7 @@ fn securities(ofx: &Node) -> Vec<SourceSecurity> {
                         .text_of("DTASOF")
                         .and_then(|d| parse_ofx_date(&d))
                         .filter(|d| d.year() > 1990),
+                    figi: None,
                 });
             }
         }
@@ -350,12 +348,7 @@ pub(crate) fn extract_investments(ofx: &Node, org: &str, st: &mut Statement) -> 
         let from = rs.child("INVACCTFROM");
         let broker = from.and_then(|f| f.text_of("BROKERID")).unwrap_or_default();
         let acctid = from.and_then(|f| f.text_of("ACCTID")).unwrap_or_default();
-        let key = format!(
-            "ofx:{}",
-            hex(&Sha256::digest(
-                format!("{org}|{broker}|{acctid}|investment").as_bytes()
-            ))
-        );
+        let key = crate::ofx::inv_key(org, &broker, &acctid);
         let hint = last_four(&acctid);
         let curdef = rs.text_of("CURDEF").map(|c| c.to_ascii_uppercase());
         let currency = curdef

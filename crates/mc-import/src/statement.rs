@@ -110,6 +110,9 @@ pub struct SourceSecurity {
     pub price: Option<Decimal>,
     #[serde(default)]
     pub price_date: Option<Date>,
+    /// FIGI (SnapTrade), a further identifier for matching securities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figi: Option<String>,
 }
 
 /// An investment action named by the file.

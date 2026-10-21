@@ -283,6 +283,16 @@ CREATE INDEX account_link_grp ON account_link (grp);
 CREATE TABLE secret (id TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
     },
+    Migration {
+        version: 13,
+        name: "OFX institution profiles from definition files",
+        fix: None,
+        sql: r#"
+-- OFX Direct Connect institution profiles (connectivity-brokerage.md): installed from
+-- definition files; a connection keeps its own copy.
+CREATE TABLE ofx_institution (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

@@ -210,7 +210,7 @@ fn at9_end_to_end_with_refusals() {
     *state.lock().unwrap() = r#"{"connections":[{"conn_id":"c1","name":"Bank"}],"accounts":[{"id":"a1","name":"Everyday","conn_id":"c1","currency":"USD","balance":"1.00","balance-date":1790812800,"transactions":[{"id":"t1","posted":1790553600,"amount":"-4.00","description":"Shop"}]}]}"#.into();
     let mut s = Session::in_memory("T", "USD", "app").unwrap();
     s.set_connector(Connector {
-        fetcher: Box::new(fetcher()),
+        fetcher: std::sync::Arc::new(fetcher()),
         secrets: Box::new(MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),

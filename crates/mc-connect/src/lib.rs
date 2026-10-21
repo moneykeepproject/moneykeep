@@ -278,7 +278,7 @@ pub fn local_offset_secs() -> i32 {
 /// store.
 pub fn connector() -> Connector {
     Connector {
-        fetcher: Box::new(HttpsFetcher::system()),
+        fetcher: std::sync::Arc::new(HttpsFetcher::system()),
         secrets: Box::new(OsSecrets),
         utc_offset_secs: local_offset_secs(),
         now: None,

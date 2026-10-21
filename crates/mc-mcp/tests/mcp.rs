@@ -716,7 +716,7 @@ fn connect_tools_without_credentials() {
     let secrets = MemorySecrets::new(true);
     let mut r = Registry::with_builtins();
     r.set_connector(Connector {
-        fetcher: Box::new(fake.clone()),
+        fetcher: std::sync::Arc::new(fake.clone()),
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),

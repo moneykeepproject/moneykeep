@@ -440,12 +440,32 @@ impl Registry {
         args: Value,
         files: Option<&dyn FileReader>,
     ) -> CommandResult<Value> {
+        // Bank feeds: requests run with no transaction open (connectivity.md rev. 2).
+        if connect::is_network(name) {
+            return self.run_network(store, actor, name, args);
+        }
         let command = self
             .commands
             .iter()
             .find(|c| c.spec().name == name)
             .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))?;
         let spec = command.spec();
+        self.execute(store, actor, spec, args, files, &|ctx, a| {
+            command.run(ctx, a)
+        })
+    }
+
+    /// Run `run` as command `spec` in one transaction (a write for mutating commands,
+    /// with its audit entry), after the module check.
+    pub(crate) fn execute(
+        &self,
+        store: &mut Store,
+        actor: &Actor,
+        spec: &CommandSpec,
+        args: Value,
+        files: Option<&dyn FileReader>,
+        run: &dyn Fn(&Ctx<'_>, Value) -> CommandResult<Value>,
+    ) -> CommandResult<Value> {
         let encrypted = store.is_encrypted();
         let connector = self.connector.as_ref();
 
@@ -460,7 +480,7 @@ impl Registry {
             ctx.files = files;
             ctx.connector = connector;
             ctx.encrypted = encrypted;
-            let result = command.run(&ctx, args.clone())?;
+            let result = run(&ctx, args.clone())?;
             let unchanged = ctx.changes.borrow().is_empty();
             if spec.mutates && !(unchanged && ctx.quiet_noop.get()) {
                 let (before, after) = ctx.changes.borrow().to_audit();

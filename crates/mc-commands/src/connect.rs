@@ -97,7 +97,7 @@ pub trait SecretStore: Send + Sync {
 
 /// Network, credential store and clock for bank feeds.
 pub struct Connector {
-    pub fetcher: Box<dyn Fetcher>,
+    pub fetcher: std::sync::Arc<dyn Fetcher>,
     pub secrets: Box<dyn SecretStore>,
     /// The user's UTC offset in seconds (dates of epoch times).
     pub utc_offset_secs: i32,
@@ -232,14 +232,6 @@ fn rejected(m: impl Into<String>) -> CommandError {
     CommandError::Rejected(m.into())
 }
 
-fn connector<'a>(ctx: &Ctx<'a>) -> CommandResult<&'a Connector> {
-    ctx.connector.ok_or_else(|| {
-        rejected(
-            "this MoneyKeep front end cannot reach the network; use the app or `moneykeep sync`",
-        )
-    })
-}
-
 fn to_doc<T: Serialize>(id: &str, grp: Option<&str>, v: &T) -> CommandResult<Doc> {
     Ok(Doc {
         id: id.to_owned(),
@@ -301,6 +293,7 @@ fn status_label(s: &str) -> &'static str {
     match s {
         "active" => "Active",
         "needs_attention" => "Needs attention",
+        "unfinished" => "Not finished",
         "revoked" => "Revoked",
         _ => "Disabled",
     }
@@ -341,10 +334,6 @@ fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
 
 // ----- secrets -------------------------------------------------------------------------
 
-fn secret_id(ctx: &Ctx<'_>, conn: &str) -> CommandResult<String> {
-    Ok(format!("{}:{conn}", ctx.tx.info()?.id))
-}
-
 const NO_SECURE_STORE: &str = "The connection can't be saved securely: this book has no password and this computer has no credential store. Protect the book with a password (Settings > Security) and try again.";
 
 /// Where a new credential will be kept, or the refusal.
@@ -361,23 +350,6 @@ fn secret_home(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<&'static str> {
     }
 }
 
-fn put_secret(
-    ctx: &Ctx<'_>,
-    c: &Connector,
-    home: &str,
-    id: &str,
-    value: &str,
-) -> CommandResult<()> {
-    if home == "book" {
-        ctx.tx.put_secret(id, value)?;
-        Ok(())
-    } else {
-        c.secrets
-            .put(id, value)
-            .map_err(|e| rejected(format!("the credential store refused the credential: {e}")))
-    }
-}
-
 fn get_secret(ctx: &Ctx<'_>, c: &Connector, r: &SecretRef) -> CommandResult<Option<String>> {
     if r.store == "book" {
         Ok(ctx.tx.get_secret(&r.id)?)
@@ -389,21 +361,20 @@ fn get_secret(ctx: &Ctx<'_>, c: &Connector, r: &SecretRef) -> CommandResult<Opti
 }
 
 fn delete_secret(ctx: &Ctx<'_>, c: Option<&Connector>, r: &SecretRef) -> CommandResult<()> {
+    let book = ctx.tx.info()?.id;
     if r.store == "book" {
         ctx.tx.delete_secret(&r.id)?;
+        book_index_change(ctx, &book, |idx| idx.retain(|e| e.id != r.id))?;
     } else if let Some(c) = c {
         c.secrets
             .delete(&r.id)
             .map_err(|e| rejected(format!("the credential store refused: {e}")))?;
+        os_index_change(c, &book, |idx| idx.retain(|e| e.id != r.id));
     }
     Ok(())
 }
 
 // ----- requests ------------------------------------------------------------------------
-
-fn send(c: &Connector, req: &HttpRequest) -> Result<HttpResponse, FetchError> {
-    c.fetcher.send(req)
-}
 
 fn get_req(access: &AccessUrl, path_query: &str, max: usize) -> HttpRequest {
     HttpRequest {
@@ -412,16 +383,6 @@ fn get_req(access: &AccessUrl, path_query: &str, max: usize) -> HttpRequest {
         basic: Some((access.user().to_owned(), access.password().to_owned())),
         authority: access.url.authority(),
         max_bytes: max,
-    }
-}
-
-/// Choose the protocol version (`GET /info`).
-fn version_of(c: &Connector, access: &AccessUrl) -> u8 {
-    match send(c, &get_req(access, "/info", 64 * 1024)) {
-        Ok(r) if r.status == 200 => simplefin::parse_info(&r.body)
-            .map(|v| simplefin::choose_version(&v))
-            .unwrap_or(1),
-        _ => 1,
     }
 }
 
@@ -500,6 +461,27 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         MODULE,
+        "connect.resume",
+        "Finish a connection whose setup was interrupted (no new token needed)",
+        true,
+        resume,
+    );
+    r.add_in(
+        MODULE,
+        "connect.unused",
+        "Stored credentials without a connection for 24 hours",
+        false,
+        unused,
+    );
+    r.add_in(
+        MODULE,
+        "connect.delete_credential",
+        "Delete an unused stored credential",
+        true,
+        delete_credential,
+    );
+    r.add_in(
+        MODULE,
         "connect.attention",
         "Staged feed batches and connections needing attention",
         false,
@@ -539,93 +521,17 @@ struct AddArgs {
 
 const TOKEN_USED: &str = "This setup token was already used or does not exist. If you did not use it, someone else may have — revoke access at your provider.";
 
-fn add(ctx: &Ctx<'_>, a: AddArgs) -> CommandResult<Value> {
-    // Neither the token nor anything derived from it reaches the audit log.
-    *ctx.audit_args.borrow_mut() = Some(json!({
-        "provider": a.provider, "label": a.label, "confirm": a.confirm,
-    }));
-    ctx.quiet_noop.set(true);
-    if a.provider.as_deref().is_some_and(|p| p != PROVIDER) {
-        return Err(invalid("provider is simplefin"));
-    }
-    let claim =
-        simplefin::decode_setup_token(&a.setup_input).map_err(|e| invalid(e.to_string()))?;
-    let host = claim.url.host.clone();
-    if !a.confirm {
-        return Ok(json!({
-            "confirm": {"host": host},
-            "message": format!("MoneyKeep will contact {host} to claim this token. Continue?"),
-        }));
-    }
-    let c = connector(ctx)?;
-    let home = secret_home(ctx, c)?;
-    let resp = send(
-        c,
-        &HttpRequest {
-            method: HttpMethod::Post,
-            url: claim.url.base(),
-            basic: None,
-            authority: claim.url.authority(),
-            max_bytes: 8 * 1024,
-        },
-    )
-    .map_err(|e| rejected(format!("the claim failed: {e}")))?;
-    match resp.status {
-        200 => {}
-        403 => {
-            return Err(CommandError::Coded {
-                code: "token_used",
-                message: TOKEN_USED.into(),
-            });
-        }
-        s => return Err(rejected(format!("the claim failed (HTTP {s})"))),
-    }
-    let access = simplefin::parse_access_url(&resp.body).map_err(|e| rejected(e.to_string()))?;
-    let credential = String::from_utf8_lossy(&resp.body).trim().to_owned();
-    let id = mc_core::Id::<()>::new().to_string();
-    let sid = secret_id(ctx, &id)?;
-    put_secret(ctx, c, home, &sid, &credential)?;
-    let version = version_of(c, &access);
-    let label = a
-        .label
-        .map(|l| mc_core::text::clean(&l, 100).text.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .unwrap_or_else(|| access.url.host.clone());
-    let mut conn = ConnDoc {
-        id: id.clone(),
-        provider: PROVIDER.into(),
-        label,
-        status: "active".into(),
-        secret_ref: Some(SecretRef {
-            store: home.into(),
-            id: sid,
-        }),
-        created_at: now_rfc3339()?,
-        last_sync_at: None,
-        last_success: None,
-        last_error: None,
-        host: access.url.host.clone(),
-        version,
-        connections: Vec::new(),
-        errors: Vec::new(),
-        requests: Vec::new(),
-        failures: 0,
-        next_retry_at: None,
-    };
-    // The remote accounts (balances only).
-    let q = format!("/accounts?version={version}&balances-only=1");
-    match send(c, &get_req(&access, &q, simplefin::MAX_RESPONSE_BYTES)) {
-        Ok(r) if r.status == 200 => match simplefin::parse_account_set(&r.body) {
-            Ok(set) => {
-                apply_set_meta(ctx, &mut conn, &set, None)?;
-            }
-            Err(e) => note_error(&mut conn, "bad_response", &e.to_string()),
-        },
-        Ok(r) => apply_status(&mut conn, r.status, c.now()),
-        Err(e) => note_error(&mut conn, "network", &e.to_string()),
-    }
-    save_conn(ctx, &conn)?;
-    conn_json(ctx, &conn)
+/// Registered for the schema and listings; the work is done in network steps.
+fn add(_: &Ctx<'_>, _: AddArgs) -> CommandResult<Value> {
+    Err(CommandError::Integrity(
+        "connect.add runs through the registry's network steps".into(),
+    ))
+}
+
+fn resume(_: &Ctx<'_>, _: ConnRef) -> CommandResult<Value> {
+    Err(CommandError::Integrity(
+        "connect.resume runs through the registry's network steps".into(),
+    ))
 }
 
 fn note_error(c: &mut ConnDoc, code: &str, message: &str) {
@@ -870,9 +776,505 @@ struct SyncArgs {
     scheduled: bool,
 }
 
-fn sync(ctx: &Ctx<'_>, a: SyncArgs) -> CommandResult<Value> {
-    ctx.quiet_noop.set(true);
-    let c = connector(ctx)?;
+/// Registered for the schema and listings; the work is done in network steps.
+fn sync(_: &Ctx<'_>, _: SyncArgs) -> CommandResult<Value> {
+    Err(CommandError::Integrity(
+        "connect.sync runs through the registry's network steps".into(),
+    ))
+}
+
+fn skip(conn: &ConnDoc, reason: &str) -> Value {
+    json!({"connection": conn.id, "label": conn.label, "status": conn.status, "skipped": reason})
+}
+
+// ----- network steps (connectivity.md revision 2) ----------------------------------------
+//
+// A request never runs inside a book transaction: a short read plans it, the requests
+// run with no transaction open (on any thread, cancellable), and a short write applies
+// the answers. Cancelling before the write records nothing.
+
+/// Commands that make requests.
+pub(crate) fn is_network(name: &str) -> bool {
+    matches!(name, "connect.add" | "connect.resume" | "connect.sync")
+}
+
+#[derive(Debug, Clone)]
+enum NetOp {
+    /// Claim a setup token for a new connection.
+    Claim {
+        conn: String,
+        home: String,
+        label: Option<String>,
+        provider: Option<String>,
+    },
+    /// `GET /info` of a connection.
+    Info { conn: String },
+    /// `GET /accounts` (balances) of a connection, finishing it.
+    Accounts { conn: String, version: u8 },
+    /// Fetch transactions of connections.
+    Sync { by_user: bool, plans: Vec<SyncPlan> },
+}
+
+#[derive(Debug, Clone)]
+struct SyncPlan {
+    conn: String,
+    action: PlanAction,
+}
+
+#[derive(Debug, Clone)]
+enum PlanAction {
+    Skip(String),
+    MissingCredential,
+    /// Index of the request.
+    Fetch(usize),
+}
+
+/// Requests to send with no book transaction open.
+pub struct NetJob {
+    op: NetOp,
+    requests: Vec<HttpRequest>,
+    fetcher: std::sync::Arc<dyn Fetcher>,
+}
+
+impl std::fmt::Debug for NetJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetJob")
+            .field("op", &self.op)
+            .field("requests", &self.requests)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The answers of a [`NetJob`].
+#[derive(Debug)]
+pub struct Fetched {
+    op: NetOp,
+    responses: Vec<Result<HttpResponse, FetchError>>,
+    cancelled: bool,
+}
+
+/// What a network command needs next.
+#[derive(Debug)]
+pub enum NetStep {
+    /// Send these requests (no book access needed), then resume with the answers.
+    Fetch(NetJob),
+    Done(Value),
+}
+
+impl NetJob {
+    /// Send the requests. Raising `cancel` stops waiting at once; the answers are
+    /// discarded.
+    pub fn fetch(self, cancel: &std::sync::atomic::AtomicBool) -> Fetched {
+        use std::sync::atomic::Ordering;
+        let mut responses = Vec::new();
+        let cancelled = |op: NetOp, responses| Fetched {
+            op,
+            responses,
+            cancelled: true,
+        };
+        for req in &self.requests {
+            if cancel.load(Ordering::SeqCst) {
+                return cancelled(self.op, responses);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let fetcher = self.fetcher.clone();
+            let r = req.clone();
+            let spawned = std::thread::Builder::new()
+                .name("mc-fetch".into())
+                .spawn(move || {
+                    let _ = tx.send(fetcher.send(&r));
+                });
+            if spawned.is_err() {
+                responses.push(self.fetcher.send(req));
+                continue;
+            }
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(r) => {
+                        responses.push(r);
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel.load(Ordering::SeqCst) {
+                            return cancelled(self.op, responses);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        responses.push(Err(FetchError::Network("the request stopped".into())));
+                        break;
+                    }
+                }
+            }
+        }
+        Fetched {
+            op: self.op,
+            responses,
+            cancelled: false,
+        }
+    }
+}
+
+fn no_network() -> CommandError {
+    rejected("this MoneyKeep front end cannot reach the network; use the app or `moneykeep sync`")
+}
+
+fn claim_request(claim: &simplefin::ClaimUrl) -> HttpRequest {
+    HttpRequest {
+        method: HttpMethod::Post,
+        url: claim.url.base(),
+        basic: None,
+        authority: claim.url.authority(),
+        max_bytes: 8 * 1024,
+    }
+}
+
+fn info_job(c: &Connector, conn: &str, access: &AccessUrl) -> NetJob {
+    NetJob {
+        op: NetOp::Info {
+            conn: conn.to_owned(),
+        },
+        requests: vec![get_req(access, "/info", 64 * 1024)],
+        fetcher: c.fetcher.clone(),
+    }
+}
+
+fn access_of(ctx: &Ctx<'_>, c: &Connector, conn: &ConnDoc) -> CommandResult<AccessUrl> {
+    let r = conn
+        .secret_ref
+        .as_ref()
+        .ok_or_else(|| rejected("the connection has no credential; reconnect"))?;
+    let cred = get_secret(ctx, c, r)?
+        .ok_or_else(|| rejected("credential not found on this computer — reconnect"))?;
+    simplefin::parse_access_url(cred.as_bytes())
+        .map_err(|_| rejected("the stored credential is damaged; reconnect"))
+}
+
+impl Registry {
+    fn connect_spec(&self, name: &str) -> CommandResult<&crate::CommandSpec> {
+        self.spec(name)
+            .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))
+    }
+
+    /// A short read transaction for planning requests.
+    fn read_phase<T>(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        f: impl FnOnce(&Ctx<'_>) -> CommandResult<T>,
+    ) -> CommandResult<T> {
+        let encrypted = store.is_encrypted();
+        let connector = self.connector.as_ref();
+        store.read(|tx| {
+            if !crate::is_module_enabled(tx, MODULE)? {
+                return Err(CommandError::ModuleDisabled {
+                    command: "connect".into(),
+                    module: MODULE.into(),
+                });
+            }
+            let mut ctx = Ctx::new(tx, actor);
+            ctx.connector = connector;
+            ctx.encrypted = encrypted;
+            f(&ctx)
+        })
+    }
+
+    /// Start a network command (`connect.add`, `connect.resume`, `connect.sync`).
+    pub fn net_start(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        name: &str,
+        args: Value,
+    ) -> CommandResult<NetStep> {
+        match name {
+            "connect.add" => {
+                let a: AddArgs = crate::parse_args(args)?;
+                self.read_phase(store, actor, |_| Ok(()))?;
+                if a.provider.as_deref().is_some_and(|p| p != PROVIDER) {
+                    return Err(invalid("provider is simplefin"));
+                }
+                let claim = simplefin::decode_setup_token(&a.setup_input)
+                    .map_err(|e| invalid(e.to_string()))?;
+                if !a.confirm {
+                    let host = claim.url.host.clone();
+                    return Ok(NetStep::Done(json!({
+                        "confirm": {"host": host},
+                        "message": format!("MoneyKeep will contact {host} to claim this token. Continue?"),
+                    })));
+                }
+                let c = self.connector.as_ref().ok_or_else(no_network)?;
+                let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
+                Ok(NetStep::Fetch(NetJob {
+                    op: NetOp::Claim {
+                        conn: mc_core::Id::<()>::new().to_string(),
+                        home: home.into(),
+                        label: a.label,
+                        provider: a.provider,
+                    },
+                    requests: vec![claim_request(&claim)],
+                    fetcher: c.fetcher.clone(),
+                }))
+            }
+            "connect.resume" => {
+                let a: ConnRef = crate::parse_args(args)?;
+                let c = self.connector.as_ref().ok_or_else(no_network)?;
+                self.read_phase(store, actor, |ctx| {
+                    let conn = find_conn(ctx, &a.connection)?;
+                    if conn.status == "revoked" {
+                        return Err(rejected(
+                            "access was revoked; reconnect with a new setup token",
+                        ));
+                    }
+                    let access = access_of(ctx, c, &conn)?;
+                    Ok(NetStep::Fetch(info_job(c, &conn.id, &access)))
+                })
+            }
+            "connect.sync" => {
+                let a: SyncArgs = crate::parse_args(args)?;
+                let c = self.connector.as_ref().ok_or_else(no_network)?;
+                let (plans, requests) =
+                    self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &a))?;
+                Ok(NetStep::Fetch(NetJob {
+                    op: NetOp::Sync {
+                        by_user: a.now,
+                        plans,
+                    },
+                    requests,
+                    fetcher: c.fetcher.clone(),
+                }))
+            }
+            other => Err(CommandError::UnknownCommand(other.to_owned())),
+        }
+    }
+
+    /// Continue a network command with the answers of its requests.
+    pub fn net_resume(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        f: Fetched,
+    ) -> CommandResult<NetStep> {
+        if f.cancelled {
+            return Err(CommandError::Coded {
+                code: "cancelled",
+                message: "Cancelled; nothing was recorded.".into(),
+            });
+        }
+        let c = self.connector.as_ref().ok_or_else(no_network)?;
+        let first = f
+            .responses
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Err(FetchError::Network("no answer".into())));
+        match f.op {
+            NetOp::Claim {
+                conn,
+                home,
+                label,
+                provider,
+            } => {
+                let resp = first.map_err(|e| rejected(format!("the claim failed: {e}")))?;
+                match resp.status {
+                    200 => {}
+                    403 => {
+                        return Err(CommandError::Coded {
+                            code: "token_used",
+                            message: TOKEN_USED.into(),
+                        });
+                    }
+                    s => return Err(rejected(format!("the claim failed (HTTP {s})"))),
+                }
+                let access =
+                    simplefin::parse_access_url(&resp.body).map_err(|e| rejected(e.to_string()))?;
+                let credential = String::from_utf8_lossy(&resp.body).trim().to_owned();
+                // The credential is stored at once: a later failure leaves a connection
+                // that can be resumed without a new token.
+                let book = store.info()?.id;
+                let sid = format!("{book}:{conn}");
+                let now = c.now();
+                if home == "book" {
+                    store.write(|tx| -> CommandResult<()> {
+                        tx.put_secret(&sid, &credential)?;
+                        let mut idx = index_parse(tx.get_secret(&index_key(&book))?);
+                        idx.push(IndexEntry {
+                            id: sid.clone(),
+                            at: now,
+                        });
+                        tx.put_secret(&index_key(&book), &index_text(&idx))?;
+                        Ok(())
+                    })?;
+                } else {
+                    c.secrets.put(&sid, &credential).map_err(|e| {
+                        rejected(format!("the credential store refused the credential: {e}"))
+                    })?;
+                    os_index_change(c, &book, |idx| {
+                        idx.push(IndexEntry {
+                            id: sid.clone(),
+                            at: now,
+                        })
+                    });
+                }
+                let spec = self.connect_spec("connect.add")?;
+                let audit = json!({"provider": provider, "label": label});
+                let host = access.url.host.clone();
+                self.execute(store, actor, spec, audit, None, &|ctx, _| {
+                    let label = label
+                        .clone()
+                        .map(|l| mc_core::text::clean(&l, 100).text.trim().to_owned())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| host.clone());
+                    let doc = ConnDoc {
+                        id: conn.clone(),
+                        provider: PROVIDER.into(),
+                        label,
+                        status: "unfinished".into(),
+                        secret_ref: Some(SecretRef {
+                            store: home.clone(),
+                            id: sid.clone(),
+                        }),
+                        created_at: now_rfc3339()?,
+                        last_sync_at: None,
+                        last_success: None,
+                        last_error: None,
+                        host: host.clone(),
+                        version: 1,
+                        connections: Vec::new(),
+                        errors: Vec::new(),
+                        requests: Vec::new(),
+                        failures: 0,
+                        next_retry_at: None,
+                    };
+                    save_conn(ctx, &doc)?;
+                    conn_json(ctx, &doc)
+                })?;
+                Ok(NetStep::Fetch(info_job(c, &conn, &access)))
+            }
+            NetOp::Info { conn } => {
+                let version = match &first {
+                    Ok(r) if r.status == 200 => simplefin::parse_info(&r.body)
+                        .map(|v| simplefin::choose_version(&v))
+                        .unwrap_or(1),
+                    _ => 1,
+                };
+                self.read_phase(store, actor, |ctx| {
+                    let doc = find_conn(ctx, &conn)?;
+                    let access = access_of(ctx, c, &doc)?;
+                    Ok(NetStep::Fetch(NetJob {
+                        op: NetOp::Accounts {
+                            conn: conn.clone(),
+                            version,
+                        },
+                        requests: vec![get_req(
+                            &access,
+                            &format!("/accounts?version={version}&balances-only=1"),
+                            simplefin::MAX_RESPONSE_BYTES,
+                        )],
+                        fetcher: c.fetcher.clone(),
+                    }))
+                })
+            }
+            NetOp::Accounts { conn, version } => {
+                let spec = self.connect_spec("connect.resume")?;
+                let v = self.execute(
+                    store,
+                    actor,
+                    spec,
+                    json!({"connection": conn}),
+                    None,
+                    &|ctx, _| apply_accounts(ctx, c, &conn, version, &first),
+                )?;
+                Ok(NetStep::Done(v))
+            }
+            NetOp::Sync { by_user, plans } => {
+                let spec = self.connect_spec("connect.sync")?;
+                let v = self.execute(
+                    store,
+                    actor,
+                    spec,
+                    json!({"now": by_user}),
+                    None,
+                    &|ctx, _| apply_sync(ctx, c, &plans, &f.responses),
+                )?;
+                Ok(NetStep::Done(v))
+            }
+        }
+    }
+
+    /// Run a network command to the end on this thread (CLI, MCP, tests).
+    pub(crate) fn run_network(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        name: &str,
+        args: Value,
+    ) -> CommandResult<Value> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut step = self.net_start(store, actor, name, args)?;
+        loop {
+            match step {
+                NetStep::Done(v) => return Ok(v),
+                NetStep::Fetch(job) => {
+                    let fetched = job.fetch(&cancel);
+                    step = self.net_resume(store, actor, fetched)?;
+                }
+            }
+        }
+    }
+}
+
+/// The remote accounts answer of a new or resumed connection.
+fn apply_accounts(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    conn_id: &str,
+    version: u8,
+    resp: &Result<HttpResponse, FetchError>,
+) -> CommandResult<Value> {
+    let mut conn = find_conn(ctx, conn_id)?;
+    conn.version = version;
+    match resp {
+        Ok(r) if r.status == 200 => match simplefin::parse_account_set(&r.body) {
+            Ok(set) => {
+                conn.status = "active".into();
+                conn.last_error = None;
+                apply_set_meta(ctx, &mut conn, &set, None)?;
+            }
+            Err(e) => note_error(
+                &mut conn,
+                "bad_response",
+                &format!("The provider's answer was refused: {e}"),
+            ),
+        },
+        Ok(r) => {
+            if matches!(r.status, 402 | 403) {
+                apply_status(&mut conn, r.status, c.now());
+            } else {
+                note_error(
+                    &mut conn,
+                    "server",
+                    &format!(
+                        "The provider answered with HTTP {}; resume to try again.",
+                        r.status
+                    ),
+                );
+            }
+        }
+        Err(e) => note_error(&mut conn, "network", &e.to_string()),
+    }
+    save_conn(ctx, &conn)?;
+    let mut v = conn_json(ctx, &conn)?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("resumable".into(), json!(conn.status == "unfinished"));
+    }
+    Ok(v)
+}
+
+/// The requests of a sync, decided in a read transaction.
+fn plan_sync(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    a: &SyncArgs,
+) -> CommandResult<(Vec<SyncPlan>, Vec<HttpRequest>)> {
     let now = c.now();
     let targets: Vec<ConnDoc> = match &a.connection {
         Some(r) => vec![find_conn(ctx, r)?],
@@ -882,8 +1284,9 @@ fn sync(ctx: &Ctx<'_>, a: SyncArgs) -> CommandResult<Value> {
             .collect(),
     };
     let interval = crate::module_settings::get_i64(ctx, "bank-feeds.sync_interval_hours")?.max(1);
-    let mut out = Vec::new();
-    for mut conn in targets {
+    let mut plans = Vec::new();
+    let mut requests = Vec::new();
+    for conn in targets {
         if a.scheduled
             && conn
                 .last_success
@@ -891,80 +1294,76 @@ fn sync(ctx: &Ctx<'_>, a: SyncArgs) -> CommandResult<Value> {
         {
             continue;
         }
-        let result = sync_one(ctx, c, &mut conn, now, a.now)?;
-        save_conn(ctx, &conn)?;
-        out.push(result);
+        let action = match plan_one(ctx, c, &conn, now, a.now)? {
+            Ok(req) => {
+                requests.push(req);
+                PlanAction::Fetch(requests.len() - 1)
+            }
+            Err(a) => a,
+        };
+        plans.push(SyncPlan {
+            conn: conn.id.clone(),
+            action,
+        });
     }
-    Ok(json!({ "connections": out }))
+    Ok((plans, requests))
 }
 
-fn skip(conn: &ConnDoc, reason: &str) -> Value {
-    json!({"connection": conn.id, "label": conn.label, "status": conn.status, "skipped": reason})
-}
-
-fn sync_one(
+/// One connection's request, or why it is not fetched.
+fn plan_one(
     ctx: &Ctx<'_>,
     c: &Connector,
-    conn: &mut ConnDoc,
+    conn: &ConnDoc,
     now: i64,
     by_user: bool,
-) -> CommandResult<Value> {
+) -> CommandResult<Result<HttpRequest, PlanAction>> {
+    let skip = |m: &str| Ok(Err(PlanAction::Skip(m.to_owned())));
     match conn.status.as_str() {
-        "disabled" => return Ok(skip(conn, "the connection is disabled")),
-        "revoked" => {
-            return Ok(skip(
-                conn,
-                "access was revoked; reconnect with a new setup token",
-            ));
-        }
+        "disabled" => return skip("the connection is disabled"),
+        "revoked" => return skip("access was revoked; reconnect with a new setup token"),
+        "unfinished" => return skip("the connection is not finished; resume it"),
         _ => {}
     }
-    conn.requests.retain(|t| now.saturating_sub(*t) < DAY);
-    if conn.requests.len() >= MAX_PER_DAY {
-        return Ok(skip(conn, "24 syncs today already; try again tomorrow"));
+    let recent: Vec<i64> = conn
+        .requests
+        .iter()
+        .copied()
+        .filter(|t| now.saturating_sub(*t) < DAY)
+        .collect();
+    if recent.len() >= MAX_PER_DAY {
+        return skip("24 syncs today already; try again tomorrow");
     }
     if !by_user {
-        if conn.requests.iter().any(|t| now.saturating_sub(*t) < HOUR) {
-            return Ok(skip(conn, "synced less than an hour ago"));
+        if recent.iter().any(|t| now.saturating_sub(*t) < HOUR) {
+            return skip("synced less than an hour ago");
         }
         if conn.next_retry_at.is_some_and(|t| now < t) {
-            return Ok(skip(conn, "waiting before the next try"));
+            return skip("waiting before the next try");
         }
     }
     let Some(sref) = conn.secret_ref.clone() else {
-        return Ok(skip(conn, "the connection has no credential; reconnect"));
+        return skip("the connection has no credential; reconnect");
     };
     let Some(credential) = get_secret(ctx, c, &sref)? else {
-        conn.status = "needs_attention".into();
-        note_error(
-            conn,
-            "credential_missing",
-            "credential not found on this computer — reconnect",
-        );
-        return Ok(skip(
-            conn,
-            "credential not found on this computer — reconnect",
-        ));
+        return Ok(Err(PlanAction::MissingCredential));
     };
-    let access = simplefin::parse_access_url(credential.as_bytes())
-        .map_err(|_| rejected("the stored credential is damaged; reconnect"))?;
-    let mut all_links = links(ctx, &conn.id)?;
-    let linked: Vec<usize> = all_links
+    let Ok(access) = simplefin::parse_access_url(credential.as_bytes()) else {
+        return skip("the stored credential is damaged; reconnect");
+    };
+    let all_links = links(ctx, &conn.id)?;
+    let linked: Vec<&LinkDoc> = all_links
         .iter()
-        .enumerate()
-        .filter(|(_, l)| l.active && l.account.is_some())
-        .map(|(i, _)| i)
+        .filter(|l| l.active && l.account.is_some())
         .collect();
     if linked.is_empty() {
-        return Ok(skip(conn, "no remote account is linked yet"));
+        return skip("no remote account is linked yet");
     }
     let today =
         simplefin::epoch_date(now, c.utc_offset_secs).map_err(|e| invalid(e.to_string()))?;
     let history = crate::module_settings::get_i64(ctx, "bank-feeds.history_days_first_sync")?;
     let history = i32::try_from(history).unwrap_or(90);
     let mut start = today;
-    for i in &linked {
-        let Some(l) = all_links.get(*i) else { continue };
+    for l in &linked {
         let s = match l.last_success {
             Some(t) => simplefin::epoch_date(t, c.utc_offset_secs)
                 .map_err(|e| invalid(e.to_string()))?
@@ -979,27 +1378,73 @@ fn sync_one(
             start = s;
         }
     }
-    let pending = linked
-        .iter()
-        .filter_map(|i| all_links.get(*i))
-        .any(|l| l.include_pending);
     let mut q = format!(
         "/accounts?version={}&start-date={}",
         conn.version,
         simplefin::date_epoch(start)
     );
-    if pending {
+    if linked.iter().any(|l| l.include_pending) {
         q.push_str("&pending=1");
     }
-    for i in &linked {
-        if let Some(l) = all_links.get(*i) {
-            q.push_str("&account=");
-            q.push_str(&query_escape(&l.remote_account_id));
+    for l in &linked {
+        q.push_str("&account=");
+        q.push_str(&query_escape(&l.remote_account_id));
+    }
+    Ok(Ok(get_req(&access, &q, simplefin::MAX_RESPONSE_BYTES)))
+}
+
+/// Apply a sync's answers in one write.
+fn apply_sync(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    plans: &[SyncPlan],
+    responses: &[Result<HttpResponse, FetchError>],
+) -> CommandResult<Value> {
+    ctx.quiet_noop.set(true);
+    let now = c.now();
+    let mut out = Vec::new();
+    for plan in plans {
+        let mut conn = find_conn(ctx, &plan.conn)?;
+        match &plan.action {
+            PlanAction::Skip(r) => out.push(skip(&conn, r)),
+            PlanAction::MissingCredential => {
+                let m = "credential not found on this computer — reconnect";
+                conn.status = "needs_attention".into();
+                note_error(&mut conn, "credential_missing", m);
+                save_conn(ctx, &conn)?;
+                out.push(skip(&conn, m));
+            }
+            PlanAction::Fetch(i) => {
+                conn.requests.retain(|t| now.saturating_sub(*t) < DAY);
+                conn.requests.push(now);
+                conn.last_sync_at = Some(now_rfc3339()?);
+                let resp = responses
+                    .get(*i)
+                    .cloned()
+                    .unwrap_or_else(|| Err(FetchError::Network("no answer".into())));
+                let v = apply_fetch(ctx, c, &mut conn, now, resp)?;
+                save_conn(ctx, &conn)?;
+                out.push(v);
+            }
         }
     }
-    conn.requests.push(now);
-    conn.last_sync_at = Some(now_rfc3339()?);
-    let resp = match send(c, &get_req(&access, &q, simplefin::MAX_RESPONSE_BYTES)) {
+    Ok(json!({ "connections": out }))
+}
+
+fn error_json(conn: &ConnDoc) -> Value {
+    json!({"connection": conn.id, "label": conn.label, "status": conn.status,
+        "error": conn.last_error})
+}
+
+/// One connection's `/accounts` answer: statuses, links and the staged batch.
+fn apply_fetch(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    conn: &mut ConnDoc,
+    now: i64,
+    resp: Result<HttpResponse, FetchError>,
+) -> CommandResult<Value> {
+    let resp = match resp {
         Ok(r) => r,
         Err(e) => {
             let code = match e {
@@ -1008,18 +1453,12 @@ fn sync_one(
             };
             note_error(conn, code, &e.to_string());
             backoff(conn, now);
-            return Ok(
-                json!({"connection": conn.id, "label": conn.label, "status": conn.status,
-                "error": conn.last_error}),
-            );
+            return Ok(error_json(conn));
         }
     };
     if resp.status != 200 {
         apply_status(conn, resp.status, now);
-        return Ok(
-            json!({"connection": conn.id, "label": conn.label, "status": conn.status,
-            "error": conn.last_error}),
-        );
+        return Ok(error_json(conn));
     }
     let set = match simplefin::parse_account_set(&resp.body) {
         Ok(s) => s,
@@ -1030,20 +1469,18 @@ fn sync_one(
                 &format!("The provider's answer was refused: {e}"),
             );
             backoff(conn, now);
-            return Ok(
-                json!({"connection": conn.id, "label": conn.label, "status": conn.status,
-                "error": conn.last_error}),
-            );
+            return Ok(error_json(conn));
         }
     };
+    let today =
+        simplefin::epoch_date(now, c.utc_offset_secs).map_err(|e| invalid(e.to_string()))?;
     conn.status = "active".into();
     conn.last_error = None;
     conn.failures = 0;
     conn.next_retry_at = None;
     apply_set_meta(ctx, conn, &set, Some(&today.to_string()))?;
-    all_links = links(ctx, &conn.id)?;
+    let mut all_links = links(ctx, &conn.id)?;
     let (statement, auto, staged_links) = build_statement(ctx, c, conn, &set, &all_links)?;
-    // Seen accounts were fetched successfully.
     for l in all_links
         .iter_mut()
         .filter(|l| staged_links.contains(&l.id))
@@ -1052,12 +1489,7 @@ fn sync_one(
         save_link(ctx, l)?;
     }
     conn.last_success = Some(now);
-    let fetched: Vec<String> = statement
-        .sections
-        .iter()
-        .flat_map(|s| s.rows.iter().filter_map(|r| r.external_id.clone()))
-        .collect();
-    retire_pending(ctx, conn, &fetched)?;
+    retire_pending(ctx, conn)?;
     if statement.row_count() == 0 {
         return Ok(
             json!({"connection": conn.id, "label": conn.label, "status": conn.status,
@@ -1101,6 +1533,105 @@ fn sync_one(
         "batch": batch_id, "counts": counts, "new": new, "committed": committed,
         "errors": conn.errors,
     }))
+}
+
+// ----- credential index (unused credentials) -------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IndexEntry {
+    id: String,
+    /// Epoch seconds the credential was stored.
+    at: i64,
+}
+
+fn index_key(book: &str) -> String {
+    format!("{book}:index")
+}
+
+fn index_parse(raw: Option<String>) -> Vec<IndexEntry> {
+    raw.and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default()
+}
+
+fn index_text(idx: &[IndexEntry]) -> String {
+    serde_json::to_string(idx).unwrap_or_else(|_| "[]".into())
+}
+
+/// Change the OS store's credential index (best effort: the index only feeds the
+/// "Unused credential" list).
+fn os_index_change(c: &Connector, book: &str, f: impl FnOnce(&mut Vec<IndexEntry>)) {
+    let key = index_key(book);
+    let mut idx = index_parse(c.secrets.get(&key).ok().flatten());
+    f(&mut idx);
+    let _ = c.secrets.put(&key, &index_text(&idx));
+}
+
+fn book_index_change(
+    ctx: &Ctx<'_>,
+    book: &str,
+    f: impl FnOnce(&mut Vec<IndexEntry>),
+) -> CommandResult<()> {
+    let key = index_key(book);
+    let mut idx = index_parse(ctx.tx.get_secret(&key)?);
+    f(&mut idx);
+    ctx.tx.put_secret(&key, &index_text(&idx))?;
+    Ok(())
+}
+
+fn unused(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
+    let book = ctx.tx.info()?.id;
+    let now = ctx.connector.map(Connector::now).unwrap_or(i64::MAX);
+    let known: Vec<String> = connections(ctx)?
+        .into_iter()
+        .filter_map(|c| c.secret_ref.map(|r| r.id))
+        .collect();
+    let mut entries: Vec<(IndexEntry, &str)> = index_parse(ctx.tx.get_secret(&index_key(&book))?)
+        .into_iter()
+        .map(|e| (e, "book"))
+        .collect();
+    if let Some(c) = ctx.connector.filter(|c| c.secrets.available()) {
+        entries.extend(
+            index_parse(c.secrets.get(&index_key(&book)).ok().flatten())
+                .into_iter()
+                .map(|e| (e, "os")),
+        );
+    }
+    Ok(Value::Array(
+        entries
+            .into_iter()
+            .filter(|(e, _)| !known.contains(&e.id) && now.saturating_sub(e.at) >= DAY)
+            .map(|(e, store)| json!({"credential": e.id, "store": store, "stored_at": e.at}))
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CredentialRef {
+    /// The credential's id (from `connect.unused`).
+    credential: String,
+}
+
+fn delete_credential(ctx: &Ctx<'_>, a: CredentialRef) -> CommandResult<Value> {
+    let book = ctx.tx.info()?.id;
+    if !a.credential.starts_with(&format!("{book}:")) || a.credential == index_key(&book) {
+        return Err(invalid("not a credential of this book"));
+    }
+    if connections(ctx)?
+        .iter()
+        .any(|c| c.secret_ref.as_ref().is_some_and(|r| r.id == a.credential))
+    {
+        return Err(rejected(
+            "this credential belongs to a connection; disconnect it instead",
+        ));
+    }
+    ctx.tx.delete_secret(&a.credential)?;
+    book_index_change(ctx, &book, |idx| idx.retain(|e| e.id != a.credential))?;
+    if let Some(c) = ctx.connector {
+        let _ = c.secrets.delete(&a.credential);
+        os_index_change(c, &book, |idx| idx.retain(|e| e.id != a.credential));
+    }
+    Ok(json!({"deleted": a.credential}))
 }
 
 fn query_escape(s: &str) -> String {
@@ -1241,7 +1772,7 @@ fn section_of(
 /// Pending rows of this connection's earlier staged batches are skipped: the new
 /// fetch stages their posted (or still pending) version, and a pending transaction
 /// that disappeared at the bank is dropped.
-fn retire_pending(ctx: &Ctx<'_>, conn: &ConnDoc, _fetched: &[String]) -> CommandResult<()> {
+fn retire_pending(ctx: &Ctx<'_>, conn: &ConnDoc) -> CommandResult<()> {
     for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
         let Ok(b) = serde_json::from_value::<crate::import::BatchDoc>(d.json) else {
             continue;
@@ -1411,6 +1942,10 @@ pub struct FakeState {
     pub requests: Vec<(HttpMethod, String, bool)>,
     /// The Access URL handed out by claims.
     pub access_url: String,
+    /// Delay transaction fetches (`/accounts` with a start date) by this long.
+    pub delay_ms: u64,
+    /// Answer `/accounts` of balances (the account listing) with this status instead.
+    pub list_status: Option<u16>,
 }
 
 impl FakeSimplefin {
@@ -1453,6 +1988,10 @@ impl FakeSimplefin {
 
 impl Fetcher for FakeSimplefin {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, FetchError> {
+        let delay = self.state.lock().map(|s| s.delay_ms).unwrap_or_default();
+        if delay > 0 && req.url.contains("start-date=") {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
         let mut s = self
             .state
             .lock()
@@ -1486,6 +2025,13 @@ impl Fetcher for FakeSimplefin {
             if req.basic.is_none() {
                 return Ok(HttpResponse {
                     status: 403,
+                    body: Vec::new(),
+                });
+            }
+            let listing = req.url.contains("balances-only=1");
+            if let (true, Some(st)) = (listing, s.list_status) {
+                return Ok(HttpResponse {
+                    status: st,
                     body: Vec::new(),
                 });
             }
@@ -1524,8 +2070,17 @@ impl MemorySecrets {
         }
     }
 
+    /// The stored credentials (the "Unused credential" index left out).
     pub fn all(&self) -> BTreeMap<String, String> {
-        self.values.lock().map(|v| v.clone()).unwrap_or_default()
+        self.values
+            .lock()
+            .map(|v| {
+                v.iter()
+                    .filter(|(k, _)| !k.ends_with(":index"))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -1557,5 +2112,92 @@ impl SecretStore for MemorySecrets {
             .map_err(|_| "locked".to_owned())?
             .remove(id);
         Ok(())
+    }
+}
+
+// ----- background runs ------------------------------------------------------------------
+
+/// Runs network commands in the background for a front end that owns a [`Session`]:
+/// requests go out on their own threads with no book transaction open, while the
+/// session keeps serving other commands; [`NetRunner::poll`] applies finished answers
+/// in short writes.
+#[derive(Default)]
+pub struct NetRunner {
+    next: u64,
+    jobs: Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    done: std::sync::Arc<std::sync::Mutex<Vec<(u64, Fetched)>>>,
+    finished: Vec<(u64, CommandResult<Value>)>,
+}
+
+impl std::fmt::Debug for NetRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetRunner")
+            .field("running", &self.running())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NetRunner {
+    /// Start a network command; returns its job id.
+    pub fn start(&mut self, s: &mut crate::Session, command: &str, args: Value) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        match s.net_start(command, args) {
+            Ok(NetStep::Fetch(job)) => self.spawn(id, job),
+            Ok(NetStep::Done(v)) => self.finished.push((id, Ok(v))),
+            Err(e) => self.finished.push((id, Err(e))),
+        }
+        id
+    }
+
+    fn spawn(&mut self, id: u64, job: NetJob) {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.jobs.push((id, cancel.clone()));
+        let done = self.done.clone();
+        let spawned = std::thread::Builder::new()
+            .name("mc-net".into())
+            .spawn(move || {
+                let f = job.fetch(&cancel);
+                if let Ok(mut d) = done.lock() {
+                    d.push((id, f));
+                }
+            });
+        if spawned.is_err() {
+            self.jobs.retain(|j| j.0 != id);
+            self.finished.push((
+                id,
+                Err(CommandError::Rejected("could not start the request".into())),
+            ));
+        }
+    }
+
+    /// Stop waiting for a job: its answers are discarded and nothing is recorded.
+    pub fn cancel(&mut self, id: u64) {
+        if let Some((_, c)) = self.jobs.iter().find(|j| j.0 == id) {
+            c.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Jobs still waiting for answers.
+    pub fn running(&self) -> Vec<u64> {
+        self.jobs.iter().map(|j| j.0).collect()
+    }
+
+    /// Apply finished answers; returns the jobs that ended.
+    pub fn poll(&mut self, s: &mut crate::Session) -> Vec<(u64, CommandResult<Value>)> {
+        let ready: Vec<(u64, Fetched)> = self
+            .done
+            .lock()
+            .map(|mut d| std::mem::take(&mut *d))
+            .unwrap_or_default();
+        for (id, f) in ready {
+            self.jobs.retain(|j| j.0 != id);
+            match s.net_resume(f) {
+                Ok(NetStep::Fetch(job)) => self.spawn(id, job),
+                Ok(NetStep::Done(v)) => self.finished.push((id, Ok(v))),
+                Err(e) => self.finished.push((id, Err(e))),
+            }
+        }
+        std::mem::take(&mut self.finished)
     }
 }

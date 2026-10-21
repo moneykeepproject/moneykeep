@@ -182,6 +182,25 @@ impl Session {
         self.registry.connector_mut()
     }
 
+    /// Start a network command (see [`crate::connect::NetRunner`]).
+    pub fn net_start(
+        &mut self,
+        command: &str,
+        args: Value,
+    ) -> CommandResult<crate::connect::NetStep> {
+        self.registry
+            .net_start(&mut self.store, &self.actor, command, args)
+    }
+
+    /// Continue a network command with its answers.
+    pub fn net_resume(
+        &mut self,
+        fetched: crate::connect::Fetched,
+    ) -> CommandResult<crate::connect::NetStep> {
+        self.registry
+            .net_resume(&mut self.store, &self.actor, fetched)
+    }
+
     /// Run a registry command as this session's actor.
     pub fn invoke(&mut self, command: &str, args: Value) -> CommandResult<Value> {
         self.registry

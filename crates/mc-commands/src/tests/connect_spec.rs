@@ -43,7 +43,7 @@ struct Feed {
 
 fn connector(fake: &FakeSimplefin, secrets: &MemorySecrets, now: i64) -> Connector {
     Connector {
-        fetcher: Box::new(fake.clone()),
+        fetcher: std::sync::Arc::new(fake.clone()),
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(now),
@@ -572,4 +572,180 @@ fn credential_missing_and_disconnect() {
         json!({"setup_input": FakeSimplefin::token("z"), "confirm": true}),
     );
     assert!(e.to_string().contains("network"));
+}
+
+fn session_with(fake: &FakeSimplefin, secrets: &MemorySecrets) -> (crate::Session, String) {
+    let mut s = crate::Session::in_memory("T", "USD", "app").unwrap();
+    s.set_connector(connector(fake, secrets, OCT1));
+    for (c, a) in [
+        ("module.enable", json!({"module": "bank-feeds"})),
+        (
+            "account.create",
+            json!({"name": "Checking", "type": "asset", "subtype": "bank"}),
+        ),
+    ] {
+        s.invoke(c, a).unwrap();
+    }
+    let c = s
+        .invoke(
+            "connect.add",
+            json!({"setup_input": FakeSimplefin::token("bg"), "label": "My bank", "confirm": true}),
+        )
+        .unwrap();
+    let id = c["id"].as_str().unwrap().to_owned();
+    s.invoke(
+        "connect.link_account",
+        json!({"connection": id, "remote_account": "a1", "account": "Checking", "sync_from": "2026-09-01"}),
+    )
+    .unwrap();
+    (s, id)
+}
+
+fn wait(r: &mut crate::connect::NetRunner, s: &mut crate::Session) -> CommandResult<Value> {
+    for _ in 0..400 {
+        if let Some((_, out)) = r.poll(s).pop() {
+            return out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the job did not finish");
+}
+
+#[test]
+fn at14_other_commands_run_during_a_sync() {
+    let fake = FakeSimplefin::new(V2);
+    let secrets = MemorySecrets::new(true);
+    let (mut s, _) = session_with(&fake, &secrets);
+    fake.state.lock().unwrap().delay_ms = 5000;
+    let mut r = crate::connect::NetRunner::default();
+    let started = std::time::Instant::now();
+    r.start(&mut s, "connect.sync", json!({"now": true}));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let t = std::time::Instant::now();
+    s.invoke("account.register", json!({"account": "Checking"}))
+        .unwrap();
+    s.invoke(
+        "txn.create",
+        json!({"date": "2026-10-01", "payee": "Cash", "splits": [
+        {"account": "Checking", "value": "1.00"}, {"account": "Checking", "value": "-1.00"}]}),
+    )
+    .unwrap();
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(r.running().len(), 1);
+    let out = wait(&mut r, &mut s).unwrap();
+    assert_eq!(out["connections"][0]["new"], 2, "{out}");
+}
+
+#[test]
+fn at15_cancel_records_nothing() {
+    let fake = FakeSimplefin::new(V2);
+    let secrets = MemorySecrets::new(true);
+    let (mut s, id) = session_with(&fake, &secrets);
+    fake.state.lock().unwrap().delay_ms = 5000;
+    let audit_before = s
+        .invoke("audit.list", json!({}))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
+    let before = s.invoke("connect.get", json!({"connection": id})).unwrap();
+    let mut r = crate::connect::NetRunner::default();
+    let job = r.start(&mut s, "connect.sync", json!({"now": true}));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    r.cancel(job);
+    let t = std::time::Instant::now();
+    let e = wait(&mut r, &mut s).unwrap_err();
+    assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(e.code(), "cancelled");
+    assert_eq!(
+        s.invoke("audit.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        audit_before
+    );
+    assert!(
+        s.invoke("import.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        s.invoke("connect.get", json!({"connection": id})).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn at16_resumable_after_a_failure_following_the_claim() {
+    let fake = FakeSimplefin::new(V2);
+    let secrets = MemorySecrets::new(true);
+    let mut f = feed_book(V2);
+    f.fake = fake.clone();
+    f.secrets = secrets.clone();
+    f.b.r.set_connector(connector(&fake, &secrets, OCT1));
+    fake.state.lock().unwrap().list_status = Some(500);
+    let c = add(&mut f, &FakeSimplefin::token("r16"));
+    assert_eq!(c["status"], "unfinished");
+    assert_eq!(c["status_label"], "Not finished");
+    assert_eq!(c["resumable"], true);
+    assert_eq!(secrets.all().len(), 1, "the credential is in the store");
+    let claims = |f: &FakeSimplefin| {
+        f.requests()
+            .iter()
+            .filter(|r| r.0 == HttpMethod::Post)
+            .count()
+    };
+    assert_eq!(claims(&fake), 1);
+    // A sync leaves it alone until it is finished.
+    let out = sync(&mut f, true);
+    assert!(out["connections"].as_array().unwrap().is_empty());
+    fake.state.lock().unwrap().list_status = None;
+    let done = f.b.run("connect.resume", json!({"connection": c["id"]}));
+    assert_eq!(done["status"], "active");
+    assert_eq!(done["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(claims(&fake), 1, "no new claim");
+    // A credential whose connection record was never written is listed after a day.
+    let mut g = feed_book(V2);
+    let book = g.b.s.info().unwrap().id;
+    use crate::connect::SecretStore;
+    g.secrets
+        .put(
+            &format!("{book}:orphan"),
+            "https://u:p@bridge.test/simplefin",
+        )
+        .unwrap();
+    g.secrets
+        .put(
+            &format!("{book}:index"),
+            &json!([{"id": format!("{book}:orphan"), "at": OCT1 - 3600}]).to_string(),
+        )
+        .unwrap();
+    assert!(
+        g.b.run("connect.unused", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "not yet a day old"
+    );
+    set_now(&mut g, OCT1 + 86_400);
+    let unused = g.b.run("connect.unused", json!({}));
+    assert_eq!(unused[0]["credential"], format!("{book}:orphan"));
+    g.b.run(
+        "connect.delete_credential",
+        json!({"credential": unused[0]["credential"]}),
+    );
+    assert!(g.secrets.all().is_empty());
+    assert!(
+        g.b.run("connect.unused", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

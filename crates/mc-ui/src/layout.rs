@@ -546,3 +546,8 @@ pub fn width_points(width: u32) -> f32 {
 pub fn elapsed_at_least(now: f64, since: f64, secs: f64) -> bool {
     now - since >= secs
 }
+
+/// Whether at least `secs` seconds passed between `then` and `now` (egui input times).
+pub(crate) fn elapsed(now: f64, then: f64, secs: f64) -> bool {
+    now - then >= secs
+}

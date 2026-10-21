@@ -208,7 +208,13 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 Ok(Value::Null)
             }
             Request::Invoke { command, args } => match session.as_mut() {
-                Some(s) => s.invoke(&command, args).map_err(|e| err(&e)),
+                Some(s) => {
+                    // Bank feeds reach the network through mc-connect (connectivity.md).
+                    if s.connector_mut().is_none() {
+                        s.set_connector(mc_connect::connector());
+                    }
+                    s.invoke(&command, args).map_err(|e| err(&e))
+                }
                 None => Err(UiError::new("no_book", "No book is open.")),
             },
             Request::Stop => {

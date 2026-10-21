@@ -39,11 +39,12 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
 }
 
 /// Settings sections, in order.
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 8] = [
     "Display",
     "Operation",
     "Security",
     "Import",
+    "Connections",
     "Definitions",
     "Templates",
     "Features",
@@ -53,10 +54,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Settings");
     // Templates (revision 16) belong to invoicing.
     let invoicing = super::sales::module_on(app, "invoicing");
+    let feeds = super::connections::module_on(app);
     let sections: Vec<&str> = SECTIONS
         .iter()
         .copied()
-        .filter(|s| *s != "Templates" || invoicing)
+        .filter(|s| (*s != "Templates" || invoicing) && (*s != "Connections" || feeds))
         .collect();
     let current = if sections.contains(&app.config.settings_section.as_str()) {
         app.config.settings_section.clone()
@@ -86,10 +88,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "Operation" => operation(app, ui),
                     "Features" => features(app, ui),
                     "Templates" => super::templates::settings_section(app, ui),
+                    "Connections" => super::connections::settings_section(app, ui),
                     _ => display(app, ui),
                 });
         });
     });
+    super::connections::dialogs(app, ui);
 }
 
 /// Settings → Operation (revision 9).

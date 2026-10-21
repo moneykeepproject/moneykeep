@@ -4,6 +4,7 @@
 mod accounts;
 mod budget;
 mod charts;
+mod connections;
 mod corporate;
 mod definitions;
 mod dimensions;
@@ -206,6 +207,7 @@ pub struct App {
     statements: statements::StatementsState,
     templates: templates::TemplatesState,
     iif: iif::IifState,
+    conn: connections::ConnState,
     settings: settings::SettingsState,
     scheduled: scheduled::ScheduledState,
     budget: budget::BudgetState,
@@ -294,6 +296,7 @@ impl App {
             statements: statements::StatementsState::default(),
             templates: templates::TemplatesState::default(),
             iif: iif::IifState::default(),
+            conn: connections::ConnState::default(),
             settings: settings::SettingsState::default(),
             scheduled: scheduled::ScheduledState::default(),
             budget: budget::BudgetState::default(),
@@ -622,6 +625,8 @@ impl App {
         self.message_details = None;
         self.run_due();
         self.refresh_history_hints();
+        // Bank feeds sync on open (revision 17), then hourly checks.
+        self.conn.last_check = None;
     }
 
     /// Enter due occurrences of auto-enter schedules (recorded as actor `schedule`).
@@ -728,6 +733,8 @@ impl App {
         security::dialogs(self, ui);
         if self.screen == Screen::Main {
             definitions::dialogs(self, ui);
+            let now = ui.input(|i| i.time);
+            connections::scheduled(self, now);
         }
         self.flush_config(ui.ctx());
     }
@@ -1134,6 +1141,10 @@ fn is_mutating(command: &str) -> bool {
             | "statement.batch"
             | "late_fee.preview"
             | "export.iif"
+            | "connect.providers"
+            | "connect.list"
+            | "connect.get"
+            | "connect.attention"
     ) && !command.starts_with("report.")
 }
 
@@ -1236,6 +1247,13 @@ pub(crate) fn describe_command(command: &str) -> String {
         "late_fee.assess" => "late fees",
         "import.map_name" => "import name choice",
         "import.create_lists" => "import lists",
+        "connect.add" => "new connection",
+        "connect.link_account" => "account link",
+        "connect.sync" => "bank feed sync",
+        "connect.disconnect" => "disconnect",
+        "connect.set_label" => "connection rename",
+        "connect.disable" => "connection off",
+        "connect.enable" => "connection on",
         other => return other.to_owned(),
     }
     .to_owned()

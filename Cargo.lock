@@ -2413,6 +2413,7 @@ dependencies = [
  "egui",
  "fontdb",
  "mc-commands",
+ "mc-connect",
  "mc-core",
  "mc-ui",
  "mc-watch",

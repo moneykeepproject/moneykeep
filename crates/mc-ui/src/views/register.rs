@@ -348,6 +348,20 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         if ui.checkbox(&mut show, "Show scheduled").changed() {
             app.register.hide_scheduled = !show;
         }
+        // A linked account syncs its connection on request (revision 17).
+        let id = header.at("account").str("id").to_owned();
+        let feed = super::connections::linked_accounts(app)
+            .into_iter()
+            .find(|f| f.0 == id);
+        if let Some((_, conn, label, _)) = feed {
+            if ui
+                .button("Sync now")
+                .on_hover_text(format!("Fetch new transactions from {label}"))
+                .clicked()
+            {
+                super::connections::sync_now(app, &conn);
+            }
+        }
     });
     load_scheduled(app, account);
     keys(app, ui);

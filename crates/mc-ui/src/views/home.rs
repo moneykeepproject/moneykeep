@@ -579,6 +579,26 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
             }
         }
     }
+    // Bank feeds (revision 17): staged feed batches and connections needing attention.
+    let mut conn_items: Vec<String> = Vec::new();
+    if super::connections::module_on(app) {
+        if let Some(a) = app.read("connect.attention", json!({})) {
+            for it in a.as_array().into_iter().flatten() {
+                let msg = it.str("message").to_owned();
+                if it.str("kind") == "batch" {
+                    items.push((
+                        msg,
+                        View::Import {
+                            batch: it.str("batch").to_owned(),
+                        },
+                    ));
+                } else {
+                    conn_items.push(msg.clone());
+                    items.push((msg, View::Settings));
+                }
+            }
+        }
+    }
     let failures = app.schedule_failures.clone();
     if items.is_empty() && failures.is_empty() {
         ui.label("Nothing needs your attention.");
@@ -590,6 +610,9 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
         if ui.link(&label).clicked() {
             if label.contains(" fund is overspent by ") {
                 app.accounts.tab = "fund".into();
+            }
+            if conn_items.contains(&label) {
+                app.config.settings_section = "Connections".into();
             }
             app.navigate(view);
         }

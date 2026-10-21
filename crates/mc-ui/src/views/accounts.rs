@@ -151,6 +151,7 @@ const TREE_ROW_H: f32 = 26.0;
 
 fn account_tree(app: &mut App, ui: &mut Ui) {
     let (list, balances) = super::home::accounts_with_balances(app, true);
+    let feeds = super::connections::linked_accounts(app);
     let spans = crate::layout::columns_in(ui, &TREE_COLS, ui.available_width(), TREE_GAP);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
@@ -174,19 +175,28 @@ fn account_tree(app: &mut App, ui: &mut Ui) {
                         .iter()
                         .find(|(id, _)| id == a.str("id"))
                         .map_or_else(|| "0".to_owned(), |(_, b)| b.clone());
+                    let feed = feeds.iter().find(|f| f.0 == a.str("id")).cloned();
                     tree_row(
                         app,
                         ui,
                         a,
                         &super::home::at_scale(&bal, a.str("commodity")),
                         &spans,
+                        feed.as_ref(),
                     );
                 }
             }
         });
 }
 
-fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, spans: &[(f32, f32)]) {
+fn tree_row(
+    app: &mut App,
+    ui: &mut Ui,
+    a: &Value,
+    balance: &str,
+    spans: &[(f32, f32)],
+    feed: Option<&super::connections::Linked>,
+) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), TREE_ROW_H),
         egui::Sense::hover(),
@@ -203,8 +213,25 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, spans: &[(f32,
         if a.at("placeholder").as_bool() == Some(true) {
             name = name.strong();
         }
-        ui.add(egui::Label::new(name).truncate())
-            .on_hover_text(&full)
+        let r = ui
+            .add(egui::Label::new(name).truncate())
+            .on_hover_text(&full);
+        if let Some((_, _, label, last)) = feed {
+            let when = if last.is_empty() {
+                "not synced yet".to_owned()
+            } else {
+                format!(
+                    "last sync {}",
+                    last.get(..16).unwrap_or(last).replace('T', " ")
+                )
+            };
+            ui.label(widgets::secondary(ui, "feed"))
+                .on_hover_text(format!("Bank feed {label}, {when}"))
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Feed for {full}"))
+                });
+        }
+        r
     });
     crate::layout::put(ui, cell(1), Align::Left, |ui| {
         ui.add(egui::Label::new(widgets::secondary(ui, kind_label(a))).truncate())

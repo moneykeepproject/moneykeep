@@ -20,6 +20,9 @@ const RULES: &[(&str, &[&str])] = &[
         "mc-commands",
         &["mc-core", "mc-import", "mc-ledger", "mc-store"],
     ),
+    // Connectivity: the only network-capable crate (connectivity.md); implements the
+    // registry's fetcher and credential-store interfaces.
+    ("mc-connect", &["mc-commands"]),
     // The MCP front end calls the registry; it opens a store but never runs SQL.
     ("mc-mcp", &["mc-commands", "mc-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
@@ -29,11 +32,18 @@ const RULES: &[(&str, &[&str])] = &[
     // Desktop app: window, dialogs, config, worker thread.
     (
         "moneykeep-app",
-        &["mc-core", "mc-commands", "mc-ui", "mc-watch"],
+        &["mc-core", "mc-commands", "mc-connect", "mc-ui", "mc-watch"],
     ),
     (
         "moneykeep-cli",
-        &["mc-core", "mc-store", "mc-commands", "mc-mcp", "mc-watch"],
+        &[
+            "mc-core",
+            "mc-store",
+            "mc-commands",
+            "mc-connect",
+            "mc-mcp",
+            "mc-watch",
+        ],
     ),
     ("xtask", &[]),
 ];
@@ -42,6 +52,11 @@ const RULES: &[(&str, &[&str])] = &[
 const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     // Only the storage layer talks to SQLite.
     ("rusqlite", &["mc-store"]),
+    // Network and credential-store crates live in mc-connect only.
+    ("ureq", &["mc-connect"]),
+    ("rustls", &["mc-connect"]),
+    ("rustls-native-certs", &["mc-connect"]),
+    ("keyring", &["mc-connect"]),
 ];
 
 /// Crates the import and definition code may not reach, directly or transitively
@@ -111,8 +126,18 @@ const DENIED: &[&str] = &[
     "rustls",
 ];
 
-/// Workspace crates holding the import and definition code paths.
-const GUARDED: &[&str] = &["mc-import", "mc-commands"];
+/// Workspace crates that must stay network-free (input-safety.md R1, connectivity.md):
+/// only `mc-connect` and the apps may reach an HTTP client.
+const GUARDED: &[&str] = &[
+    "mc-core",
+    "mc-ledger",
+    "mc-store",
+    "mc-import",
+    "mc-commands",
+    "mc-ui",
+    "mc-mcp",
+    "mc-watch",
+];
 
 /// Source files that must not use the standard library's file, process or network
 /// APIs (the parsers and the definitions module).
@@ -347,6 +372,22 @@ mod tests {
         );
         let direct = graph(&[("mc-import", &["libloading"])]);
         assert_eq!(denied_reachable(&direct, "mc-import").len(), 1);
+    }
+
+    /// connectivity.md AT12: an HTTP dependency of mc-commands fails the check.
+    #[test]
+    fn http_client_in_commands_fails() {
+        let bad = graph(&[
+            ("mc-commands", &["mc-store", "ureq"]),
+            ("ureq", &["rustls"]),
+        ]);
+        let errs = denied_reachable(&bad, "mc-commands");
+        assert!(errs.iter().any(|e| e.contains("ureq")), "{errs:?}");
+        let via_connect = graph(&[("mc-commands", &["mc-connect"]), ("mc-connect", &["ureq"])]);
+        assert!(!denied_reachable(&via_connect, "mc-commands").is_empty());
+        let ok = graph(&[("mc-connect", &["ureq"])]);
+        assert!(GUARDED.iter().all(|g| denied_reachable(&ok, g).is_empty()));
+        assert!(!GUARDED.contains(&"mc-connect"));
     }
 
     #[test]

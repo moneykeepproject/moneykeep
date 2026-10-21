@@ -476,3 +476,21 @@ fn cli_encrypt_passwd_recovery_decrypt_remove() {
         ["book.decrypted", "book.password_changed", "book.encrypted"]
     );
 }
+
+/// connectivity.md scheduling: `moneykeep sync` runs connect.sync (no connections:
+/// nothing is fetched, nothing reaches the network).
+#[test]
+fn sync_subcommand_runs_connect_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book, "--name", "Feeds", "--currency", "USD"]);
+    let out = bin().args(["sync", book]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("module_disabled"));
+    run_ok(&["run", book, "module.enable", r#"{"module":"bank-feeds"}"#]);
+    let v = run_ok(&["sync", book]);
+    assert_eq!(v["connections"], serde_json::json!([]));
+    let p = run_ok(&["run", book, "connect.providers"]);
+    assert_eq!(p[0]["network"], true);
+}

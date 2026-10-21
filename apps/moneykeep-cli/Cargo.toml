@@ -16,6 +16,7 @@ path = "src/main.rs"
 mc-core.workspace = true
 mc-store.workspace = true
 mc-commands.workspace = true
+mc-connect.workspace = true
 mc-mcp.workspace = true
 mc-watch.workspace = true
 clap.workspace = true

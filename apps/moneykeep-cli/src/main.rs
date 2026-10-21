@@ -169,9 +169,23 @@ enum Cmd {
         #[arg(long, default_value = "cli")]
         actor: String,
     },
+    /// Sync bank feeds and stage new transactions for review (connect.sync); for the
+    /// user's own scheduler.
+    Sync {
+        path: PathBuf,
+        /// Only this connection (id or label).
+        #[arg(long)]
+        connection: Option<String>,
+        /// Sync even if synced within the hour.
+        #[arg(long)]
+        now: bool,
+    },
     /// Watch the book's import folder until interrupted (setting import.watch_folder).
     Watch {
         path: PathBuf,
+        /// Also sync bank feeds on their interval (bank-feeds.sync_interval_hours).
+        #[arg(long)]
+        feeds: bool,
         /// Seconds a file must stay unchanged before it is imported.
         #[arg(long, default_value_t = 2)]
         settle: u64,
@@ -300,6 +314,13 @@ impl Secrets {
 }
 
 /// Run one registry command against a book file.
+/// The registry with network access for bank feeds (connectivity.md).
+fn networked() -> Registry {
+    let mut r = Registry::with_builtins();
+    r.set_connector(mc_connect::connector());
+    r
+}
+
 fn invoke(
     secrets: &Secrets,
     path: &Path,
@@ -307,7 +328,7 @@ fn invoke(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let registry = Registry::with_builtins();
+    let registry = networked();
     let mut store = secrets.store(path)?;
     registry
         .invoke_with(
@@ -460,7 +481,7 @@ fn run(cli: Cli) -> Result<Value, Value> {
         }
         Cmd::Mcp { path, read_only } => {
             let store = s.store(&path)?;
-            let mut server = mc_mcp::Server::new(store, read_only);
+            let mut server = mc_mcp::Server::with_registry(networked(), store, read_only);
             let stdin = std::io::stdin();
             server
                 .serve(stdin.lock(), std::io::stdout().lock())
@@ -514,19 +535,57 @@ fn run(cli: Cli) -> Result<Value, Value> {
                 "date_order": if dmy { "dmy" } else { "mdy" },
             }),
         ),
-        Cmd::Watch { path, settle, once } => run_watch(s, &path, settle, once),
+        Cmd::Sync {
+            path,
+            connection,
+            now,
+        } => invoke(
+            s,
+            &path,
+            "sync",
+            "connect.sync",
+            json!({ "connection": connection, "now": now }),
+        ),
+        Cmd::Watch {
+            path,
+            settle,
+            once,
+            feeds,
+        } => run_watch(s, &path, settle, once, feeds),
         Cmd::History { path, limit } => {
             invoke(s, &path, "cli", "history.list", json!({ "limit": limit }))
         }
     }
 }
 
-fn run_watch(secrets: &Secrets, path: &Path, settle: u64, once: bool) -> Result<Value, Value> {
-    let registry = Registry::with_builtins();
+fn run_watch(
+    secrets: &Secrets,
+    path: &Path,
+    settle: u64,
+    once: bool,
+    feeds: bool,
+) -> Result<Value, Value> {
+    let registry = networked();
     let mut store = secrets.store(path)?;
     let mut watcher = watch::Watcher::new(std::time::Duration::from_secs(settle));
     let mut all = Vec::new();
+    let mut last_feeds: Option<std::time::Instant> = None;
     loop {
+        // Feeds: checked every 15 minutes; connect.sync applies the interval setting.
+        if feeds && last_feeds.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(900)) {
+            last_feeds = Some(std::time::Instant::now());
+            let v = match registry.invoke(
+                &mut store,
+                &Actor("sync".into()),
+                "connect.sync",
+                json!({ "scheduled": true }),
+            ) {
+                Ok(v) => json!({ "feeds": v }),
+                Err(e) => json!({ "feeds": e.to_json() }),
+            };
+            eprintln!("{}", mc_core::text::terminal_safe(&v.to_string()));
+            all.push(v);
+        }
         let outcomes = watcher
             .pass(&registry, &mut store)
             .map_err(|e| error("watch_error", e))?;

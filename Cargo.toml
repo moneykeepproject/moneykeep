@@ -7,6 +7,7 @@ members = [
     "crates/mc-store",
     "crates/mc-ui",
     "crates/mc-commands",
+    "crates/mc-connect",
     "crates/mc-import",
     "crates/mc-ledger",
     "crates/mc-mcp",
@@ -33,6 +34,7 @@ mc-ledger = { path = "crates/mc-ledger" }
 mc-mcp = { path = "crates/mc-mcp" }
 mc-watch = { path = "crates/mc-watch" }
 mc-ui = { path = "crates/mc-ui" }
+mc-connect = { path = "crates/mc-connect" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

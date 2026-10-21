@@ -253,6 +253,21 @@ CREATE INDEX bill_doc_grp ON bill_doc (grp, ord);
 CREATE INDEX bill_payment_grp ON bill_payment (grp, ord);
 "#,
     },
+    Migration {
+        version: 11,
+        name: "class, location and fund tags on splits; dimensions; document templates",
+        fix: None,
+        sql: r#"
+-- Dimension tags (business-dimensions.md): record ids, NULL when untagged.
+ALTER TABLE split ADD COLUMN class_id TEXT;
+ALTER TABLE split ADD COLUMN location_id TEXT;
+ALTER TABLE split ADD COLUMN fund_id TEXT;
+-- Classes, locations and funds, grouped by dimension.
+CREATE TABLE dimension (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Document templates (logos as re-encoded RGB rasters).
+CREATE TABLE template (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

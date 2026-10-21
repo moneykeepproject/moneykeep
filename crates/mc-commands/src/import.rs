@@ -123,6 +123,12 @@ pub(crate) struct BatchDoc {
     /// review command and re-checked at commit (input-safety.md R4).
     #[serde(default)]
     pub proposal: Option<String>,
+    /// IIF: account, class and name texts of the file with the user's mapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<crate::iif::NameMap>,
+    /// IIF: list records offered for creation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<mc_import::ListItem>,
 }
 
 /// The other side of a proposed split.
@@ -222,6 +228,9 @@ pub(crate) struct RowDoc {
     pub warnings: Vec<String>,
     pub overrides: Overrides,
     pub result: Option<Value>,
+    /// Class, location and fund from rules (or the file), as record ids.
+    #[serde(default, skip_serializing_if = "mc_core::SplitTags::is_empty")]
+    pub tags: mc_core::SplitTags,
 }
 
 fn to_doc<T: Serialize>(id: &str, grp: Option<&str>, ord: i64, v: &T) -> CommandResult<Doc> {
@@ -322,6 +331,7 @@ fn infer_format(name: Option<&str>) -> Option<&'static str> {
     let ext = lower.rsplit('.').next()?;
     match ext {
         "qif" => Some("qif"),
+        "iif" => Some("iif"),
         "csv" => Some("csv"),
         "ofx" | "qfx" | "qbo" => Some("ofx"),
         "json" => Some("json"),
@@ -382,6 +392,12 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
                     date_order: a.date_order.unwrap_or_default(),
                     decimal_comma: a.decimal_comma,
                 },
+            };
+            Ok(Parsed::Statement(p.parse(bytes).map_err(invalid)?, None))
+        }
+        "iif" => {
+            let p = mc_import::IifParser {
+                date_order: a.date_order.unwrap_or_default(),
             };
             Ok(Parsed::Statement(p.parse(bytes).map_err(invalid)?, None))
         }
@@ -592,7 +608,12 @@ fn stage_statement_with(
         warnings: statement.warnings.clone(),
         sections,
         proposal: None,
+        names: Vec::new(),
+        lists: Vec::new(),
     };
+    if format == "iif" {
+        crate::iif::init_names(ctx, &mut batch, &statement)?;
+    }
     let ord = i64::try_from(n + 1).unwrap_or(i64::MAX);
     ctx.save_doc(
         DocTable::ImportBatch,
@@ -617,6 +638,7 @@ fn stage_statement_with(
                 memo: raw.memo.clone(),
                 needs_review: false,
                 rule_ids: Vec::new(),
+                tags: mc_core::SplitTags::default(),
                 warnings: Vec::new(),
                 overrides: Overrides::default(),
                 result: None,
@@ -634,7 +656,11 @@ fn stage_statement_with(
     sealed_json(ctx, &batch.id)
 }
 
-fn check_section_account(chart: &Chart, sec: &SectionDoc, account: AccountId) -> CommandResult<()> {
+pub(crate) fn check_section_account(
+    chart: &Chart,
+    sec: &SectionDoc,
+    account: AccountId,
+) -> CommandResult<()> {
     let acc = chart
         .get(account)
         .ok_or_else(|| CommandError::NotFound("account".into()))?;
@@ -778,6 +804,10 @@ struct Env<'c> {
     rules: Vec<mc_import::Rule>,
     window: i64,
     ctx: &'c Ctx<'c>,
+    /// IIF names mapped in review: lower-cased account text → account.
+    account_map: HashMap<String, AccountId>,
+    /// IIF class text (lower-cased) → class id.
+    class_map: HashMap<String, String>,
 }
 
 /// Recompute fingerprints, classification and proposals for every row of a batch.
@@ -790,6 +820,8 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
             .collect::<CommandResult<_>>()?,
         window: match_window(ctx)?,
         ctx,
+        account_map: crate::iif::account_map(batch),
+        class_map: crate::iif::class_map(batch),
     };
     let mut rows = load_rows(ctx, &batch.id)?;
     rows.sort_by_key(row_ord);
@@ -1084,6 +1116,21 @@ fn find_match(
     Ok(best.map(|s| (s.txn_id, s.index)))
 }
 
+/// Tags the file itself gives a row (an IIF `CLASS` mapped in review).
+fn file_tags(env: &Env<'_>, row: &RowDoc) -> mc_core::SplitTags {
+    let class = row
+        .raw
+        .class_hint
+        .as_deref()
+        .or_else(|| row.raw.splits.iter().find_map(|s| s.class_hint.as_deref()))
+        .and_then(|c| env.class_map.get(&c.trim().to_lowercase()).cloned());
+    mc_core::SplitTags {
+        class,
+        location: None,
+        fund: None,
+    }
+}
+
 fn propose_other(
     env: &Env<'_>,
     row: &mut RowDoc,
@@ -1098,6 +1145,7 @@ fn propose_other(
         value: -amount,
         memo: String::new(),
     };
+    row.tags = file_tags(env, row);
     // A user's choice always wins.
     if let Some(a) = row.overrides.other {
         row.other = vec![single(Other::Account(a))];
@@ -1116,14 +1164,21 @@ fn propose_other(
             let mut out = Vec::new();
             for s in &row.raw.splits {
                 let value = -s.amount;
-                let acc = resolve_hint(
-                    ctx,
-                    chart,
-                    &s.category_hint,
-                    target,
-                    section_name,
-                    &row.raw.payee,
-                )?
+                let mapped = env
+                    .account_map
+                    .get(&s.category_hint.trim().to_lowercase())
+                    .copied();
+                let acc = match mapped {
+                    Some(a) => Some(a),
+                    None => resolve_hint(
+                        ctx,
+                        chart,
+                        &s.category_hint,
+                        target,
+                        section_name,
+                        &row.raw.payee,
+                    )?,
+                }
                 .map_or_else(|| Other::uncategorized_for(value), Other::Account);
                 out.push(ProposedSplit {
                     account: acc,
@@ -1162,6 +1217,15 @@ fn propose_other(
     row.warnings.extend(warnings);
     if !out.rule_ids.is_empty() {
         row.rule_ids = out.rule_ids.clone();
+        for (slot, v) in [
+            (&mut row.tags.class, &out.class),
+            (&mut row.tags.location, &out.location),
+            (&mut row.tags.fund, &out.fund),
+        ] {
+            if v.is_some() {
+                slot.clone_from(v);
+            }
+        }
         if row.overrides.payee.is_none() {
             if let Some(p) = &out.payee {
                 row.payee = p.clone();
@@ -1469,6 +1533,7 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
         "created_at": batch.created_at, "source": batch.source, "sha256": batch.digest,
         "actor": batch.actor, "warnings": batch.warnings, "sections": sections,
         "counts": counts, "rows": row_values, "inv_rows": inv_rows,
+        "names": crate::iif::names_json(ctx, &batch)?, "lists": batch.lists,
     }))
 }
 
@@ -1908,6 +1973,11 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                     memo: None,
                     reconcile: cleared_state(&batch.format, row.raw.cleared),
                     fingerprint: Some(fp.clone()),
+                    tags: mc_core::SplitTags {
+                        class: None,
+                        location: row.tags.location.clone(),
+                        fund: row.tags.fund.clone(),
+                    },
                 }];
                 for p in &row.other {
                     let acc = uncategorized_account(ctx, p.account, &currency)?;
@@ -1918,6 +1988,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                         memo: (!p.memo.trim().is_empty()).then(|| p.memo.trim().to_owned()),
                         reconcile: Reconcile::New,
                         fingerprint: None,
+                        tags: row.tags.clone(),
                     });
                 }
                 // Other-side accounts in another commodity need a quantity; imports

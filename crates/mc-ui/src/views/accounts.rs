@@ -8,7 +8,7 @@ use super::{App, View};
 use crate::layout::{Align, Col};
 
 /// Friendly account kinds → (type, subtype).
-pub(crate) const KINDS: [(&str, &str, &str); 12] = [
+pub(crate) const KINDS: [(&str, &str, &str); 13] = [
     ("Bank account", "asset", "bank"),
     ("Cash", "asset", "cash"),
     ("Credit card", "liability", "credit-card"),
@@ -21,6 +21,7 @@ pub(crate) const KINDS: [(&str, &str, &str); 12] = [
     ("Income category", "income", "income"),
     ("Expense category", "expense", "expense"),
     ("Equity", "equity", "owner-equity"),
+    ("Cost of goods sold", "expense", "cost-of-goods"),
 ];
 
 #[derive(Debug, Default, Clone)]
@@ -98,6 +99,7 @@ pub(crate) fn kind_label(a: &Value) -> &'static str {
         (_, "other-liability") => "Other debt",
         (_, "opening-balances") => "Opening balances",
         (_, "owner-equity") => "Equity",
+        (_, "cost-of-goods") => "Cost of goods sold",
         ("asset", _) => "Other asset",
         ("liability", _) => "Debt",
         ("equity", _) => "Equity",

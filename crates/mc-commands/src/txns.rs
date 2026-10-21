@@ -89,6 +89,15 @@ pub(crate) struct SplitInput {
     pub quantity: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo: Option<String>,
+    /// Class (id or name; "" for none). Modules classes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Location (id or name; "" for none). Module locations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Fund (id or name; "" for none = General). Module funds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -158,6 +167,13 @@ pub(crate) fn build(
             memo: clean(s.memo),
             reconcile: Reconcile::New,
             fingerprint: None,
+            tags: crate::dimensions::resolve_tags(
+                ctx,
+                s.class.as_deref(),
+                s.location.as_deref(),
+                s.fund.as_deref(),
+            )
+            .map_err(|e| CommandError::InvalidArgs(format!("split {i}: {e}")))?,
         });
     }
     sort_splits(&mut splits);
@@ -225,6 +241,10 @@ pub(crate) fn validate_change(
         let gate = !ctx.restoring.get()
             && old.is_none_or(|o| o.currency != n.currency || o.splits != n.splits);
         check_transaction(n, &facts, &rules(ctx)?, gate)?;
+        if !ctx.restoring.get() && old.is_none_or(|o| o.splits != n.splits || o.status != n.status)
+        {
+            crate::dimensions::check_required(ctx, n)?;
+        }
     }
     check_archived_untouched(old, new, &facts)?;
     if !ctx.unreconciling.get() {
@@ -257,7 +277,24 @@ pub(crate) fn txn_json(chart: &Chart, t: &Transaction) -> CommandResult<Value> {
 }
 
 fn respond(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<Value> {
-    txn_json(&Chart::load(ctx)?, t)
+    let mut v = txn_json(&Chart::load(ctx)?, t)?;
+    if let Some(splits) = v.get_mut("splits").and_then(Value::as_array_mut) {
+        for (s, orig) in splits.iter_mut().zip(&t.splits) {
+            if orig.tags.is_empty() {
+                continue;
+            }
+            let names = crate::dimensions::tag_names(ctx, &orig.tags)?;
+            if let Some(o) = s.as_object_mut() {
+                o.insert("tag_names".into(), names);
+            }
+        }
+    }
+    if let Some(expense) = crate::dimensions::release_of(ctx, t.id)? {
+        if let Some(o) = v.as_object_mut() {
+            o.insert("release_for".into(), json!(expense));
+        }
+    }
+    Ok(v)
 }
 
 // ----- commands ------------------------------------------------------------
@@ -310,13 +347,41 @@ struct UpdateArgs {
 fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     let old = load(ctx, a.id)?;
     let chart = Chart::load(ctx)?;
+    // Tags not given keep the old split's tags (same account, in order).
+    let mut used = vec![false; old.splits.len()];
+    let mut splits = a.splits;
+    for s in &mut splits {
+        let Ok(acc) = chart.resolve(&s.account) else {
+            continue;
+        };
+        let Some(k) = old
+            .splits
+            .iter()
+            .enumerate()
+            .position(|(k, o)| o.account == acc.id && !used.get(k).copied().unwrap_or(true))
+        else {
+            continue;
+        };
+        if let (Some(slot), Some(o)) = (used.get_mut(k), old.splits.get(k)) {
+            *slot = true;
+            if s.class.is_none() {
+                s.class.clone_from(&o.tags.class);
+            }
+            if s.location.is_none() {
+                s.location.clone_from(&o.tags.location);
+            }
+            if s.fund.is_none() {
+                s.fund.clone_from(&o.tags.fund);
+            }
+        }
+    }
     let input = TxnInput {
         date: a.date,
         currency: a.currency,
         payee: a.payee,
         number: a.number,
         memo: a.memo,
-        splits: a.splits,
+        splits,
     };
     let mut new = build(ctx, &chart, input, old.id, old.entered_at.clone())?;
     new.status = old.status;
@@ -425,6 +490,7 @@ fn reverse(ctx: &Ctx<'_>, a: ReverseArgs) -> CommandResult<Value> {
             memo: s.memo.clone(),
             reconcile: Reconcile::New,
             fingerprint: None,
+            tags: s.tags.clone(),
         })
         .collect();
     sort_splits(&mut splits);

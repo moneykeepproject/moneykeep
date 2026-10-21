@@ -1279,6 +1279,7 @@ pub(crate) fn split_of(account: AccountId, value: Decimal, quantity: Decimal) ->
         memo: None,
         reconcile: Reconcile::New,
         fingerprint: None,
+        tags: Default::default(),
     }
 }
 

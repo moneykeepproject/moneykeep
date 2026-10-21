@@ -19,6 +19,9 @@ pub struct RawSplit {
     pub category_hint: String,
     pub amount: Decimal,
     pub memo: String,
+    /// The source's class for this split (IIF `CLASS`).
+    #[serde(default)]
+    pub class_hint: Option<String>,
 }
 
 /// One transaction row, from the account holder's view (+ in, − out).
@@ -52,6 +55,9 @@ pub struct RawRow {
     /// What text cleaning changed (input-safety.md R3).
     #[serde(default)]
     pub cleaned: Vec<String>,
+    /// The source's class for the row (IIF `CLASS` on the `TRNS` row).
+    #[serde(default)]
+    pub class_hint: Option<String>,
 }
 
 /// A closing balance carried by the source (OFX ledger balance, CSV balance column).
@@ -216,6 +222,22 @@ pub struct Statement {
     pub sections: Vec<Section>,
     /// Non-fatal notes (e.g. "missing final ^", "skipped: investment records (2)").
     pub warnings: Vec<String>,
+    /// List records offered for creation (IIF `ACCNT`, `CUST`, `VEND`, `CLASS`).
+    #[serde(default)]
+    pub lists: Vec<ListItem>,
+}
+
+/// A list record named by a file (names only, plus address lines).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListItem {
+    /// `account`, `customer`, `vendor` or `class`.
+    pub kind: String,
+    pub name: String,
+    /// The source's account type text (IIF `ACCNTTYPE`), for accounts.
+    #[serde(default)]
+    pub account_type: Option<String>,
+    #[serde(default)]
+    pub address: Vec<String>,
 }
 
 impl Statement {

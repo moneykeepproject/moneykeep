@@ -466,6 +466,7 @@ fn finish(ctx: &Ctx<'_>, a: FinishArgs) -> CommandResult<Value> {
                 memo: None,
                 reconcile: Reconcile::Reconciled,
                 fingerprint: None,
+                tags: Default::default(),
             },
             Split {
                 account: other,
@@ -474,6 +475,7 @@ fn finish(ctx: &Ctx<'_>, a: FinishArgs) -> CommandResult<Value> {
                 memo: None,
                 reconcile: Reconcile::New,
                 fingerprint: None,
+                tags: Default::default(),
             },
         ];
         sort_splits(&mut splits);

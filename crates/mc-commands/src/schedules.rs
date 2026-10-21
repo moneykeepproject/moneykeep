@@ -688,6 +688,9 @@ fn from_txn(ctx: &Ctx<'_>, a: FromTxnArgs) -> CommandResult<Value> {
                 value: s.value,
                 quantity: (s.quantity != s.value).then_some(s.quantity),
                 memo: s.memo.clone(),
+                class: s.tags.class.clone(),
+                location: s.tags.location.clone(),
+                fund: s.tags.fund.clone(),
             })
             .collect(),
     };

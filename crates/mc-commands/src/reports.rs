@@ -1041,7 +1041,10 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
         Some(x) => Some(x),
         None => match crate::sales_reports::export(ctx, &name, args.clone())? {
             Some(x) => Some(x),
-            None => crate::purchase_reports::export(ctx, &name, args.clone())?,
+            None => match crate::purchase_reports::export(ctx, &name, args.clone())? {
+                Some(x) => Some(x),
+                None => crate::dimension_reports::export(ctx, &name, args.clone())?,
+            },
         },
     };
     if let Some((data, content)) = other {

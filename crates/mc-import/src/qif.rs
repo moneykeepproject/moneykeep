@@ -329,11 +329,13 @@ fn bank_row(r: &Record, checks: &mut DateCheck, opts: QifOptions) -> ImportResul
                 category_hint: cat,
                 amount: amt.ok_or_else(|| ImportError::at(line, "split has no amount ($)"))?,
                 memo,
+                class_hint: None,
             })
         })
         .collect::<ImportResult<Vec<_>>>()?;
     Ok(RawRow {
         cleaned: Vec::new(),
+        class_hint: None,
         external_id: None,
         date,
         amount,

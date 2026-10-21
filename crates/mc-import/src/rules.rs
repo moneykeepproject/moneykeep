@@ -68,11 +68,31 @@ pub struct SplitShare {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    SetAccount { account: String },
-    SetPayee { payee: String },
-    SetMemo { memo: String },
-    Split { shares: Vec<SplitShare> },
+    SetAccount {
+        account: String,
+    },
+    SetPayee {
+        payee: String,
+    },
+    SetMemo {
+        memo: String,
+    },
+    Split {
+        shares: Vec<SplitShare>,
+    },
     Skip,
+    /// Tag the row's category split with a class (stored as the class id).
+    SetClass {
+        class: String,
+    },
+    /// Tag with a location (stored as the location id).
+    SetLocation {
+        location: String,
+    },
+    /// Tag with a fund (stored as the fund id).
+    SetFund {
+        fund: String,
+    },
 }
 
 /// A stored rule.
@@ -111,6 +131,9 @@ pub struct RuleOutcome {
     pub memo: Option<String>,
     pub split: Option<Vec<SplitShare>>,
     pub skip: bool,
+    pub class: Option<String>,
+    pub location: Option<String>,
+    pub fund: Option<String>,
 }
 
 const MAX_REGEX_LEN: usize = 200;
@@ -362,6 +385,9 @@ pub fn evaluate_rules(
                 Action::SetPayee { payee } => out.payee = Some(payee.clone()),
                 Action::SetMemo { memo } => out.memo = Some(memo.clone()),
                 Action::Skip => out.skip = true,
+                Action::SetClass { class } => out.class = Some(class.clone()),
+                Action::SetLocation { location } => out.location = Some(location.clone()),
+                Action::SetFund { fund } => out.fund = Some(fund.clone()),
             }
         }
         if rule.stop {

@@ -327,6 +327,34 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Thresholds,
         "{}",
     ),
+    d(
+        "classes.required",
+        "Class required",
+        "Income and expense lines cannot be saved without a class.",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "locations.required",
+        "Location required",
+        "Income and expense lines cannot be saved without a location.",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "funds.auto_release",
+        "Release restricted spending automatically",
+        "An expense tagged to a fund with donor restrictions creates the matching release from restriction.",
+        Kind::Bool,
+        "true",
+    ),
+    d(
+        "funds.balance_by_fund",
+        "Balance each fund separately",
+        "Reserved for self-balancing fund ledgers; not available yet.",
+        Kind::Bool,
+        "false",
+    ),
 ];
 
 fn module_of(key: &str) -> &str {
@@ -789,6 +817,11 @@ fn set_setting(ctx: &Ctx<'_>, a: SetArgs) -> CommandResult<Value> {
     } else {
         Some(validate(ctx, d, &a.value)?)
     };
+    if d.key == "funds.balance_by_fund" && stored == Some(Value::Bool(true)) {
+        return Err(CommandError::Rejected(
+            "self-balancing fund ledgers are not available yet".into(),
+        ));
+    }
     ctx.save_setting(module, d.key, stored.as_ref())?;
     let value = get(ctx, d.key)?;
     Ok(json!({"key": d.key, "value": value, "shown": shown(ctx, d, &value)?}))

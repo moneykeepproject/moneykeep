@@ -108,6 +108,34 @@ fn resolve_actions(chart: &Chart, actions: &mut [Action]) -> CommandResult<()> {
     Ok(())
 }
 
+/// Store tag actions with record ids (names or ids accepted).
+fn resolve_tag_actions(ctx: &Ctx<'_>, actions: &mut [Action]) -> CommandResult<()> {
+    use crate::dimensions::resolve_tags;
+    for a in actions {
+        match a {
+            Action::SetClass { class } => {
+                *class = resolve_tags(ctx, Some(class), None, None)?
+                    .class
+                    .ok_or_else(|| CommandError::InvalidArgs("set_class needs a class".into()))?;
+            }
+            Action::SetLocation { location } => {
+                *location = resolve_tags(ctx, None, Some(location), None)?
+                    .location
+                    .ok_or_else(|| {
+                        CommandError::InvalidArgs("set_location needs a location".into())
+                    })?;
+            }
+            Action::SetFund { fund } => {
+                *fund = resolve_tags(ctx, None, None, Some(fund))?
+                    .fund
+                    .ok_or_else(|| CommandError::InvalidArgs("set_fund needs a fund".into()))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn resolve_targets(chart: &Chart, accounts: &[String]) -> CommandResult<Vec<AccountId>> {
     accounts
         .iter()
@@ -186,6 +214,7 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let mut actions = a.actions;
     resolve_actions(&chart, &mut actions)?;
+    resolve_tag_actions(ctx, &mut actions)?;
     let rule = Rule {
         id: Id::<RuleKind>::new(),
         name: a.name.trim().to_owned(),
@@ -257,6 +286,7 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if let Some(mut actions) = a.actions {
         resolve_actions(&chart, &mut actions)?;
+        resolve_tag_actions(ctx, &mut actions)?;
         rule.actions = actions;
     }
     if let Some(s) = a.stop {

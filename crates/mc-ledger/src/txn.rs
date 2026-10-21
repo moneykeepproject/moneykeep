@@ -386,6 +386,7 @@ mod tests {
             memo: None,
             reconcile: Reconcile::New,
             fingerprint: None,
+            tags: Default::default(),
         }
     }
 

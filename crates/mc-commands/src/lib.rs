@@ -10,7 +10,10 @@ mod builtin;
 mod changes;
 mod corporate;
 mod definitions;
+mod dimension_reports;
+mod dimensions;
 mod history;
+mod iif;
 mod import;
 mod inv_import;
 mod inv_reports;
@@ -224,6 +227,8 @@ pub struct Ctx<'a> {
     /// When set and the command changed nothing, no audit entry is written (a
     /// scheduler run that found nothing due leaves no trace).
     pub(crate) quiet_noop: Cell<bool>,
+    /// Set while an automatic fund release is being written (no recursion).
+    pub(crate) syncing: Cell<bool>,
 }
 
 impl std::fmt::Debug for dyn FileReader + '_ {
@@ -245,6 +250,7 @@ impl<'a> Ctx<'a> {
             files: None,
             unreconciling: Cell::new(false),
             actor_as: RefCell::new(None),
+            syncing: Cell::new(false),
             quiet_noop: Cell::new(false),
         }
     }
@@ -317,6 +323,9 @@ impl Registry {
         sales::register(&mut r);
         sales_reports::register(&mut r);
         purchases::register(&mut r);
+        dimensions::register(&mut r);
+        dimension_reports::register(&mut r);
+        iif::register(&mut r);
         purchase_reports::register(&mut r);
         r
     }

@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use mc_core::{AccountId, AccountSubtype, AccountType, Date, Decimal, TransactionId, TxnStatus};
+use mc_core::{
+    AccountId, AccountSubtype, AccountType, Date, Decimal, SplitTags, TransactionId, TxnStatus,
+};
 use mc_store::{DocTable, now_rfc3339};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -276,6 +278,13 @@ pub(crate) struct BillLineArg {
     /// The purchase order line (1-based) a received line came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub po_line: Option<usize>,
+    /// Line class, location and fund (override the document's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund: Option<String>,
 }
 
 /// A line as computed.
@@ -290,6 +299,8 @@ pub(crate) struct BillLine {
     pub amount: Decimal,
     #[serde(default)]
     pub po_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
+    pub tags: SplitTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,6 +345,9 @@ pub(crate) struct BillDoc {
     #[serde(default)]
     pub applied: Vec<BillApp>,
     pub created_at: String,
+    /// Document-level class, location and fund (ids).
+    #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
+    pub tags: SplitTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -613,6 +627,13 @@ fn compute(ctx: &Ctx<'_>, lines: &[BillLineArg]) -> CommandResult<(Vec<BillLine>
         if l.amount.is_some_and(|x| decimals(x) > 2) {
             return Err(invalid(format!("line {n}: amount has at most 2 decimals")));
         }
+        let tags = crate::dimensions::resolve_tags(
+            ctx,
+            l.class.as_deref(),
+            l.location.as_deref(),
+            l.fund.as_deref(),
+        )
+        .map_err(|e| invalid(format!("line {n}: {e}")))?;
         let line = match (&l.item, &l.account) {
             (Some(r), _) => {
                 if !items_on {
@@ -645,6 +666,7 @@ fn compute(ctx: &Ctx<'_>, lines: &[BillLineArg]) -> CommandResult<(Vec<BillLine>
                     cost: Some(cost),
                     amount,
                     po_line: l.po_line,
+                    tags: tags.clone(),
                 }
             }
             (None, Some(acc)) => {
@@ -673,6 +695,7 @@ fn compute(ctx: &Ctx<'_>, lines: &[BillLineArg]) -> CommandResult<(Vec<BillLine>
                     cost: l.cost,
                     amount,
                     po_line: l.po_line,
+                    tags: tags.clone(),
                 }
             }
             (None, None) => {
@@ -729,6 +752,13 @@ pub(crate) struct BillArgs {
     /// Purchase orders: expected delivery date.
     #[serde(default)]
     pub expected_date: Option<Date>,
+    /// Document class, location and fund (lines may override; "" clears).
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub fund: Option<String>,
 }
 
 fn vendor_terms(ctx: &Ctx<'_>, v: &Party) -> CommandResult<Value> {
@@ -904,6 +934,13 @@ fn build(
         created_at: base
             .as_ref()
             .map_or_else(now_rfc3339, |b| Ok(b.created_at.clone()))?,
+        tags: crate::dimensions::doc_tags(
+            ctx,
+            a.class.as_deref(),
+            a.location.as_deref(),
+            a.fund.as_deref(),
+            base.as_ref().map(|b| &b.tags),
+        )?,
     })
 }
 
@@ -932,10 +969,14 @@ fn post(ctx: &Ctx<'_>, d: &mut BillDoc) -> CommandResult<()> {
         })
         .to_owned(),
     };
-    let mut splits = vec![cash(ap, mul(-d.total, sign)?, Some(label.clone()))];
+    let mut ap_split = cash(ap, mul(-d.total, sign)?, Some(label.clone()));
+    ap_split.tags = d.tags.clone();
+    let mut splits = vec![ap_split];
     for l in &d.computed {
         let memo = Some(l.description.clone()).filter(|m| !m.is_empty());
-        splits.push(cash(l.account, mul(l.amount, sign)?, memo));
+        let mut sp = cash(l.account, mul(l.amount, sign)?, memo);
+        sp.tags = crate::dimensions::merge(&l.tags, &d.tags);
+        splits.push(sp);
     }
     let memo = d.memo.clone().or(Some(label));
     d.txn = Some(post_txn(ctx, d.txn, d.date, &v.name, memo, splits)?);
@@ -1203,6 +1244,9 @@ fn bill_duplicate(ctx: &Ctx<'_>, a: DuplicateArgs) -> CommandResult<Value> {
                 .collect(),
         ),
         memo: src.memo.clone(),
+        class: src.tags.class.clone(),
+        location: src.tags.location.clone(),
+        fund: src.tags.fund.clone(),
         ..BillArgs::default()
     };
     let mut d = build(ctx, "bill", args, None, true)?;
@@ -1390,6 +1434,7 @@ struct PayInput {
     apply: Option<Vec<ApplyArg>>,
     amount: Option<Decimal>,
     memo: Option<String>,
+    tags: SplitTags,
 }
 
 fn default_method(chart: &Chart, from: AccountId) -> String {
@@ -1493,7 +1538,13 @@ fn pay(ctx: &Ctx<'_>, p: PayInput) -> CommandResult<BillPayment> {
         p.date,
         &p.vendor.name,
         memo,
-        vec![cash(ap, amount, None), cash(p.from, -amount, None)],
+        {
+            let mut v = vec![cash(ap, amount, None), cash(p.from, -amount, None)];
+            for sp in &mut v {
+                sp.tags = p.tags.clone();
+            }
+            v
+        },
         check_number.map(|n| n.to_string()),
     )?;
     let out = BillPayment {
@@ -1539,6 +1590,13 @@ struct PayArgs {
     amount: Option<Decimal>,
     #[serde(default)]
     memo: Option<String>,
+    /// Class, location and fund for the payment's splits.
+    #[serde(default)]
+    class: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    fund: Option<String>,
 }
 
 fn bill_pay(ctx: &Ctx<'_>, a: PayArgs) -> CommandResult<Value> {
@@ -1561,6 +1619,12 @@ fn bill_pay(ctx: &Ctx<'_>, a: PayArgs) -> CommandResult<Value> {
             apply: a.apply,
             amount: a.amount,
             memo: text(a.memo, 1000, "memo")?,
+            tags: crate::dimensions::resolve_tags(
+                ctx,
+                a.class.as_deref(),
+                a.location.as_deref(),
+                a.fund.as_deref(),
+            )?,
         },
     )?;
     payment_json(ctx, &p)
@@ -1633,6 +1697,7 @@ fn bill_pay_many(ctx: &Ctx<'_>, a: PayManyArgs) -> CommandResult<Value> {
                 apply: Some(apply),
                 amount: None,
                 memo: None,
+                tags: SplitTags::default(),
             },
         )?;
         next = p.check_number.map(|n| n.saturating_add(1));
@@ -2273,6 +2338,9 @@ fn po_receive(ctx: &Ctx<'_>, a: ReceiveArgs) -> CommandResult<Value> {
         date: Some(a.date),
         lines: Some(lines),
         memo: po.number.as_ref().map(|n| format!("Received on {n}")),
+        class: po.tags.class.clone(),
+        location: po.tags.location.clone(),
+        fund: po.tags.fund.clone(),
         ..BillArgs::default()
     };
     let mut bill = build(ctx, "bill", args, None, true)?;

@@ -2,8 +2,8 @@
 //! `mc-commands`; this module only reads and writes rows.
 
 use mc_core::{
-    Account, AccountId, CommodityCode, Date, Decimal, Reconcile, Split, Transaction, TransactionId,
-    TxnStatus,
+    Account, AccountId, CommodityCode, Date, Decimal, Reconcile, Split, SplitTags, Transaction,
+    TransactionId, TxnStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -35,6 +35,7 @@ pub struct SplitRow {
     pub value: Decimal,
     pub quantity: Decimal,
     pub reconcile: Reconcile,
+    pub tags: SplitTags,
 }
 
 fn corrupt(what: &str, e: impl std::fmt::Display) -> StoreError {
@@ -108,7 +109,8 @@ pub(crate) fn read_accounts(conn: &Connection) -> StoreResult<Vec<Account>> {
 
 fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
     let mut stmt = conn.prepare(
-        "SELECT account_id, value, quantity, memo, reconcile, import_fingerprint FROM split
+        "SELECT account_id, value, quantity, memo, reconcile, import_fingerprint,
+                class_id, location_id, fund_id FROM split
          WHERE txn_id = ?1 ORDER BY idx",
     )?;
     let raws = stmt
@@ -120,20 +122,28 @@ fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                SplitTags {
+                    class: r.get::<_, Option<String>>(6)?,
+                    location: r.get::<_, Option<String>>(7)?,
+                    fund: r.get::<_, Option<String>>(8)?,
+                },
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     raws.into_iter()
-        .map(|(account, value, quantity, memo, reconcile, fingerprint)| {
-            Ok(Split {
-                account: parse("split account", &account)?,
-                value: parse("split value", &value)?,
-                quantity: parse("split quantity", &quantity)?,
-                memo,
-                reconcile: parse("reconcile", &reconcile)?,
-                fingerprint,
-            })
-        })
+        .map(
+            |(account, value, quantity, memo, reconcile, fingerprint, tags)| {
+                Ok(Split {
+                    account: parse("split account", &account)?,
+                    value: parse("split value", &value)?,
+                    quantity: parse("split quantity", &quantity)?,
+                    memo,
+                    reconcile: parse("reconcile", &reconcile)?,
+                    fingerprint,
+                    tags,
+                })
+            },
+        )
         .collect()
 }
 
@@ -335,8 +345,8 @@ impl WriteTx<'_> {
             .execute("DELETE FROM split WHERE txn_id = ?1", params![id])?;
         let mut stmt = self.tx.prepare(
             "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile,
-                                import_fingerprint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                import_fingerprint, class_id, location_id, fund_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         for (idx, s) in t.splits.iter().enumerate() {
             stmt.execute(params![
@@ -348,6 +358,9 @@ impl WriteTx<'_> {
                 s.memo,
                 s.reconcile.as_str(),
                 s.fingerprint,
+                s.tags.class,
+                s.tags.location,
+                s.tags.fund,
             ])?;
         }
         Ok(())
@@ -408,7 +421,7 @@ impl WriteTx<'_> {
     pub fn posted_splits(&self, as_of: Option<Date>) -> StoreResult<Vec<SplitRow>> {
         let mut stmt = self.tx.prepare(
             "SELECT s.txn_id, s.account_id, t.date, t.status, t.currency, s.value, s.quantity,
-                    s.reconcile
+                    s.reconcile, s.class_id, s.location_id, s.fund_id
              FROM split s JOIN txn t ON t.id = s.txn_id
              WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1)
              ORDER BY t.date, t.entered_at, t.id, s.idx",
@@ -424,11 +437,16 @@ impl WriteTx<'_> {
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    SplitTags {
+                        class: r.get::<_, Option<String>>(8)?,
+                        location: r.get::<_, Option<String>>(9)?,
+                        fund: r.get::<_, Option<String>>(10)?,
+                    },
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
-            .map(|(txn, acct, date, status, cur, value, qty, rec)| {
+            .map(|(txn, acct, date, status, cur, value, qty, rec, tags)| {
                 Ok(SplitRow {
                     txn_id: parse("transaction id", &txn)?,
                     account: parse("account id", &acct)?,
@@ -438,6 +456,7 @@ impl WriteTx<'_> {
                     value: parse("value", &value)?,
                     quantity: parse("quantity", &qty)?,
                     reconcile: parse("reconcile", &rec)?,
+                    tags,
                 })
             })
             .collect()
@@ -495,6 +514,8 @@ pub enum DocTable {
     BillDoc,
     BillPayment,
     TxnLink,
+    Dimension,
+    Template,
 }
 
 impl DocTable {
@@ -526,6 +547,8 @@ impl DocTable {
             DocTable::BillDoc => "bill_doc",
             DocTable::BillPayment => "bill_payment",
             DocTable::TxnLink => "txn_link",
+            DocTable::Dimension => "dimension",
+            DocTable::Template => "template",
         }
     }
 }

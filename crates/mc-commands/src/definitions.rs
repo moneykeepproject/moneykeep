@@ -149,7 +149,11 @@ fn type_word(t: AccountType) -> Option<&'static str> {
 /// A rule as stored, with its category references written as paths; `None` when it
 /// names a non-category account (or targets specific accounts) and so cannot be
 /// written to a definition.
-fn rule_canonical(chart: &Chart, r: &mc_import::Rule) -> Result<Value, String> {
+fn rule_canonical(
+    chart: &Chart,
+    tag_names: &HashMap<String, String>,
+    r: &mc_import::Rule,
+) -> Result<Value, String> {
     if !r.accounts.is_empty() {
         return Err("it applies only to specific accounts".into());
     }
@@ -182,6 +186,21 @@ fn rule_canonical(chart: &Chart, r: &mc_import::Rule) -> Result<Value, String> {
                     })
                     .collect::<Result<_, String>>()?,
             },
+            Action::SetClass { class } => Action::SetClass {
+                class: tag_names
+                    .get(class)
+                    .cloned()
+                    .unwrap_or_else(|| class.clone()),
+            },
+            Action::SetLocation { location } => Action::SetLocation {
+                location: tag_names
+                    .get(location)
+                    .cloned()
+                    .unwrap_or_else(|| location.clone()),
+            },
+            Action::SetFund { fund } => Action::SetFund {
+                fund: tag_names.get(fund).cloned().unwrap_or_else(|| fund.clone()),
+            },
             other => other.clone(),
         });
     }
@@ -203,6 +222,8 @@ struct Book {
     inv: HashMap<String, InvProfile>,
     rules: Vec<mc_import::Rule>,
     securities: Vec<crate::investments::Security>,
+    /// Class, location and fund id → name.
+    tag_names: HashMap<String, String>,
 }
 
 impl Book {
@@ -226,6 +247,12 @@ impl Book {
             .map(crate::rules::rule_from_doc)
             .collect::<CommandResult<_>>()?;
         let securities = crate::investments::securities(ctx)?;
+        let mut tag_names = HashMap::new();
+        for dim in ["class", "location", "fund"] {
+            for r in crate::dimensions::records(ctx, dim)? {
+                tag_names.insert(r.id, r.name);
+            }
+        }
         Ok(Self {
             chart,
             by_path,
@@ -233,6 +260,7 @@ impl Book {
             inv,
             rules,
             securities,
+            tag_names,
         })
     }
 
@@ -283,7 +311,7 @@ impl Book {
                 .rules
                 .iter()
                 .find(|r| r.id.to_string() == object)
-                .and_then(|r| rule_canonical(&self.chart, r).ok()),
+                .and_then(|r| rule_canonical(&self.chart, &self.tag_names, r).ok()),
         }
     }
 
@@ -310,7 +338,7 @@ impl Book {
             ItemKind::Rule => {
                 // Rule names are not unique: only an identical rule counts.
                 self.rules.iter().find_map(|r| {
-                    let c = rule_canonical(&self.chart, r).ok()?;
+                    let c = rule_canonical(&self.chart, &self.tag_names, r).ok()?;
                     (c == comparable(item)).then(|| (r.id.to_string(), Some(c)))
                 })
             }
@@ -943,6 +971,43 @@ fn apply(
             }
             let mut args = f.clone();
             let mut note = None;
+            // Tag actions naming classes, locations or funds this book lacks: the rule is
+            // installed turned off without them.
+            let mut missing_tags = Vec::new();
+            if let Some(acts) = args.get_mut("actions").and_then(Value::as_array_mut) {
+                acts.retain(|x| {
+                    let (dim, key) = match x.get("action").and_then(Value::as_str) {
+                        Some("set_class") => ("class", "class"),
+                        Some("set_location") => ("location", "location"),
+                        Some("set_fund") => ("fund", "fund"),
+                        _ => return true,
+                    };
+                    let name = x.get(key).and_then(Value::as_str).unwrap_or_default();
+                    let ok = match dim {
+                        "class" => crate::dimensions::resolve_tags(ctx, Some(name), None, None),
+                        "location" => crate::dimensions::resolve_tags(ctx, None, Some(name), None),
+                        _ => crate::dimensions::resolve_tags(ctx, None, None, Some(name)),
+                    }
+                    .is_ok();
+                    if !ok {
+                        missing_tags.push(format!("{dim} {name}"));
+                    }
+                    ok
+                });
+                if acts.is_empty() {
+                    acts.push(json!({"action": "skip"}));
+                }
+            }
+            if !missing_tags.is_empty() {
+                if let Some(o) = args.as_object_mut() {
+                    o.insert("enabled".into(), json!(false));
+                }
+                note = Some(format!(
+                    "rule {} installed turned off: {} does not exist",
+                    item.name,
+                    missing_tags.join(", ")
+                ));
+            }
             if let Some(o) = args.as_object_mut() {
                 if !missing.is_empty() {
                     // Leave the actions out of reach until the categories exist.
@@ -1127,7 +1192,7 @@ fn candidates(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
         .rules
         .iter()
         .map(|r| {
-            let why = rule_canonical(&book.chart, r).err();
+            let why = rule_canonical(&book.chart, &book.tag_names, r).err();
             (
                 r.priority,
                 json!({"id": r.id.to_string(), "name": r.name, "ok": why.is_none(), "reason": why}),
@@ -1379,7 +1444,7 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     chosen.sort_by_key(|r| (r.priority, r.id.to_string()));
     chosen.dedup_by_key(|r| r.id);
     for (i, r) in chosen.iter().enumerate() {
-        match rule_canonical(&book.chart, r) {
+        match rule_canonical(&book.chart, &book.tag_names, r) {
             Ok(c) => {
                 let key = key_for(ItemKind::Rule, &r.id.to_string(), &r.name, &mut used);
                 items.push(DefItem {

@@ -10,6 +10,7 @@ mod decode;
 pub mod definition;
 mod error;
 mod fingerprint;
+mod iif;
 mod invprofile;
 mod ofx;
 mod ofx_inv;
@@ -27,6 +28,7 @@ pub use csv::{
 pub use decode::{decode_cp1252, decode_latin1, decode_text};
 pub use error::{ImportError, ImportResult};
 pub use fingerprint::{content_fingerprint, external_fingerprint, normalise_payee, occurrences};
+pub use iif::{IifParser, IifSplit, IifTxn, trntype_word, write_iif};
 pub use invprofile::{
     ActionRule, InvProfile, MatchType, NEUTRAL_FIELDS, NumberFormat, PositionsSpec, ProfileFormat,
     SecurityRule, SourceRecord, Suggestion, account_from_file_name, builtin_profiles,
@@ -39,8 +41,8 @@ pub use rules::{
     SplitShare, evaluate_rules, split_amount, validate_rule,
 };
 pub use statement::{
-    ClearedFlag, ClosingBalance, InvAction, InvRow, Parser, Position, RawRow, RawSplit, Section,
-    SectionKind, SourceSecurity, Statement,
+    ClearedFlag, ClosingBalance, InvAction, InvRow, ListItem, Parser, Position, RawRow, RawSplit,
+    Section, SectionKind, SourceSecurity, Statement,
 };
 
 /// Largest file accepted for import (50 MB).

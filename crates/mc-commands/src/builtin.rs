@@ -105,6 +105,9 @@ fn module_enable(ctx: &Ctx<'_>, a: ModuleArgs) -> CommandResult<Value> {
             newly_enabled.push(*name);
         }
     }
+    if order.contains(&crate::dimensions::FUNDS) {
+        crate::dimensions::ensure_general(ctx)?;
+    }
     Ok(json!({ "enabled": order, "newly_enabled": newly_enabled }))
 }
 

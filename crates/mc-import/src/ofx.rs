@@ -719,6 +719,7 @@ pub(crate) fn transaction(
     );
     Some(RawRow {
         cleaned: Vec::new(),
+        class_hint: None,
         external_id: Some(fitid),
         date,
         amount,

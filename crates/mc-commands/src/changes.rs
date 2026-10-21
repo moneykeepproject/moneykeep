@@ -47,6 +47,8 @@ pub(crate) enum Kind {
     BillDoc,
     BillPayment,
     TxnLink,
+    Dimension,
+    Template,
 }
 
 impl Kind {
@@ -79,6 +81,8 @@ impl Kind {
             Kind::BillDoc => DocTable::BillDoc,
             Kind::BillPayment => DocTable::BillPayment,
             Kind::TxnLink => DocTable::TxnLink,
+            Kind::Dimension => DocTable::Dimension,
+            Kind::Template => DocTable::Template,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -111,6 +115,8 @@ impl Kind {
             DocTable::BillDoc => Kind::BillDoc,
             DocTable::BillPayment => Kind::BillPayment,
             DocTable::TxnLink => Kind::TxnLink,
+            DocTable::Dimension => Kind::Dimension,
+            DocTable::Template => Kind::Template,
         }
     }
 }
@@ -242,7 +248,7 @@ impl Ctx<'_> {
             old.map(serde_json::to_value).transpose()?,
             Some(serde_json::to_value(new)?),
         );
-        Ok(())
+        crate::dimensions::after_save(self, new)
     }
 
     pub(crate) fn remove_txn(&self, old: &Transaction) -> CommandResult<()> {
@@ -253,7 +259,7 @@ impl Ctx<'_> {
             Some(serde_json::to_value(old)?),
             None,
         );
-        Ok(())
+        crate::dimensions::after_remove(self, old)
     }
 
     fn note_removed_splits(

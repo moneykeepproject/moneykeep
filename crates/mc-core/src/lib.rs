@@ -19,7 +19,8 @@ pub use date::Date;
 pub use error::{CoreError, CoreResult};
 pub use id::{AccountId, BookId, Id, TransactionId};
 pub use ledger::{
-    Account, AccountSubtype, AccountType, Basis, Reconcile, Split, Transaction, TxnStatus,
+    Account, AccountSubtype, AccountType, Basis, Reconcile, Split, SplitTags, Transaction,
+    TxnStatus,
 };
 pub use money::Money;
 

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use mc_core::{
     AccountId, AccountSubtype, AccountType, CommodityCode, Date, Decimal, Reconcile,
-    RoundingStrategy, Split, Transaction, TransactionId, TxnStatus,
+    RoundingStrategy, Split, SplitTags, Transaction, TransactionId, TxnStatus,
 };
 use mc_store::{Doc, DocTable, now_rfc3339};
 use schemars::JsonSchema;
@@ -475,6 +475,7 @@ pub(crate) fn cash(account: AccountId, value: Decimal, memo: Option<String>) -> 
         memo,
         reconcile: Reconcile::New,
         fingerprint: None,
+        tags: Default::default(),
     }
 }
 
@@ -891,6 +892,11 @@ fn party_create(ctx: &Ctx<'_>, mut a: PartyArgs) -> CommandResult<Value> {
     apply_party(ctx, &mut p, a)?;
     save_party(ctx, &p)?;
     party_json(ctx, &p)
+}
+
+/// `party.create` from JSON arguments (IIF lists).
+pub(crate) fn party_create_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    party_create(ctx, crate::parse_args(args)?)
 }
 
 fn party_update(ctx: &Ctx<'_>, mut a: PartyArgs) -> CommandResult<Value> {
@@ -1553,6 +1559,13 @@ pub(crate) struct LineArg {
     /// A subtotal line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subtotal: bool,
+    /// Line class, location and fund (override the document's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund: Option<String>,
 }
 
 /// A line as computed.
@@ -1568,6 +1581,8 @@ pub(crate) struct LineOut {
     pub rate: Option<Decimal>,
     pub amount: Decimal,
     pub taxable: bool,
+    #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
+    pub tags: SplitTags,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1637,6 +1652,9 @@ pub(crate) struct SalesDoc {
     #[serde(default)]
     pub exemption_note: Option<String>,
     pub created_at: String,
+    /// Document-level class, location and fund (ids).
+    #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
+    pub tags: SplitTags,
 }
 
 pub(crate) fn docs(ctx: &Ctx<'_>, kind: &str) -> CommandResult<Vec<SalesDoc>> {
@@ -1704,6 +1722,13 @@ pub(crate) fn compute(
                 return Err(invalid(format!("line {n}: {what} has at most 4 decimals")));
             }
         }
+        let tags = crate::dimensions::resolve_tags(
+            ctx,
+            l.class.as_deref(),
+            l.location.as_deref(),
+            l.fund.as_deref(),
+        )
+        .map_err(|e| invalid(format!("line {n}: {e}")))?;
         let (kind, item, account, desc, rate, taxable, percent) = match (&l.item, &l.account) {
             (Some(r), _) if items_on => {
                 let it = all_items
@@ -1792,6 +1817,7 @@ pub(crate) fn compute(
                 rate,
                 amount,
                 taxable: !share.is_zero(),
+                tags: tags.clone(),
             });
             continue;
         }
@@ -1818,6 +1844,7 @@ pub(crate) fn compute(
             rate,
             amount,
             taxable,
+            tags,
         });
     }
     let mut tax = Vec::new();
@@ -2062,6 +2089,13 @@ pub(crate) struct DocArgs {
     /// Invoices: `draft` or `open` (default open).
     #[serde(default)]
     pub status: Option<String>,
+    /// Document class, location and fund (lines may override; "" clears).
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub fund: Option<String>,
 }
 
 /// The number for a new document: typed (must be unique) or the next in sequence.
@@ -2245,6 +2279,13 @@ fn build(
         created_at: base
             .as_ref()
             .map_or_else(now_rfc3339, |b| Ok(b.created_at.clone()))?,
+        tags: crate::dimensions::doc_tags(
+            ctx,
+            a.class.as_deref(),
+            a.location.as_deref(),
+            a.fund.as_deref(),
+            base.as_ref().map(|b| &b.tags),
+        )?,
     })
 }
 
@@ -2256,24 +2297,37 @@ fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
         Decimal::ONE
     };
     let ar = receivable(ctx)?;
-    let mut by_account: BTreeMap<AccountId, Decimal> = BTreeMap::new();
+    let mut by_account: Vec<((AccountId, SplitTags), Decimal)> = Vec::new();
     for l in d.totals.lines.iter().filter(|l| l.kind != "subtotal") {
         if let Some(a) = l.account {
-            let e = by_account.entry(a).or_default();
-            *e = add(*e, l.amount)?;
+            let key = (a, crate::dimensions::merge(&l.tags, &d.tags));
+            match by_account.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, e)) => *e = add(*e, l.amount)?,
+                None => by_account.push((key, l.amount)),
+            }
         }
     }
-    let mut splits = vec![cash(ar, mul(d.totals.total, sign)?, Some(d.number.clone()))];
-    for (acc, amt) in by_account {
-        splits.push(cash(acc, mul(-amt, sign)?, None));
+    let tagged = |mut s: Split, t: &SplitTags| {
+        s.tags = t.clone();
+        s
+    };
+    let mut splits = vec![tagged(
+        cash(ar, mul(d.totals.total, sign)?, Some(d.number.clone())),
+        &d.tags,
+    )];
+    for ((acc, tags), amt) in by_account {
+        splits.push(tagged(cash(acc, mul(-amt, sign)?, None), &tags));
     }
     if !d.totals.tax.is_empty() {
         let liab = liability(ctx)?;
         for t in &d.totals.tax {
-            splits.push(cash(
-                liab,
-                mul(-t.amount, sign)?,
-                Some(format!("Sales tax: {}", t.name)),
+            splits.push(tagged(
+                cash(
+                    liab,
+                    mul(-t.amount, sign)?,
+                    Some(format!("Sales tax: {}", t.name)),
+                ),
+                &d.tags,
             ));
         }
     }
@@ -2509,6 +2563,9 @@ fn duplicate(ctx: &Ctx<'_>, kind: &str, a: DuplicateArgs) -> CommandResult<Value
         tax_rate: Some(src.tax_rate.clone().unwrap_or_default()),
         memo: src.memo.clone(),
         message: src.message.clone(),
+        class: src.tags.class.clone(),
+        location: src.tags.location.clone(),
+        fund: src.tags.fund.clone(),
         ..DocArgs::default()
     };
     let d = build_doc(ctx, kind, args, None)?;
@@ -2920,6 +2977,13 @@ struct ReceiveArgs {
     apply: Option<Vec<ApplyArg>>,
     #[serde(default)]
     memo: Option<String>,
+    /// Class, location and fund for the payment's splits.
+    #[serde(default)]
+    class: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    fund: Option<String>,
 }
 
 fn deposit_account(ctx: &Ctx<'_>, given: Option<&str>) -> CommandResult<AccountId> {
@@ -2978,7 +3042,19 @@ fn payment_receive(ctx: &Ctx<'_>, a: ReceiveArgs) -> CommandResult<Value> {
                 .map(|r| format!(" {r}"))
                 .unwrap_or_default()
         )),
-        vec![cash(deposit_to, a.amount, None), cash(ar, -a.amount, None)],
+        {
+            let tags = crate::dimensions::resolve_tags(
+                ctx,
+                a.class.as_deref(),
+                a.location.as_deref(),
+                a.fund.as_deref(),
+            )?;
+            let mut v = vec![cash(deposit_to, a.amount, None), cash(ar, -a.amount, None)];
+            for sp in &mut v {
+                sp.tags = tags.clone();
+            }
+            v
+        },
     )?;
     let p = Payment {
         id: new_id(),
@@ -3184,6 +3260,13 @@ struct DepositArgs {
     other_lines: Vec<DepositLine>,
     #[serde(default)]
     memo: Option<String>,
+    /// Class, location and fund for the deposit's splits.
+    #[serde(default)]
+    class: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    fund: Option<String>,
 }
 
 fn deposit_create(ctx: &Ctx<'_>, a: DepositArgs) -> CommandResult<Value> {
@@ -3227,6 +3310,15 @@ fn deposit_create(ctx: &Ctx<'_>, a: DepositArgs) -> CommandResult<Value> {
         total = add(total, l.amount)?;
     }
     splits.push(cash(bank, total, None));
+    let tags = crate::dimensions::resolve_tags(
+        ctx,
+        a.class.as_deref(),
+        a.location.as_deref(),
+        a.fund.as_deref(),
+    )?;
+    for sp in &mut splits {
+        sp.tags = tags.clone();
+    }
     let id = new_id();
     let txn = post_txn(
         ctx,
@@ -3738,6 +3830,9 @@ fn estimate_convert(ctx: &Ctx<'_>, a: ConvertArgs) -> CommandResult<Value> {
         tax_rate: Some(est.tax_rate.clone().unwrap_or_default()),
         message: est.message.clone(),
         memo: est.memo.clone(),
+        class: est.tags.class.clone(),
+        location: est.tags.location.clone(),
+        fund: est.tags.fund.clone(),
         ..DocArgs::default()
     };
     let mut inv = build_doc(ctx, "invoice", args, None)?;

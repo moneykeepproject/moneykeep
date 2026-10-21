@@ -330,6 +330,7 @@ fn ledger_register_perf_100k_rows() {
                         memo: None,
                         reconcile: mc_core::Reconcile::New,
                         fingerprint: None,
+                        tags: Default::default(),
                     },
                     mc_core::Split {
                         account: chk,
@@ -338,6 +339,7 @@ fn ledger_register_perf_100k_rows() {
                         memo: None,
                         reconcile: mc_core::Reconcile::New,
                         fingerprint: None,
+                        tags: Default::default(),
                     },
                 ],
             };

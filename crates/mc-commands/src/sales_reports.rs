@@ -470,6 +470,9 @@ struct BalanceSheetArgs {
     /// Keep this many levels of each account name (default: all).
     #[serde(default)]
     depth: Option<usize>,
+    /// `fund`: a column per fund (module funds).
+    #[serde(default)]
+    columns: Option<String>,
 }
 
 /// The first day of the fiscal year containing `as_of`.
@@ -486,6 +489,19 @@ pub(crate) fn fiscal_year_start(ctx: &Ctx<'_>, as_of: Date) -> CommandResult<Dat
 
 fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
     let as_of = today_or(a.as_of)?;
+    match a.columns.as_deref() {
+        None | Some("total") => {}
+        Some("fund") => {
+            if !module_on(ctx, crate::dimensions::FUNDS)? {
+                return Err(CommandError::ModuleDisabled {
+                    command: "report.balance_sheet".into(),
+                    module: crate::dimensions::FUNDS.into(),
+                });
+            }
+            return crate::dimension_reports::balance_by_fund_at(ctx, as_of);
+        }
+        Some(_) => return Err(CommandError::InvalidArgs("columns is total or fund".into())),
+    }
     let fy = fiscal_year_start(ctx, as_of)?;
     let chart = Chart::load(ctx)?;
     let base: mc_core::CommodityCode = ctx.tx.info()?.base_currency.parse()?;

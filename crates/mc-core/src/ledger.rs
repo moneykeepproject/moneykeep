@@ -104,6 +104,7 @@ string_enum!(
         NetAssets => "net-assets",
         Income => "income",
         Expense => "expense",
+        CostOfGoods => "cost-of-goods",
     }
 );
 
@@ -127,7 +128,7 @@ impl AccountSubtype {
                 AccountType::Equity
             }
             S::Income => AccountType::Income,
-            S::Expense => AccountType::Expense,
+            S::Expense | S::CostOfGoods => AccountType::Expense,
         }
     }
 }
@@ -213,6 +214,26 @@ pub struct Split {
     /// Import fingerprint of the downloaded row this split came from or was matched to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// Class, location and fund tags (business-dimensions.md), as record ids.
+    #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
+    pub tags: SplitTags,
+}
+
+/// The dimension tags of a split: ids of a class, a location and a fund.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SplitTags {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund: Option<String>,
+}
+
+impl SplitTags {
+    pub fn is_empty(&self) -> bool {
+        self.class.is_none() && self.location.is_none() && self.fund.is_none()
+    }
 }
 
 /// A balanced journal entry.

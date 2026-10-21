@@ -39,24 +39,32 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
 }
 
 /// Settings sections, in order.
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 7] = [
     "Display",
     "Operation",
     "Security",
     "Import",
     "Definitions",
+    "Templates",
     "Features",
 ];
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Settings");
-    let current = if SECTIONS.contains(&app.config.settings_section.as_str()) {
+    // Templates (revision 16) belong to invoicing.
+    let invoicing = super::sales::module_on(app, "invoicing");
+    let sections: Vec<&str> = SECTIONS
+        .iter()
+        .copied()
+        .filter(|s| *s != "Templates" || invoicing)
+        .collect();
+    let current = if sections.contains(&app.config.settings_section.as_str()) {
         app.config.settings_section.clone()
     } else {
         "Display".to_owned()
     };
     app.remembered_panel(ui, PanelKind::Settings, 120.0, |app, ui| {
-        for s in SECTIONS {
+        for s in sections.iter().copied() {
             let selected = current == s;
             let resp = ui.selectable_label(selected, s);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, s));
@@ -77,6 +85,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "Definitions" => super::definitions::settings_section(app, ui),
                     "Operation" => operation(app, ui),
                     "Features" => features(app, ui),
+                    "Templates" => super::templates::settings_section(app, ui),
                     _ => display(app, ui),
                 });
         });
@@ -243,6 +252,14 @@ fn setting_field(
             if let Some(v) = picked {
                 save_setting(app, key, v);
             }
+        }
+        "template" => {
+            // Chosen in Settings → Templates.
+            let shown = d.at("shown").as_str().map_or_else(
+                || "Built-in (choose in Settings, Templates)".to_owned(),
+                str::to_owned,
+            );
+            ui.add(egui::Label::new(shown)).accessible_name(label);
         }
         "check_numbers" | "account_list" | "thresholds" => {
             // Edited where they are used: Pay… asks for check numbers, the 1099 tab edits

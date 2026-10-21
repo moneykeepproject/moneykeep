@@ -571,6 +571,14 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
             }
         }
     }
+    // Overspent restricted funds (revision 16).
+    if super::sales::module_on(app, "funds") {
+        if let Some(a) = app.read("fund.attention", json!({"today": today})) {
+            for f in a.as_array().into_iter().flatten() {
+                items.push((f.str("message").to_owned(), View::Accounts));
+            }
+        }
+    }
     let failures = app.schedule_failures.clone();
     if items.is_empty() && failures.is_empty() {
         ui.label("Nothing needs your attention.");
@@ -580,6 +588,9 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
     }
     for (label, view) in items {
         if ui.link(&label).clicked() {
+            if label.contains(" fund is overspent by ") {
+                app.accounts.tab = "fund".into();
+            }
             app.navigate(view);
         }
     }

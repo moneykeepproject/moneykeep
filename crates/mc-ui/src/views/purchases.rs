@@ -55,6 +55,8 @@ pub(crate) struct LineDraft {
     pub quantity: String,
     pub cost: String,
     pub amount: String,
+    /// The line's own class / location / fund (kept through edits).
+    pub tags: super::tags::Tags,
 }
 
 /// The bill / purchase order editor.
@@ -79,6 +81,8 @@ pub(crate) struct Editor {
     pub preview_error: Option<String>,
     pub error: Option<String>,
     pub confirm: Option<&'static str>,
+    /// Document class / location / fund (revision 16).
+    pub tags: super::tags::Tags,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -280,6 +284,7 @@ fn open_editor(app: &mut App, kind: &'static str, id: &str) {
             quantity: l.str("quantity").to_owned(),
             cost: l.str("cost").to_owned(),
             amount: l.str("amount").to_owned(),
+            tags: super::tags::Tags::from_fields(l),
         })
         .collect();
     app.purchases.editor = Some(Editor {
@@ -895,6 +900,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
 // ----- editor ---------------------------------------------------------------------------
 
 fn doc_args(app: &App, e: &Editor, full: bool) -> Value {
+    let tags_on = super::tags::options_of(app);
     let lines: Vec<Value> = e
         .lines
         .iter()
@@ -909,6 +915,7 @@ fn doc_args(app: &App, e: &Editor, full: bool) -> Value {
             put(&mut v, "quantity", &amount_arg(&l.quantity));
             put(&mut v, "cost", &amount_arg(&l.cost));
             put(&mut v, "amount", &amount_arg(&l.amount));
+            l.tags.apply_given(&mut v, &tags_on);
             v
         })
         .collect();
@@ -931,8 +938,8 @@ fn doc_args(app: &App, e: &Editor, full: bool) -> Value {
         if e.kind == "po" {
             widgets::set(&mut a, "message", json!(e.message));
         }
+        e.tags.apply(&mut a, &tags_on);
     }
-    let _ = app;
     a
 }
 
@@ -1077,6 +1084,15 @@ fn editor(app: &mut App, ui: &mut Ui) {
             }
             ui.end_row();
         });
+    let tags_on = super::tags::options(app);
+    if tags_on.any() {
+        egui::Grid::new("bill-tags")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                super::tags::rows(ui, &tags_on, &mut e.tags, "");
+            });
+    }
     if new_vendor {
         app.purchases.vendor_form = Some(VendorForm {
             for_editor: true,

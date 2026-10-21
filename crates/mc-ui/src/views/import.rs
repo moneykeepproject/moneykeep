@@ -162,7 +162,15 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         ui.label(format!("This batch is {}.", b.str("status")));
     }
     let accounts = app.import.accounts.clone();
+    let iif = b.str("format") == "iif";
+    if iif {
+        super::iif::mapping(app, ui, &b, &accounts);
+    }
     for (si, s) in b.list("sections").iter().enumerate() {
+        // IIF files name their accounts per row: the mapping table above covers them.
+        if iif {
+            continue;
+        }
         ui.group(|ui| {
             let desc = s.str("account_name");
             let desc = if desc.is_empty() { "Bank file account" } else { desc };

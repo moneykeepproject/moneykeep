@@ -25,6 +25,9 @@ pub(crate) struct Popup {
     pub confirm_delete: bool,
     /// Select this field's text when it first takes focus.
     pub select: Option<Field>,
+    /// Class / Location / Fund of the category split (revision 16).
+    pub tags: crate::views::tags::Tags,
+    pub tags_on: crate::views::tags::TagsOn,
 }
 
 /// Whether a click on this row opens the pop-up: the setting is on and the row is
@@ -64,6 +67,12 @@ pub(super) fn open(app: &mut App, i: usize, r: &Value, col: usize) {
     // Pre-filled text opens no suggestion list until the user types.
     e.payee_query = e.payee.clone();
     e.cat_query = e.category.clone();
+    let tags_on = crate::views::tags::options(app);
+    let tags = if tags_on.any() && lines.is_none() {
+        category_tags(app, r)
+    } else {
+        crate::views::tags::Tags::default()
+    };
     app.register.selected = Some(i);
     app.register.popup = Some(Popup {
         entry: e,
@@ -72,7 +81,22 @@ pub(super) fn open(app: &mut App, i: usize, r: &Value, col: usize) {
         row: i,
         confirm_delete: false,
         select: Some(f),
+        tags,
+        tags_on,
     });
+}
+
+/// The tags of the transaction's other (category) split.
+fn category_tags(app: &mut App, r: &Value) -> crate::views::tags::Tags {
+    let account = app.register.header.at("account").str("id").to_owned();
+    app.read("txn.get", json!({"id": r.str("txn")}))
+        .and_then(|t| {
+            t.list("splits")
+                .iter()
+                .find(|s| s.str("account") != account)
+                .map(|s| crate::views::tags::Tags::from_names(s.at("tag_names")))
+        })
+        .unwrap_or_default()
 }
 
 fn popup_field_id(f: Field) -> Id {
@@ -220,6 +244,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                                 }
                             }
                         }
+                        if p.lines.is_none()
+                            && crate::views::tags::rows(ui, &p.tags_on, &mut p.tags, "Edit")
+                        {
+                            p.entry.dirty = true;
+                        }
                         ui.label("Status");
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut p.cleared, false, "Uncleared");
@@ -321,7 +350,16 @@ fn run(app: &mut App, cmd: &str, args: Value) -> Result<(), super::FieldError> {
 }
 
 fn save(app: &mut App, header: &Value, p: &Popup) -> Result<(), super::FieldError> {
-    let (cmd, args) = txn_args(header, &p.entry, p.lines.as_deref())?;
+    let (cmd, mut args) = txn_args(header, &p.entry, p.lines.as_deref())?;
+    if p.lines.is_none() && p.tags_on.any() {
+        if let Some(m) = crate::views::tags::missing(&p.tags_on, &p.tags) {
+            return Err((m, None));
+        }
+        // The category split is the second one.
+        if let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1)) {
+            p.tags.apply(split, &p.tags_on);
+        }
+    }
     run(app, cmd, args)?;
     if p.cleared {
         let id = p.entry.editing.clone().unwrap_or_default();

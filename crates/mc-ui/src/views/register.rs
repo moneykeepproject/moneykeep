@@ -57,6 +57,8 @@ pub(crate) struct Entry {
     /// Text for which the user closed the list with Esc (reopens on new typing).
     pub payee_closed: String,
     pub cat_closed: String,
+    /// Class / location / fund of the category split (revision 16).
+    pub tags: super::tags::Tags,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -590,13 +592,20 @@ fn row_ui(
         r.str("number"),
     );
     let payee = r.str("payee");
+    let release = r.at("release_for").is_string();
     let payee_text = if r.at("imported").as_bool() == Some(true) {
         format!("{payee}  · imported")
+    } else if release {
+        format!("{payee}  · for an expense")
     } else {
         payee.to_owned()
     };
     let tip = if r.at("imported").as_bool() == Some(true) {
         format!("{payee} (added from a bank file)")
+    } else if release {
+        format!(
+            "{payee}: made automatically for a restricted-fund expense (right-click: Show expense)"
+        )
     } else {
         payee.to_owned()
     };
@@ -664,6 +673,27 @@ fn row_ui(
     resp.context_menu(|ui| row_menu(app, ui, i, r));
 }
 
+/// Open the register of an automatic release's expense (its first expense split).
+fn show_expense(app: &mut App, txn: &str) {
+    let Some(t) = app.read("txn.get", json!({"id": txn})) else {
+        return;
+    };
+    let accounts = app.register.accounts.clone();
+    let expense = t
+        .list("splits")
+        .iter()
+        .find(|s| {
+            accounts
+                .iter()
+                .any(|a| a.str("id") == s.str("account") && a.str("type") == "expense")
+        })
+        .or_else(|| t.list("splits").first())
+        .map(|s| s.str("account").to_owned());
+    if let Some(a) = expense {
+        app.navigate(View::Register { account: a });
+    }
+}
+
 fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
     app.register.selected = Some(i);
     let voided = r.str("status") == "voided";
@@ -675,6 +705,12 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
             start_edit(app, r);
         }
         ui.close();
+    }
+    if let Some(expense) = r.at("release_for").as_str() {
+        if ui.button("Show expense").clicked() {
+            show_expense(app, expense);
+            ui.close();
+        }
     }
     if ui.button("Split…").clicked() {
         start_edit(app, r);
@@ -858,6 +894,7 @@ fn load_entry(app: &mut App, r: &Value) -> Option<(Entry, Option<Vec<SplitLine>>
     let others: Vec<&Value> = splits.iter().filter(|s| !std::ptr::eq(*s, mine)).collect();
     if let [one] = others.as_slice() {
         e.category = one.str("account_name").to_owned();
+        e.tags = super::tags::Tags::from_names(one.at("tag_names"));
         Some((e, None))
     } else {
         let sign = if display.is_sign_negative() {
@@ -1023,6 +1060,23 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
     let mut e = std::mem::take(&mut app.register.entry);
     suggestions(app, &mut e, ui, &rects, egui::Order::Foreground);
     app.register.entry = e;
+    let tags_on = super::tags::options(app);
+    if tags_on.any() && app.register.split.is_none() {
+        ui.horizontal_wrapped(|ui| {
+            let mut t = std::mem::take(&mut app.register.entry.tags);
+            for (title, list, v) in [
+                ("Class", &tags_on.classes, &mut t.class),
+                ("Location", &tags_on.locations, &mut t.location),
+                ("Fund", &tags_on.funds, &mut t.fund),
+            ] {
+                if let Some(list) = list {
+                    widgets::form_label(ui, title);
+                    super::tags::picker(ui, &format!("Entry {}", title.to_lowercase()), v, list);
+                }
+            }
+            app.register.entry.tags = t;
+        });
+    }
     if let Some(err) = app.register.entry.error.clone() {
         widgets::error_text(ui, &err).on_hover_text("Entry error");
     }
@@ -1431,10 +1485,19 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
         app.register.entry.error_field = field;
         false
     };
-    let (cmd, args) = match txn_args(header, &e, lines) {
+    let (cmd, mut args) = match txn_args(header, &e, lines) {
         Ok(x) => x,
         Err((m, f)) => return fail(app, m, f),
     };
+    let tags_on = super::tags::options(app);
+    if lines.is_none() && tags_on.any() {
+        if let Some(m) = super::tags::missing(&tags_on, &e.tags) {
+            return fail(app, m, None);
+        }
+        if let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1)) {
+            e.tags.apply(split, &tags_on);
+        }
+    }
     match app.run(cmd, args) {
         Ok(_) => {
             app.register.last_date = Some(e.date.trim().to_owned());

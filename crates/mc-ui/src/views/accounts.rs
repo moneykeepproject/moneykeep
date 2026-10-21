@@ -40,10 +40,39 @@ pub(crate) struct AccountsState {
     pub moving: Option<(String, String)>,
     pub renaming: Option<(String, String)>,
     pub error: Option<String>,
+    /// The tab: "" for accounts, else a dimension (class, location, fund).
+    pub tab: String,
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.heading("Accounts");
+    let tabs = super::dimensions::tabs(app);
+    if !tabs.iter().any(|t| t.0 == app.accounts.tab) {
+        app.accounts.tab.clear();
+    }
+    if tabs.len() > 1 {
+        ui.horizontal(|ui| {
+            for (dim, title) in &tabs {
+                let selected = app.accounts.tab == *dim;
+                let resp = ui.selectable_label(selected, *title);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
+                });
+                if resp.clicked() {
+                    app.accounts.tab = (*dim).to_owned();
+                }
+            }
+        });
+        ui.separator();
+    }
+    if !app.accounts.tab.is_empty() {
+        let dim = app.accounts.tab.clone();
+        if super::dimensions::tab_on(app, &dim) {
+            super::dimensions::view(app, ui, &dim);
+        }
+        super::dimensions::dialogs(app, ui);
+        return;
+    }
     let investments = super::investments::enabled(app);
     ui.horizontal(|ui| {
         if ui.add(crate::theme::primary("New account…")).clicked() {
@@ -51,6 +80,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         }
         if investments && ui.button("Securities").clicked() {
             app.navigate(super::View::Securities);
+        }
+        if ui.button("Export IIF…").clicked() {
+            super::iif::open_export(app);
         }
     });
     if let Some(e) = app.accounts.error.clone() {

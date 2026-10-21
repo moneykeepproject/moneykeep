@@ -74,6 +74,8 @@ pub(crate) struct ScheduleForm {
     /// Money goes out of the account (Spent / Charge / Increase / Decrease).
     pub out: bool,
     pub memo: String,
+    /// Class / location / fund of the category split (revision 16).
+    pub tags: super::tags::Tags,
     /// Original splits of a template with more than two splits (kept as they are).
     pub multi: Option<Vec<Value>>,
     pub repeats: usize,
@@ -588,7 +590,11 @@ fn fill_template(app: &mut App, f: &mut ScheduleForm, t: &Value) {
         .filter(|s| money.is_none_or(|m| !std::ptr::eq(*s, m)))
         .collect();
     match others.as_slice() {
-        [one] => f.category = name_of(one.str("account")),
+        [one] => {
+            f.category = name_of(one.str("account"));
+            super::sales::refresh_lists(app);
+            f.tags = super::tags::Tags::from_ids(one, app);
+        }
         _ => {
             f.multi = Some(splits.to_vec());
             f.category = format!("Split ({})", others.len());
@@ -712,7 +718,8 @@ fn schedule_args(app: &mut App, f: &ScheduleForm) -> Result<Value, String> {
     let template = match &f.multi {
         Some(splits) => json!({
             "payee": f.payee.trim(), "memo": f.memo.trim(),
-            "splits": splits.iter().map(|s| json!({"account": s.str("account"), "value": s.str("value")})).collect::<Vec<_>>(),
+            "splits": splits.iter().map(|s| json!({"account": s.str("account"), "value": s.str("value"),
+                "memo": s.at("memo"), "class": s.at("class"), "location": s.at("location"), "fund": s.at("fund")})).collect::<Vec<_>>(),
         }),
         None => {
             let amount = f.amount.trim().replace(',', "");
@@ -728,16 +735,18 @@ fn schedule_args(app: &mut App, f: &ScheduleForm) -> Result<Value, String> {
             } else {
                 (amount.clone(), neg)
             };
+            let mut cat = json!({"account": f.category.trim(), "value": other});
+            let on = super::tags::options(app);
+            if let Some(m) = super::tags::missing(&on, &f.tags) {
+                return Err(m);
+            }
+            f.tags.apply_given(&mut cat, &on);
             json!({
                 "payee": f.payee.trim(), "memo": f.memo.trim(),
-                "splits": [
-                    {"account": f.category.trim(), "value": other},
-                    {"account": f.account.trim(), "value": money},
-                ],
+                "splits": [cat, {"account": f.account.trim(), "value": money}],
             })
         }
     };
-    let _ = app;
     Ok(json!({
         "name": f.name.trim(),
         "template": template,
@@ -839,6 +848,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     refresh_preview(app, &mut f);
+    let tags_on = super::tags::options(app);
     // Payee suggestions while typing.
     if f.payee != f.payee_query {
         f.payee_query = f.payee.clone();
@@ -954,6 +964,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     labelled(ui, "Memo", |ui| {
                         widgets::field(ui, "Schedule memo", &mut f.memo, 220.0);
                     });
+                    if f.multi.is_none() {
+                        super::tags::rows(ui, &tags_on, &mut f.tags, "Schedule");
+                    }
                     named_row(ui, "Repeats", |ui, l| combo_by(ui, "repeats", l, &mut f.repeats, &REPEATS));
                     if f.repeats == 7 {
                         let names: Vec<&str> = FREQUENCIES.iter().map(|x| x.1).collect();

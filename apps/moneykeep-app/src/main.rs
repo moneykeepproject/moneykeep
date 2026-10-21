@@ -72,7 +72,7 @@ impl DesktopApp {
                 let file = rfd::FileDialog::new()
                     .add_filter(
                         "Bank and broker files",
-                        &["ofx", "qfx", "qbo", "qif", "csv", "json", "xml"],
+                        &["ofx", "qfx", "qbo", "qif", "iif", "csv", "json", "xml"],
                     )
                     .pick_file();
                 if let Some(p) = file {
@@ -164,6 +164,43 @@ impl DesktopApp {
                         Err(e) => self
                             .app
                             .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                    }
+                }
+            }
+            AppEvent::SaveFilesToFolder { files } => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let mut failed = Vec::new();
+                    for (name, data) in &files {
+                        // Only the file name: never a path from the book.
+                        let safe = std::path::Path::new(name)
+                            .file_name()
+                            .map_or_else(|| "file.pdf".into(), |n| n.to_os_string());
+                        if let Err(e) = std::fs::write(dir.join(&safe), data) {
+                            failed.push(format!("{name}: {e}"));
+                        }
+                    }
+                    if failed.is_empty() {
+                        self.app.watch_reported(&format!(
+                            "Saved {} files in {}",
+                            files.len(),
+                            dir.display()
+                        ));
+                    } else {
+                        self.app
+                            .watch_reported(&format!("Couldn't save {}", failed.join("; ")));
+                    }
+                }
+            }
+            AppEvent::ChooseLogoFile { template } => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("Logo image", &["png", "jpg", "jpeg"])
+                    .pick_file();
+                if let Some(p) = file {
+                    match std::fs::read(&p) {
+                        Ok(bytes) => self.app.set_template_logo(&template, &bytes),
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
                 }
             }

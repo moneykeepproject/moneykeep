@@ -38,10 +38,16 @@ pub(crate) struct ReportsState {
     pub ten99_on: bool,
     /// The first bank account (the check register's default).
     pub first_bank: String,
+    /// Classes, locations and funds modules on.
+    pub classes_on: bool,
+    pub locations_on: bool,
+    pub funds_on: bool,
+    /// Profit and loss columns (index into `PL_COLUMNS`).
+    pub pl_columns: usize,
 }
 
 /// (command name, title)
-pub(crate) const REPORTS: [(&str, &str); 23] = [
+pub(crate) const REPORTS: [(&str, &str); 29] = [
     ("spending", "Spending"),
     ("income_expense", "Income & expenses"),
     ("net_worth", "Net worth"),
@@ -65,7 +71,41 @@ pub(crate) const REPORTS: [(&str, &str); 23] = [
     ("open_purchase_orders", "Open purchase orders"),
     ("check_register", "Check register"),
     ("1099", "1099 summary"),
+    ("profit_loss", "Profit and loss"),
+    ("balance_sheet_by_fund", "Balance sheet by fund"),
+    ("statement_of_activities", "Statement of activities"),
+    (
+        "statement_of_financial_position",
+        "Statement of financial position",
+    ),
+    ("functional_expenses", "Functional expenses"),
+    ("fund_activity", "Fund activity"),
 ];
+
+/// Profit and loss column choices: (argument, title).
+const PL_COLUMNS: [(&str, &str); 7] = [
+    ("total", "Total"),
+    ("class", "Class"),
+    ("location", "Location"),
+    ("fund", "Fund"),
+    ("month", "Month"),
+    ("quarter", "Quarter"),
+    ("year", "Year"),
+];
+
+/// The column choices available now (dimension columns only with their module on).
+fn pl_columns(app: &App) -> Vec<(&'static str, &'static str)> {
+    PL_COLUMNS
+        .iter()
+        .copied()
+        .filter(|(k, _)| match *k {
+            "class" => app.reports.classes_on,
+            "location" => app.reports.locations_on,
+            "fund" => app.reports.funds_on,
+            _ => true,
+        })
+        .collect()
+}
 
 /// Reports that show a position as of a date.
 fn as_of_report(name: &str) -> bool {
@@ -78,6 +118,8 @@ fn as_of_report(name: &str) -> bool {
             | "ap_aging"
             | "vendor_balances"
             | "unpaid_bills"
+            | "balance_sheet_by_fund"
+            | "statement_of_financial_position"
     )
 }
 
@@ -103,6 +145,11 @@ fn listed(app: &App) -> Vec<(&'static str, &'static str)> {
             | "check_register" => app.reports.bills_on,
             "open_purchase_orders" => app.reports.pos_on,
             "1099" => app.reports.ten99_on,
+            "balance_sheet_by_fund"
+            | "statement_of_activities"
+            | "statement_of_financial_position"
+            | "functional_expenses"
+            | "fund_activity" => app.reports.funds_on,
             _ => true,
         })
         .collect()
@@ -217,6 +264,15 @@ fn args(app: &App) -> Value {
         };
         return json!({"as_of": as_of});
     }
+    if report == "profit_loss" {
+        let cols = pl_columns(app);
+        let c = cols.get(app.reports.pl_columns).map_or("total", |x| x.0);
+        widgets::set(&mut a, "columns", json!(c));
+        if app.reports.top_level {
+            widgets::set(&mut a, "depth", json!(1));
+        }
+        return a;
+    }
     if matches!(report, "spending" | "income_expense" | "net_worth") {
         let depth = if app.reports.top_level { 1 } else { 99 };
         widgets::set(&mut a, "depth", json!(depth));
@@ -249,6 +305,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     app.reports.bills_on = super::sales::module_on(app, "bills");
     app.reports.pos_on = super::sales::module_on(app, "purchase-orders");
     app.reports.ten99_on = super::sales::module_on(app, "1099");
+    app.reports.classes_on = super::sales::module_on(app, "classes");
+    app.reports.locations_on = super::sales::module_on(app, "locations");
+    app.reports.funds_on = super::sales::module_on(app, "funds");
+    if app.reports.pl_columns >= pl_columns(app).len() {
+        app.reports.pl_columns = 0;
+    }
     app.reports.first_bank = app
         .sales
         .lists
@@ -440,6 +502,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                             ("Balance", "balance"),
                         ],
                     ),
+                    "profit_loss" => profit_loss(ui, &d),
+                    "balance_sheet_by_fund" => balance_by_fund(ui, &d),
+                    "statement_of_activities" => activities(ui, &d),
+                    "statement_of_financial_position" => financial_position(ui, &d),
+                    "functional_expenses" => functional(ui, &d),
+                    "fund_activity" => fund_activity(ui, &d),
                     _ => payees(app, ui, &d),
                 });
         });
@@ -490,9 +558,13 @@ fn controls(app: &mut App, ui: &mut Ui) {
             ui.checkbox(&mut app.reports.aging_by_invoice, "Age by invoice date");
             ui.checkbox(&mut app.reports.aging_detail, "Show invoices");
         }
+        if report == "profit_loss" {
+            let items: Vec<&str> = pl_columns(app).iter().map(|p| p.1).collect();
+            combo(ui, "Columns", &mut app.reports.pl_columns, &items);
+        }
         if matches!(
             report,
-            "spending" | "income_expense" | "net_worth" | "balance_sheet"
+            "spending" | "income_expense" | "net_worth" | "balance_sheet" | "profit_loss"
         ) {
             let mut d = usize::from(app.reports.top_level);
             combo(ui, "Depth", &mut d, &["All levels", "Top-level only"]);
@@ -1559,4 +1631,298 @@ fn ap_aging(ui: &mut Ui, d: &Value) {
             ),
         );
     }
+}
+
+// ----- dimensions and nonprofit reports ---------------------------------------------------
+
+/// Column labels: strings, or objects with a "label".
+fn labels_of(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| match x {
+                    Value::String(s) => s.clone(),
+                    other => other.str("label").to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn plain_row(
+    name: &str,
+    cells: Vec<String>,
+    total: Option<String>,
+    kind: super::period_table::Kind,
+) -> super::period_table::Row {
+    super::period_table::Row {
+        name: name.to_owned(),
+        indent: u64::from(kind == super::period_table::Kind::Plain),
+        cells,
+        total,
+        kind,
+    }
+}
+
+fn heading(name: &str) -> super::period_table::Row {
+    plain_row(name, Vec::new(), None, super::period_table::Kind::Heading)
+}
+
+fn profit_loss(ui: &mut Ui, d: &Value) {
+    use super::period_table::Kind;
+    let labels = labels_of(d.at("columns"));
+    let mut rows = Vec::new();
+    for sec in d.list("sections") {
+        let title = sec.str("name");
+        rows.push(heading(title));
+        for r in sec.list("rows") {
+            rows.push(plain_row(
+                r.str("name"),
+                strs(r.at("amounts")),
+                Some(r.str("total").to_owned()),
+                Kind::Plain,
+            ));
+        }
+        rows.push(plain_row(
+            &format!("Total {}", title.to_lowercase()),
+            strs(sec.at("totals")),
+            Some(sec.str("total").to_owned()),
+            Kind::Total,
+        ));
+    }
+    let net = d.at("net_income");
+    rows.push(plain_row(
+        "Net income",
+        strs(net.at("amounts")),
+        Some(net.str("total").to_owned()),
+        Kind::Total,
+    ));
+    super::period_table::show(ui, "profit-loss", "Account", &labels, &rows, Some("Total"));
+}
+
+/// A three-amount row (without, with, total) of the statement of activities.
+fn three(name: &str, v: &Value, kind: super::period_table::Kind) -> super::period_table::Row {
+    let mut cells = strs(v);
+    let total = cells.pop();
+    plain_row(name, cells, total, kind)
+}
+
+fn activities(ui: &mut Ui, d: &Value) {
+    use super::period_table::Kind;
+    let mut labels = labels_of(d.at("columns"));
+    let total_title = labels.pop().unwrap_or_else(|| "Total".into());
+    let mut rows = vec![heading("Revenue")];
+    for r in d.list("revenue") {
+        rows.push(three(r.str("name"), r.at("amounts"), Kind::Plain));
+    }
+    rows.push(three("Total revenue", d.at("total_revenue"), Kind::Total));
+    rows.push(three(
+        "Net assets released from restrictions",
+        d.at("released"),
+        Kind::Total,
+    ));
+    rows.push(heading("Expenses"));
+    for r in d.list("expenses") {
+        rows.push(three(r.str("name"), r.at("amounts"), Kind::Plain));
+    }
+    rows.push(three("Total expenses", d.at("total_expenses"), Kind::Total));
+    if strs(d.at("other_changes"))
+        .iter()
+        .any(|v| dec(v) != Decimal::ZERO)
+    {
+        rows.push(three("Other changes", d.at("other_changes"), Kind::Total));
+    }
+    rows.push(three(
+        "Change in net assets",
+        d.at("change_in_net_assets"),
+        Kind::Total,
+    ));
+    rows.push(three(
+        "Net assets, beginning of period",
+        d.at("net_assets_beginning"),
+        Kind::Total,
+    ));
+    rows.push(three(
+        "Net assets, end of period",
+        d.at("net_assets_end"),
+        Kind::Total,
+    ));
+    super::period_table::show(ui, "activities", "", &labels, &rows, Some(&total_title));
+    let c = strs(d.at("change_in_net_assets"));
+    widgets::a11y_note(
+        ui,
+        &format!(
+            "Change in net assets {}",
+            c.iter()
+                .map(|v| fmt::group(v))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        ),
+    );
+}
+
+fn balance_by_fund(ui: &mut Ui, d: &Value) {
+    use super::period_table::Kind;
+    let labels = labels_of(d.at("columns"));
+    let mut rows = Vec::new();
+    for (title, key, totals, all) in [
+        ("Assets", "assets", "total_assets", "total_assets_all"),
+        (
+            "Liabilities",
+            "liabilities",
+            "total_liabilities",
+            "total_liabilities_all",
+        ),
+    ] {
+        rows.push(heading(title));
+        for r in d.list(key) {
+            rows.push(plain_row(
+                r.str("name"),
+                strs(r.at("amounts")),
+                Some(r.str("total").to_owned()),
+                Kind::Plain,
+            ));
+        }
+        rows.push(plain_row(
+            &format!("Total {}", title.to_lowercase()),
+            strs(d.at(totals)),
+            Some(d.str(all).to_owned()),
+            Kind::Total,
+        ));
+    }
+    rows.push(plain_row(
+        "Net assets",
+        strs(d.at("net_assets")),
+        Some(d.str("total_net_assets").to_owned()),
+        Kind::Total,
+    ));
+    super::period_table::show(
+        ui,
+        "balance-by-fund",
+        "Account",
+        &labels,
+        &rows,
+        Some("Total"),
+    );
+    if d.at("balanced").as_bool() == Some(false) {
+        widgets::error_text(ui, "Assets less liabilities differ from net assets.");
+    }
+}
+
+fn financial_position(ui: &mut Ui, d: &Value) {
+    egui::Grid::new("financial-position")
+        .num_columns(2)
+        .striped(true)
+        .spacing([24.0, 6.0])
+        .show(ui, |ui| {
+            let line = |ui: &mut Ui, name: &str, v: &str, strong: bool| {
+                if strong {
+                    ui.label(RichText::new(name).strong());
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(name);
+                    });
+                }
+                if !v.is_empty() {
+                    num(ui, &fmt::group(v));
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            };
+            line(ui, "Assets", "", true);
+            for r in d.list("assets") {
+                line(ui, r.str("name"), r.str("balance"), false);
+            }
+            line(ui, "Total assets", d.str("total_assets"), true);
+            line(ui, "Liabilities", "", true);
+            for r in d.list("liabilities") {
+                line(ui, r.str("name"), r.str("balance"), false);
+            }
+            line(ui, "Total liabilities", d.str("total_liabilities"), true);
+            line(ui, "Net assets without donor restrictions", "", true);
+            for r in d.list("without_donor_restrictions") {
+                line(ui, r.str("name"), r.str("net_assets"), false);
+            }
+            line(
+                ui,
+                "Total without donor restrictions",
+                d.str("total_without"),
+                true,
+            );
+            line(ui, "Net assets with donor restrictions", "", true);
+            for r in d.list("with_donor_restrictions") {
+                let name = if r.at("overspent").as_bool() == Some(true) {
+                    format!("{} (overspent)", r.str("name"))
+                } else {
+                    r.str("name").to_owned()
+                };
+                line(ui, &name, r.str("net_assets"), false);
+            }
+            line(
+                ui,
+                "Total with donor restrictions",
+                d.str("total_with"),
+                true,
+            );
+            line(ui, "Total net assets", d.str("total_net_assets"), true);
+            line(
+                ui,
+                "Total liabilities and net assets",
+                d.str("total_liabilities_and_net_assets"),
+                true,
+            );
+        });
+    if d.at("balanced").as_bool() == Some(false) {
+        widgets::error_text(
+            ui,
+            &format!(
+                "Assets differ from liabilities and net assets by {}.",
+                fmt::group(d.str("difference"))
+            ),
+        );
+    }
+}
+
+fn functional(ui: &mut Ui, d: &Value) {
+    use super::period_table::Kind;
+    let labels = labels_of(d.at("columns"));
+    let mut rows = Vec::new();
+    for r in d.list("rows") {
+        rows.push(plain_row(
+            r.str("name"),
+            strs(r.at("amounts")),
+            Some(r.str("total").to_owned()),
+            Kind::Plain,
+        ));
+    }
+    rows.push(plain_row(
+        "Total expenses",
+        strs(d.at("totals")),
+        Some(d.str("total").to_owned()),
+        Kind::Total,
+    ));
+    super::period_table::show(ui, "functional", "Expense", &labels, &rows, Some("Total"));
+}
+
+fn fund_activity(ui: &mut Ui, d: &Value) {
+    simple_table(
+        ui,
+        d,
+        "funds",
+        &[
+            ("Fund", "name"),
+            ("Beginning", "beginning"),
+            ("Revenue", "revenue"),
+            ("Expenses", "expenses_tagged"),
+            ("Released in", "released_in"),
+            ("Released out", "released_out"),
+            ("Transfers in", "transfers_in"),
+            ("Transfers out", "transfers_out"),
+            ("Other", "other_changes"),
+            ("Ending", "ending"),
+            ("Overspent by", "overspent_by"),
+        ],
+    );
 }

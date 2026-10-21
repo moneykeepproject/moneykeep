@@ -6,9 +6,11 @@ mod budget;
 mod charts;
 mod corporate;
 mod definitions;
+mod dimensions;
 mod display;
 mod history;
 mod home;
+mod iif;
 mod import;
 mod inv_import;
 mod investments;
@@ -21,6 +23,9 @@ mod sales;
 mod scheduled;
 mod security;
 mod settings;
+mod statements;
+mod tags;
+mod templates;
 mod widgets;
 
 use serde_json::{Value, json};
@@ -105,6 +110,12 @@ pub enum AppEvent {
     ChooseDefinitionFile,
     /// Show a save dialog suggesting `file_name` and write the bytes (invoice PDFs).
     SaveBytes { file_name: String, data: Vec<u8> },
+    /// Show a folder picker and write each (file name, bytes) into the chosen folder
+    /// (customer statements, one PDF each).
+    SaveFilesToFolder { files: Vec<(String, Vec<u8>)> },
+    /// Show an "open image" dialog (PNG or JPEG) for a document template's logo; the
+    /// app calls [`App::set_template_logo`] with the template and the file.
+    ChooseLogoFile { template: String },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -191,6 +202,10 @@ pub struct App {
     import: import::ImportState,
     reconcile: reconcile::ReconcileState,
     accounts: accounts::AccountsState,
+    dims: dimensions::DimState,
+    statements: statements::StatementsState,
+    templates: templates::TemplatesState,
+    iif: iif::IifState,
     settings: settings::SettingsState,
     scheduled: scheduled::ScheduledState,
     budget: budget::BudgetState,
@@ -275,6 +290,10 @@ impl App {
             defs: definitions::DefState::default(),
             reconcile: reconcile::ReconcileState::default(),
             accounts: accounts::AccountsState::default(),
+            dims: dimensions::DimState::default(),
+            statements: statements::StatementsState::default(),
+            templates: templates::TemplatesState::default(),
+            iif: iif::IifState::default(),
             settings: settings::SettingsState::default(),
             scheduled: scheduled::ScheduledState::default(),
             budget: budget::BudgetState::default(),
@@ -793,6 +812,12 @@ impl App {
     }
 
     /// Open the install review for a definition file (dialog or drop).
+    /// Set a document template's logo from an image file (after
+    /// [`AppEvent::ChooseLogoFile`]); a refusal shows under the logo.
+    pub fn set_template_logo(&mut self, template: &str, bytes: &[u8]) {
+        templates::set_logo(self, template, bytes);
+    }
+
     pub fn open_definition(&mut self, name: &str, bytes: &[u8]) {
         definitions::open_file(self, name, bytes);
     }
@@ -895,6 +920,7 @@ impl App {
             View::Purchases => home::home(self, ui),
         });
         scheduled::dialogs(self, ui);
+        iif::export_dialog(self, ui);
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -1096,6 +1122,18 @@ fn is_mutating(command: &str) -> bool {
             | "po.get"
             | "po.list"
             | "po.render_pdf"
+            | "credit_memo.render_pdf"
+            | "class.list"
+            | "location.list"
+            | "fund.list"
+            | "fund.attention"
+            | "dimension.names"
+            | "template.list"
+            | "template.get"
+            | "statement.render"
+            | "statement.batch"
+            | "late_fee.preview"
+            | "export.iif"
     ) && !command.starts_with("report.")
 }
 
@@ -1176,6 +1214,28 @@ pub(crate) fn describe_command(command: &str) -> String {
         "po.update" => "purchase order edit",
         "po.receive" => "receipt",
         "txn.set_vendor" => "vendor link",
+        "class.create" => "new class",
+        "class.update" => "class edit",
+        "class.set_active" => "class change",
+        "class.delete" => "class delete",
+        "location.create" => "new location",
+        "location.update" => "location edit",
+        "location.set_active" => "location change",
+        "location.delete" => "location delete",
+        "fund.create" => "new fund",
+        "fund.update" => "fund edit",
+        "fund.set_active" => "fund change",
+        "fund.delete" => "fund delete",
+        "fund.release" => "release from restriction",
+        "fund.transfer" => "fund transfer",
+        "template.create" => "new template",
+        "template.update" => "template edit",
+        "template.delete" => "template delete",
+        "template.set_logo" => "logo",
+        "template.clear_logo" => "logo removal",
+        "late_fee.assess" => "late fees",
+        "import.map_name" => "import name choice",
+        "import.create_lists" => "import lists",
         other => return other.to_owned(),
     }
     .to_owned()

@@ -72,6 +72,13 @@ pub(crate) struct Lists {
     pub rates: Vec<Value>,
     pub accounts: Vec<Value>,
     pub vendors: Vec<Value>,
+    /// Classes, locations and funds (empty while the module is off).
+    pub classes: Vec<Value>,
+    pub locations: Vec<Value>,
+    pub funds: Vec<Value>,
+    /// `classes.required` / `locations.required` are on.
+    pub class_required: bool,
+    pub location_required: bool,
 }
 
 /// One line of the editor as typed.
@@ -85,6 +92,8 @@ pub(crate) struct LineDraft {
     pub rate: String,
     pub amount: String,
     pub taxable: Option<bool>,
+    /// The line's own class / location / fund (kept through edits).
+    pub tags: super::tags::Tags,
 }
 
 /// The invoice/estimate editor.
@@ -111,6 +120,8 @@ pub(crate) struct Editor {
     pub error: Option<String>,
     /// Void… / Delete… confirmation open.
     pub confirm: Option<&'static str>,
+    /// Document class / location / fund (revision 16).
+    pub tags: super::tags::Tags,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -259,6 +270,29 @@ pub(super) fn refresh_lists(app: &mut App) {
         Vec::new()
     };
     let accounts = list(app, "account.list", json!({}));
+    let dim = |app: &mut App, module: &str, cmd: &str| {
+        if on(module) {
+            list(app, cmd, json!({}))
+        } else {
+            Vec::new()
+        }
+    };
+    let classes = dim(app, "classes", "class.list");
+    let locations = dim(app, "locations", "location.list");
+    let funds = dim(app, "funds", "fund.list");
+    let required = |app: &mut App, module: &str, key: &str| -> bool {
+        on(module)
+            && app
+                .test_invoke("module.settings", json!({"module": module}))
+                .ok()
+                .is_some_and(|s| {
+                    s.list("settings")
+                        .iter()
+                        .any(|x| x.str("key") == key && x.at("value").as_bool() == Some(true))
+                })
+    };
+    let class_required = required(app, "classes", "classes.required");
+    let location_required = required(app, "locations", "locations.required");
     app.sales.lists = Lists {
         generation: app.generation,
         modules,
@@ -267,6 +301,11 @@ pub(super) fn refresh_lists(app: &mut App) {
         rates,
         accounts,
         vendors,
+        classes,
+        locations,
+        funds,
+        class_required,
+        location_required,
     };
 }
 
@@ -494,6 +533,7 @@ fn open_editor(app: &mut App, kind: &'static str, id: &str) {
             rate: l.str("rate").to_owned(),
             amount: l.str("amount").to_owned(),
             taxable: l.at("taxable").as_bool(),
+            tags: super::tags::Tags::from_fields(l),
         })
         .collect::<Vec<_>>();
     // Lines keep item and account ids; show names.
@@ -532,6 +572,7 @@ fn open_editor(app: &mut App, kind: &'static str, id: &str) {
         message: d.str("message").to_owned(),
         memo: d.str("memo").to_owned(),
         lines,
+        tags: super::tags::Tags::from_names(d.at("tag_names")),
         ..Editor::default()
     });
 }
@@ -554,6 +595,14 @@ fn invoices_tab(app: &mut App, ui: &mut Ui) {
             Some("All customers"),
         );
         ui.checkbox(&mut app.sales.overdue_only, "Overdue only");
+        if app.sales.lists.modules.iter().any(|m| m == "statements") {
+            if ui.button("Statements…").clicked() {
+                super::statements::open_batch(app);
+            }
+            if ui.button("Late fees…").clicked() {
+                super::statements::open_late_fees(app);
+            }
+        }
     });
     let mut args = json!({"as_of": app.today(), "overdue": app.sales.overdue_only});
     if let Some((s, _)) = STATUSES.get(app.sales.status_filter) {
@@ -807,6 +856,11 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
         }
         if ui.button("Record payment…").clicked() {
             open_payment(app, c.str("name"));
+        }
+        if app.sales.lists.modules.iter().any(|m| m == "statements")
+            && ui.button("Statement…").clicked()
+        {
+            super::statements::open_statement(app, c.str("name"));
         }
         let has_credit = !fmt::is_zero(s.str("credit"));
         if ui
@@ -1076,6 +1130,7 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
 // ----- editor ---------------------------------------------------------------------------
 
 fn doc_args(app: &App, e: &Editor, for_preview: bool) -> Value {
+    let tags_on = super::tags::options_of(app);
     let items_on = app.sales.lists.modules.iter().any(|m| m == "items");
     let lines: Vec<Value> = e
         .lines
@@ -1102,6 +1157,7 @@ fn doc_args(app: &App, e: &Editor, for_preview: bool) -> Value {
             if let Some(t) = l.taxable {
                 widgets::set(&mut v, "taxable", json!(t));
             }
+            l.tags.apply_given(&mut v, &tags_on);
             v
         })
         .collect();
@@ -1125,6 +1181,7 @@ fn doc_args(app: &App, e: &Editor, for_preview: bool) -> Value {
         widgets::set(&mut a, "message", json!(e.message));
         widgets::set(&mut a, "memo", json!(e.memo));
         put(&mut a, "number", &e.number);
+        e.tags.apply(&mut a, &tags_on);
     }
     a
 }
@@ -1290,6 +1347,15 @@ fn editor(app: &mut App, ui: &mut Ui) {
             }
             ui.end_row();
         });
+    let tags_on = super::tags::options(app);
+    if tags_on.any() {
+        egui::Grid::new("doc-tags")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                super::tags::rows(ui, &tags_on, &mut e.tags, "");
+            });
+    }
     if new_customer {
         app.sales.customer_form = Some(CustomerForm {
             for_editor: true,
@@ -1739,6 +1805,7 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     rate_dialog(app, ui);
     pay_tax_dialog(app, ui);
     refund_dialog(app, ui);
+    super::statements::dialogs(app, ui);
 }
 
 fn open_payment(app: &mut App, customer: &str) {

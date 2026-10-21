@@ -31,7 +31,9 @@ fn payout(fake: &FakeProcessors) {
     fake.with(|s| {
         let mut po = bt("txn_po1", "payout", "payout", -94_530, 0, "STRIPE PAYOUT");
         po["source"] = json!("po_1MiN3gLkdIwHu7ix");
-        s.stripe_payouts = vec![po.clone()];
+        s.stripe_payouts = vec![json!({"id": "po_1MiN3gLkdIwHu7ix", "object": "payout",
+            "amount": 94_530, "arrival_date": OCT3, "created": OCT3 - DAY, "currency": "usd",
+            "failure_code": null, "method": "standard", "status": "paid", "type": "bank_account"})];
         s.stripe_entries.insert(
             "po_1MiN3gLkdIwHu7ix".into(),
             vec![
@@ -231,4 +233,31 @@ fn app_desktop_at111_unmatched_clearing_on_home() {
         "Stripe Clearing has 945.30 not matched to a deposit",
     );
     assert!(h.query_all_by_label_contains("Stripe payout").count() >= 1);
+}
+
+/// connectivity-processors.md revision 2 (R2.4, AT18) on screen: a PayPal clearing
+/// balance with no recent withdrawal is marked "held at PayPal" on the Accounts list.
+#[test]
+fn held_at_paypal_note_on_the_accounts_list() {
+    let fake = FakeProcessors::default();
+    let (mut h, _d) = app_with(&fake, "2026-10-04");
+    cmd(
+        &mut h,
+        "connect.add",
+        json!({"provider": "paypal", "setup_input": "AbCdClientId:EfGhClientSecret", "label": "PayPal", "confirm": true}),
+    );
+    cmd(
+        &mut h,
+        "txn.create",
+        json!({"date": "2026-09-01", "splits": [
+            {"account": "PayPal Clearing", "value": "412.00"},
+            {"account": "Assets:Checking", "value": "-412.00"}]}),
+    );
+    h.state_mut().open_view_spec("accounts");
+    h.run();
+    assert!(
+        has(&h, "PayPal Clearing: held at PayPal"),
+        "{:?}",
+        labels_containing(&h, "PayPal")
+    );
 }

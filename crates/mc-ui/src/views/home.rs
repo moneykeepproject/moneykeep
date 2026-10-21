@@ -216,7 +216,10 @@ pub(crate) fn accounts_with_balances(
         return (list.clone(), bal.clone());
     }
     let list = app
-        .read("account.list", json!({"include_archived": archived}))
+        .read(
+            "account.list",
+            json!({"include_archived": archived, "today": app.today()}),
+        )
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
     let mut balances = Vec::new();

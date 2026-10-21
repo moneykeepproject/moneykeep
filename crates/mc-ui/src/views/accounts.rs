@@ -231,6 +231,13 @@ fn tree_row(
                     egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Feed for {full}"))
                 });
         }
+        let note = a.str("note");
+        if !note.is_empty() {
+            // connectivity-processors.md R2.4: money kept at the processor.
+            ui.label(widgets::secondary(ui, note)).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{full}: {note}"))
+            });
+        }
         r
     });
     crate::layout::put(ui, cell(1), Align::Left, |ui| {

@@ -24,4 +24,4 @@ pub use ledger::{
 pub use money::Money;
 
 /// Re-export so dependants use the same decimal type.
-pub use rust_decimal::{Decimal, RoundingStrategy};
+pub use rust_decimal::{Decimal, MathematicalOps, RoundingStrategy};

@@ -7,6 +7,7 @@ use mc_core::CommodityCode;
 use serde_json::json;
 
 mod accounts_spec;
+mod advanced_spec;
 mod audit_spec;
 mod balances_spec;
 mod budgets_spec;

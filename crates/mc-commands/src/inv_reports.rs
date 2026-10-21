@@ -85,7 +85,10 @@ fn add(slot: &mut Decimal, v: Decimal) {
 }
 
 /// Brokerage accounts: the given ones (id, full name or code), or every one.
-fn brokerages(chart: &Chart, refs: Option<&Vec<String>>) -> CommandResult<Vec<AccountId>> {
+pub(crate) fn brokerages(
+    chart: &Chart,
+    refs: Option<&Vec<String>>,
+) -> CommandResult<Vec<AccountId>> {
     let mut out = Vec::new();
     match refs {
         Some(list) => {
@@ -329,10 +332,22 @@ struct GainsArgs {
 
 const NOTE: &str = "MoneyKeep keeps records; it does not give tax advice.";
 
+/// Disposals that realise a gain or loss: sales, cash in lieu, returns of capital
+/// beyond basis, and mergers with a recognised gain (or taxable).
+fn realizes(f: &crate::investments::Found) -> bool {
+    match f.action {
+        Action::Sell | Action::CashInLieu | Action::ReturnOfCapital => true,
+        Action::Merger => f.disposal.portions.iter().any(|p| !p.gain().is_zero()),
+        _ => false,
+    }
+}
+
 fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
     let (from, to) = resolve(ctx, &a.dates)?;
     let chart = Chart::load(ctx)?;
     let secs = securities(ctx)?;
+    let wash = crate::corporate::wash_sales(ctx)?;
+    let mut disallowed = Decimal::ZERO;
     let mut rows: Vec<(Date, String, Value, bool, Decimal, Decimal, Decimal)> = Vec::new();
     for b in brokerages(&chart, a.accounts.as_ref())? {
         for k in chart
@@ -341,18 +356,47 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
         {
             let sec = secs.iter().find(|s| s.symbol == k.commodity.as_str());
             let r = replay(ctx, k.id, None)?;
-            for f in r.disposals.iter().filter(|f| f.action == Action::Sell) {
+            for f in r.disposals.iter().filter(|f| realizes(f)) {
                 if f.date < from || f.date > to {
                     continue;
                 }
                 for p in &f.disposal.portions {
                     let g = p.gain();
+                    let symbol =
+                        sec.map_or_else(|| k.commodity.to_string(), |s| s.symbol_on(f.date));
+                    let w = wash.get(&(f.txn, p.lot.clone()));
+                    if let Some(w) = w {
+                        add(&mut disallowed, w.disallowed);
+                    }
+                    let note = match (f.action, w) {
+                        (_, Some(w)) => Some(format!(
+                            "Wash sale: {} of the loss would be added to the basis of the replacement purchase; MoneyKeep records this but does not change the basis.{}",
+                            money(w.disallowed),
+                            if w.ira {
+                                " A replacement in an IRA may disallow the loss permanently."
+                            } else {
+                                ""
+                            }
+                        )),
+                        (Action::ReturnOfCapital, _) => {
+                            Some("Return of capital beyond basis".to_owned())
+                        }
+                        (Action::Merger, _) => Some("Merger".to_owned()),
+                        (Action::CashInLieu, _) => Some("Cash in lieu".to_owned()),
+                        _ => None,
+                    };
                     rows.push((
                         f.date,
-                        k.commodity.to_string(),
+                        symbol.clone(),
                         json!({
                             "account": b,
-                            "symbol": k.commodity,
+                            "symbol": symbol,
+                            "wash_sale": w.is_some(),
+                            "adjustment_code": w.map(|_| "W"),
+                            "adjustment": w.map(|w| money(w.disallowed)),
+                            "replacements": w.map(|w| w.replacements.clone()),
+                            "note": note,
+                            "action": f.action,
                             "name": sec.map(|s| s.name.clone()),
                             "quantity": qty(p.quantity),
                             "acquired": if f.disposal.average { json!("Various") } else { json!(p.acquired) },
@@ -404,7 +448,8 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
         "from": from,
         "to": to,
         "sections": sections,
-        "total": {"proceeds": money(total.0), "basis": money(total.1), "gain": money(total.2)},
+        "total": {"proceeds": money(total.0), "basis": money(total.1), "gain": money(total.2),
+                  "disallowed": money(disallowed)},
         "note": NOTE,
     }))
 }
@@ -501,7 +546,7 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
             for f in replay(ctx, k.id, None)?
                 .disposals
                 .iter()
-                .filter(|f| f.action == Action::Sell)
+                .filter(|f| realizes(f))
             {
                 for p in &f.disposal.portions {
                     let key = if p.long_term {
@@ -645,6 +690,8 @@ pub(crate) fn export(
                     "Cost basis",
                     "Gain",
                     "Term",
+                    "Code",
+                    "Adjustment",
                 ]
                 .map(str::to_owned),
             );
@@ -661,6 +708,8 @@ pub(crate) fn export(
                         s(at(&r, "basis")),
                         s(at(&r, "gain")),
                         s(at(&r, "term")),
+                        s(at(&r, "adjustment_code")),
+                        s(at(&r, "adjustment")),
                     ]);
                 }
                 c.row(&[
@@ -684,6 +733,19 @@ pub(crate) fn export(
                 s(at(t, "proceeds")),
                 s(at(t, "basis")),
                 s(at(t, "gain")),
+            ]);
+            c.row(&[
+                "Disallowed (wash sales)".into(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                s(at(t, "disallowed")),
             ]);
             (data.clone(), c.out)
         }

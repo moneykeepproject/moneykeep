@@ -143,6 +143,10 @@ pub(crate) struct InvOverrides {
     pub move_in: Option<bool>,
     pub move_in_basis: Option<Decimal>,
     pub move_in_acquired: Option<Date>,
+    /// Corporate actions: the terms the file lacks (the command's own arguments,
+    /// without the security and date, which come from the row).
+    #[serde(default)]
+    pub terms: Option<Value>,
 }
 
 /// A Move shares in first proposal.
@@ -403,7 +407,12 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             }
         }
         if let Some(t) = &r.source.ticker {
-            if let Some(s) = all.iter().find(|s| s.symbol.eq_ignore_ascii_case(t)) {
+            // The current symbol first, then an earlier one (symbol changes).
+            let found = all
+                .iter()
+                .find(|s| s.symbol.eq_ignore_ascii_case(t))
+                .or_else(|| all.iter().find(|s| s.answers_to(t)));
+            if let Some(s) = found {
                 r.security = Some(s.id.clone());
                 r.how = "ticker".into();
                 continue;
@@ -497,7 +506,11 @@ fn action_of(a: InvAction) -> Option<Action> {
         InvAction::SharesOut => Action::SharesOut,
         InvAction::Split => Action::Split,
         InvAction::ReturnOfCapital => Action::ReturnOfCapital,
-        InvAction::Unsupported => return None,
+        InvAction::CashInLieu => Action::CashInLieu,
+        InvAction::Merger
+        | InvAction::Spinoff
+        | InvAction::SymbolChange
+        | InvAction::Unsupported => return None,
     })
 }
 
@@ -513,6 +526,10 @@ fn action_word(a: InvAction) -> &'static str {
         InvAction::SharesOut => "shares_out",
         InvAction::Split => "split",
         InvAction::ReturnOfCapital => "return_of_capital",
+        InvAction::Merger => "merger",
+        InvAction::Spinoff => "spinoff",
+        InvAction::SymbolChange => "symbol_change",
+        InvAction::CashInLieu => "cash_in_lieu",
         InvAction::Unsupported => "unsupported",
     }
 }
@@ -709,6 +726,16 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
         {
             r.needs_review = true;
         }
+        // Corporate actions always need review (files rarely carry their terms).
+        if matches!(
+            r.row.action,
+            InvAction::Merger
+                | InvAction::Spinoff
+                | InvAction::SymbolChange
+                | InvAction::CashInLieu
+        ) {
+            r.needs_review = true;
+        }
         if r.row.action == InvAction::Split
             && r.row.ratio.is_none()
             && (r.overrides.ratio_new.is_none() || r.overrides.ratio_old.is_none())
@@ -718,7 +745,10 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
         // Shares available for a sell or move out.
         if let (Some(key), true) = (
             r.row.security.clone(),
-            matches!(r.row.action, InvAction::Sell | InvAction::SharesOut),
+            matches!(
+                r.row.action,
+                InvAction::Sell | InvAction::SharesOut | InvAction::CashInLieu
+            ),
         ) {
             let book = match existing_sec
                 .as_ref()
@@ -877,6 +907,11 @@ struct SetInvRowArgs {
     move_in_basis: Option<Decimal>,
     #[serde(default)]
     move_in_acquired: Option<Date>,
+    /// Corporate actions: the missing terms (e.g. new_security, ratio_new, ratio_old,
+    /// mode for a merger; new_security, new_per_parent, allocation_percent for a
+    /// spin-off; new_symbol for a symbol change).
+    #[serde(default)]
+    terms: Option<Value>,
 }
 
 fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
@@ -911,6 +946,9 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     }
     if a.move_in_acquired.is_some() {
         o.move_in_acquired = a.move_in_acquired;
+    }
+    if a.terms.is_some() {
+        o.terms = a.terms;
     }
     save_row(ctx, &r)?;
     classify(ctx, &mut batch)?;
@@ -1112,6 +1150,30 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                 out.voided += 1;
                 r.result = Some(json!({"voided": t}));
             }
+            "create"
+                if matches!(
+                    r.row.action,
+                    InvAction::Merger | InvAction::Spinoff | InvAction::SymbolChange
+                ) =>
+            {
+                let sec_id = r
+                    .row
+                    .security
+                    .as_ref()
+                    .and_then(|k| ids.get(&(r.section, k.clone())).cloned())
+                    .ok_or_else(|| row_error(invalid("choose the security"), r))?;
+                let terms = r.overrides.terms.clone().ok_or_else(|| {
+                    row_error(invalid("enter the terms of this corporate action"), r)
+                })?;
+                let id = crate::corporate::imported(ctx, r.row.action, r.row.date, &sec_id, terms)
+                    .map_err(|e| row_error(e, r))?;
+                if let Some(id) = id {
+                    let chart = Chart::load(ctx)?;
+                    cleared_fingerprint(ctx, id, &chart, target, &fp)?;
+                }
+                out.created += 1;
+                r.result = Some(json!({"created": id}));
+            }
             "create" => {
                 let action = action_of(r.row.action).ok_or_else(|| {
                     CommandError::Integrity("unsupported row marked create".into())
@@ -1239,7 +1301,7 @@ fn action_args(
             .ok_or_else(|| row_error(invalid("the row has no amount"), r))
     };
     match row.action {
-        InvAction::Buy | InvAction::Sell => {
+        InvAction::Buy | InvAction::Sell | InvAction::CashInLieu => {
             a.quantity = row.quantity;
             a.price = row.price;
             a.commission = Some(row.commission);
@@ -1306,7 +1368,10 @@ fn action_args(
             a.ratio_new = Some(n);
             a.ratio_old = Some(o);
         }
-        InvAction::Unsupported => {}
+        InvAction::Unsupported
+        | InvAction::Merger
+        | InvAction::Spinoff
+        | InvAction::SymbolChange => {}
     }
     Ok(a)
 }

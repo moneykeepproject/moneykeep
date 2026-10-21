@@ -356,11 +356,15 @@ fn investments_at8_return_of_capital() {
         "3.1",
         "quantity unchanged"
     );
-    let e = i.b.err(
+    // Amended by investments-advanced.md: beyond the open basis the excess is a gain.
+    let out = i.b.run(
         "inv.return_of_capital",
         json!({"account": "Assets:Brokerage", "security": "VTI", "date": "2026-10-02", "amount": "700.00"}),
     );
-    assert_eq!(e.code(), "rejected");
+    assert!(
+        out["transaction"].to_string().contains("Realized Gains"),
+        "{out}"
+    );
 }
 
 #[test]

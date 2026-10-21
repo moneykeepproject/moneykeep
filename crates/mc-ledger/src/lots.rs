@@ -65,8 +65,16 @@ pub enum Event {
         new: Decimal,
         old: Decimal,
     },
+    /// A return of capital; beyond the open basis the excess is a capital gain per
+    /// lot (investments-advanced.md), dated `date` for the holding period.
     ReturnOfCapital {
         amount: Decimal,
+        date: Date,
+    },
+    /// A spin-off: each open lot gives up `percent` % of its basis (rounded to
+    /// cents) to a new security; the moved parts come back as portions.
+    BasisMove {
+        percent: Decimal,
     },
 }
 
@@ -103,6 +111,9 @@ pub enum Outcome {
     Disposal(Disposal),
     /// Shares added (or removed, if negative) by a split.
     SplitDelta(Decimal),
+    /// Basis moved out of each lot (quantity = the lot's remaining shares,
+    /// proceeds zero).
+    Moved(Vec<Portion>),
 }
 
 /// Why an event cannot apply.
@@ -259,10 +270,8 @@ impl LotState {
                 .dispose(*date, *quantity, *proceeds, *method, selections.as_deref())
                 .map(Outcome::Disposal),
             Event::Split { new, old } => self.split(*new, *old).map(Outcome::SplitDelta),
-            Event::ReturnOfCapital { amount } => {
-                self.return_of_capital(*amount)?;
-                Ok(Outcome::None)
-            }
+            Event::ReturnOfCapital { amount, date } => self.return_of_capital(*amount, *date),
+            Event::BasisMove { percent } => self.basis_move(*percent).map(Outcome::Moved),
         }
     }
 
@@ -461,30 +470,92 @@ impl LotState {
         sub(self.held(), before)
     }
 
-    fn return_of_capital(&mut self, amount: Decimal) -> LotResult<()> {
-        let open = self.basis();
-        if amount > open {
-            return Err(LotError::ExceedsBasis { open });
-        }
+    /// Reduce basis pro rata by basis; an amount above the open basis takes every
+    /// lot's basis to zero and the excess is a gain, shared by quantity, returned as
+    /// a disposal of zero shares.
+    fn return_of_capital(&mut self, amount: Decimal, date: Date) -> LotResult<Outcome> {
         if amount.is_sign_negative() || amount.is_zero() {
             return Err(LotError::Invalid("the amount must be positive".into()));
         }
+        let open = self.basis();
         let order = self.order();
+        if order.is_empty() {
+            return Err(LotError::Insufficient {
+                held: Decimal::ZERO,
+            });
+        }
+        if amount <= open {
+            let n = order.len();
+            let mut given = Decimal::ZERO;
+            for (k, i) in order.into_iter().enumerate() {
+                let Some(lot) = self.lots.get_mut(i) else {
+                    continue;
+                };
+                let cut = if k + 1 == n {
+                    sub(amount, given)?
+                } else {
+                    share_of(amount, lot.basis, open)?
+                };
+                given = add(given, cut)?;
+                lot.basis = sub(lot.basis, cut)?;
+            }
+            return Ok(Outcome::None);
+        }
+        let excess = sub(amount, open)?;
+        let held = self.held();
         let n = order.len();
         let mut given = Decimal::ZERO;
+        let mut portions = Vec::with_capacity(n);
         for (k, i) in order.into_iter().enumerate() {
             let Some(lot) = self.lots.get_mut(i) else {
                 continue;
             };
-            let cut = if k + 1 == n {
-                sub(amount, given)?
+            let gain = if k + 1 == n {
+                sub(excess, given)?
             } else {
-                share_of(amount, lot.basis, open)?
+                share_of(excess, lot.remaining, held)?
             };
-            given = add(given, cut)?;
-            lot.basis = sub(lot.basis, cut)?;
+            given = add(given, gain)?;
+            lot.basis = Decimal::ZERO;
+            portions.push(Portion {
+                lot: lot.id.clone(),
+                acquired: lot.acquired,
+                quantity: Decimal::ZERO,
+                basis: Decimal::ZERO,
+                proceeds: gain,
+                long_term: is_long_term(lot.acquired, date),
+            });
         }
-        Ok(())
+        Ok(Outcome::Disposal(Disposal {
+            basis: open,
+            portions,
+            average: false,
+        }))
+    }
+
+    fn basis_move(&mut self, percent: Decimal) -> LotResult<Vec<Portion>> {
+        if percent <= Decimal::ZERO || percent >= Decimal::ONE_HUNDRED {
+            return Err(LotError::Invalid(
+                "the allocation percentage must be more than 0 and less than 100".into(),
+            ));
+        }
+        let mut out = Vec::new();
+        for i in self.order() {
+            let Some(lot) = self.lots.get_mut(i) else {
+                continue;
+            };
+            let moved = money(div(mul(lot.basis, percent)?, Decimal::ONE_HUNDRED)?);
+            lot.basis = sub(lot.basis, moved)?;
+            out.push(Portion {
+                lot: lot.id.clone(),
+                acquired: lot.acquired,
+                quantity: lot.remaining,
+                basis: moved,
+                proceeds: Decimal::ZERO,
+                long_term: false,
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -683,15 +754,28 @@ mod tests {
         .unwrap();
         // AT8: B (3 sh, 660.00) and C (0.1 sh, 22.00).
         let mut roc = st.clone();
-        roc.apply(&Event::ReturnOfCapital { amount: n("30.00") })
-            .unwrap();
+        roc.apply(&Event::ReturnOfCapital {
+            amount: n("30.00"),
+            date: d("2026-10-01"),
+        })
+        .unwrap();
         let b: Vec<_> = roc.open().iter().map(|l| l.basis).collect();
         assert_eq!(b, vec![n("630.97"), n("21.03")]);
-        assert!(matches!(
-            st.clone()
-                .apply(&Event::ReturnOfCapital { amount: n("700") }),
-            Err(LotError::ExceedsBasis { .. })
-        ));
+        // Beyond the open basis (682.00) the excess 18.00 is a gain, by quantity.
+        let mut over = st.clone();
+        let out = over
+            .apply(&Event::ReturnOfCapital {
+                amount: n("700"),
+                date: d("2026-10-01"),
+            })
+            .unwrap();
+        let Outcome::Disposal(dsp) = out else {
+            panic!("expected a gain")
+        };
+        assert_eq!(dsp.basis, n("682.00"));
+        let gains: Vec<_> = dsp.portions.iter().map(|p| p.proceeds).collect();
+        assert_eq!(gains, vec![n("17.42"), n("0.58")]);
+        assert!(over.open().iter().all(|l| l.basis.is_zero()));
         // Split 2-for-1: quantities double, basis unchanged.
         let delta = st
             .apply(&Event::Split {

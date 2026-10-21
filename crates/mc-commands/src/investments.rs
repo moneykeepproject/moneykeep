@@ -159,11 +159,11 @@ pub(crate) fn register(r: &mut Registry) {
 
 // ----- errors ----------------------------------------------------------------------
 
-fn invalid(m: impl Into<String>) -> CommandError {
+pub(crate) fn invalid(m: impl Into<String>) -> CommandError {
     CommandError::InvalidArgs(m.into())
 }
 
-fn coded(code: &'static str, message: impl Into<String>) -> CommandError {
+pub(crate) fn coded(code: &'static str, message: impl Into<String>) -> CommandError {
     CommandError::Coded {
         code,
         message: message.into(),
@@ -267,6 +267,40 @@ pub(crate) struct Security {
     #[serde(default)]
     pub cusip: Option<String>,
     pub created_at: String,
+    /// Earlier symbols (investments-advanced.md symbol change), oldest first.
+    #[serde(default)]
+    pub aliases: Vec<SymbolAlias>,
+    /// Wash group linking substantially identical securities.
+    #[serde(default)]
+    pub wash_group: Option<String>,
+}
+
+/// A symbol the security had until a change date.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SymbolAlias {
+    pub symbol: String,
+    pub name: String,
+    /// The change date: the alias was the symbol before this date.
+    pub until: Date,
+}
+
+impl Security {
+    /// The symbol shown for an event dated `date`: "ABC (now XYZ)" before a change.
+    pub(crate) fn symbol_on(&self, date: Date) -> String {
+        match self.aliases.iter().find(|a| date < a.until) {
+            Some(a) => format!("{} (now {})", a.symbol, self.symbol),
+            None => self.symbol.clone(),
+        }
+    }
+
+    /// Whether `symbol` is the security's symbol or one of its earlier ones.
+    pub(crate) fn answers_to(&self, symbol: &str) -> bool {
+        self.symbol.eq_ignore_ascii_case(symbol)
+            || self
+                .aliases
+                .iter()
+                .any(|a| a.symbol.eq_ignore_ascii_case(symbol))
+    }
 }
 
 impl Security {
@@ -295,6 +329,8 @@ impl Security {
             "currency": self.currency,
             "basis_method": self.basis_method,
             "cusip": self.cusip,
+            "aliases": self.aliases.iter().map(|a| json!({"symbol": a.symbol, "name": a.name, "until": a.until})).collect::<Vec<_>>(),
+            "wash_group": self.wash_group,
         })
     }
 }
@@ -311,13 +347,16 @@ pub(crate) fn securities(ctx: &Ctx<'_>) -> CommandResult<Vec<Security>> {
 /// A security by id or symbol (case-insensitive).
 pub(crate) fn find_security(ctx: &Ctx<'_>, r: &str) -> CommandResult<Security> {
     let r = r.trim();
-    securities(ctx)?
-        .into_iter()
-        .find(|s| s.id == r || s.symbol.eq_ignore_ascii_case(r))
+    let all = securities(ctx)?;
+    let pos = all
+        .iter()
+        .position(|s| s.id == r || s.symbol.eq_ignore_ascii_case(r))
+        .or_else(|| all.iter().position(|s| s.answers_to(r)));
+    pos.and_then(|i| all.into_iter().nth(i))
         .ok_or_else(|| CommandError::NotFound(format!("security {r:?}")))
 }
 
-fn save_security(ctx: &Ctx<'_>, s: &Security) -> CommandResult<()> {
+pub(crate) fn save_security(ctx: &Ctx<'_>, s: &Security) -> CommandResult<()> {
     ctx.save_doc(
         DocTable::Security,
         &s.id,
@@ -330,7 +369,11 @@ fn save_security(ctx: &Ctx<'_>, s: &Security) -> CommandResult<()> {
     )
 }
 
-fn check_symbol(ctx: &Ctx<'_>, raw: &str, except: Option<&str>) -> CommandResult<String> {
+pub(crate) fn check_symbol(
+    ctx: &Ctx<'_>,
+    raw: &str,
+    except: Option<&str>,
+) -> CommandResult<String> {
     let symbol = raw.trim().to_ascii_uppercase();
     let ok_len = (1..=12).contains(&symbol.chars().count());
     let ok_chars = symbol
@@ -357,7 +400,7 @@ fn check_symbol(ctx: &Ctx<'_>, raw: &str, except: Option<&str>) -> CommandResult
     Ok(symbol)
 }
 
-fn check_name(name: &str) -> CommandResult<String> {
+pub(crate) fn check_name(name: &str) -> CommandResult<String> {
     let n = name.trim().to_owned();
     if !(1..=100).contains(&n.chars().count()) {
         return Err(invalid("a security name is 1-100 characters"));
@@ -402,7 +445,7 @@ struct SecurityCreateArgs {
     cusip: Option<String>,
 }
 
-fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
+pub(crate) fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
     Ok(ctx.tx.info()?.base_currency)
 }
 
@@ -461,6 +504,8 @@ fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value>
         }],
         cusip: check_cusip(a.cusip)?,
         created_at: now_rfc3339()?,
+        aliases: Vec::new(),
+        wash_group: None,
     };
     save_security(ctx, &s)?;
     Ok(s.json())
@@ -617,7 +662,7 @@ pub(crate) fn price_text(p: Decimal) -> String {
     format_amount(canonical_amount(p, 2), Some(2))
 }
 
-fn date_ord(d: Date) -> i64 {
+pub(crate) fn date_ord(d: Date) -> i64 {
     i64::from(d.year()) * 10_000 + i64::from(d.month()) * 100 + i64::from(d.day())
 }
 
@@ -854,6 +899,12 @@ pub(crate) enum Action {
     SharesOut,
     Split,
     ReturnOfCapital,
+    /// A merger (investments-advanced.md): old shares become new shares.
+    Merger,
+    /// A spin-off: part of the parent's basis moves to new shares.
+    Spinoff,
+    /// A fractional quantity sold for cash, FIFO.
+    CashInLieu,
 }
 
 impl Action {
@@ -869,6 +920,9 @@ impl Action {
             Action::SharesOut => "Shares out",
             Action::Split => "Split",
             Action::ReturnOfCapital => "Return of capital",
+            Action::Merger => "Merger",
+            Action::Spinoff => "Spin-off",
+            Action::CashInLieu => "Cash in lieu",
         }
     }
 }
@@ -981,6 +1035,31 @@ pub(crate) struct InvMeta {
     pub ratio_old: Option<Decimal>,
     /// The original arguments (for `inv.get` and pre-filled forms).
     pub args: ActionArgs,
+    /// Mergers and spin-offs: the new security and its account in this brokerage.
+    #[serde(default)]
+    pub security2: Option<String>,
+    #[serde(default)]
+    pub sec_account2: Option<AccountId>,
+    /// Mergers and spin-offs: the terms.
+    #[serde(default)]
+    pub corp: Option<CorpTerms>,
+}
+
+/// The terms of a merger or spin-off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CorpTerms {
+    /// Merger: `tax_free` or `taxable`.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub cash_per_share: Option<Decimal>,
+    #[serde(default)]
+    pub new_share_value: Option<Decimal>,
+    /// Spin-off: new shares per parent share and the basis percentage moved.
+    #[serde(default)]
+    pub new_per_parent: Option<Decimal>,
+    #[serde(default)]
+    pub allocation_percent: Option<Decimal>,
 }
 
 pub(crate) fn meta_of(ctx: &Ctx<'_>, txn: TransactionId) -> CommandResult<Option<InvMeta>> {
@@ -1000,7 +1079,7 @@ pub(crate) fn all_metas(ctx: &Ctx<'_>) -> CommandResult<HashMap<TransactionId, I
     Ok(out)
 }
 
-fn save_meta(ctx: &Ctx<'_>, m: &InvMeta) -> CommandResult<()> {
+pub(crate) fn save_meta(ctx: &Ctx<'_>, m: &InvMeta) -> CommandResult<()> {
     let id = m.txn.to_string();
     ctx.save_doc(
         DocTable::InvTxn,
@@ -1016,7 +1095,7 @@ fn save_meta(ctx: &Ctx<'_>, m: &InvMeta) -> CommandResult<()> {
 
 // ----- accounts --------------------------------------------------------------------
 
-fn brokerage<'c>(chart: &'c Chart, r: Option<&str>) -> CommandResult<&'c Account> {
+pub(crate) fn brokerage<'c>(chart: &'c Chart, r: Option<&str>) -> CommandResult<&'c Account> {
     let r = r.ok_or_else(|| invalid("give the brokerage account"))?;
     let a = chart.resolve(r)?;
     if a.subtype != AccountSubtype::Brokerage {
@@ -1093,7 +1172,7 @@ fn opening_balances(ctx: &Ctx<'_>, chart: &mut Chart) -> CommandResult<AccountId
 }
 
 /// The security account of `symbol` under `brokerage`, created on first use.
-fn ensure_sec_account(
+pub(crate) fn ensure_sec_account(
     ctx: &Ctx<'_>,
     chart: &mut Chart,
     brokerage: AccountId,
@@ -1135,7 +1214,7 @@ pub(crate) fn sec_account_of(
 }
 
 /// An income or expense account: the named one, or the default (created on first use).
-fn other_account(
+pub(crate) fn other_account(
     ctx: &Ctx<'_>,
     chart: &mut Chart,
     given: Option<&str>,
@@ -1170,7 +1249,7 @@ fn need<T: Copy>(v: Option<T>, what: &str) -> CommandResult<T> {
     v.ok_or_else(|| invalid(format!("give {what}")))
 }
 
-fn positive(v: Decimal, what: &str) -> CommandResult<Decimal> {
+pub(crate) fn positive(v: Decimal, what: &str) -> CommandResult<Decimal> {
     if v.is_sign_negative() || v.is_zero() {
         return Err(invalid(format!("{what} must be greater than zero")));
     }
@@ -1192,7 +1271,7 @@ fn quantity_arg(v: Option<Decimal>) -> CommandResult<Decimal> {
     Ok(q)
 }
 
-fn split_of(account: AccountId, value: Decimal, quantity: Decimal) -> Split {
+pub(crate) fn split_of(account: AccountId, value: Decimal, quantity: Decimal) -> Split {
     Split {
         account,
         value: canonical_amount(value, 2),
@@ -1203,29 +1282,29 @@ fn split_of(account: AccountId, value: Decimal, quantity: Decimal) -> Split {
     }
 }
 
-fn cash_split(account: AccountId, value: Decimal) -> Split {
+pub(crate) fn cash_split(account: AccountId, value: Decimal) -> Split {
     split_of(account, value, value)
 }
 
-fn neg(v: Decimal) -> Decimal {
+pub(crate) fn neg(v: Decimal) -> Decimal {
     -v
 }
 
-fn round2(v: Decimal) -> Decimal {
+pub(crate) fn round2(v: Decimal) -> Decimal {
     lots::money(v)
 }
 
-fn mul(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn mul(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_mul(b)
         .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
 }
 
-fn plus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn plus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_add(b)
         .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
 }
 
-fn minus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
+pub(crate) fn minus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
     a.checked_sub(b)
         .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))
 }
@@ -1296,6 +1375,9 @@ fn build_posting(
         ratio_new: None,
         ratio_old: None,
         args: a.clone(),
+        security2: None,
+        sec_account2: None,
+        corp: None,
     };
     let mut splits = Vec::new();
     let mut replay = Vec::new();
@@ -1379,7 +1461,7 @@ fn build_posting(
             splits.push(split_of(sec_acc_or()?, cost, q));
             splits.push(cash_split(broker, neg(cost)));
         }
-        Action::Sell => {
+        Action::Sell | Action::CashInLieu => {
             let q = quantity_arg(a.quantity)?;
             let proceeds = match a.amount {
                 Some(amt) => money_amount(amt, "the amount")?,
@@ -1392,7 +1474,12 @@ fn build_posting(
             let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
             meta.quantity = Some(q);
             meta.amount = Some(proceeds);
-            meta.method = Some(s.method_on(date));
+            // Cash in lieu always takes the oldest shares first.
+            meta.method = Some(if action == Action::CashInLieu {
+                BasisMethod::Fifo
+            } else {
+                s.method_on(date)
+            });
             let gains = other_account(
                 ctx,
                 &mut chart,
@@ -1535,10 +1622,23 @@ fn build_posting(
                 "the amount",
             )?;
             meta.amount = Some(amt);
+            // Beyond the open basis the excess is a gain; the replay settles it.
+            meta.other_account = Some(other_account(
+                ctx,
+                &mut chart,
+                a.income_account.as_deref(),
+                "Realized Gains",
+                AccountType::Income,
+            )?);
             splits.push(cash_split(broker, amt));
             splits.push(split_of(sec_acc_or()?, neg(amt), Decimal::ZERO));
         }
         Action::Split => {}
+        Action::Merger | Action::Spinoff => {
+            return Err(invalid(
+                "mergers and spin-offs are recorded with inv.merger and inv.spinoff",
+            ));
+        }
     }
     let payee = symbol.clone().or_else(|| Some(action.label().to_owned()));
     let memo = a.memo.clone().filter(|m| !m.trim().is_empty()).or_else(|| {
@@ -1546,7 +1646,10 @@ fn build_posting(
             action,
             symbol.as_deref(),
             meta.quantity,
-            if matches!(action, Action::Buy | Action::Sell | Action::Reinvest) {
+            if matches!(
+                action,
+                Action::Buy | Action::Sell | Action::Reinvest | Action::CashInLieu
+            ) {
                 meta.price
             } else {
                 None
@@ -1641,7 +1744,11 @@ pub(crate) fn accounts_of(
     meta: &InvMeta,
     txn: &Transaction,
 ) -> CommandResult<Vec<AccountId>> {
-    let mut out: Vec<AccountId> = meta.sec_account.into_iter().collect();
+    let mut out: Vec<AccountId> = meta
+        .sec_account
+        .into_iter()
+        .chain(meta.sec_account2)
+        .collect();
     if meta.action == Action::Split {
         if let Some(sec) = &meta.security {
             let s = securities(ctx)?.into_iter().find(|s| s.id == *sec);
@@ -1666,7 +1773,7 @@ pub(crate) fn accounts_of(
     Ok(out)
 }
 
-fn respond(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<Value> {
+pub(crate) fn respond(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let t = ctx
         .tx
@@ -1945,6 +2052,30 @@ pub(crate) struct Found {
     pub disposal: Disposal,
 }
 
+/// A lot a merger or spin-off creates in the new security's account.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewLot {
+    pub acquired: Date,
+    pub quantity: Decimal,
+    pub basis: Decimal,
+}
+
+/// The figures of one merger or spin-off in one account.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct CorpFigures {
+    /// Shares leaving the old security (mergers).
+    pub old_quantity: Decimal,
+    /// Basis leaving the old (or parent) security.
+    pub old_basis: Decimal,
+    pub new_lots: Vec<NewLot>,
+    pub new_quantity: Decimal,
+    pub new_basis: Decimal,
+    /// Cash received (merger boot).
+    pub cash: Decimal,
+    /// Recognised gain (merger with boot or taxable).
+    pub gain: Decimal,
+}
+
 /// The result of replaying one security account.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Replay {
@@ -1952,6 +2083,10 @@ pub(crate) struct Replay {
     pub disposals: Vec<Found>,
     /// Split transaction → shares added in this account.
     pub split_deltas: Vec<(TransactionId, Decimal)>,
+    /// Mergers and spin-offs replayed in their old (parent) account.
+    pub corporate: Vec<(TransactionId, CorpFigures)>,
+    /// Returns of capital: transaction → basis taken (excess gains are disposals).
+    pub roc: Vec<(TransactionId, Decimal)>,
 }
 
 /// The investment transactions touching a security account, in register order.
@@ -1965,9 +2100,12 @@ fn events_of(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<(Transactio
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for d in ctx.tx.docs(DocTable::InvTxn, Some(&sec.id))? {
+    for d in ctx.tx.docs(DocTable::InvTxn, None)? {
         let m: InvMeta = serde_json::from_value(d.json).map_err(bad_doc)?;
-        if m.sec_account != Some(account) && m.action != Action::Split {
+        let mine = m.sec_account == Some(account)
+            || m.sec_account2 == Some(account)
+            || (m.action == Action::Split && m.security.as_deref() == Some(sec.id.as_str()));
+        if !mine {
             continue;
         }
         let Some(t) = ctx.tx.transaction(m.txn)? else {
@@ -2006,6 +2144,90 @@ fn selections(m: &InvMeta) -> Option<Vec<Selection>> {
     )
 }
 
+fn ratio(m: &InvMeta) -> CommandResult<(Decimal, Decimal)> {
+    Ok((
+        m.ratio_new.unwrap_or(Decimal::ONE),
+        m.ratio_old.unwrap_or(Decimal::ONE),
+    ))
+}
+
+/// A merger in its old account: every open lot becomes new shares (and maybe cash).
+/// The portions' proceeds are set so their gain is the recognised gain.
+fn merger_figures(m: &InvMeta, d: &mut Disposal) -> CommandResult<CorpFigures> {
+    let terms = m
+        .corp
+        .clone()
+        .ok_or_else(|| CommandError::Integrity("merger without terms".into()))?;
+    let (rn, ro) = ratio(m)?;
+    let cps = terms.cash_per_share.unwrap_or_default();
+    let nsv = terms.new_share_value.unwrap_or_default();
+    let taxable = terms.mode.as_deref() == Some("taxable");
+    let mut f = CorpFigures::default();
+    for p in d.portions.iter_mut() {
+        let new_q = lots::round(
+            mul(p.quantity, rn)?
+                .checked_div(ro)
+                .ok_or_else(|| invalid("bad merger ratio"))?,
+            lots::QUANTITY_DP,
+        );
+        let cash = round2(mul(p.quantity, cps)?);
+        let value_new = round2(mul(new_q, nsv)?);
+        let (proceeds, new_basis, acquired) = if taxable {
+            let proceeds = plus(cash, value_new)?;
+            (proceeds, value_new, m.date)
+        } else if cash.is_zero() {
+            (p.basis, p.basis, p.acquired)
+        } else {
+            let realized = minus(plus(cash, value_new)?, p.basis)?;
+            let recognized = realized.min(cash).max(Decimal::ZERO);
+            (
+                plus(p.basis, recognized)?,
+                plus(minus(p.basis, cash)?, recognized)?,
+                p.acquired,
+            )
+        };
+        p.proceeds = proceeds;
+        f.old_quantity = plus(f.old_quantity, p.quantity)?;
+        f.old_basis = plus(f.old_basis, p.basis)?;
+        f.cash = plus(f.cash, cash)?;
+        f.gain = plus(f.gain, minus(proceeds, p.basis)?)?;
+        f.new_quantity = plus(f.new_quantity, new_q)?;
+        f.new_basis = plus(f.new_basis, new_basis)?;
+        if !new_q.is_zero() {
+            f.new_lots.push(NewLot {
+                acquired,
+                quantity: new_q,
+                basis: new_basis,
+            });
+        }
+    }
+    Ok(f)
+}
+
+/// A spin-off in its parent account: the moved basis becomes new lots.
+fn spinoff_figures(m: &InvMeta, moved: &[lots::Portion]) -> CommandResult<CorpFigures> {
+    let terms = m
+        .corp
+        .clone()
+        .ok_or_else(|| CommandError::Integrity("spin-off without terms".into()))?;
+    let per = terms.new_per_parent.unwrap_or_default();
+    let mut f = CorpFigures::default();
+    for p in moved {
+        let q = lots::round(mul(p.quantity, per)?, lots::QUANTITY_DP);
+        f.old_basis = plus(f.old_basis, p.basis)?;
+        f.new_quantity = plus(f.new_quantity, q)?;
+        f.new_basis = plus(f.new_basis, p.basis)?;
+        if !q.is_zero() {
+            f.new_lots.push(NewLot {
+                acquired: p.acquired,
+                quantity: q,
+                basis: p.basis,
+            });
+        }
+    }
+    Ok(f)
+}
+
 /// Replay a security account's investment transactions (those dated on or before
 /// `until`, when given).
 pub(crate) fn replay(
@@ -2013,60 +2235,164 @@ pub(crate) fn replay(
     account: AccountId,
     until: Option<Date>,
 ) -> CommandResult<Replay> {
+    replay_to(ctx, account, until, None)
+}
+
+/// Replay, stopping after transaction `stop_after` when given.
+pub(crate) fn replay_to(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+    until: Option<Date>,
+    stop_after: Option<TransactionId>,
+) -> CommandResult<Replay> {
     let mut r = Replay::default();
     for (t, m) in events_of(ctx, account)? {
         if until.is_some_and(|u| t.date > u) {
             break;
         }
-        let ev = match m.action {
-            Action::Buy | Action::Reinvest => vec![Event::Acquire {
-                lot: t.id.to_string(),
-                acquired: t.date,
-                quantity: m.quantity.unwrap_or_default(),
-                basis: value_in(&t, account),
-                txn: t.id.to_string(),
-            }],
-            Action::SharesIn => m
-                .lots
-                .clone()
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .map(|(i, l)| Event::Acquire {
-                    lot: format!("{}:{}", t.id, i + 1),
-                    acquired: l.acquired.unwrap_or(t.date),
-                    quantity: l.quantity,
-                    basis: l.basis.unwrap_or_default(),
-                    txn: t.id.to_string(),
-                })
-                .collect(),
-            Action::Sell | Action::SharesOut => vec![Event::Dispose {
-                date: t.date,
-                quantity: m.quantity.unwrap_or_default(),
-                proceeds: (m.action == Action::Sell).then(|| m.amount.unwrap_or_default()),
-                method: m.method.unwrap_or(BasisMethod::Fifo).engine(),
-                selections: selections(&m),
-            }],
-            Action::Split => vec![Event::Split {
-                new: m.ratio_new.unwrap_or(Decimal::ONE),
-                old: m.ratio_old.unwrap_or(Decimal::ONE),
-            }],
-            Action::ReturnOfCapital => vec![Event::ReturnOfCapital {
-                amount: m.amount.unwrap_or_default(),
-            }],
-            _ => Vec::new(),
-        };
-        for e in ev {
-            match r.state.apply(&e).map_err(|err| lot_error(err, t.date))? {
-                Outcome::Disposal(d) => r.disposals.push(Found {
-                    txn: t.id,
-                    date: t.date,
-                    action: m.action,
-                    disposal: d,
-                }),
-                Outcome::SplitDelta(q) => r.split_deltas.push((t.id, q)),
-                Outcome::None => {}
+        let in_new = m.sec_account2 == Some(account) && m.sec_account != Some(account);
+        match m.action {
+            Action::Merger | Action::Spinoff if in_new => {
+                // The new security's lots come from the old account's lots then.
+                let old = m.sec_account.ok_or_else(|| {
+                    CommandError::Integrity("corporate action without its account".into())
+                })?;
+                let src = replay_to(ctx, old, None, Some(t.id))?;
+                let f = src
+                    .corporate
+                    .iter()
+                    .find(|(id, _)| *id == t.id)
+                    .map(|(_, f)| f.clone())
+                    .unwrap_or_default();
+                for (i, l) in f.new_lots.iter().enumerate() {
+                    r.state
+                        .apply(&Event::Acquire {
+                            lot: format!("{}:n{}", t.id, i + 1),
+                            acquired: l.acquired,
+                            quantity: l.quantity,
+                            basis: l.basis,
+                            txn: t.id.to_string(),
+                        })
+                        .map_err(|err| lot_error(err, t.date))?;
+                }
             }
+            Action::Merger => {
+                let sel: Vec<Selection> = r
+                    .state
+                    .open()
+                    .iter()
+                    .map(|l| Selection {
+                        lot: l.id.clone(),
+                        quantity: l.remaining,
+                    })
+                    .collect();
+                let held = r.state.held();
+                if !held.is_zero() {
+                    let out = r
+                        .state
+                        .apply(&Event::Dispose {
+                            date: t.date,
+                            quantity: held,
+                            proceeds: None,
+                            method: lots::Method::Specific,
+                            selections: Some(sel),
+                        })
+                        .map_err(|err| lot_error(err, t.date))?;
+                    if let Outcome::Disposal(mut d) = out {
+                        let f = merger_figures(&m, &mut d)?;
+                        r.corporate.push((t.id, f));
+                        r.disposals.push(Found {
+                            txn: t.id,
+                            date: t.date,
+                            action: m.action,
+                            disposal: d,
+                        });
+                    }
+                } else {
+                    r.corporate.push((t.id, CorpFigures::default()));
+                }
+            }
+            Action::Spinoff => {
+                let pct = m
+                    .corp
+                    .as_ref()
+                    .and_then(|c| c.allocation_percent)
+                    .unwrap_or_default();
+                let out = r
+                    .state
+                    .apply(&Event::BasisMove { percent: pct })
+                    .map_err(|err| lot_error(err, t.date))?;
+                if let Outcome::Moved(moved) = out {
+                    r.corporate.push((t.id, spinoff_figures(&m, &moved)?));
+                }
+            }
+            _ => {
+                let ev = match m.action {
+                    Action::Buy | Action::Reinvest => vec![Event::Acquire {
+                        lot: t.id.to_string(),
+                        acquired: t.date,
+                        quantity: m.quantity.unwrap_or_default(),
+                        basis: value_in(&t, account),
+                        txn: t.id.to_string(),
+                    }],
+                    Action::SharesIn => m
+                        .lots
+                        .clone()
+                        .unwrap_or_default()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| Event::Acquire {
+                            lot: format!("{}:{}", t.id, i + 1),
+                            acquired: l.acquired.unwrap_or(t.date),
+                            quantity: l.quantity,
+                            basis: l.basis.unwrap_or_default(),
+                            txn: t.id.to_string(),
+                        })
+                        .collect(),
+                    Action::Sell | Action::SharesOut | Action::CashInLieu => vec![Event::Dispose {
+                        date: t.date,
+                        quantity: m.quantity.unwrap_or_default(),
+                        proceeds: (m.action != Action::SharesOut)
+                            .then(|| m.amount.unwrap_or_default()),
+                        method: m.method.unwrap_or(BasisMethod::Fifo).engine(),
+                        selections: selections(&m),
+                    }],
+                    Action::Split => vec![Event::Split {
+                        new: m.ratio_new.unwrap_or(Decimal::ONE),
+                        old: m.ratio_old.unwrap_or(Decimal::ONE),
+                    }],
+                    Action::ReturnOfCapital => vec![Event::ReturnOfCapital {
+                        amount: m.amount.unwrap_or_default(),
+                        date: t.date,
+                    }],
+                    _ => Vec::new(),
+                };
+                for e in ev {
+                    match r.state.apply(&e).map_err(|err| lot_error(err, t.date))? {
+                        Outcome::Disposal(d) => {
+                            if m.action == Action::ReturnOfCapital {
+                                r.roc.push((t.id, d.basis));
+                            }
+                            r.disposals.push(Found {
+                                txn: t.id,
+                                date: t.date,
+                                action: m.action,
+                                disposal: d,
+                            });
+                        }
+                        Outcome::SplitDelta(q) => r.split_deltas.push((t.id, q)),
+                        Outcome::Moved(_) => {}
+                        Outcome::None => {
+                            if m.action == Action::ReturnOfCapital {
+                                r.roc.push((t.id, m.amount.unwrap_or_default()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if stop_after == Some(t.id) {
+            break;
         }
     }
     Ok(r)
@@ -2108,6 +2434,9 @@ pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
         ctx.save_txn(Some(old), &new)
     };
     for f in &r.disposals {
+        if matches!(f.action, Action::Merger | Action::ReturnOfCapital) {
+            continue;
+        }
         let Some(m) = metas.get(&f.txn) else { continue };
         let Some(old) = ctx.tx.transaction(f.txn)? else {
             continue;
@@ -2120,7 +2449,9 @@ pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
             } else if Some(s.account) == m.other_account {
                 let v = match f.action {
                     // Realized Gains: −(proceeds − basis).
-                    Action::Sell => minus(basis, m.amount.unwrap_or_default())?,
+                    Action::Sell | Action::CashInLieu => {
+                        minus(basis, m.amount.unwrap_or_default())?
+                    }
                     // Opening Balances: +basis.
                     _ => basis,
                 };
@@ -2145,6 +2476,86 @@ pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
             None => {}
         }
         rewrite(&old, new)?;
+    }
+    // Mergers and spin-offs: the old (parent) account, the new account, cash, gains.
+    let mut downstream: Vec<AccountId> = Vec::new();
+    for (txn, f) in &r.corporate {
+        let Some(m) = metas.get(txn) else { continue };
+        if m.sec_account != Some(account) {
+            continue;
+        }
+        let Some(old) = ctx.tx.transaction(*txn)? else {
+            continue;
+        };
+        let mut new = old.clone();
+        let new_acc = m.sec_account2;
+        let merger = m.action == Action::Merger;
+        let mut set = |acc: AccountId, value: Decimal, quantity: Decimal| {
+            let value = canonical_amount(value, 2);
+            match new.splits.iter_mut().find(|s| s.account == acc) {
+                Some(s) => {
+                    s.value = value;
+                    s.quantity = quantity;
+                }
+                None => new.splits.push(split_of(acc, value, quantity)),
+            }
+        };
+        let q_out = if merger {
+            canonical_amount(neg(f.old_quantity), 0)
+        } else {
+            Decimal::ZERO
+        };
+        set(account, neg(f.old_basis), q_out);
+        if let Some(n) = new_acc {
+            set(n, f.new_basis, canonical_amount(f.new_quantity, 0));
+            downstream.push(n);
+        }
+        if merger {
+            if let Some(cash) = m.account {
+                set(cash, f.cash, canonical_amount(f.cash, 2));
+            }
+            if let Some(g) = m.other_account {
+                let v = neg(f.gain);
+                set(g, v, canonical_amount(v, 2));
+            }
+        }
+        mc_ledger::sort_splits(&mut new.splits);
+        rewrite(&old, new)?;
+    }
+    // Returns of capital: basis taken from the security, the excess to Realized Gains.
+    for (txn, taken) in &r.roc {
+        let Some(m) = metas.get(txn) else { continue };
+        let Some(old) = ctx.tx.transaction(*txn)? else {
+            continue;
+        };
+        let excess = minus(m.amount.unwrap_or_default(), *taken)?;
+        let mut new = old.clone();
+        for s in new.splits.iter_mut().filter(|s| s.account == account) {
+            s.value = canonical_amount(neg(*taken), 2);
+        }
+        if let Some(g) = m.other_account {
+            if excess > Decimal::ZERO {
+                let v = canonical_amount(neg(excess), 2);
+                match new.splits.iter_mut().find(|s| s.account == g) {
+                    Some(s) => {
+                        s.value = v;
+                        s.quantity = v;
+                    }
+                    None => new.splits.push(cash_split(g, v)),
+                }
+            } else {
+                new.splits.retain(|s| s.account != g);
+            }
+        }
+        mc_ledger::sort_splits(&mut new.splits);
+        rewrite(&old, new)?;
+    }
+    downstream.sort();
+    downstream.dedup();
+    for n in downstream {
+        if n != account {
+            sync(ctx, n)?;
+        }
     }
     Ok(())
 }

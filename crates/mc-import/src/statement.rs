@@ -104,6 +104,11 @@ pub enum InvAction {
     SharesOut,
     Split,
     ReturnOfCapital,
+    /// Corporate actions (investments-advanced.md): imported rows always need review.
+    Merger,
+    Spinoff,
+    SymbolChange,
+    CashInLieu,
     Unsupported,
 }
 

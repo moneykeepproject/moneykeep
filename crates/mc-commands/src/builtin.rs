@@ -198,6 +198,12 @@ fn setting_get(ctx: &Ctx<'_>, a: SettingKeyArgs) -> CommandResult<Value> {
 
 fn setting_set(ctx: &Ctx<'_>, a: SettingSetArgs) -> CommandResult<Value> {
     check_setting_target(ctx, &a.module, &a.key)?;
+    // Reserved (investments-advanced.md): wash sales are flagged, not yet applied.
+    if a.key == "investments.wash_sale_mode" && a.value != json!("flag") {
+        return Err(CommandError::InvalidArgs(
+            "investments.wash_sale_mode accepts only \"flag\" in this version".into(),
+        ));
+    }
     ctx.save_setting(&a.module, &a.key, Some(&a.value))?;
     Ok(json!({ "module": a.module, "key": a.key, "value": a.value }))
 }

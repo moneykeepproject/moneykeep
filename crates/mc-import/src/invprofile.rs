@@ -517,6 +517,10 @@ fn mapped(rule: &ActionRule) -> Mapped {
         "shares_out" => Mapped::Inv(InvAction::SharesOut),
         "split" => Mapped::Inv(InvAction::Split),
         "return_of_capital" => Mapped::Inv(InvAction::ReturnOfCapital),
+        "merger" => Mapped::Inv(InvAction::Merger),
+        "spinoff" => Mapped::Inv(InvAction::Spinoff),
+        "symbol_change" => Mapped::Inv(InvAction::SymbolChange),
+        "cash_in_lieu" => Mapped::Inv(InvAction::CashInLieu),
         "cash" => Mapped::Cash,
         "ignore" => Mapped::Ignore,
         "sell_quantity" => Mapped::SellQuantity,
@@ -825,6 +829,21 @@ pub fn parse_with_profile(
                 if *a == InvAction::Split {
                     row.needs_review = true;
                     row.notes.push("enter the split ratio".into());
+                }
+                let terms = match a {
+                    InvAction::Merger => {
+                        Some("enter the merger terms (new security, ratio, cash, tax treatment)")
+                    }
+                    InvAction::Spinoff => Some(
+                        "enter the spin-off terms (new security, shares per parent share, basis percentage)",
+                    ),
+                    InvAction::SymbolChange => Some("enter the new symbol"),
+                    InvAction::CashInLieu => Some("check the fractional quantity and cash"),
+                    _ => None,
+                };
+                if let Some(t) = terms {
+                    row.needs_review = true;
+                    row.notes.push(t.into());
                 }
                 if *a == InvAction::SharesIn && row.basis.is_none() {
                     row.needs_review = true;
@@ -1302,7 +1321,11 @@ pub fn validate_profile(p: &InvProfile) -> ImportResult<()> {
                 .map_err(|e| ImportError::Invalid(format!("security rule pattern: {e}")))?;
         }
     }
-    const KNOWN: [&str; 16] = [
+    const KNOWN: [&str; 20] = [
+        "merger",
+        "spinoff",
+        "symbol_change",
+        "cash_in_lieu",
         "buy",
         "sell",
         "dividend",

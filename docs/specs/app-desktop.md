@@ -1237,3 +1237,35 @@ Screens for `business-purchases.md`, shown while `bills` is on.
 103. Uploading a 3,000 × 3,000 PNG logo shows the size limit error; a valid logo shows
      in the template preview.
 104. Importing the AT10 IIF file shows the accounts mapping table with three names.
+
+## Revision 17 — bank feeds (Phase 5a, 2026-10-21)
+
+Shown while `bank-feeds` is on.
+
+- **Settings → Connections** (new section): list of connections (label, provider,
+  host, status chip — Active / Needs attention / Revoked / Disabled, last sync,
+  last error in plain words) with **Sync now**, **Rename**, **Disable/Enable**,
+  **Disconnect…** (explains that SimpleFIN access should also be revoked on the
+  provider's site).
+- **Add connection…**: explains in two lines what SimpleFIN is and that MoneyKeep
+  never sees the bank password; a field for the **setup token** (masked, with Show);
+  after decoding, a confirmation "MoneyKeep will contact bridge.simplefin.org to
+  claim this token. Continue?"; then the remote accounts list, each with a picker to
+  link to an existing account, create a new one, or ignore; "Start from" date; include
+  pending; add new transactions automatically when nothing needs review.
+- **Book not password protected and no OS credential store:** the dialog says the
+  connection can't be saved securely and offers to open Settings → Security.
+- **Accounts:** linked accounts show a small "feed" marker with the last sync time in
+  a tooltip; the register toolbar gains **Sync now** for linked accounts.
+- **Home Attention:** staged feed batches and connections needing attention; clicking
+  opens the import review or the connection.
+- Feed batches open in the normal import review, titled "SimpleFIN — <label>".
+
+### Additional acceptance tests
+
+105. Add connection with a test token (fake server) lists two remote accounts; linking
+     one to Checking and syncing shows "SimpleFIN: N new transactions to review" on
+     Home.
+106. The setup token field is masked and the token does not appear in any label after
+     the dialog closes.
+107. A revoked connection shows the Revoked chip and the reconnect message.

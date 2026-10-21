@@ -22,6 +22,7 @@ mod inv_import_spec;
 mod investments_spec;
 mod ofx_spec;
 mod phase0;
+mod processors_spec;
 mod props;
 mod purchases_spec;
 mod reconcile_spec;

@@ -15,6 +15,7 @@ pub mod image;
 mod invprofile;
 mod ofx;
 mod ofx_inv;
+pub mod processors;
 mod qif;
 mod rules;
 pub mod safety;
@@ -43,8 +44,8 @@ pub use rules::{
     SplitShare, evaluate_rules, split_amount, validate_rule,
 };
 pub use statement::{
-    ClearedFlag, ClosingBalance, InvAction, InvRow, ListItem, Parser, Position, RawRow, RawSplit,
-    Section, SectionKind, SourceSecurity, Statement,
+    ClearedFlag, ClosingBalance, InvAction, InvRow, InvoiceApply, ListItem, Parser, Position,
+    RawRow, RawSplit, Section, SectionKind, SourceSecurity, Statement,
 };
 
 /// Largest file accepted for import (50 MB).

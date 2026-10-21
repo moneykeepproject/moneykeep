@@ -761,3 +761,24 @@ fn connect_tools_without_credentials() {
     let listed = modern_call(&mut s, 4, "connect_list", json!({}))[0].to_string();
     assert!(!listed.contains("s3cret"));
 }
+
+/// connectivity-processors.md AT12.
+#[test]
+fn processor_tools_listed_without_connect_add() {
+    let mut store = store();
+    let r = Registry::with_builtins();
+    let actor = mc_commands::Actor("app".into());
+    r.invoke(
+        &mut store,
+        &actor,
+        "module.enable",
+        json!({"module": "payment-processing"}),
+    )
+    .unwrap();
+    let mut s = Server::with_registry(r, store, false);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    for t in ["processor_settings", "processor_set", "connect_sync"] {
+        assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
+    }
+    assert!(!names.contains(&"connect_add".to_owned()));
+}

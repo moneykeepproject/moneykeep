@@ -62,6 +62,18 @@ pub struct RawRow {
     /// review, replaced by its posted version.
     #[serde(default)]
     pub pending: bool,
+    /// Processor entries naming an open invoice: proposed payments of these amounts
+    /// (connectivity-processors.md), applied only when the user accepts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invoices: Vec<InvoiceApply>,
+}
+
+/// A proposed invoice payment inside a processor row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvoiceApply {
+    /// The invoice number as found (e.g. `INV-1002`).
+    pub number: String,
+    pub amount: Decimal,
 }
 
 /// A closing balance carried by the source (OFX ledger balance, CSV balance column).

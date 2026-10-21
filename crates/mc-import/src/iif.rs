@@ -255,6 +255,7 @@ fn parse_iif(text: &str, order: DateOrder) -> ImportResult<Statement> {
             cleaned: Vec::new(),
             class_hint: Some(field(&t.trns, "CLASS").to_owned()).filter(|c| !c.is_empty()),
             pending: false,
+            invoices: Vec::new(),
         };
         let key = format!("iif:{acct}");
         match sections

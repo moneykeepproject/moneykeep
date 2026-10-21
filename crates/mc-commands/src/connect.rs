@@ -20,6 +20,8 @@ use crate::accounts::Chart;
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
 pub(crate) const MODULE: &str = "bank-feeds";
+/// `connect.*` serve bank feeds and payment processors.
+const FEEDS_OR_PROCESSORS: &str = "bank-feeds|payment-processing";
 const PROVIDER: &str = "simplefin";
 /// Days re-fetched before the last successful sync (late-posting transactions).
 const OVERLAP_DAYS: i32 = 10;
@@ -29,15 +31,16 @@ const MAX_PER_DAY: usize = 24;
 
 // ----- injected IO ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HttpMethod {
+    #[default]
     Get,
     Post,
 }
 
 /// One HTTPS request. The URL never carries credentials; Basic credentials travel in
 /// `basic`. The fetcher must refuse any host other than `authority`.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: String,
@@ -46,6 +49,10 @@ pub struct HttpRequest {
     pub authority: String,
     /// Largest body accepted.
     pub max_bytes: usize,
+    /// Extra headers (e.g. a bearer token, an API version). Values are never printed.
+    pub headers: Vec<(String, String)>,
+    /// A request body (POST), with its content type among `headers`.
+    pub body: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for HttpRequest {
@@ -55,6 +62,14 @@ impl std::fmt::Debug for HttpRequest {
             .field("url", &self.url)
             .field("authority", &self.authority)
             .field("basic", &self.basic.as_ref().map(|_| "(hidden)"))
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|h| h.0.as_str())
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -180,6 +195,9 @@ pub(crate) struct ConnDoc {
     pub failures: u32,
     #[serde(default)]
     pub next_retry_at: Option<i64>,
+    /// Payment processors: accounting settings (connectivity-processors.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor: Option<crate::processors::ProcSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,7 +250,7 @@ fn rejected(m: impl Into<String>) -> CommandError {
     CommandError::Rejected(m.into())
 }
 
-fn to_doc<T: Serialize>(id: &str, grp: Option<&str>, v: &T) -> CommandResult<Doc> {
+pub(crate) fn to_doc<T: Serialize>(id: &str, grp: Option<&str>, v: &T) -> CommandResult<Doc> {
     Ok(Doc {
         id: id.to_owned(),
         grp: grp.map(str::to_owned),
@@ -241,7 +259,7 @@ fn to_doc<T: Serialize>(id: &str, grp: Option<&str>, v: &T) -> CommandResult<Doc
     })
 }
 
-fn connections(ctx: &Ctx<'_>) -> CommandResult<Vec<ConnDoc>> {
+pub(crate) fn connections(ctx: &Ctx<'_>) -> CommandResult<Vec<ConnDoc>> {
     let mut v: Vec<ConnDoc> = ctx
         .tx
         .docs(DocTable::Connection, None)?
@@ -252,7 +270,7 @@ fn connections(ctx: &Ctx<'_>) -> CommandResult<Vec<ConnDoc>> {
     Ok(v)
 }
 
-fn find_conn(ctx: &Ctx<'_>, r: &str) -> CommandResult<ConnDoc> {
+pub(crate) fn find_conn(ctx: &Ctx<'_>, r: &str) -> CommandResult<ConnDoc> {
     let r = r.trim();
     connections(ctx)?
         .into_iter()
@@ -260,7 +278,7 @@ fn find_conn(ctx: &Ctx<'_>, r: &str) -> CommandResult<ConnDoc> {
         .ok_or_else(|| CommandError::NotFound(format!("connection {r:?}")))
 }
 
-fn save_conn(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<()> {
+pub(crate) fn save_conn(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<()> {
     ctx.save_doc(DocTable::Connection, &c.id, Some(&to_doc(&c.id, None, c)?))
 }
 
@@ -316,7 +334,7 @@ fn link_json(chart: &Chart, l: &LinkDoc) -> Value {
 }
 
 /// A connection for display: never a credential, only the host.
-fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
+pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let accounts: Vec<Value> = links(ctx, &c.id)?
         .iter()
@@ -337,7 +355,7 @@ fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
 const NO_SECURE_STORE: &str = "The connection can't be saved securely: this book has no password and this computer has no credential store. Protect the book with a password (Settings > Security) and try again.";
 
 /// Where a new credential will be kept, or the refusal.
-fn secret_home(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<&'static str> {
+pub(crate) fn secret_home(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<&'static str> {
     if ctx.encrypted {
         Ok("book")
     } else if c.secrets.available() {
@@ -350,7 +368,11 @@ fn secret_home(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<&'static str> {
     }
 }
 
-fn get_secret(ctx: &Ctx<'_>, c: &Connector, r: &SecretRef) -> CommandResult<Option<String>> {
+pub(crate) fn get_secret(
+    ctx: &Ctx<'_>,
+    c: &Connector,
+    r: &SecretRef,
+) -> CommandResult<Option<String>> {
     if r.store == "book" {
         Ok(ctx.tx.get_secret(&r.id)?)
     } else {
@@ -383,6 +405,7 @@ fn get_req(access: &AccessUrl, path_query: &str, max: usize) -> HttpRequest {
         basic: Some((access.user().to_owned(), access.password().to_owned())),
         authority: access.url.authority(),
         max_bytes: max,
+        ..HttpRequest::default()
     }
 }
 
@@ -390,98 +413,98 @@ fn get_req(access: &AccessUrl, path_query: &str, max: usize) -> HttpRequest {
 
 pub(crate) fn register(r: &mut Registry) {
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.providers",
         "Bank-feed providers and whether credentials can be kept safely here",
         false,
         providers,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.add",
         "Connect a provider with a setup token (handles a credential; not offered over MCP)",
         true,
         add,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.list",
         "Bank-feed connections (host only, never credentials)",
         false,
         list,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.get",
         "One bank-feed connection with its remote accounts",
         false,
         get,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.link_account",
         "Link a remote account to a MoneyKeep account (or ignore it)",
         true,
         link_account,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.sync",
         "Fetch new transactions and stage them for review",
         true,
         sync,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.disconnect",
         "Delete a connection's credential (not offered over MCP)",
         true,
         disconnect,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.set_label",
         "Rename a connection",
         true,
         set_label,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.disable",
         "Stop syncing a connection",
         true,
         disable,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.enable",
         "Sync a disabled connection again",
         true,
         enable,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.resume",
         "Finish a connection whose setup was interrupted (no new token needed)",
         true,
         resume,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.unused",
         "Stored credentials without a connection for 24 hours",
         false,
         unused,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.delete_credential",
         "Delete an unused stored credential",
         true,
         delete_credential,
     );
     r.add_in(
-        MODULE,
+        FEEDS_OR_PROCESSORS,
         "connect.attention",
         "Staged feed batches and connections needing attention",
         false,
@@ -489,8 +512,25 @@ pub(crate) fn register(r: &mut Registry) {
     );
 }
 
-fn attention_cmd(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
-    attention(ctx)
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AttentionArgs {
+    /// The current date (default: today).
+    #[serde(default)]
+    today: Option<Date>,
+}
+
+fn attention_cmd(ctx: &Ctx<'_>, a: AttentionArgs) -> CommandResult<Value> {
+    let today = match a.today {
+        Some(d) => d,
+        None => mc_store::today_utc()?,
+    };
+    let mut items = match attention(ctx)? {
+        Value::Array(v) => v,
+        _ => Vec::new(),
+    };
+    items.extend(crate::processors::unmatched_notices(ctx, today)?);
+    Ok(Value::Array(items))
 }
 
 fn providers(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
@@ -534,7 +574,7 @@ fn resume(_: &Ctx<'_>, _: ConnRef) -> CommandResult<Value> {
     ))
 }
 
-fn note_error(c: &mut ConnDoc, code: &str, message: &str) {
+pub(crate) fn note_error(c: &mut ConnDoc, code: &str, message: &str) {
     c.last_error = Some(ErrorNote {
         code: code.into(),
         message: message.into(),
@@ -542,7 +582,7 @@ fn note_error(c: &mut ConnDoc, code: &str, message: &str) {
 }
 
 /// Connection status for a non-200 answer.
-fn apply_status(c: &mut ConnDoc, status: u16, now: i64) {
+pub(crate) fn apply_status(c: &mut ConnDoc, status: u16, now: i64) {
     match status {
         402 => {
             c.status = "needs_attention".into();
@@ -571,7 +611,7 @@ fn apply_status(c: &mut ConnDoc, status: u16, now: i64) {
     }
 }
 
-fn backoff(c: &mut ConnDoc, now: i64) {
+pub(crate) fn backoff(c: &mut ConnDoc, now: i64) {
     c.failures = c.failures.saturating_add(1);
     let hours = 1_i64 << c.failures.saturating_sub(1).min(5);
     c.next_retry_at = Some(now.saturating_add(hours.min(24) * HOUR));
@@ -813,6 +853,14 @@ enum NetOp {
     Accounts { conn: String, version: u8 },
     /// Fetch transactions of connections.
     Sync { by_user: bool, plans: Vec<SyncPlan> },
+    /// Check a new processor credential.
+    ProcVerify {
+        conn: String,
+        home: String,
+        label: Option<String>,
+        provider: String,
+        credential: crate::processors::Credential,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -827,12 +875,16 @@ enum PlanAction {
     MissingCredential,
     /// Index of the request.
     Fetch(usize),
+    /// Index of the processor job.
+    Processor(usize),
 }
 
 /// Requests to send with no book transaction open.
 pub struct NetJob {
     op: NetOp,
     requests: Vec<HttpRequest>,
+    /// Payment-processor reads (several requests each, paged).
+    processors: Vec<crate::processors::ProcJob>,
     fetcher: std::sync::Arc<dyn Fetcher>,
 }
 
@@ -850,6 +902,7 @@ impl std::fmt::Debug for NetJob {
 pub struct Fetched {
     op: NetOp,
     responses: Vec<Result<HttpResponse, FetchError>>,
+    processed: Vec<Result<mc_import::processors::ProcessorData, crate::processors::ProcError>>,
     cancelled: bool,
 }
 
@@ -865,51 +918,76 @@ impl NetJob {
     /// Send the requests. Raising `cancel` stops waiting at once; the answers are
     /// discarded.
     pub fn fetch(self, cancel: &std::sync::atomic::AtomicBool) -> Fetched {
-        use std::sync::atomic::Ordering;
         let mut responses = Vec::new();
-        let cancelled = |op: NetOp, responses| Fetched {
-            op,
-            responses,
-            cancelled: true,
-        };
         for req in &self.requests {
-            if cancel.load(Ordering::SeqCst) {
-                return cancelled(self.op, responses);
-            }
-            let (tx, rx) = std::sync::mpsc::channel();
-            let fetcher = self.fetcher.clone();
-            let r = req.clone();
-            let spawned = std::thread::Builder::new()
-                .name("mc-fetch".into())
-                .spawn(move || {
-                    let _ = tx.send(fetcher.send(&r));
-                });
-            if spawned.is_err() {
-                responses.push(self.fetcher.send(req));
-                continue;
-            }
-            loop {
-                match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(r) => {
-                        responses.push(r);
-                        break;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if cancel.load(Ordering::SeqCst) {
-                            return cancelled(self.op, responses);
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        responses.push(Err(FetchError::Network("the request stopped".into())));
-                        break;
-                    }
+            match fetch_one(&self.fetcher, req, cancel) {
+                Some(r) => responses.push(r),
+                None => {
+                    return Fetched {
+                        op: self.op,
+                        responses,
+                        processed: Vec::new(),
+                        cancelled: true,
+                    };
                 }
             }
+        }
+        let mut processed = Vec::new();
+        for job in &self.processors {
+            let fetcher = self.fetcher.clone();
+            let mut send = |r: HttpRequest| fetch_one(&fetcher, &r, cancel);
+            let out = crate::processors::run(job, &mut send);
+            if matches!(out, Err(crate::processors::ProcError::Cancelled)) {
+                return Fetched {
+                    op: self.op,
+                    responses,
+                    processed,
+                    cancelled: true,
+                };
+            }
+            processed.push(out);
         }
         Fetched {
             op: self.op,
             responses,
+            processed,
             cancelled: false,
+        }
+    }
+}
+
+/// Send one request on its own thread; `None` when `cancel` was raised first.
+fn fetch_one(
+    fetcher: &std::sync::Arc<dyn Fetcher>,
+    req: &HttpRequest,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<Result<HttpResponse, FetchError>> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let f = fetcher.clone();
+    let r = req.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mc-fetch".into())
+        .spawn(move || {
+            let _ = tx.send(f.send(&r));
+        });
+    if spawned.is_err() {
+        return Some(fetcher.send(req));
+    }
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(r) => return Some(r),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return None;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Some(Err(FetchError::Network("the request stopped".into())));
+            }
         }
     }
 }
@@ -925,6 +1003,7 @@ fn claim_request(claim: &simplefin::ClaimUrl) -> HttpRequest {
         basic: None,
         authority: claim.url.authority(),
         max_bytes: 8 * 1024,
+        ..HttpRequest::default()
     }
 }
 
@@ -934,6 +1013,7 @@ fn info_job(c: &Connector, conn: &str, access: &AccessUrl) -> NetJob {
             conn: conn.to_owned(),
         },
         requests: vec![get_req(access, "/info", 64 * 1024)],
+        processors: Vec::new(),
         fetcher: c.fetcher.clone(),
     }
 }
@@ -965,7 +1045,9 @@ impl Registry {
         let encrypted = store.is_encrypted();
         let connector = self.connector.as_ref();
         store.read(|tx| {
-            if !crate::is_module_enabled(tx, MODULE)? {
+            if !crate::is_module_enabled(tx, MODULE)?
+                && !crate::is_module_enabled(tx, crate::processors::MODULE)?
+            {
                 return Err(CommandError::ModuleDisabled {
                     command: "connect".into(),
                     module: MODULE.into(),
@@ -989,9 +1071,49 @@ impl Registry {
         match name {
             "connect.add" => {
                 let a: AddArgs = crate::parse_args(args)?;
-                self.read_phase(store, actor, |_| Ok(()))?;
-                if a.provider.as_deref().is_some_and(|p| p != PROVIDER) {
-                    return Err(invalid("provider is simplefin"));
+                let provider = a.provider.clone().unwrap_or_else(|| PROVIDER.into());
+                let module = if provider == PROVIDER {
+                    MODULE
+                } else {
+                    crate::processors::MODULE
+                };
+                self.read_phase(store, actor, |ctx| {
+                    if crate::is_module_enabled(ctx.tx, module)? {
+                        Ok(())
+                    } else {
+                        Err(CommandError::ModuleDisabled {
+                            command: "connect.add".into(),
+                            module: module.into(),
+                        })
+                    }
+                })?;
+                if let Some(p) = crate::processors::Provider::parse(&provider) {
+                    // Checked before any request (a secret Stripe key is refused).
+                    let credential = crate::processors::credential_from_input(p, &a.setup_input)?;
+                    if !a.confirm {
+                        return Ok(NetStep::Done(json!({
+                            "confirm": {"host": p.host()},
+                            "message": format!("MoneyKeep will contact {} to check this credential. Continue?", p.host()),
+                        })));
+                    }
+                    let c = self.connector.as_ref().ok_or_else(no_network)?;
+                    let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
+                    let req = crate::processors::verify_request(p, &credential);
+                    return Ok(NetStep::Fetch(NetJob {
+                        op: NetOp::ProcVerify {
+                            conn: mc_core::Id::<()>::new().to_string(),
+                            home: home.into(),
+                            label: a.label,
+                            provider: p.key().into(),
+                            credential,
+                        },
+                        requests: vec![req],
+                        processors: Vec::new(),
+                        fetcher: c.fetcher.clone(),
+                    }));
+                }
+                if provider != PROVIDER {
+                    return Err(invalid("provider is simplefin, stripe, square or paypal"));
                 }
                 let claim = simplefin::decode_setup_token(&a.setup_input)
                     .map_err(|e| invalid(e.to_string()))?;
@@ -1012,6 +1134,7 @@ impl Registry {
                         provider: a.provider,
                     },
                     requests: vec![claim_request(&claim)],
+                    processors: Vec::new(),
                     fetcher: c.fetcher.clone(),
                 }))
             }
@@ -1032,7 +1155,7 @@ impl Registry {
             "connect.sync" => {
                 let a: SyncArgs = crate::parse_args(args)?;
                 let c = self.connector.as_ref().ok_or_else(no_network)?;
-                let (plans, requests) =
+                let (plans, requests, processors) =
                     self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &a))?;
                 Ok(NetStep::Fetch(NetJob {
                     op: NetOp::Sync {
@@ -1040,6 +1163,7 @@ impl Registry {
                         plans,
                     },
                     requests,
+                    processors,
                     fetcher: c.fetcher.clone(),
                 }))
             }
@@ -1143,6 +1267,7 @@ impl Registry {
                         requests: Vec::new(),
                         failures: 0,
                         next_retry_at: None,
+                        processor: None,
                     };
                     save_conn(ctx, &doc)?;
                     conn_json(ctx, &doc)
@@ -1169,6 +1294,7 @@ impl Registry {
                             &format!("/accounts?version={version}&balances-only=1"),
                             simplefin::MAX_RESPONSE_BYTES,
                         )],
+                        processors: Vec::new(),
                         fetcher: c.fetcher.clone(),
                     }))
                 })
@@ -1193,8 +1319,100 @@ impl Registry {
                     spec,
                     json!({"now": by_user}),
                     None,
-                    &|ctx, _| apply_sync(ctx, c, &plans, &f.responses),
+                    &|ctx, _| apply_sync(ctx, c, &plans, &f.responses, &f.processed),
                 )?;
+                Ok(NetStep::Done(v))
+            }
+            NetOp::ProcVerify {
+                conn,
+                home,
+                label,
+                provider,
+                credential,
+            } => {
+                let p = crate::processors::Provider::parse(&provider)
+                    .ok_or_else(|| invalid("unknown provider"))?;
+                let resp = first
+                    .map_err(|e| rejected(format!("{} could not be reached: {e}", p.title())))?;
+                match resp.status {
+                    200 => {}
+                    401 | 403 => {
+                        return Err(CommandError::Coded {
+                            code: "credential_rejected",
+                            message: format!(
+                                "{} rejected this credential; check it has read access and try again.",
+                                p.title()
+                            ),
+                        });
+                    }
+                    s => return Err(rejected(format!("{} answered with HTTP {s}", p.title()))),
+                }
+                let text = crate::processors::credential_text(&credential);
+                let book = store.info()?.id;
+                let sid = format!("{book}:{conn}");
+                let now = c.now();
+                if home == "book" {
+                    store.write(|tx| -> CommandResult<()> {
+                        tx.put_secret(&sid, &text)?;
+                        let mut idx = index_parse(tx.get_secret(&index_key(&book))?);
+                        idx.push(IndexEntry {
+                            id: sid.clone(),
+                            at: now,
+                        });
+                        tx.put_secret(&index_key(&book), &index_text(&idx))?;
+                        Ok(())
+                    })?;
+                } else {
+                    c.secrets.put(&sid, &text).map_err(|e| {
+                        rejected(format!("the credential store refused the credential: {e}"))
+                    })?;
+                    os_index_change(c, &book, |idx| {
+                        idx.push(IndexEntry {
+                            id: sid.clone(),
+                            at: now,
+                        })
+                    });
+                }
+                let spec = self.connect_spec("connect.add")?;
+                let audit = json!({"provider": provider, "label": label});
+                let v = self.execute(store, actor, spec, audit, None, &|ctx, _| {
+                    let label = label
+                        .clone()
+                        .map(|l| mc_core::text::clean(&l, 100).text.trim().to_owned())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| p.title().to_owned());
+                    let doc = ConnDoc {
+                        id: conn.clone(),
+                        provider: p.key().into(),
+                        label,
+                        status: "active".into(),
+                        secret_ref: Some(SecretRef {
+                            store: home.clone(),
+                            id: sid.clone(),
+                        }),
+                        created_at: now_rfc3339()?,
+                        last_sync_at: None,
+                        last_success: None,
+                        last_error: None,
+                        host: p.host().into(),
+                        version: 0,
+                        connections: Vec::new(),
+                        errors: Vec::new(),
+                        requests: Vec::new(),
+                        failures: 0,
+                        next_retry_at: None,
+                        processor: Some(crate::processors::new_settings(ctx, p)?),
+                    };
+                    save_conn(ctx, &doc)?;
+                    let mut v = conn_json(ctx, &doc)?;
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert(
+                            "processor".into(),
+                            crate::processors::settings_json(ctx, &doc)?,
+                        );
+                    }
+                    Ok(v)
+                })?;
                 Ok(NetStep::Done(v))
             }
         }
@@ -1274,7 +1492,11 @@ fn plan_sync(
     ctx: &Ctx<'_>,
     c: &Connector,
     a: &SyncArgs,
-) -> CommandResult<(Vec<SyncPlan>, Vec<HttpRequest>)> {
+) -> CommandResult<(
+    Vec<SyncPlan>,
+    Vec<HttpRequest>,
+    Vec<crate::processors::ProcJob>,
+)> {
     let now = c.now();
     let targets: Vec<ConnDoc> = match &a.connection {
         Some(r) => vec![find_conn(ctx, r)?],
@@ -1286,6 +1508,7 @@ fn plan_sync(
     let interval = crate::module_settings::get_i64(ctx, "bank-feeds.sync_interval_hours")?.max(1);
     let mut plans = Vec::new();
     let mut requests = Vec::new();
+    let mut processors = Vec::new();
     for conn in targets {
         if a.scheduled
             && conn
@@ -1295,9 +1518,13 @@ fn plan_sync(
             continue;
         }
         let action = match plan_one(ctx, c, &conn, now, a.now)? {
-            Ok(req) => {
+            Ok(Planned::Http(req)) => {
                 requests.push(req);
                 PlanAction::Fetch(requests.len() - 1)
+            }
+            Ok(Planned::Proc(job)) => {
+                processors.push(job);
+                PlanAction::Processor(processors.len() - 1)
             }
             Err(a) => a,
         };
@@ -1306,7 +1533,13 @@ fn plan_sync(
             action,
         });
     }
-    Ok((plans, requests))
+    Ok((plans, requests, processors))
+}
+
+/// The work of one connection's sync.
+enum Planned {
+    Http(HttpRequest),
+    Proc(crate::processors::ProcJob),
 }
 
 /// One connection's request, or why it is not fetched.
@@ -1316,7 +1549,7 @@ fn plan_one(
     conn: &ConnDoc,
     now: i64,
     by_user: bool,
-) -> CommandResult<Result<HttpRequest, PlanAction>> {
+) -> CommandResult<Result<Planned, PlanAction>> {
     let skip = |m: &str| Ok(Err(PlanAction::Skip(m.to_owned())));
     match conn.status.as_str() {
         "disabled" => return skip("the connection is disabled"),
@@ -1347,6 +1580,14 @@ fn plan_one(
     let Some(credential) = get_secret(ctx, c, &sref)? else {
         return Ok(Err(PlanAction::MissingCredential));
     };
+    if let Some(p) = crate::processors::Provider::parse(&conn.provider) {
+        let Ok(cred) = crate::processors::credential_parse(p, &credential) else {
+            return skip("the stored credential is damaged; reconnect");
+        };
+        return Ok(Ok(Planned::Proc(crate::processors::plan(
+            ctx, conn, p, cred, now,
+        )?)));
+    }
     let Ok(access) = simplefin::parse_access_url(credential.as_bytes()) else {
         return skip("the stored credential is damaged; reconnect");
     };
@@ -1390,7 +1631,11 @@ fn plan_one(
         q.push_str("&account=");
         q.push_str(&query_escape(&l.remote_account_id));
     }
-    Ok(Ok(get_req(&access, &q, simplefin::MAX_RESPONSE_BYTES)))
+    Ok(Ok(Planned::Http(get_req(
+        &access,
+        &q,
+        simplefin::MAX_RESPONSE_BYTES,
+    ))))
 }
 
 /// Apply a sync's answers in one write.
@@ -1399,6 +1644,7 @@ fn apply_sync(
     c: &Connector,
     plans: &[SyncPlan],
     responses: &[Result<HttpResponse, FetchError>],
+    processed: &[Result<mc_import::processors::ProcessorData, crate::processors::ProcError>],
 ) -> CommandResult<Value> {
     ctx.quiet_noop.set(true);
     let now = c.now();
@@ -1426,12 +1672,25 @@ fn apply_sync(
                 save_conn(ctx, &conn)?;
                 out.push(v);
             }
+            PlanAction::Processor(i) => {
+                conn.requests.retain(|t| now.saturating_sub(*t) < DAY);
+                conn.requests.push(now);
+                conn.last_sync_at = Some(now_rfc3339()?);
+                let result = processed.get(*i).cloned().unwrap_or_else(|| {
+                    Err(crate::processors::ProcError::Fetch(FetchError::Network(
+                        "no answer".into(),
+                    )))
+                });
+                let v = crate::processors::apply(ctx, c, &mut conn, now, result)?;
+                save_conn(ctx, &conn)?;
+                out.push(v);
+            }
         }
     }
     Ok(json!({ "connections": out }))
 }
 
-fn error_json(conn: &ConnDoc) -> Value {
+pub(crate) fn error_json(conn: &ConnDoc) -> Value {
     json!({"connection": conn.id, "label": conn.label, "status": conn.status,
         "error": conn.last_error})
 }
@@ -1634,7 +1893,7 @@ fn delete_credential(ctx: &Ctx<'_>, a: CredentialRef) -> CommandResult<Value> {
     Ok(json!({"deleted": a.credential}))
 }
 
-fn query_escape(s: &str) -> String {
+pub(crate) fn query_escape(s: &str) -> String {
     s.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -1884,14 +2143,19 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
         if n == 0 {
             continue;
         }
-        let provider = if conns.iter().any(|c| c.id == feed) {
-            "SimpleFIN"
-        } else {
-            "Bank feed"
+        let provider = match conns.iter().find(|c| c.id == feed) {
+            Some(c) => crate::processors::Provider::parse(&c.provider)
+                .map_or("SimpleFIN", crate::processors::Provider::title),
+            None => "Bank feed",
         };
-        let s = if n == 1 { "" } else { "s" };
+        let what = match (n == 1, b.format == "processor") {
+            (true, true) => "row",
+            (false, true) => "rows",
+            (true, false) => "transaction",
+            (false, false) => "transactions",
+        };
         items.push(json!({"kind": "batch", "batch": b.id, "connection": feed,
-            "message": format!("{provider}: {n} new transaction{s} to review")}));
+            "message": format!("{provider}: {n} new {what} to review")}));
     }
     for c in &conns {
         if matches!(c.status.as_str(), "needs_attention" | "revoked")

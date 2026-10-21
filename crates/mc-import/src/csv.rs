@@ -548,6 +548,7 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
             cleaned: Vec::new(),
             class_hint: None,
             pending: false,
+            invoices: Vec::new(),
             external_id: (!ext.is_empty()).then(|| ext.to_owned()),
             date,
             amount,

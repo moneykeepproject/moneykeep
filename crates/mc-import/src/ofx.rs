@@ -721,6 +721,7 @@ pub(crate) fn transaction(
         cleaned: Vec::new(),
         class_hint: None,
         pending: false,
+        invoices: Vec::new(),
         external_id: Some(fitid),
         date,
         amount,

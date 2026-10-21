@@ -426,6 +426,34 @@ pub(crate) const SCHEMA: &[Def] = &[
         "\"posted\"",
     ),
     d(
+        "processors.history_days_first_sync",
+        "History on first sync (days)",
+        "How far back a new processor connection reads payouts.",
+        Kind::Int { min: 1, max: 1095 },
+        "90",
+    ),
+    d(
+        "processors.default_mode",
+        "Posting mode",
+        "Summary posts one transaction per payout; detailed posts every sale, refund and fee.",
+        Kind::Choice(PROCESSOR_MODES),
+        "\"summary\"",
+    ),
+    d(
+        "processors.sales_account",
+        "Sales account",
+        "Where processor sales go (created as Sales on first use).",
+        Kind::Account(&[AccountSubtype::Income]),
+        "null",
+    ),
+    d(
+        "processors.fees_account",
+        "Fees account",
+        "Where processing fees go (created as Merchant Fees on first use).",
+        Kind::Account(&[AccountSubtype::Expense]),
+        "null",
+    ),
+    d(
         "bank-feeds.history_days_first_sync",
         "History on first sync (days)",
         "How far back a newly linked account starts when no start date is given.",
@@ -434,13 +462,19 @@ pub(crate) const SCHEMA: &[Def] = &[
     ),
 ];
 
+const PROCESSOR_MODES: &[(&str, &str)] = &[("summary", "Summary"), ("detailed", "Detailed")];
+
 const DATE_SOURCES: &[(&str, &str)] = &[
     ("posted", "Posted date"),
     ("transacted", "Transaction date when given"),
 ];
 
 fn module_of(key: &str) -> &str {
-    key.split_once('.').map_or(key, |(m, _)| m)
+    match key.split_once('.').map_or(key, |(m, _)| m) {
+        // connectivity-processors.md names these settings `processors.*`.
+        "processors" => "payment-processing",
+        m => m,
+    }
 }
 
 pub(crate) fn def(key: &str) -> Option<&'static Def> {

@@ -582,6 +582,7 @@ pub fn row_of(
         cleaned: Vec::new(),
         class_hint: None,
         pending: t.pending,
+        invoices: Vec::new(),
     })
 }
 

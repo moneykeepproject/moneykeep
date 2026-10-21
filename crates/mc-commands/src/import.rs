@@ -209,6 +209,10 @@ pub(crate) struct Overrides {
     pub other: Option<AccountId>,
     pub payee: Option<String>,
     pub memo: Option<String>,
+    /// Processor rows naming open invoices: apply the payments (true) or post sales
+    /// (false); unset until the user decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -974,6 +978,22 @@ fn classify_row(
         row.needs_review = true;
         row.warnings.push(reason);
     }
+    if !row.raw.invoices.is_empty() {
+        let numbers: Vec<&str> = row.raw.invoices.iter().map(|i| i.number.as_str()).collect();
+        match row.overrides.invoice {
+            None => {
+                row.needs_review = true;
+                row.warnings.push(format!(
+                    "Apply to {}? (or use sales instead)",
+                    numbers.join(", ")
+                ));
+            }
+            Some(true) => row
+                .warnings
+                .push(format!("Apply to {}", numbers.join(", "))),
+            Some(false) => {}
+        }
+    }
     if row.overrides.action == Some(RowAction::Skip) {
         row.action = RowAction::Skip;
     } else if row.overrides.action == Some(RowAction::Create) {
@@ -1155,6 +1175,21 @@ fn propose_other(
         row.other = vec![single(Other::Account(a))];
         row.other_source = Some("user".into());
         return Ok(());
+    }
+    // A deposit equal to a processor payout waiting in its clearing account
+    // (connectivity-processors.md): a transfer from that account.
+    if row.raw.splits.is_empty() {
+        if let Some((acc, when)) =
+            crate::processors::deposit_source(ctx, target, amount, row.raw.date, env.window)?
+        {
+            row.other = vec![single(Other::Account(acc))];
+            row.other_source = Some("transfer".into());
+            row.warnings.push(format!(
+                "matches the payout of {when} waiting in {}",
+                chart.full_name(acc)
+            ));
+            return Ok(());
+        }
     }
     // 1. Source splits.
     if !row.raw.splits.is_empty() {
@@ -1659,6 +1694,10 @@ struct SetRowArgs {
     /// With other_account: create a rule `payee equals <payee>` → that account.
     #[serde(default)]
     make_rule: bool,
+    /// Processor rows naming open invoices: true applies the payments, false posts
+    /// sales instead.
+    #[serde(default)]
+    apply_invoices: Option<bool>,
 }
 
 fn set_row(ctx: &Ctx<'_>, a: SetRowArgs) -> CommandResult<Value> {
@@ -1708,6 +1747,14 @@ fn set_row(ctx: &Ctx<'_>, a: SetRowArgs) -> CommandResult<Value> {
     }
     if let Some(m) = a.memo {
         row.overrides.memo = Some(m);
+    }
+    if let Some(x) = a.apply_invoices {
+        if row.raw.invoices.is_empty() {
+            return Err(CommandError::Rejected(
+                "this row names no open invoice".into(),
+            ));
+        }
+        row.overrides.invoice = Some(x);
     }
     save_row(ctx, &row)?;
     if a.make_rule {
@@ -1980,10 +2027,60 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                     .get(target)
                     .map(|a| a.commodity.clone())
                     .ok_or_else(|| CommandError::NotFound("account".into()))?;
+                // Accepted invoice payments go through payment.receive into this
+                // (clearing) account; the rest of the row posts as usual.
+                let mut own = row.raw.amount;
+                let mut others = row.other.clone();
+                let mut paid_txn: Option<TransactionId> = None;
+                if row.overrides.invoice == Some(true) {
+                    for inv in &row.raw.invoices {
+                        let Some((id, customer, balance)) =
+                            crate::sales::open_invoice_balance(ctx, &inv.number)?
+                        else {
+                            continue;
+                        };
+                        let amount = inv.amount.min(balance);
+                        let pay = crate::sales::receive_json(
+                            ctx,
+                            json!({"customer": customer, "date": row.raw.date, "amount": amount,
+                                   "method": "card", "deposit_to": target.to_string(),
+                                   "reference": row.raw.external_id,
+                                   "apply": [{"invoice": id, "amount": amount}]}),
+                        )?;
+                        paid_txn = pay
+                            .get("txn")
+                            .and_then(Value::as_str)
+                            .and_then(|t| t.parse().ok());
+                        own = own.checked_sub(amount).unwrap_or(own);
+                        if let Some(p) = others.iter_mut().find(|p| p.memo == "Sales") {
+                            p.value = p.value.checked_add(amount).unwrap_or(p.value);
+                        }
+                    }
+                    others.retain(|p| !p.value.is_zero());
+                }
+                // Nothing left beyond the payment: it carries the row's fingerprint.
+                if own.is_zero() && others.is_empty() {
+                    if let Some(txn) = paid_txn {
+                        let t = ctx.tx.transaction(txn)?.ok_or_else(|| {
+                            CommandError::Integrity("payment transaction missing".into())
+                        })?;
+                        let split = t
+                            .splits
+                            .iter()
+                            .position(|s| s.account == target)
+                            .ok_or_else(|| {
+                                CommandError::Integrity("payment split missing".into())
+                            })?;
+                        attach(ctx, txn, split, &fp, None)?;
+                        created += 1;
+                        row.result = Some(json!({ "created": txn }));
+                        continue;
+                    }
+                }
                 let mut splits = vec![Split {
                     account: target,
-                    value: row.raw.amount,
-                    quantity: row.raw.amount,
+                    value: own,
+                    quantity: own,
                     memo: None,
                     reconcile: cleared_state(&batch.format, row.raw.cleared),
                     fingerprint: Some(fp.clone()),
@@ -1993,7 +2090,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                         fund: row.tags.fund.clone(),
                     },
                 }];
-                for p in &row.other {
+                for p in &others {
                     let acc = uncategorized_account(ctx, p.account, &currency)?;
                     splits.push(Split {
                         account: acc,

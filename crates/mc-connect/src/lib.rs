@@ -153,13 +153,30 @@ impl Fetcher for HttpsFetcher {
                     req.authority
                 )));
             }
-            let result = match (req.method, &auth) {
-                (HttpMethod::Get, Some(a)) => agent.get(&url).header("Authorization", a).call(),
-                (HttpMethod::Get, None) => agent.get(&url).call(),
-                (HttpMethod::Post, Some(a)) => {
-                    agent.post(&url).header("Authorization", a).send_empty()
+            let result = match req.method {
+                HttpMethod::Get => {
+                    let mut r = agent.get(&url);
+                    if let Some(a) = &auth {
+                        r = r.header("Authorization", a);
+                    }
+                    for (k, v) in &req.headers {
+                        r = r.header(k.as_str(), v.as_str());
+                    }
+                    r.call()
                 }
-                (HttpMethod::Post, None) => agent.post(&url).send_empty(),
+                HttpMethod::Post => {
+                    let mut r = agent.post(&url);
+                    if let Some(a) = &auth {
+                        r = r.header("Authorization", a);
+                    }
+                    for (k, v) in &req.headers {
+                        r = r.header(k.as_str(), v.as_str());
+                    }
+                    match &req.body {
+                        Some(b) => r.send(&b[..]),
+                        None => r.send_empty(),
+                    }
+                }
             };
             let mut resp = result.map_err(|e| FetchError::Network(describe(&e)))?;
             let status = resp.status().as_u16();

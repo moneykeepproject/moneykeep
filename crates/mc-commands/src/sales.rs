@@ -3993,3 +3993,24 @@ pub(crate) fn credits_total(
         .iter()
         .try_fold(Decimal::ZERO, |s, x| add(s, x.2))
 }
+
+/// An open invoice by its number: (id, customer id, balance), when it has a balance.
+pub(crate) fn open_invoice_balance(
+    ctx: &Ctx<'_>,
+    number: &str,
+) -> CommandResult<Option<(String, String, Decimal)>> {
+    let l = Ledgerish::load(ctx)?;
+    Ok(docs(ctx, "invoice")?
+        .into_iter()
+        .find(|d| d.number.eq_ignore_ascii_case(number.trim()))
+        .and_then(|d| {
+            let (_, balance, status) = invoice_state(&d, &l, None);
+            (matches!(status.as_str(), "open" | "partial") && balance > Decimal::ZERO)
+                .then(|| (d.id.clone(), d.customer.clone(), balance))
+        }))
+}
+
+/// `payment.receive` from JSON arguments (processor rows applying invoices).
+pub(crate) fn receive_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    payment_receive(ctx, crate::parse_args(args)?)
+}

@@ -22,6 +22,7 @@ mod investments;
 mod module_settings;
 mod pdf;
 mod performance;
+pub mod processors;
 mod purchase_reports;
 mod purchases;
 mod sales;
@@ -345,6 +346,7 @@ impl Registry {
         statements::register(&mut r);
         purchase_reports::register(&mut r);
         connect::register(&mut r);
+        processors::register(&mut r);
         r
     }
 

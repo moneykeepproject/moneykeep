@@ -714,6 +714,7 @@ pub fn parse_with_profile(
                 cleaned: Vec::new(),
                 class_hint: None,
                 pending: false,
+                invoices: Vec::new(),
                 external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
                 date,
                 amount: amount.unwrap_or_default(),

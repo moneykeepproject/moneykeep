@@ -98,6 +98,7 @@ fn get(
         basic: Some(("demo".into(), "pw".into())),
         authority: format!("localhost:{port}"),
         max_bytes: max,
+        ..HttpRequest::default()
     })
 }
 
@@ -119,6 +120,7 @@ fn basic_auth_and_tls_with_the_test_root() {
         basic: None,
         authority: format!("localhost:{port}"),
         max_bytes: 1024,
+        ..HttpRequest::default()
     });
     assert!(
         matches!(untrusted, Err(FetchError::Network(_))),
@@ -157,6 +159,7 @@ fn redirects_stay_on_the_host() {
             basic: None,
             authority: "localhost".into(),
             max_bytes: 10,
+            ..HttpRequest::default()
         })
         .unwrap_err();
     assert!(matches!(e, FetchError::Refused(_)));
@@ -260,4 +263,34 @@ fn at9_end_to_end_with_refusals() {
         .to_owned();
     assert!(msg.contains("nesting"), "{msg}");
     assert!(!out.to_string().contains("demo:pw"));
+}
+
+/// Processor requests carry headers and a form body (PayPal token request shape).
+#[test]
+fn headers_and_body_are_sent() {
+    let port = serve(Arc::new(|method: &str, _, head: &str| {
+        let h = head.to_ascii_lowercase();
+        let ok = method == "POST"
+            && h.contains("content-type: application/x-www-form-urlencoded")
+            && h.contains("accept: application/json");
+        (if ok { 200 } else { 400 }, vec![], b"{}".to_vec())
+    }));
+    let r = fetcher()
+        .send(&HttpRequest {
+            method: HttpMethod::Post,
+            url: format!("https://localhost:{port}/v1/oauth2/token"),
+            basic: Some(("id".into(), "secret".into())),
+            authority: format!("localhost:{port}"),
+            max_bytes: 1024,
+            headers: vec![
+                ("Accept".into(), "application/json".into()),
+                (
+                    "Content-Type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                ),
+            ],
+            body: Some(b"grant_type=client_credentials".to_vec()),
+        })
+        .unwrap();
+    assert_eq!(r.status, 200);
 }

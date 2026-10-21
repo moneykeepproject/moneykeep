@@ -237,7 +237,8 @@ fn apply(
         | Kind::Dimension
         | Kind::Template
         | Kind::Connection
-        | Kind::AccountLink => 0,
+        | Kind::AccountLink
+        | Kind::OfxInstitution => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -368,7 +369,8 @@ fn apply(
             | Kind::Dimension
             | Kind::Template
             | Kind::Connection
-            | Kind::AccountLink) => {
+            | Kind::AccountLink
+            | Kind::OfxInstitution) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

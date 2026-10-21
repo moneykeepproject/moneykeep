@@ -460,6 +460,38 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Int { min: 1, max: 730 },
         "90",
     ),
+    d(
+        "bank-feeds.ofx_default_version",
+        "OFX version",
+        "The OFX version of an institution entered by hand when none is given.",
+        Kind::Choice(OFX_VERSIONS),
+        "\"103\"",
+    ),
+    d(
+        "brokerage.history_days_first_sync",
+        "Brokerage history on first sync (days)",
+        "How far back a newly linked brokerage account (SnapTrade) starts.",
+        Kind::Int { min: 1, max: 1825 },
+        "365",
+    ),
+    d(
+        "brokerage.sync_interval_hours",
+        "Brokerage sync interval (hours)",
+        "Scheduled brokerage syncs run at most this often (SnapTrade refreshes once a day).",
+        Kind::Int { min: 6, max: 168 },
+        "24",
+    ),
+];
+
+const OFX_VERSIONS: &[(&str, &str)] = &[
+    ("102", "1.0.2"),
+    ("103", "1.0.3"),
+    ("151", "1.5.1"),
+    ("160", "1.6"),
+    ("200", "2.0"),
+    ("203", "2.0.3"),
+    ("211", "2.1.1"),
+    ("220", "2.2"),
 ];
 
 const PROCESSOR_MODES: &[(&str, &str)] = &[("summary", "Summary"), ("detailed", "Detailed")];
@@ -473,6 +505,8 @@ fn module_of(key: &str) -> &str {
     match key.split_once('.').map_or(key, |(m, _)| m) {
         // connectivity-processors.md names these settings `processors.*`.
         "processors" => "payment-processing",
+        // connectivity-brokerage.md: SnapTrade belongs to investments.
+        "brokerage" => "investments",
         m => m,
     }
 }

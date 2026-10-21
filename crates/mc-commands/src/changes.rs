@@ -51,6 +51,7 @@ pub(crate) enum Kind {
     Template,
     Connection,
     AccountLink,
+    OfxInstitution,
 }
 
 impl Kind {
@@ -87,6 +88,7 @@ impl Kind {
             Kind::Template => DocTable::Template,
             Kind::Connection => DocTable::Connection,
             Kind::AccountLink => DocTable::AccountLink,
+            Kind::OfxInstitution => DocTable::OfxInstitution,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
         })
     }
@@ -123,6 +125,7 @@ impl Kind {
             DocTable::Template => Kind::Template,
             DocTable::Connection => Kind::Connection,
             DocTable::AccountLink => Kind::AccountLink,
+            DocTable::OfxInstitution => Kind::OfxInstitution,
         }
     }
 }

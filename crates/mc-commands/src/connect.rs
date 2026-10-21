@@ -20,8 +20,8 @@ use crate::accounts::Chart;
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
 pub(crate) const MODULE: &str = "bank-feeds";
-/// `connect.*` serve bank feeds and payment processors.
-const FEEDS_OR_PROCESSORS: &str = "bank-feeds|payment-processing";
+/// `connect.*` serve bank feeds, payment processors and brokerage feeds.
+const FEEDS_OR_PROCESSORS: &str = "bank-feeds|payment-processing|investments";
 const PROVIDER: &str = "simplefin";
 /// Days re-fetched before the last successful sync (late-posting transactions).
 const OVERLAP_DAYS: i32 = 10;
@@ -74,10 +74,12 @@ impl std::fmt::Debug for HttpRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    /// `Retry-After` in seconds, when the server sent one.
+    pub retry_after: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +200,47 @@ pub(crate) struct ConnDoc {
     /// Payment processors: accounting settings (connectivity-processors.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processor: Option<crate::processors::ProcSettings>,
+    /// OFX Direct Connect: the institution profile and its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ofx: Option<crate::ofx_conn::OfxSettings>,
+}
+
+/// What OFX and SnapTrade say about a remote account (connectivity-brokerage.md).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct RemoteInfo {
+    /// OFX `bank`, `card`, `investment`; SnapTrade `investment`, `deposit`, …
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub bank_id: String,
+    #[serde(default)]
+    pub broker_id: String,
+    #[serde(default)]
+    pub acct_id: String,
+    #[serde(default)]
+    pub acct_type: String,
+    /// OFX `SVCSTATUS`, or SnapTrade's sync status in words.
+    #[serde(default)]
+    pub status: String,
+    /// The number masked to its last 4 (`****1234`).
+    #[serde(default)]
+    pub masked: String,
+    #[serde(default)]
+    pub institution: String,
+    #[serde(default)]
+    pub disabled: bool,
+    /// OFX: `DTEND` of the last statement.
+    #[serde(default)]
+    pub last_dtend: Option<Date>,
+    /// SnapTrade: the latest trade date synced.
+    #[serde(default)]
+    pub last_trade: Option<Date>,
+    /// SnapTrade: content hash → (activity id, trade date) of activities seen.
+    #[serde(default)]
+    pub seen: BTreeMap<String, (String, Date)>,
+    /// The latest holdings check.
+    #[serde(default)]
+    pub holdings: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +279,9 @@ pub(crate) struct LinkDoc {
     #[serde(default = "yes")]
     pub active: bool,
     pub account_key: String,
+    /// OFX and SnapTrade details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteInfo>,
 }
 
 fn yes() -> bool {
@@ -282,6 +328,124 @@ pub(crate) fn save_conn(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<()> {
     ctx.save_doc(DocTable::Connection, &c.id, Some(&to_doc(&c.id, None, c)?))
 }
 
+pub(crate) fn links_of(ctx: &Ctx<'_>, conn: &str) -> CommandResult<Vec<LinkDoc>> {
+    links(ctx, conn)
+}
+
+pub(crate) fn save_link_doc(ctx: &Ctx<'_>, l: &LinkDoc) -> CommandResult<()> {
+    save_link(ctx, l)
+}
+
+pub(crate) fn link_id_of(conn: &str, remote: &str) -> String {
+    link_id(conn, remote)
+}
+
+/// A new, unlinked remote account of a connection.
+pub(crate) fn new_link(conn: &ConnDoc, id: &str, remote: &str, account_key: &str) -> LinkDoc {
+    LinkDoc {
+        id: id.to_owned(),
+        connection: conn.id.clone(),
+        remote_account_id: remote.to_owned(),
+        name: String::new(),
+        conn_id: String::new(),
+        currency: None,
+        balance: None,
+        available: None,
+        balance_date: None,
+        account: None,
+        sync_from: None,
+        include_pending: false,
+        auto_commit: false,
+        last_seen: None,
+        last_success: None,
+        attention: None,
+        active: true,
+        account_key: account_key.to_owned(),
+        remote: None,
+    }
+}
+
+/// A new connection record (active, no accounts yet).
+pub(crate) fn blank_conn(
+    _ctx: &Ctx<'_>,
+    id: &str,
+    provider: &str,
+    label: &str,
+    home: &str,
+    sid: &str,
+    host: &str,
+) -> CommandResult<ConnDoc> {
+    Ok(ConnDoc {
+        id: id.to_owned(),
+        provider: provider.to_owned(),
+        label: label.to_owned(),
+        status: "active".into(),
+        secret_ref: Some(SecretRef {
+            store: home.to_owned(),
+            id: sid.to_owned(),
+        }),
+        created_at: now_rfc3339()?,
+        last_sync_at: None,
+        last_success: None,
+        last_error: None,
+        host: host.to_owned(),
+        version: 0,
+        connections: Vec::new(),
+        errors: Vec::new(),
+        requests: Vec::new(),
+        failures: 0,
+        next_retry_at: None,
+        processor: None,
+        ofx: None,
+    })
+}
+
+/// Epoch seconds of a date's midnight (UTC).
+pub(crate) fn date_epoch(d: Date) -> i64 {
+    simplefin::date_epoch(d)
+}
+
+/// Stage a feed's statement as a batch marked with the connection.
+pub(crate) fn stage_feed(
+    ctx: &Ctx<'_>,
+    conn: &ConnDoc,
+    statement: Statement,
+    format: &str,
+    source: String,
+    digest_input: &[u8],
+) -> CommandResult<Value> {
+    let digest: String = Sha256::digest(digest_input)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let staged = crate::import::stage_statement_with(
+        ctx,
+        statement,
+        format,
+        Some(source),
+        digest,
+        None,
+        None,
+        None,
+    )?;
+    let batch_id = staged
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut b = crate::import::load_batch(ctx, &batch_id)?;
+    b.feed = Some(conn.id.clone());
+    crate::import::save_batch(ctx, &b)?;
+    let sealed = crate::import::sealed_json(ctx, &batch_id)?;
+    let counts = sealed.get("counts").cloned().unwrap_or(Value::Null);
+    let new = counts.get("new").and_then(Value::as_u64).unwrap_or(0);
+    *ctx.audit_args.borrow_mut() = None;
+    Ok(json!({
+        "connection": conn.id, "label": conn.label, "status": conn.status,
+        "batch": batch_id, "counts": counts, "new": new, "warnings": sealed.get("warnings"),
+    }))
+}
+
 fn links(ctx: &Ctx<'_>, conn: &str) -> CommandResult<Vec<LinkDoc>> {
     let mut v: Vec<LinkDoc> = ctx
         .tx
@@ -323,7 +487,14 @@ fn link_json(chart: &Chart, l: &LinkDoc) -> Value {
         .as_deref()
         .and_then(|a| a.parse::<AccountId>().ok())
         .map(|a| chart.full_name(a));
+    let remote = l.remote.as_ref().map(|r| {
+        json!({"kind": r.kind, "status": r.status, "masked": r.masked,
+            "institution": r.institution, "acct_type": r.acct_type, "disabled": r.disabled,
+            "linkable": linkable(l).is_ok(), "last_dtend": r.last_dtend,
+            "holdings": r.holdings})
+    });
     json!({
+        "remote": remote,
         "id": l.id, "remote_account_id": l.remote_account_id, "name": l.name,
         "conn_id": l.conn_id, "currency": l.currency, "balance": l.balance,
         "available": l.available, "balance_date": l.balance_date,
@@ -333,6 +504,26 @@ fn link_json(chart: &Chart, l: &LinkDoc) -> Value {
     })
 }
 
+/// Whether a remote account can be linked (OFX: an active service; SnapTrade: an
+/// investment account), or why not.
+fn linkable(l: &LinkDoc) -> Result<(), String> {
+    let Some(r) = &l.remote else { return Ok(()) };
+    if l.account_key.starts_with("ofxdc:") && r.status != "ACTIVE" {
+        return Err(format!(
+            "the bank shows this account's service as {}; it can be linked once it is ACTIVE",
+            if r.status.is_empty() {
+                "unknown"
+            } else {
+                r.status.as_str()
+            }
+        ));
+    }
+    if l.account_key.starts_with("snaptrade:") && r.kind != "investment" {
+        return Err("only investment accounts can be linked from SnapTrade for now".into());
+    }
+    Ok(())
+}
+
 /// A connection for display: never a credential, only the host.
 pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
@@ -340,7 +531,18 @@ pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
         .iter()
         .map(|l| link_json(&chart, l))
         .collect();
+    let ofx = match &c.ofx {
+        Some(s) => Some(json!({
+            "name": s.institution.name, "host": s.institution.host(),
+            "ofx_version": s.institution.ofx_version, "ask_password": s.ask_password,
+            "notice": crate::ofx_conn::profile_notice(ctx, s)?,
+            "challenge": !s.challenge.is_empty(), "needs_auth_token": s.needs_auth_token,
+            "single_requests": s.single_requests,
+        })),
+        None => None,
+    };
     Ok(json!({
+        "ofx": ofx,
         "id": c.id, "provider": c.provider, "label": c.label, "status": c.status,
         "status_label": status_label(&c.status), "host": c.host, "version": c.version,
         "credential_store": c.secret_ref.as_ref().map(|r| r.store.clone()),
@@ -535,21 +737,51 @@ fn attention_cmd(ctx: &Ctx<'_>, a: AttentionArgs) -> CommandResult<Value> {
 
 fn providers(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
     let secure = ctx.encrypted || ctx.connector.is_some_and(|c| c.secrets.available());
-    Ok(json!([{
-        "name": PROVIDER, "title": "SimpleFIN Bridge",
-        "network": ctx.connector.is_some(),
-        "secure_storage": secure,
-        "credential_store": if ctx.encrypted { "book" } else if secure { "os" } else { "none" },
-    }]))
+    let store = if ctx.encrypted {
+        "book"
+    } else if secure {
+        "os"
+    } else {
+        "none"
+    };
+    let mut out = Vec::new();
+    for (name, title, module) in [
+        (PROVIDER, "SimpleFIN Bridge", MODULE),
+        (
+            crate::ofx_conn::PROVIDER,
+            "Bank (OFX Direct Connect)",
+            crate::ofx_conn::MODULE,
+        ),
+        (
+            crate::snap_conn::PROVIDER,
+            "Brokerage (SnapTrade)",
+            crate::snap_conn::MODULE,
+        ),
+    ] {
+        if crate::is_module_enabled(ctx.tx, module)? {
+            out.push(json!({
+                "name": name, "title": title, "network": ctx.connector.is_some(),
+                "secure_storage": secure, "credential_store": store,
+            }));
+        }
+    }
+    if out.is_empty() {
+        out.push(json!({
+            "name": PROVIDER, "title": "SimpleFIN Bridge", "network": ctx.connector.is_some(),
+            "secure_storage": secure, "credential_store": store,
+        }));
+    }
+    Ok(Value::Array(out))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AddArgs {
-    /// `simplefin`.
+    /// `simplefin`, `stripe`, `square`, `paypal`, `ofx` or `snaptrade`.
     #[serde(default)]
     provider: Option<String>,
-    /// The setup token.
+    /// The setup token (SimpleFIN) or key (processors).
+    #[serde(default)]
     setup_input: String,
     #[serde(default)]
     label: Option<String>,
@@ -557,6 +789,39 @@ struct AddArgs {
     /// sent.
     #[serde(default)]
     confirm: bool,
+    /// OFX: the institution profile entered by hand.
+    #[serde(default)]
+    institution: Option<mc_import::ofx_dc::Institution>,
+    /// OFX: an installed institution profile (its name).
+    #[serde(default)]
+    institution_key: Option<String>,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    /// OFX: extra credentials the bank's profile asks for.
+    #[serde(default)]
+    cred1: Option<String>,
+    #[serde(default)]
+    cred2: Option<String>,
+    /// OFX: the user confirmed the host is their bank's (required).
+    #[serde(default)]
+    host_acknowledged: bool,
+    /// OFX: store only the user id; ask for the password on each sync.
+    #[serde(default)]
+    ask_password_each_time: bool,
+    /// OFX: answers to the bank's extra questions.
+    #[serde(default)]
+    answers: Vec<crate::ofx_conn::Answer>,
+    /// OFX: a one-time code from the bank.
+    #[serde(default)]
+    auth_token: Option<String>,
+    /// SnapTrade: the personal client id.
+    #[serde(default)]
+    client_id: Option<String>,
+    /// SnapTrade: the personal consumer key.
+    #[serde(default)]
+    consumer_key: Option<String>,
 }
 
 const TOKEN_USED: &str = "This setup token was already used or does not exist. If you did not use it, someone else may have — revoke access at your provider.";
@@ -687,6 +952,7 @@ fn apply_set_meta(
                 attention: None,
                 active: true,
                 account_key: simplefin::account_key(&conn.id, &a.conn_id, &a.id),
+                remote: None,
             });
         l.name = a.name.clone();
         l.conn_id = a.conn_id.clone();
@@ -759,6 +1025,7 @@ fn link_account(ctx: &Ctx<'_>, a: LinkArgs) -> CommandResult<Value> {
     match a.account.as_deref().map(str::trim) {
         None | Some("") => l.account = None,
         Some(r) => {
+            linkable(&l).map_err(rejected)?;
             let acc = chart.resolve(r)?;
             if acc.placeholder || acc.archived {
                 return Err(rejected(format!(
@@ -835,7 +1102,10 @@ fn skip(conn: &ConnDoc, reason: &str) -> Value {
 
 /// Commands that make requests.
 pub(crate) fn is_network(name: &str) -> bool {
-    matches!(name, "connect.add" | "connect.resume" | "connect.sync")
+    matches!(
+        name,
+        "connect.add" | "connect.resume" | "connect.sync" | "connect.answer_challenge"
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -861,6 +1131,15 @@ enum NetOp {
         provider: String,
         credential: crate::processors::Credential,
     },
+    /// Connect an OFX institution (profile, account information, challenge).
+    OfxAdd(crate::ofx_conn::AddStep),
+    /// Check a new SnapTrade personal key by listing accounts.
+    SnapVerify {
+        conn: String,
+        home: String,
+        label: Option<String>,
+        key: crate::snap_conn::Key,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -877,6 +1156,10 @@ enum PlanAction {
     Fetch(usize),
     /// Index of the processor job.
     Processor(usize),
+    /// Index of the OFX job.
+    Ofx(usize),
+    /// Index of the SnapTrade job.
+    Snap(usize),
 }
 
 /// Requests to send with no book transaction open.
@@ -885,6 +1168,10 @@ pub struct NetJob {
     requests: Vec<HttpRequest>,
     /// Payment-processor reads (several requests each, paged).
     processors: Vec<crate::processors::ProcJob>,
+    /// OFX Direct Connect reads.
+    ofx: Vec<crate::ofx_conn::OfxJob>,
+    /// SnapTrade reads.
+    snap: Vec<crate::snap_conn::SnapJob>,
     fetcher: std::sync::Arc<dyn Fetcher>,
 }
 
@@ -903,11 +1190,15 @@ pub struct Fetched {
     op: NetOp,
     responses: Vec<Result<HttpResponse, FetchError>>,
     processed: Vec<Result<mc_import::processors::ProcessorData, crate::processors::ProcError>>,
+    ofx_out: Vec<crate::ofx_conn::OfxResult>,
+    snap_out: Vec<crate::snap_conn::SnapResult>,
     cancelled: bool,
 }
 
 /// What a network command needs next.
 #[derive(Debug)]
+// The job is moved on at once (to a thread or the next step); boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum NetStep {
     /// Send these requests (no book access needed), then resume with the answers.
     Fetch(NetJob),
@@ -915,44 +1206,65 @@ pub enum NetStep {
 }
 
 impl NetJob {
+    /// A job of one request.
+    fn single(op: NetOp, req: HttpRequest, fetcher: std::sync::Arc<dyn Fetcher>) -> Self {
+        NetJob {
+            op,
+            requests: vec![req],
+            processors: Vec::new(),
+            ofx: Vec::new(),
+            snap: Vec::new(),
+            fetcher,
+        }
+    }
+
     /// Send the requests. Raising `cancel` stops waiting at once; the answers are
     /// discarded.
     pub fn fetch(self, cancel: &std::sync::atomic::AtomicBool) -> Fetched {
-        let mut responses = Vec::new();
+        let mut out = Fetched {
+            op: self.op,
+            responses: Vec::new(),
+            processed: Vec::new(),
+            ofx_out: Vec::new(),
+            snap_out: Vec::new(),
+            cancelled: false,
+        };
         for req in &self.requests {
             match fetch_one(&self.fetcher, req, cancel) {
-                Some(r) => responses.push(r),
+                Some(r) => out.responses.push(r),
                 None => {
-                    return Fetched {
-                        op: self.op,
-                        responses,
-                        processed: Vec::new(),
-                        cancelled: true,
-                    };
+                    out.cancelled = true;
+                    return out;
                 }
             }
         }
-        let mut processed = Vec::new();
+        let fetcher = self.fetcher.clone();
+        let mut send = |r: HttpRequest| fetch_one(&fetcher, &r, cancel);
         for job in &self.processors {
-            let fetcher = self.fetcher.clone();
-            let mut send = |r: HttpRequest| fetch_one(&fetcher, &r, cancel);
-            let out = crate::processors::run(job, &mut send);
-            if matches!(out, Err(crate::processors::ProcError::Cancelled)) {
-                return Fetched {
-                    op: self.op,
-                    responses,
-                    processed,
-                    cancelled: true,
-                };
+            let r = crate::processors::run(job, &mut send);
+            if matches!(r, Err(crate::processors::ProcError::Cancelled)) {
+                out.cancelled = true;
+                return out;
             }
-            processed.push(out);
+            out.processed.push(r);
         }
-        Fetched {
-            op: self.op,
-            responses,
-            processed,
-            cancelled: false,
+        for job in &self.ofx {
+            let r = crate::ofx_conn::run(job, &mut send);
+            if matches!(r, crate::ofx_conn::OfxResult::Cancelled) {
+                out.cancelled = true;
+                return out;
+            }
+            out.ofx_out.push(r);
         }
+        for job in &self.snap {
+            let r = crate::snap_conn::run(job, &mut send);
+            if matches!(r, crate::snap_conn::SnapResult::Cancelled) {
+                out.cancelled = true;
+                return out;
+            }
+            out.snap_out.push(r);
+        }
+        out
     }
 }
 
@@ -1008,14 +1320,13 @@ fn claim_request(claim: &simplefin::ClaimUrl) -> HttpRequest {
 }
 
 fn info_job(c: &Connector, conn: &str, access: &AccessUrl) -> NetJob {
-    NetJob {
-        op: NetOp::Info {
+    NetJob::single(
+        NetOp::Info {
             conn: conn.to_owned(),
         },
-        requests: vec![get_req(access, "/info", 64 * 1024)],
-        processors: Vec::new(),
-        fetcher: c.fetcher.clone(),
-    }
+        get_req(access, "/info", 64 * 1024),
+        c.fetcher.clone(),
+    )
 }
 
 fn access_of(ctx: &Ctx<'_>, c: &Connector, conn: &ConnDoc) -> CommandResult<AccessUrl> {
@@ -1047,6 +1358,7 @@ impl Registry {
         store.read(|tx| {
             if !crate::is_module_enabled(tx, MODULE)?
                 && !crate::is_module_enabled(tx, crate::processors::MODULE)?
+                && !crate::is_module_enabled(tx, crate::snap_conn::MODULE)?
             {
                 return Err(CommandError::ModuleDisabled {
                     command: "connect".into(),
@@ -1072,10 +1384,10 @@ impl Registry {
             "connect.add" => {
                 let a: AddArgs = crate::parse_args(args)?;
                 let provider = a.provider.clone().unwrap_or_else(|| PROVIDER.into());
-                let module = if provider == PROVIDER {
-                    MODULE
-                } else {
-                    crate::processors::MODULE
+                let module = match provider.as_str() {
+                    PROVIDER | "ofx" => MODULE,
+                    "snaptrade" => crate::snap_conn::MODULE,
+                    _ => crate::processors::MODULE,
                 };
                 self.read_phase(store, actor, |ctx| {
                     if crate::is_module_enabled(ctx.tx, module)? {
@@ -1099,21 +1411,66 @@ impl Registry {
                     let c = self.connector.as_ref().ok_or_else(no_network)?;
                     let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
                     let req = crate::processors::verify_request(p, &credential);
-                    return Ok(NetStep::Fetch(NetJob {
-                        op: NetOp::ProcVerify {
+                    return Ok(NetStep::Fetch(NetJob::single(
+                        NetOp::ProcVerify {
                             conn: mc_core::Id::<()>::new().to_string(),
                             home: home.into(),
                             label: a.label,
                             provider: p.key().into(),
                             credential,
                         },
-                        requests: vec![req],
-                        processors: Vec::new(),
-                        fetcher: c.fetcher.clone(),
-                    }));
+                        req,
+                        c.fetcher.clone(),
+                    )));
+                }
+                if provider == crate::ofx_conn::PROVIDER {
+                    let c = self.connector.as_ref().ok_or_else(no_network)?;
+                    let input = crate::ofx_conn::AddInput {
+                        institution: a.institution,
+                        institution_key: a.institution_key,
+                        user_id: a.user_id.unwrap_or_default(),
+                        password: a.password.unwrap_or_default(),
+                        cred1: a.cred1,
+                        cred2: a.cred2,
+                        host_acknowledged: a.host_acknowledged,
+                        ask_password: a.ask_password_each_time,
+                        answers: a.answers.into_iter().map(|x| (x.id, x.answer)).collect(),
+                        auth_token: a.auth_token,
+                        label: a.label,
+                    };
+                    let (st, req) = self.read_phase(store, actor, |ctx| {
+                        let home = secret_home(ctx, c)?;
+                        crate::ofx_conn::start_add(ctx, c, input, home)
+                    })?;
+                    return Ok(NetStep::Fetch(NetJob::single(
+                        NetOp::OfxAdd(crate::ofx_conn::AddStep::Profile(Box::new(st))),
+                        req,
+                        c.fetcher.clone(),
+                    )));
+                }
+                if provider == crate::snap_conn::PROVIDER {
+                    let key = crate::snap_conn::key_from_input(
+                        a.client_id.as_deref().unwrap_or_default(),
+                        a.consumer_key.as_deref().unwrap_or_default(),
+                    )?;
+                    let c = self.connector.as_ref().ok_or_else(no_network)?;
+                    let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
+                    let req = crate::snap_conn::accounts_request(&key, c.now());
+                    return Ok(NetStep::Fetch(NetJob::single(
+                        NetOp::SnapVerify {
+                            conn: mc_core::Id::<()>::new().to_string(),
+                            home: home.into(),
+                            label: a.label,
+                            key,
+                        },
+                        req,
+                        c.fetcher.clone(),
+                    )));
                 }
                 if provider != PROVIDER {
-                    return Err(invalid("provider is simplefin, stripe, square or paypal"));
+                    return Err(invalid(
+                        "provider is simplefin, stripe, square, paypal, ofx or snaptrade",
+                    ));
                 }
                 let claim = simplefin::decode_setup_token(&a.setup_input)
                     .map_err(|e| invalid(e.to_string()))?;
@@ -1126,17 +1483,16 @@ impl Registry {
                 }
                 let c = self.connector.as_ref().ok_or_else(no_network)?;
                 let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
-                Ok(NetStep::Fetch(NetJob {
-                    op: NetOp::Claim {
+                Ok(NetStep::Fetch(NetJob::single(
+                    NetOp::Claim {
                         conn: mc_core::Id::<()>::new().to_string(),
                         home: home.into(),
                         label: a.label,
                         provider: a.provider,
                     },
-                    requests: vec![claim_request(&claim)],
-                    processors: Vec::new(),
-                    fetcher: c.fetcher.clone(),
-                }))
+                    claim_request(&claim),
+                    c.fetcher.clone(),
+                )))
             }
             "connect.resume" => {
                 let a: ConnRef = crate::parse_args(args)?;
@@ -1155,17 +1511,23 @@ impl Registry {
             "connect.sync" => {
                 let a: SyncArgs = crate::parse_args(args)?;
                 let c = self.connector.as_ref().ok_or_else(no_network)?;
-                let (plans, requests, processors) =
-                    self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &a))?;
-                Ok(NetStep::Fetch(NetJob {
-                    op: NetOp::Sync {
-                        by_user: a.now,
-                        plans,
-                    },
-                    requests,
-                    processors,
-                    fetcher: c.fetcher.clone(),
-                }))
+                let mut job = self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &a, None))?;
+                job.fetcher = c.fetcher.clone();
+                Ok(NetStep::Fetch(job))
+            }
+            "connect.answer_challenge" => {
+                let a: crate::ofx_conn::AnswerArgs = crate::parse_args(args)?;
+                let c = self.connector.as_ref().ok_or_else(no_network)?;
+                let extra = a.extra();
+                let sync = SyncArgs {
+                    connection: Some(a.connection.clone()),
+                    now: true,
+                    scheduled: false,
+                };
+                let mut job =
+                    self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &sync, Some(&extra)))?;
+                job.fetcher = c.fetcher.clone();
+                Ok(NetStep::Fetch(job))
             }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
         }
@@ -1268,6 +1630,7 @@ impl Registry {
                         failures: 0,
                         next_retry_at: None,
                         processor: None,
+                        ofx: None,
                     };
                     save_conn(ctx, &doc)?;
                     conn_json(ctx, &doc)
@@ -1284,19 +1647,18 @@ impl Registry {
                 self.read_phase(store, actor, |ctx| {
                     let doc = find_conn(ctx, &conn)?;
                     let access = access_of(ctx, c, &doc)?;
-                    Ok(NetStep::Fetch(NetJob {
-                        op: NetOp::Accounts {
+                    Ok(NetStep::Fetch(NetJob::single(
+                        NetOp::Accounts {
                             conn: conn.clone(),
                             version,
                         },
-                        requests: vec![get_req(
+                        get_req(
                             &access,
                             &format!("/accounts?version={version}&balances-only=1"),
                             simplefin::MAX_RESPONSE_BYTES,
-                        )],
-                        processors: Vec::new(),
-                        fetcher: c.fetcher.clone(),
-                    }))
+                        ),
+                        c.fetcher.clone(),
+                    )))
                 })
             }
             NetOp::Accounts { conn, version } => {
@@ -1311,7 +1673,7 @@ impl Registry {
                 )?;
                 Ok(NetStep::Done(v))
             }
-            NetOp::Sync { by_user, plans } => {
+            NetOp::Sync { by_user, ref plans } => {
                 let spec = self.connect_spec("connect.sync")?;
                 let v = self.execute(
                     store,
@@ -1319,7 +1681,7 @@ impl Registry {
                     spec,
                     json!({"now": by_user}),
                     None,
-                    &|ctx, _| apply_sync(ctx, c, &plans, &f.responses, &f.processed),
+                    &|ctx, _| apply_sync(ctx, c, plans, &f),
                 )?;
                 Ok(NetStep::Done(v))
             }
@@ -1407,6 +1769,7 @@ impl Registry {
                         failures: 0,
                         next_retry_at: None,
                         processor: Some(crate::processors::new_settings(ctx, p)?),
+                        ofx: None,
                     };
                     save_conn(ctx, &doc)?;
                     let mut v = conn_json(ctx, &doc)?;
@@ -1415,6 +1778,126 @@ impl Registry {
                             "processor".into(),
                             crate::processors::settings_json(ctx, &doc)?,
                         );
+                    }
+                    Ok(v)
+                })?;
+                Ok(NetStep::Done(v))
+            }
+            NetOp::OfxAdd(step) => self.resume_ofx_add(store, actor, c, step, &first),
+            NetOp::SnapVerify {
+                conn,
+                home,
+                label,
+                key,
+            } => {
+                let resp =
+                    first.map_err(|e| rejected(format!("SnapTrade could not be reached: {e}")))?;
+                if resp.status != 200 {
+                    let (code, m) = crate::snap_conn::refusal(resp.status, &resp.body);
+                    return Err(CommandError::Coded {
+                        code: if code == "clock" {
+                            "clock"
+                        } else {
+                            "credential_rejected"
+                        },
+                        message: m,
+                    });
+                }
+                let accounts = mc_import::snaptrade::accounts(&resp.body)
+                    .map_err(|e| rejected(format!("The answer was refused: {e}")))?;
+                let book = store.info()?.id;
+                let sid = format!("{book}:{conn}");
+                self.store_credential(store, c, &home, &sid, &crate::snap_conn::key_text(&key))?;
+                let spec = self.connect_spec("connect.add")?;
+                let audit = json!({"provider": crate::snap_conn::PROVIDER, "label": label});
+                let v = self.execute(store, actor, spec, audit, None, &|ctx, _| {
+                    let doc = crate::snap_conn::new_conn(ctx, &conn, label.clone(), &home, &sid)?;
+                    save_conn(ctx, &doc)?;
+                    crate::snap_conn::apply_accounts(ctx, &doc, &accounts)?;
+                    conn_json(ctx, &doc)
+                })?;
+                Ok(NetStep::Done(v))
+            }
+        }
+    }
+
+    /// Store a new connection's credential at once (before the connection record), in
+    /// the encrypted book or the computer's store.
+    fn store_credential(
+        &self,
+        store: &mut mc_store::Store,
+        c: &Connector,
+        home: &str,
+        sid: &str,
+        text: &str,
+    ) -> CommandResult<()> {
+        let book = store.info()?.id;
+        let now = c.now();
+        if home == "book" {
+            store.write(|tx| -> CommandResult<()> {
+                tx.put_secret(sid, text)?;
+                let mut idx = index_parse(tx.get_secret(&index_key(&book))?);
+                idx.push(IndexEntry {
+                    id: sid.to_owned(),
+                    at: now,
+                });
+                tx.put_secret(&index_key(&book), &index_text(&idx))?;
+                Ok(())
+            })?;
+        } else {
+            c.secrets.put(sid, text).map_err(|e| {
+                rejected(format!("the credential store refused the credential: {e}"))
+            })?;
+            os_index_change(c, &book, |idx| {
+                idx.push(IndexEntry {
+                    id: sid.to_owned(),
+                    at: now,
+                })
+            });
+        }
+        Ok(())
+    }
+
+    fn resume_ofx_add(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        step: crate::ofx_conn::AddStep,
+        first: &Result<HttpResponse, FetchError>,
+    ) -> CommandResult<NetStep> {
+        use crate::ofx_conn::AddNext;
+        match crate::ofx_conn::resume_add(step, first)? {
+            AddNext::Done(v) => Ok(NetStep::Done(v)),
+            AddNext::Request(step, req) => Ok(NetStep::Fetch(NetJob::single(
+                NetOp::OfxAdd(step),
+                req,
+                c.fetcher.clone(),
+            ))),
+            AddNext::Create(st, reply) => {
+                let book = store.info()?.id;
+                let sid = format!("{book}:{}", st.conn);
+                let text = crate::ofx_conn::stored_secret(&st, &reply);
+                self.store_credential(store, c, &st.home, &sid, &text)?;
+                let spec = self.connect_spec("connect.add")?;
+                let audit = json!({"provider": crate::ofx_conn::PROVIDER, "label": st.label,
+                    "host": st.inst.host()});
+                let v = self.execute(store, actor, spec, audit, None, &|ctx, _| {
+                    let doc = crate::ofx_conn::new_conn(ctx, &st, &sid)?;
+                    save_conn(ctx, &doc)?;
+                    let listed = reply.accounts.clone();
+                    if let Some(list) = &listed {
+                        crate::ofx_conn::apply_accounts(ctx, &doc, list)?;
+                    }
+                    let mut v = conn_json(ctx, &doc)?;
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("client_uid".into(), json!(st.uid));
+                        if listed.as_ref().is_none_or(Vec::is_empty) {
+                            o.insert(
+                                "message".into(),
+                                json!("Your bank did not list accounts; add them by hand."),
+                            );
+                        }
                     }
                     Ok(v)
                 })?;
@@ -1497,11 +1980,8 @@ fn plan_sync(
     ctx: &Ctx<'_>,
     c: &Connector,
     a: &SyncArgs,
-) -> CommandResult<(
-    Vec<SyncPlan>,
-    Vec<HttpRequest>,
-    Vec<crate::processors::ProcJob>,
-)> {
+    extra: Option<&crate::ofx_conn::Extra>,
+) -> CommandResult<NetJob> {
     let now = c.now();
     let targets: Vec<ConnDoc> = match &a.connection {
         Some(r) => vec![find_conn(ctx, r)?],
@@ -1514,6 +1994,8 @@ fn plan_sync(
     let mut plans = Vec::new();
     let mut requests = Vec::new();
     let mut processors = Vec::new();
+    let mut ofx = Vec::new();
+    let mut snap = Vec::new();
     for conn in targets {
         if a.scheduled
             && conn
@@ -1522,7 +2004,7 @@ fn plan_sync(
         {
             continue;
         }
-        let action = match plan_one(ctx, c, &conn, now, a.now)? {
+        let action = match plan_one(ctx, c, &conn, now, a.now, extra)? {
             Ok(Planned::Http(req)) => {
                 requests.push(req);
                 PlanAction::Fetch(requests.len() - 1)
@@ -1531,6 +2013,14 @@ fn plan_sync(
                 processors.push(job);
                 PlanAction::Processor(processors.len() - 1)
             }
+            Ok(Planned::Ofx(job)) => {
+                ofx.push(*job);
+                PlanAction::Ofx(ofx.len() - 1)
+            }
+            Ok(Planned::Snap(job)) => {
+                snap.push(*job);
+                PlanAction::Snap(snap.len() - 1)
+            }
             Err(a) => a,
         };
         plans.push(SyncPlan {
@@ -1538,13 +2028,25 @@ fn plan_sync(
             action,
         });
     }
-    Ok((plans, requests, processors))
+    Ok(NetJob {
+        op: NetOp::Sync {
+            by_user: a.now,
+            plans,
+        },
+        requests,
+        processors,
+        ofx,
+        snap,
+        fetcher: c.fetcher.clone(),
+    })
 }
 
 /// The work of one connection's sync.
 enum Planned {
     Http(HttpRequest),
     Proc(crate::processors::ProcJob),
+    Ofx(Box<crate::ofx_conn::OfxJob>),
+    Snap(Box<crate::snap_conn::SnapJob>),
 }
 
 /// One connection's request, or why it is not fetched.
@@ -1554,6 +2056,7 @@ fn plan_one(
     conn: &ConnDoc,
     now: i64,
     by_user: bool,
+    extra: Option<&crate::ofx_conn::Extra>,
 ) -> CommandResult<Result<Planned, PlanAction>> {
     let skip = |m: &str| Ok(Err(PlanAction::Skip(m.to_owned())));
     match conn.status.as_str() {
@@ -1585,6 +2088,22 @@ fn plan_one(
     let Some(credential) = get_secret(ctx, c, &sref)? else {
         return Ok(Err(PlanAction::MissingCredential));
     };
+    if conn.provider == crate::ofx_conn::PROVIDER {
+        return Ok(
+            match crate::ofx_conn::plan(ctx, c, conn, &credential, by_user, extra)? {
+                Ok(job) => Ok(Planned::Ofx(Box::new(job))),
+                Err(m) => Err(PlanAction::Skip(m)),
+            },
+        );
+    }
+    if conn.provider == crate::snap_conn::PROVIDER {
+        return Ok(
+            match crate::snap_conn::plan(ctx, c, conn, &credential, by_user)? {
+                Ok(job) => Ok(Planned::Snap(Box::new(job))),
+                Err(m) => Err(PlanAction::Skip(m)),
+            },
+        );
+    }
     if let Some(p) = crate::processors::Provider::parse(&conn.provider) {
         let Ok(cred) = crate::processors::credential_parse(p, &credential) else {
             return skip("the stored credential is damaged; reconnect");
@@ -1648,9 +2167,10 @@ fn apply_sync(
     ctx: &Ctx<'_>,
     c: &Connector,
     plans: &[SyncPlan],
-    responses: &[Result<HttpResponse, FetchError>],
-    processed: &[Result<mc_import::processors::ProcessorData, crate::processors::ProcError>],
+    f: &Fetched,
 ) -> CommandResult<Value> {
+    let responses = &f.responses;
+    let processed = &f.processed;
     ctx.quiet_noop.set(true);
     let now = c.now();
     let mut out = Vec::new();
@@ -1687,6 +2207,28 @@ fn apply_sync(
                     )))
                 });
                 let v = crate::processors::apply(ctx, c, &mut conn, now, result)?;
+                save_conn(ctx, &conn)?;
+                out.push(v);
+            }
+            PlanAction::Ofx(i) => {
+                conn.requests.retain(|t| now.saturating_sub(*t) < DAY);
+                conn.requests.push(now);
+                conn.last_sync_at = Some(now_rfc3339()?);
+                let result = f.ofx_out.get(*i).cloned().unwrap_or_else(|| {
+                    crate::ofx_conn::OfxResult::Fetch(FetchError::Network("no answer".into()))
+                });
+                let v = crate::ofx_conn::apply(ctx, c, &mut conn, now, result)?;
+                save_conn(ctx, &conn)?;
+                out.push(v);
+            }
+            PlanAction::Snap(i) => {
+                conn.requests.retain(|t| now.saturating_sub(*t) < DAY);
+                conn.requests.push(now);
+                conn.last_sync_at = Some(now_rfc3339()?);
+                let result = f.snap_out.get(*i).cloned().unwrap_or_else(|| {
+                    crate::snap_conn::SnapResult::Fetch(FetchError::Network("no answer".into()))
+                });
+                let v = crate::snap_conn::apply(ctx, c, &mut conn, now, result)?;
                 save_conn(ctx, &conn)?;
                 out.push(v);
             }
@@ -2080,7 +2622,11 @@ fn disconnect(ctx: &Ctx<'_>, a: ConnRef) -> CommandResult<Value> {
     if let Some(o) = v.as_object_mut() {
         o.insert(
             "message".into(),
-            json!("SimpleFIN cannot be told to revoke access from here: also revoke MoneyKeep's access on your provider's site."),
+            json!(match conn.provider.as_str() {
+                crate::ofx_conn::PROVIDER => "The stored user id and password were deleted from this computer.",
+                crate::snap_conn::PROVIDER => "The personal key was deleted from this computer; you can also delete it in the SnapTrade dashboard.",
+                _ => "SimpleFIN cannot be told to revoke access from here: also revoke MoneyKeep's access on your provider's site.",
+            }),
         );
     }
     Ok(v)
@@ -2149,6 +2695,8 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
             continue;
         }
         let provider = match conns.iter().find(|c| c.id == feed) {
+            Some(c) if c.provider == crate::ofx_conn::PROVIDER => "OFX",
+            Some(c) if c.provider == crate::snap_conn::PROVIDER => "SnapTrade",
             Some(c) => crate::processors::Provider::parse(&c.provider)
                 .map_or("SimpleFIN", crate::processors::Provider::title),
             None => "Bank feed",
@@ -2163,6 +2711,37 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
             "message": format!("{provider}: {n} new {what} to review")}));
     }
     for c in &conns {
+        items.extend(crate::ofx_conn::attention_items(c));
+        let provider = if c.provider == crate::snap_conn::PROVIDER {
+            "SnapTrade"
+        } else {
+            "your bank"
+        };
+        for l in links(ctx, &c.id)?.iter().filter(|l| l.active) {
+            let Some(account) = l
+                .account
+                .as_deref()
+                .and_then(|a| a.parse::<AccountId>().ok())
+            else {
+                continue;
+            };
+            let n = l
+                .remote
+                .as_ref()
+                .and_then(|r| r.holdings.as_ref())
+                .and_then(|h| h.get("differences"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if n > 0 {
+                let chart = Chart::load(ctx)?;
+                items.push(
+                    json!({"kind": "holdings", "connection": c.id, "account": account,
+                    "message": format!("{}: {n} holding{} differ{} from {provider}",
+                        chart.full_name(account), if n == 1 { "" } else { "s" },
+                        if n == 1 { "s" } else { "" })}),
+                );
+            }
+        }
         if matches!(c.status.as_str(), "needs_attention" | "revoked")
             && c.last_error
                 .as_ref()
@@ -2272,6 +2851,7 @@ impl Fetcher for FakeSimplefin {
             Ok(HttpResponse {
                 status: 200,
                 body: body.as_bytes().to_vec(),
+                retry_after: None,
             })
         };
         if req.method == HttpMethod::Post && path.contains("/claim/") {
@@ -2280,6 +2860,7 @@ impl Fetcher for FakeSimplefin {
                 return Ok(HttpResponse {
                     status: 403,
                     body: Vec::new(),
+                    retry_after: None,
                 });
             }
             s.used.push(id);
@@ -2295,6 +2876,7 @@ impl Fetcher for FakeSimplefin {
                 return Ok(HttpResponse {
                     status: 403,
                     body: Vec::new(),
+                    retry_after: None,
                 });
             }
             let listing = req.url.contains("balances-only=1");
@@ -2302,12 +2884,14 @@ impl Fetcher for FakeSimplefin {
                 return Ok(HttpResponse {
                     status: st,
                     body: Vec::new(),
+                    retry_after: None,
                 });
             }
             if let Some(st) = s.status {
                 return Ok(HttpResponse {
                     status: st,
                     body: Vec::new(),
+                    retry_after: None,
                 });
             }
             if s.accounts.len() > req.max_bytes {
@@ -2319,6 +2903,7 @@ impl Fetcher for FakeSimplefin {
         Ok(HttpResponse {
             status: 404,
             body: Vec::new(),
+            retry_after: None,
         })
     }
 }

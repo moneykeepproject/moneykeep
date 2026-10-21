@@ -225,6 +225,8 @@ struct Book {
     /// Class, location and fund id → name.
     tag_names: HashMap<String, String>,
     templates: Vec<crate::templates::Template>,
+    /// Installed OFX institution profiles by lower-cased name.
+    ofx: HashMap<String, mc_import::ofx_dc::Institution>,
 }
 
 impl Book {
@@ -263,6 +265,10 @@ impl Book {
             securities,
             tag_names,
             templates: crate::templates::templates(ctx)?,
+            ofx: crate::ofx_conn::institutions(ctx)?
+                .into_iter()
+                .map(|i| (i.name.to_lowercase(), i))
+                .collect(),
         })
     }
 
@@ -319,6 +325,10 @@ impl Book {
                 .iter()
                 .find(|t| t.id == object)
                 .map(template_canonical),
+            ItemKind::OfxInstitution => self
+                .ofx
+                .get(&object.to_lowercase())
+                .map(mc_import::definition::canonical_ofx_institution),
         }
     }
 
@@ -354,6 +364,12 @@ impl Book {
                 .iter()
                 .find(|t| t.name.eq_ignore_ascii_case(&item.name))
                 .map(|t| (t.id.clone(), Some(template_canonical(t)))),
+            ItemKind::OfxInstitution => self.ofx.get(&item.name.to_lowercase()).map(|i| {
+                (
+                    i.name.clone(),
+                    Some(mc_import::definition::canonical_ofx_institution(i)),
+                )
+            }),
         }
     }
 }
@@ -577,6 +593,7 @@ fn summary_rank(k: ItemKind) -> usize {
         ItemKind::Rule => 3,
         ItemKind::Security => 4,
         ItemKind::DocumentTemplate => 5,
+        ItemKind::OfxInstitution => 6,
     }
 }
 
@@ -683,6 +700,29 @@ fn inspect(ctx: &Ctx<'_>, a: FileArgs) -> CommandResult<Value> {
     let packages = load_packages(ctx)?;
     let installed = packages.iter().find(|p| p.id == def.header.id);
     let planned = plan(&book, &def, installed);
+    // connectivity-brokerage.md: bank connection addresses decide where a password goes.
+    let hosts: Vec<Value> = def
+        .items
+        .iter()
+        .filter(|i| i.kind == ItemKind::OfxInstitution)
+        .map(|i| {
+            let url = i
+                .fields
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!({"key": i.key, "name": i.name,
+                "host": mc_import::ofx_dc::host_of(url).unwrap_or_default()})
+        })
+        .collect();
+    let mut warnings = def.warnings.clone();
+    if !hosts.is_empty() {
+        warnings.insert(
+            0,
+            "This file contains bank connection addresses. Only install it if you trust its author."
+                .to_owned(),
+        );
+    }
     Ok(json!({
         "valid": true,
         "file_name": file_name(&a),
@@ -690,7 +730,8 @@ fn inspect(ctx: &Ctx<'_>, a: FileArgs) -> CommandResult<Value> {
         "sha256": def.sha256,
         "installed_version": installed.map(|p| p.version.clone()),
         "items": planned.iter().map(planned_json).collect::<Vec<_>>(),
-        "warnings": def.warnings,
+        "bank_hosts": hosts,
+        "warnings": warnings,
         "errors": [],
         "summary": summary(&planned, def.warnings.len()),
     }))
@@ -906,6 +947,22 @@ fn apply(
     };
     let f = &item.fields;
     match item.kind {
+        ItemKind::OfxInstitution => {
+            let mut inst: mc_import::ofx_dc::Institution = serde_json::from_value(f.clone())
+                .map_err(|e| invalid(format!("{}: {e}", item.key)))?;
+            if let Some(n) = rename {
+                inst.name = n;
+            }
+            inst.check().map_err(|e| invalid(e.to_string()))?;
+            if let (Op::Replace, Some(obj)) = (op, &p.existing) {
+                if !obj.eq_ignore_ascii_case(&inst.name) {
+                    crate::ofx_conn::delete_institution(ctx, obj)?;
+                }
+            }
+            // Installing never connects anything; existing connections keep their copy.
+            crate::ofx_conn::save_institution(ctx, &inst)?;
+            Ok((inst.name, None))
+        }
         ItemKind::DocumentTemplate => {
             let name = rename.unwrap_or_else(|| item.name.clone());
             let mut args = f.clone();
@@ -1301,6 +1358,9 @@ fn uninstall(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
             continue;
         }
         match kind {
+            ItemKind::OfxInstitution => {
+                crate::ofx_conn::delete_institution(ctx, &it.object)?;
+            }
             ItemKind::DocumentTemplate => {
                 ctx.save_doc(DocTable::Template, &it.object, None)?;
             }

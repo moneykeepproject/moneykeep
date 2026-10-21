@@ -782,3 +782,67 @@ fn processor_tools_listed_without_connect_add() {
     }
     assert!(!names.contains(&"connect_add".to_owned()));
 }
+
+/// connectivity-brokerage.md AT17: the brokerage tools are listed, credential tools are
+/// not, and moving an OFX connection to a new host is refused over MCP.
+#[test]
+fn brokerage_tools_and_new_host_refused() {
+    let mut store = store();
+    let mut r = Registry::with_builtins();
+    let fake = mc_commands::ofx_conn::FakeOfx::standard();
+    r.set_connector(mc_commands::connect::Connector {
+        fetcher: std::sync::Arc::new(fake),
+        secrets: Box::new(mc_commands::connect::MemorySecrets::new(true)),
+        utc_offset_secs: 0,
+        now: Some(1_791_072_000),
+    });
+    let actor = mc_commands::Actor("app".into());
+    for m in ["bank-feeds", "investments"] {
+        r.invoke(&mut store, &actor, "module.enable", json!({"module": m}))
+            .unwrap();
+    }
+    let c = r
+        .invoke(
+            &mut store,
+            &actor,
+            "connect.add",
+            json!({"provider": "ofx", "user_id": "user1", "password": "pass1", "host_acknowledged": true,
+                "institution": {"name": "Test Bank", "url": "https://ofx.testbank.example/ofx",
+                    "org": "TESTBANK", "fid": "1234", "ofx_version": "103"}}),
+        )
+        .unwrap();
+    let mut s = Server::with_registry(r, store, false);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    for t in [
+        "connect_ofx_profile",
+        "connect_set_ofx_profile",
+        "connect_client_uid",
+        "connect_add_manual_account",
+        "connect_holdings_check",
+        "connect_sync",
+    ] {
+        assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
+    }
+    assert!(!names.contains(&"connect_add".to_owned()));
+    assert!(!names.contains(&"connect_answer_challenge".to_owned()));
+    let out = modern_call(
+        &mut s,
+        2,
+        "connect_set_ofx_profile",
+        json!({"connection": c["id"], "accept_new_host": true}),
+    );
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(r.to_string().contains("only be changed in the app"), "{r}");
+    let out = modern_call(
+        &mut s,
+        3,
+        "connect_ofx_profile",
+        json!({"connection": c["id"]}),
+    );
+    let text = out[0]["result"].to_string();
+    assert!(
+        text.contains("ofx.testbank.example") && !text.contains("pass1"),
+        "{text}"
+    );
+}

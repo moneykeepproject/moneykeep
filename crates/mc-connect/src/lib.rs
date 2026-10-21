@@ -195,6 +195,11 @@ impl Fetcher for HttpsFetcher {
                 url = next;
                 continue;
             }
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok());
             let limit = u64::try_from(req.max_bytes).unwrap_or(u64::MAX);
             if resp
                 .headers()
@@ -224,7 +229,11 @@ impl Fetcher for HttpsFetcher {
                     req.max_bytes / (1024 * 1024)
                 )));
             }
-            return Ok(HttpResponse { status, body });
+            return Ok(HttpResponse {
+                status,
+                body,
+                retry_after,
+            });
         }
         Err(FetchError::Refused("too many redirects".into()))
     }

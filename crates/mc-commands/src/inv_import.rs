@@ -40,6 +40,12 @@ pub(crate) fn register(r: &mut Registry) {
         set_security,
     );
     r.add(
+        "import.add_holding_row",
+        "Add a shares-in or shares-out row for a holdings difference a feed reported (needs review; the basis is asked)",
+        true,
+        add_holding_row,
+    );
+    r.add(
         "import.set_inv_row",
         "Change a staged investment row: skip, transfer basis, split ratio, Move shares in first",
         true,
@@ -403,6 +409,13 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             if let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str())) {
                 r.security = Some(s.id.clone());
                 r.how = "cusip".into();
+                continue;
+            }
+        }
+        if let Some(f) = &r.source.figi {
+            if let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str())) {
+                r.security = Some(s.id.clone());
+                r.how = "figi".into();
                 continue;
             }
         }
@@ -955,6 +968,118 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     crate::import::sealed_json(ctx, &batch.id)
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HoldingRowArgs {
+    batch: String,
+    /// The security of the difference (its symbol or source key).
+    security: String,
+}
+
+/// connectivity-brokerage.md part C: MoneyKeep never adjusts holdings by itself; the
+/// review offers this row for the difference, which the user checks (basis asked).
+fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
+    let mut batch = crate::import::staged(ctx, &a.batch)?;
+    let feed = batch
+        .feed
+        .clone()
+        .ok_or_else(|| CommandError::Rejected("this batch did not come from a feed".into()))?;
+    let rows = load_rows(ctx, &batch.id)?;
+    let mut found = None;
+    for sec in batch.sections.iter().filter(|s| s.kind == SectionKind::Investment) {
+        let Some(account) = sec.account else { continue };
+        for l in crate::connect::links_of(ctx, &feed)? {
+            if l.account.as_deref() != Some(account.to_string().as_str()) {
+                continue;
+            }
+            let diffs = l
+                .remote
+                .as_ref()
+                .and_then(|r| r.holdings.as_ref())
+                .filter(|h| h.get("batch").and_then(Value::as_str) == Some(batch.id.as_str()))
+                .and_then(|h| h.get("differences").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            if let Some(d) = diffs.iter().find(|d| {
+                d.get("security").and_then(Value::as_str) == Some(a.security.as_str())
+                    || d.get("key").and_then(Value::as_str) == Some(a.security.as_str())
+            }) {
+                found = Some((sec.index, sec.as_of, d.clone()));
+            }
+        }
+    }
+    let (si, as_of, d) = found.ok_or_else(|| {
+        CommandError::NotFound(format!("a holdings difference for {} in this batch", a.security))
+    })?;
+    let diff: Decimal = d
+        .get("difference")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .replace(',', "")
+        .parse()
+        .map_err(|_| CommandError::Integrity("bad holdings difference".into()))?;
+    let key = d.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let date = as_of.map_or_else(mc_store::today_utc, Ok)?;
+    let incoming = diff > Decimal::ZERO;
+    let index = rows
+        .iter()
+        .filter(|r| r.section == si)
+        .map(|r| r.index + 1)
+        .max()
+        .unwrap_or(0);
+    let note = if incoming {
+        "Added for the holdings difference: enter the basis of these shares"
+    } else {
+        "Added for the holdings difference: check which lots leave"
+    };
+    save_row(
+        ctx,
+        &InvRowDoc {
+            id: mc_core::Id::<()>::new().to_string(),
+            batch: batch.id.clone(),
+            section: si,
+            index,
+            row: InvRow {
+                external_id: None,
+                date,
+                action: if incoming {
+                    InvAction::SharesIn
+                } else {
+                    InvAction::SharesOut
+                },
+                security: Some(key),
+                quantity: Some(diff.abs()),
+                price: None,
+                commission: Decimal::ZERO,
+                amount: None,
+                kind: None,
+                ratio: None,
+                basis: None,
+                acquired: None,
+                expense_account: None,
+                memo: "Holdings difference".into(),
+                reversal_of: None,
+                unsupported: None,
+                needs_review: true,
+                notes: vec![note.into()],
+                line: 0,
+                raw: "holdings difference".into(),
+                cleaned: Vec::new(),
+            },
+            fingerprint: None,
+            class: "pending".into(),
+            action: "skip".into(),
+            link: None,
+            needs_review: true,
+            notes: Vec::new(),
+            overrides: InvOverrides::default(),
+            proposal: None,
+            result: None,
+        },
+    )?;
+    classify(ctx, &mut batch)?;
+    crate::import::sealed_json(ctx, &batch.id)
+}
+
 // ----- commit -------------------------------------------------------------------------
 
 /// Counts from the investment part of a commit.
@@ -1054,7 +1179,7 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                             r.source.key
                         )));
                     }
-                    let s = create_security(
+                    let mut s = create_security(
                         ctx,
                         &p.symbol,
                         &p.name,
@@ -1062,6 +1187,10 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                         Some(parse_method(&p.basis_method)?),
                         r.source.cusip.clone(),
                     )?;
+                    if r.source.figi.is_some() {
+                        s.figi.clone_from(&r.source.figi);
+                        crate::investments::save_security(ctx, &s)?;
+                    }
                     Some(s.id)
                 }
                 _ => None,
@@ -1374,6 +1503,270 @@ fn action_args(
         | InvAction::SymbolChange => {}
     }
     Ok(a)
+}
+
+// ----- feeds (connectivity-brokerage.md part C) -------------------------------------------
+
+/// An existing security a source security names (mapping, CUSIP, FIGI, ticker).
+fn existing_security(
+    ctx: &Ctx<'_>,
+    all: &[Security],
+    key: &str,
+    src: Option<&SourceSecurity>,
+) -> CommandResult<Option<Security>> {
+    if let Some(id) = mapped_security(ctx, key)? {
+        if let Some(s) = all.iter().find(|s| s.id == id) {
+            return Ok(Some(s.clone()));
+        }
+    }
+    if let Some(src) = src {
+        if let Some(c) = &src.cusip {
+            if let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str())) {
+                return Ok(Some(s.clone()));
+            }
+        }
+        if let Some(f) = &src.figi {
+            if let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str())) {
+                return Ok(Some(s.clone()));
+            }
+        }
+    }
+    let ticker = src
+        .and_then(|s| s.ticker.clone())
+        .or_else(|| key.strip_prefix("TICKER:").map(str::to_owned));
+    Ok(ticker.and_then(|t| all.iter().find(|s| s.answers_to(&t)).cloned()))
+}
+
+/// Store the prices a feed reports for securities already in the book (the source is
+/// noted with each price; an existing price for the date is kept).
+pub(crate) fn store_feed_prices(ctx: &Ctx<'_>, st: &Statement, source: &str) -> CommandResult<()> {
+    if !is_enabled(ctx)? {
+        return Ok(());
+    }
+    let all = securities(ctx)?;
+    for sec in st
+        .sections
+        .iter()
+        .filter(|s| s.kind == SectionKind::Investment)
+    {
+        for p in &sec.positions {
+            let (Some(price), Some(date)) = (p.price, p.as_of) else {
+                continue;
+            };
+            if price <= Decimal::ZERO || date.year() <= 1990 {
+                continue;
+            }
+            let src = sec.securities.iter().find(|s| s.key == p.security);
+            let Some(s) = existing_security(ctx, &all, &p.security, src)? else {
+                continue;
+            };
+            if !prices_of(ctx, &s.id)?.contains_key(&date) {
+                crate::investments::store_price_from(
+                    ctx,
+                    &s,
+                    date,
+                    price.normalize(),
+                    Some(source),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The book's quantity of a security in a brokerage account before a date.
+pub(crate) fn book_quantity_before(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+    key: &str,
+    date: Date,
+) -> CommandResult<Option<Decimal>> {
+    let all = securities(ctx)?;
+    let Some(s) = existing_security(ctx, &all, key, None)? else {
+        return Ok(None);
+    };
+    let chart = Chart::load(ctx)?;
+    let Some(acc) = sec_account_of(&chart, account, &s.symbol) else {
+        return Ok(None);
+    };
+    let Some(before) = date.add_days(-1) else {
+        return Ok(None);
+    };
+    let q = ctx
+        .tx
+        .posted_splits(Some(before))?
+        .iter()
+        .filter(|r| r.account == acc)
+        .fold(Decimal::ZERO, |a, r| a.checked_add(r.quantity).unwrap_or(a));
+    Ok(Some(q))
+}
+
+/// Units beyond which a holding differs.
+const HOLDING_TOLERANCE: &str = "0.0001";
+
+fn plus(a: Decimal, b: Decimal) -> Decimal {
+    a.checked_add(b).unwrap_or(a)
+}
+
+/// The holdings check of a feed batch: per investment section, the provider's
+/// quantities and cash against MoneyKeep's after the batch would be committed. Each
+/// result is kept on the connection's remote account (Home and `connect.holdings_check`).
+pub(crate) fn feed_holdings(
+    ctx: &Ctx<'_>,
+    conn: &crate::connect::ConnDoc,
+    batch_id: &str,
+    provider: &str,
+) -> CommandResult<Value> {
+    if !is_enabled(ctx)? {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let batch = crate::import::load_batch(ctx, batch_id)?;
+    let rows = load_rows(ctx, batch_id)?;
+    let cash_rows = crate::import::load_rows(ctx, batch_id)?;
+    let chart = Chart::load(ctx)?;
+    let all = securities(ctx)?;
+    let tolerance: Decimal = HOLDING_TOLERANCE.parse().unwrap_or_default();
+    let mut out = Vec::new();
+    for sec in batch
+        .sections
+        .iter()
+        .filter(|s| s.kind == SectionKind::Investment)
+    {
+        let Some(account) = sec.account else { continue };
+        if sec.positions.is_empty() && sec.cash_balance.is_none() {
+            continue;
+        }
+        let Some(as_of) = sec.as_of.or(sec.period.map(|p| p.1)) else {
+            continue;
+        };
+        let vals = valuations(ctx, &chart, as_of)?;
+        let mut mine: Vec<&InvRowDoc> = rows
+            .iter()
+            .filter(|r| r.section == sec.index && r.action == "create")
+            .collect();
+        mine.sort_by_key(|r| (r.row.date, r.index));
+        // The symbol of a source key: resolved, proposed, or the key itself.
+        let symbol_of = |key: &str| -> String {
+            let res = sec.securities.iter().find(|r| r.source.key == key);
+            res.and_then(|r| r.security.as_ref())
+                .and_then(|id| all.iter().find(|s| s.id == *id))
+                .map(|s| s.symbol.clone())
+                .or_else(|| res.and_then(|r| r.proposed.as_ref().map(|n| n.symbol.clone())))
+                .unwrap_or_else(|| key.trim_start_matches("TICKER:").to_owned())
+        };
+        let mut keys: Vec<String> = sec.positions.iter().map(|p| p.security.clone()).collect();
+        for r in &mine {
+            if let Some(k) = &r.row.security {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
+                }
+            }
+        }
+        // Securities the book holds in the account that the provider does not list.
+        let listed: Vec<String> = keys.iter().map(|k| symbol_of(k)).collect();
+        for child in chart.children(account) {
+            if child.subtype == AccountSubtype::Security
+                && !listed.iter().any(|s| s == child.commodity.as_str())
+                && vals.get(&child.id).is_some_and(|v| !v.quantity.is_zero())
+            {
+                keys.push(format!("TICKER:{}", child.commodity));
+            }
+        }
+        let mut lines = Vec::new();
+        let mut diffs = Vec::new();
+        for key in &keys {
+            let symbol = symbol_of(key);
+            let mut q = sec_account_of(&chart, account, &symbol)
+                .and_then(|a| vals.get(&a))
+                .map_or(Decimal::ZERO, |v| v.quantity);
+            for r in mine
+                .iter()
+                .filter(|r| r.row.security.as_deref() == Some(key.as_str()))
+            {
+                let n = r.row.quantity.unwrap_or_default();
+                q = match r.row.action {
+                    InvAction::Buy | InvAction::Reinvest | InvAction::SharesIn => plus(q, n),
+                    InvAction::Sell | InvAction::SharesOut => plus(q, -n),
+                    InvAction::Split => match r.row.ratio {
+                        Some((new, old)) if !old.is_zero() => q
+                            .checked_mul(new)
+                            .and_then(|x| x.checked_div(old))
+                            .unwrap_or(q),
+                        _ => q,
+                    },
+                    _ => q,
+                };
+            }
+            let provider_q = sec
+                .positions
+                .iter()
+                .find(|p| p.security == *key)
+                .map_or(Decimal::ZERO, |p| p.quantity);
+            let diff = plus(provider_q, -q);
+            let differs = diff.abs() > tolerance;
+            let shown = |d: Decimal| format_amount(d.normalize(), None);
+            let line = json!({
+                "security": symbol, "key": key, "provider": shown(provider_q),
+                "book_after": shown(q), "difference": shown(diff), "differs": differs,
+                "message": format!("{} holds {} {symbol}; MoneyKeep will hold {} after this import",
+                    if provider == "SnapTrade" { "SnapTrade" } else { "The bank" },
+                    shown(provider_q), shown(q)),
+            });
+            if differs {
+                diffs.push(line.clone());
+            }
+            lines.push(line);
+        }
+        let cash = match &sec.cash_balance {
+            Some(c) => {
+                let mut book = ctx
+                    .tx
+                    .posted_splits(Some(as_of))?
+                    .iter()
+                    .filter(|r| r.account == account)
+                    .fold(Decimal::ZERO, |a, r| plus(a, r.quantity));
+                for r in &mine {
+                    let amt = r.row.amount.unwrap_or_default();
+                    book = match r.row.action {
+                        InvAction::Buy => plus(book, -amt),
+                        InvAction::Fee => plus(book, -amt),
+                        InvAction::Sell
+                        | InvAction::Dividend
+                        | InvAction::Interest
+                        | InvAction::ReturnOfCapital
+                        | InvAction::CashInLieu => plus(book, amt),
+                        _ => book,
+                    };
+                }
+                for r in cash_rows.iter().filter(|r| {
+                    r.section == sec.index && r.action == crate::import::RowAction::Create
+                }) {
+                    book = plus(book, r.raw.amount);
+                }
+                let diff = plus(c.amount, -book);
+                let differs = diff.abs() >= Decimal::new(1, 2);
+                json!({"provider": format_amount(c.amount, Some(2)), "book_after": format_amount(book, Some(2)),
+                    "difference": format_amount(diff, Some(2)), "differs": differs})
+            }
+            None => Value::Null,
+        };
+        let cash_differs = cash.get("differs").and_then(Value::as_bool) == Some(true);
+        let result = json!({
+            "account": account, "account_name": chart.full_name(account), "provider": provider,
+            "as_of": as_of, "batch": batch_id, "positions": lines, "differences": diffs,
+            "cash": cash, "agree": diffs.is_empty() && !cash_differs,
+        });
+        for mut l in crate::connect::links_of(ctx, &conn.id)? {
+            if l.account.as_deref() == Some(account.to_string().as_str()) {
+                let mut r = l.remote.clone().unwrap_or_default();
+                r.holdings = Some(result.clone());
+                l.remote = Some(r);
+                crate::connect::save_link_doc(ctx, &l)?;
+            }
+        }
+        out.push(result);
+    }
+    Ok(Value::Array(out))
 }
 
 // ----- review output -----------------------------------------------------------------

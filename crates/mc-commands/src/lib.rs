@@ -20,6 +20,7 @@ mod inv_import;
 mod inv_reports;
 mod investments;
 mod module_settings;
+pub mod ofx_conn;
 mod pdf;
 mod performance;
 pub mod processors;
@@ -27,6 +28,7 @@ mod purchase_reports;
 mod purchases;
 mod sales;
 mod sales_reports;
+pub mod snap_conn;
 pub use import::auto_committable;
 mod budgets;
 pub mod modules;
@@ -146,7 +148,11 @@ impl From<mc_core::CoreError> for CommandError {
 pub type CommandResult<T> = Result<T, CommandError>;
 
 /// Commands never offered over MCP: they handle a credential (connectivity.md).
-pub const NOT_OVER_MCP: &[&str] = &["connect.add", "connect.disconnect"];
+pub const NOT_OVER_MCP: &[&str] = &[
+    "connect.add",
+    "connect.disconnect",
+    "connect.answer_challenge",
+];
 
 /// Static description of a command, used for help text, menus and MCP tool listings.
 #[derive(Debug, Clone, Serialize)]
@@ -347,6 +353,7 @@ impl Registry {
         purchase_reports::register(&mut r);
         connect::register(&mut r);
         processors::register(&mut r);
+        ofx_conn::register(&mut r);
         r
     }
 

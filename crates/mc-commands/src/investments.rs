@@ -266,6 +266,9 @@ pub(crate) struct Security {
     methods: Vec<MethodChange>,
     #[serde(default)]
     pub cusip: Option<String>,
+    /// FIGI (from SnapTrade), matched when importing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figi: Option<String>,
     pub created_at: String,
     /// Earlier symbols (investments-advanced.md symbol change), oldest first.
     #[serde(default)]
@@ -329,6 +332,7 @@ impl Security {
             "currency": self.currency,
             "basis_method": self.basis_method,
             "cusip": self.cusip,
+            "figi": self.figi,
             "aliases": self.aliases.iter().map(|a| json!({"symbol": a.symbol, "name": a.name, "until": a.until})).collect::<Vec<_>>(),
             "wash_group": self.wash_group,
         })
@@ -503,6 +507,7 @@ fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value>
             method,
         }],
         cusip: check_cusip(a.cusip)?,
+        figi: None,
         created_at: now_rfc3339()?,
         aliases: Vec::new(),
         wash_group: None,
@@ -708,7 +713,22 @@ pub(crate) fn store_price(
     date: Date,
     price: Decimal,
 ) -> CommandResult<()> {
+    store_price_from(ctx, s, date, price, None)
+}
+
+/// Store a price with where it came from (a feed: "SnapTrade", "OFX — <label>").
+pub(crate) fn store_price_from(
+    ctx: &Ctx<'_>,
+    s: &Security,
+    date: Date,
+    price: Decimal,
+    source: Option<&str>,
+) -> CommandResult<()> {
     let id = format!("{}:{date}", s.id);
+    let mut json = json!({"security": s.id, "date": date, "price": price});
+    if let (Some(src), Some(o)) = (source, json.as_object_mut()) {
+        o.insert("source".into(), json!(src));
+    }
     ctx.save_doc(
         DocTable::Price,
         &id,
@@ -716,9 +736,26 @@ pub(crate) fn store_price(
             id: id.clone(),
             grp: Some(s.id.clone()),
             ord: date_ord(date),
-            json: json!({"security": s.id, "date": date, "price": price}),
+            json,
         }),
     )
+}
+
+/// The source of the price stored for a date, if any.
+pub(crate) fn price_source(
+    ctx: &Ctx<'_>,
+    s: &Security,
+    date: Date,
+) -> CommandResult<Option<String>> {
+    Ok(ctx
+        .tx
+        .get_doc(DocTable::Price, &format!("{}:{date}", s.id))?
+        .and_then(|d| {
+            d.json
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -855,11 +892,17 @@ struct PriceListArgs {
 
 fn price_list(ctx: &Ctx<'_>, a: PriceListArgs) -> CommandResult<Value> {
     let s = find_security(ctx, &a.security)?;
-    let rows: Vec<Value> = prices_of(ctx, &s.id)?
+    let mut rows = Vec::new();
+    for (d, p) in prices_of(ctx, &s.id)?
         .into_iter()
         .filter(|(d, _)| a.from.is_none_or(|f| *d >= f) && a.to.is_none_or(|t| *d <= t))
-        .map(|(d, p)| json!({"date": d, "price": price_text(p)}))
-        .collect();
+    {
+        let mut row = json!({"date": d, "price": price_text(p)});
+        if let (Some(src), Some(o)) = (price_source(ctx, &s, d)?, row.as_object_mut()) {
+            o.insert("source".into(), json!(src));
+        }
+        rows.push(row);
+    }
     Ok(Value::Array(rows))
 }
 

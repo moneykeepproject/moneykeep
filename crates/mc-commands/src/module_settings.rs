@@ -615,7 +615,9 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
                         .ok()
                         .filter(|n: &Decimal| !n.is_sign_negative())
                         .ok_or_else(|| invalid(format!("{form}: an amount of zero or more")))?;
-                    clean.insert(form.clone(), json!(n.round_dp(2).to_string()));
+                    let mut n = n.round_dp(2);
+                    n.rescale(2);
+                    clean.insert(form.clone(), json!(n.to_string()));
                 }
                 out.insert(y.to_string(), Value::Object(clean));
             }

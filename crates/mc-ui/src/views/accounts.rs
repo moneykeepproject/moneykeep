@@ -222,7 +222,7 @@ fn tree_row(
             } else {
                 format!(
                     "last sync {}",
-                    last.get(..16).unwrap_or(last).replace('T', " ")
+                    crate::fmt::date(&last.get(..16).unwrap_or(last).replace('T', " "))
                 )
             };
             ui.label(widgets::secondary(ui, "feed"))
@@ -316,7 +316,11 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
         });
         widgets::form_row(ui, "Parent account (optional)", &mut d.parent);
         widgets::form_row(ui, "Opening balance (optional)", &mut d.opening);
-        widgets::form_row(ui, "Opening balance date", &mut d.opening_date);
+        ui.horizontal(|ui| {
+            let l = ui.label("Opening balance date");
+            let w = widgets::date_width(ui).max(220.0);
+            widgets::date_edit(ui, &mut d.opening_date, w, None).labelled_by(l.id);
+        });
         if let Some(e) = &d.error {
             widgets::error_text(ui, e);
         }
@@ -344,7 +348,7 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
         widgets::set(&mut args, "parent", json!(d.parent.trim()));
     }
     let opening = crate::fmt::parse_entry(&d.opening)?;
-    let date = d.opening_date.trim();
+    let date = crate::fmt::date_arg(&d.opening_date)?;
     if opening.is_some() && date.is_empty() {
         return Err("Give the opening balance a date.".into());
     }

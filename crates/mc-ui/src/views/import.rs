@@ -119,6 +119,7 @@ fn chip_text(r: &Value) -> &'static str {
         "duplicate" => "Already imported",
         "match" => "Matches existing",
         "correction" | "correction_delete" => "Bank correction",
+        "date_correction" => "Date corrected",
         "pending" => "Choose an account",
         _ => "New",
     }
@@ -139,11 +140,17 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         ui.label(widgets::secondary(ui, w.as_str().unwrap_or("")));
     }
     if let Some(done) = app.import.committed.clone() {
+        let corrected = done.at("date_corrected").as_u64().unwrap_or(0);
         ui.label(format!(
-            "Added to books: {} new, {} matched, {} skipped.",
+            "Added to books: {} new, {} matched, {} skipped{}.",
             done.at("created"),
             done.at("matched"),
-            done.at("skipped")
+            done.at("skipped"),
+            if corrected > 0 {
+                format!(", {corrected} dates corrected")
+            } else {
+                String::new()
+            }
         ));
         let sections: Vec<Value> = b.list("sections").to_vec();
         for s in sections {
@@ -241,7 +248,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         .iter()
         .map(|s| s.at("resolved").as_bool() == Some(true))
         .collect();
-    let spans = crate::layout::columns_in(ui, &IMPORT_COLS, ui.available_width(), IMPORT_GAP);
+    let mut cols = IMPORT_COLS;
+    widgets::fit_date_cols(ui, &mut cols);
+    let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), IMPORT_GAP);
     if b.str("format") == "processor" {
         // Payment-processor batches (revision 18): one row per payout with its
         // breakdown, expandable to its entries.
@@ -366,7 +375,7 @@ fn row(
             resp.on_hover_text(t);
         }
     };
-    text(ui, 0, r.str("date"));
+    text(ui, 0, &crate::fmt::date(r.str("date")));
     text(ui, 1, r.str("payee"));
     text(ui, 2, r.str("memo"));
     let amount = r.str("amount");
@@ -451,6 +460,26 @@ fn category_cell(
         .collect();
     let current = others.join(", ");
     if !resolved {
+        return;
+    }
+    if r.str("class") == "date_correction" {
+        // Revision 21: the old and the new date, in the chosen format.
+        // The arrow when the font has it, else the word.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let arrow = if ui.ctx().fonts_mut(|f| f.has_glyph(&font, '→')) {
+            "→"
+        } else {
+            "to"
+        };
+        let what = format!(
+            "{} {arrow} {}",
+            crate::fmt::date(r.str("date_from")),
+            crate::fmt::date(r.str("date"))
+        );
+        put(ui, cell, Align::Left, |ui| {
+            ui.add(egui::Label::new(&what).truncate())
+                .on_hover_text(&what)
+        });
         return;
     }
     if r.str("class") == "match" {
@@ -568,7 +597,7 @@ fn match_text(app: &mut App, r: &Value) -> String {
             match t {
                 Some(t) => format!(
                     "Matches {} {} {}",
-                    t.str("date"),
+                    crate::fmt::date(t.str("date")),
                     t.str("payee"),
                     crate::fmt::group(r.str("amount"))
                 ),
@@ -695,7 +724,7 @@ fn processor_row(app: &mut App, ui: &mut Ui, b: &Value, r: &Value, staged: bool)
         if raw.at("entries").is_array() && r.str("payee").ends_with("payout") {
             let line = format!(
                 "{} · payout {} · gross {} · refunds {} · fees {} · other {} · net {}",
-                r.str("date"),
+                crate::fmt::date(r.str("date")),
                 short_id(raw.str("payout")),
                 g("gross"),
                 g("refunds"),
@@ -742,7 +771,7 @@ fn processor_row(app: &mut App, ui: &mut Ui, b: &Value, r: &Value, staged: bool)
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
                     "{} · {} · {}",
-                    r.str("date"),
+                    crate::fmt::date(r.str("date")),
                     r.str("payee"),
                     crate::fmt::group(r.str("amount"))
                 ));
@@ -810,7 +839,7 @@ fn feed_holdings(app: &mut App, ui: &mut Ui, b: &Value, s: &Value) -> bool {
             format!(
                 "{} against MoneyKeep after this import, as of {}",
                 h.str("provider"),
-                h.str("as_of")
+                crate::fmt::date(h.str("as_of"))
             ),
         ));
         egui::Grid::new(("feed-holdings", b.str("id").to_owned(), account.clone()))

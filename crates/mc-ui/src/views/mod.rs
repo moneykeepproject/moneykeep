@@ -154,6 +154,14 @@ pub struct UserConfig {
     /// Edit with Pop-Up: a click on an uncleared row edits it in a pop-up window.
     #[serde(default = "default_true")]
     pub edit_popup: bool,
+    /// How dates are shown and typed (revision 20): one of
+    /// `mc_core::datefmt::PATTERNS`; anything else reads as the default.
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+}
+
+fn default_date_format() -> String {
+    mc_core::datefmt::DEFAULT_PATTERN.to_owned()
 }
 
 fn default_true() -> bool {
@@ -178,6 +186,7 @@ impl Default for UserConfig {
             number_font: None,
             settings_section: String::new(),
             edit_popup: true,
+            date_format: default_date_format(),
         }
     }
 }
@@ -320,10 +329,21 @@ impl App {
             panel_gen: 0,
             config_dirty_since: None,
         };
+        app.sync_dates();
         if app.screen == Screen::Main {
             app.after_open();
         }
         app
+    }
+
+    /// The chosen date style (revision 20).
+    pub(crate) fn date_style(&self) -> mc_core::datefmt::DateStyle {
+        mc_core::datefmt::DateStyle::parse(&self.config.date_format).unwrap_or_default()
+    }
+
+    /// Hand the date style and today's date to the views and widgets of this thread.
+    pub(crate) fn sync_dates(&self) {
+        crate::fmt::set_dates(self.date_style(), self.today().parse().ok());
     }
 
     /// Run a command through the backend without going through a view. For tests'
@@ -336,6 +356,7 @@ impl App {
     pub fn set_today(&mut self, date: &str) {
         self.today_override = Some(date.to_owned());
         self.generation += 1;
+        self.sync_dates();
     }
 
     /// Today's date, YYYY-MM-DD.
@@ -647,7 +668,7 @@ impl App {
             self.schedule_failures.push(format!(
                 "Couldn't enter {} due {}: {}",
                 f.str("name"),
-                f.str("due"),
+                crate::fmt::date(f.str("due")),
                 f.at("error").str("message")
             ));
         }
@@ -714,6 +735,7 @@ impl App {
 
     /// Draw one frame.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.sync_dates();
         if !std::mem::replace(&mut self.themed, true) {
             theme::apply(ui.ctx(), self.config.theme);
             self.apply_startup_display(ui.ctx());

@@ -343,7 +343,7 @@ pub(crate) fn profile_editor(app: &mut App, ui: &mut Ui) {
                     }
                     ui.end_row();
                     for r in ed.preview.list("rows") {
-                        ui.label(r.str("date"));
+                        ui.label(crate::fmt::date(r.str("date")));
                         let action = if r.str("action") == "unsupported" {
                             r.str("unsupported").to_owned()
                         } else {
@@ -594,13 +594,20 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         return;
     }
     let staged = b.str("status") == "staged";
-    let cols = rows_cols();
+    let mut cols = rows_cols();
+    widgets::fit_date_cols(ui, &mut cols);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     for (i, r) in rows.iter().enumerate() {
         let (rect, resp) = widgets::row_rect(ui, ROW_H, Sense::hover());
         let cell = |k| widgets::cell_of(rect, &spans, k);
-        widgets::text_cell(ui, cell(0), Align::Left, r.str("date"), "");
+        widgets::text_cell(
+            ui,
+            cell(0),
+            Align::Left,
+            crate::fmt::date(r.str("date")),
+            "",
+        );
         widgets::text_cell(
             ui,
             cell(1),
@@ -681,7 +688,7 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
                     app.import.inv.basis_form = Some((
                         r.str("id").to_owned(),
                         String::new(),
-                        r.at("row").str("acquired").to_owned(),
+                        crate::fmt::date(r.at("row").str("acquired")),
                         false,
                     ));
                 }
@@ -735,7 +742,8 @@ fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
             widgets::field(ui, "Cost basis", &mut basis, 140.0);
             ui.end_row();
             ui.label("Acquired");
-            widgets::field(ui, "Acquired date", &mut acquired, 140.0);
+            let w = widgets::date_width(ui).max(140.0);
+            widgets::date_field(ui, "Acquired date", &mut acquired, w);
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -762,7 +770,11 @@ fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
             widgets::set(&mut args, bk, json!(basis.trim().replace(',', "")));
         }
         if !acquired.trim().is_empty() {
-            widgets::set(&mut args, ak, json!(acquired.trim()));
+            widgets::set(
+                &mut args,
+                ak,
+                json!(crate::fmt::date_arg_lenient(&acquired)),
+            );
         }
         set_inv_row(app, b, &row, args);
         return;

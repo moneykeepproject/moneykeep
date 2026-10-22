@@ -168,7 +168,7 @@ pub(crate) fn chip(ui: &mut Ui, text: &str) -> egui::Response {
             Color32::from_rgb(0xE6, 0xE3, 0xDE),
             Color32::from_rgb(0x3A, 0x37, 0x33),
         ),
-        "Bank correction" => (
+        "Bank correction" | "Date corrected" => (
             Color32::from_rgb(0xEE, 0xE2, 0xF2),
             Color32::from_rgb(0x3D, 0x2C, 0x45),
         ),
@@ -258,4 +258,143 @@ pub(crate) fn form_label(ui: &mut Ui, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
+}
+
+/// The temp-data key holding the guide painted in the focused date field.
+pub(crate) const GUIDE_KEY: &str = "mc-date-guide";
+
+/// Where the last painted date-format guide is kept (tests read it; it is never part of
+/// a field's value).
+pub(crate) fn guide_id(field: egui::Id) -> egui::Id {
+    field.with("date-guide")
+}
+
+/// A date field (revision 20): reads and shows dates in the chosen style. Empty, it
+/// shows the pattern as a greyed placeholder; while typing, the rest of the pattern is
+/// painted greyed after the typed text as long as the text fits the pattern and the
+/// guide fits the field. On losing focus a valid entry is rewritten in the chosen
+/// style, and an invalid one shows "Enter the date as …" under the field.
+pub(crate) fn date_edit(
+    ui: &mut Ui,
+    text: &mut String,
+    width: f32,
+    id: Option<egui::Id>,
+) -> egui::Response {
+    date_edit_with(ui, text, width, id, true, |e| e)
+}
+
+/// [`date_edit`] with extra settings on the text edit (font, colour). With
+/// `own_error` false the caller shows the refusal itself (the register's entry row).
+pub(crate) fn date_edit_with(
+    ui: &mut Ui,
+    text: &mut String,
+    width: f32,
+    id: Option<egui::Id>,
+    own_error: bool,
+    tweak: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+) -> egui::Response {
+    let style = fmt::date_style();
+    let mut edit = egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .hint_text(style.pattern());
+    if let Some(id) = id {
+        edit = edit.id(id);
+    }
+    let out = tweak(edit).show(ui);
+    let resp = out.response.response;
+    let typed = text.as_str();
+    let guide = (!typed.is_empty() && resp.has_focus())
+        .then(|| style.guide(typed))
+        .flatten()
+        .filter(|g| !g.is_empty());
+    let mut shown = String::new();
+    if let Some(rest) = guide {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = muted(ui);
+        let galley = ui.painter().layout_no_wrap(rest.to_owned(), font, color);
+        let pos = out.galley_pos + egui::vec2(out.galley.size().x, 0.0);
+        // Inside the field's text area (the edit's default margin is 4 points).
+        let area = resp.rect.shrink2(egui::vec2(4.0, 0.0));
+        if egui::Rect::from_min_size(pos, galley.size()).max.x <= area.max.x {
+            ui.painter().with_clip_rect(area).galley(pos, galley, color);
+            rest.clone_into(&mut shown);
+        }
+    }
+    let gid = guide_id(resp.id);
+    if resp.has_focus() {
+        // The focused field's guide, under a fixed key (tests read it).
+        let last = egui::Id::unique(GUIDE_KEY);
+        let s = shown.clone();
+        ui.data_mut(|d| d.insert_temp(last, s));
+    }
+    ui.data_mut(|d| d.insert_temp(gid, shown));
+    let description = format!("Date, format {}", style.pattern());
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_description(description);
+    });
+    let err_id = resp.id.with("date-error");
+    if resp.lost_focus() {
+        match fmt::read_date(text) {
+            Ok(Some(d)) => {
+                *text = style.format(d);
+                ui.data_mut(|m| m.remove_temp::<bool>(err_id));
+            }
+            Ok(None) => {
+                ui.data_mut(|m| m.remove_temp::<bool>(err_id));
+            }
+            Err(_) => {
+                ui.data_mut(|m| m.insert_temp(err_id, true));
+            }
+        }
+    } else if resp.changed() {
+        ui.data_mut(|m| m.remove_temp::<bool>(err_id));
+    }
+    if own_error && ui.data(|m| m.get_temp::<bool>(err_id)).unwrap_or(false) {
+        error_text(ui, &style.error());
+    }
+    resp
+}
+
+/// A labelled date field whose accessible name is `name` (the date counterpart of
+/// [`field`]).
+pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> egui::Response {
+    date_edit(ui, text, width, None).accessible_name(name)
+}
+
+/// Width for a date column or field: the longest value the chosen style can produce
+/// (e.g. "September 30, 2026"), and for a field also its pattern (the placeholder), at
+/// the current text size, plus `extra` for padding (revision 20: no clipping at any
+/// text size).
+pub(crate) fn date_width_with(ui: &Ui, extra: f32, with_pattern: bool) -> f32 {
+    let style = fmt::date_style();
+    let mut texts = Vec::new();
+    if with_pattern {
+        texts.push(style.pattern().to_owned());
+    }
+    for (m, d) in [(9, 30), (12, 28), (5, 31), (8, 30)] {
+        if let Ok(date) = mc_core::Date::from_ymd(2028, m, d) {
+            texts.push(style.format(date));
+        }
+    }
+    texts
+        .iter()
+        .map(|t| crate::layout::text_width(ui, t, extra))
+        .fold(0.0, f32::max)
+}
+
+/// Width of a date entry field (text plus the field's margins).
+pub(crate) fn date_width(ui: &Ui) -> f32 {
+    date_width_with(ui, 16.0, true)
+}
+
+/// Widen a table's date columns ("Date", "Price date", "Due") to fit the longest date
+/// in the chosen style (revision 20).
+pub(crate) fn fit_date_cols(ui: &Ui, cols: &mut [crate::layout::Col]) {
+    let w = date_width_with(ui, 8.0, false);
+    for c in cols
+        .iter_mut()
+        .filter(|c| matches!(c.title, "Date" | "Price date" | "Due" | "Next due"))
+    {
+        c.min = c.min.max(w);
+    }
 }

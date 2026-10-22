@@ -6,7 +6,7 @@ use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
-use super::sales::{anchored, choice, pick, put, text_row};
+use super::sales::{anchored, choice, date_row, pick, put, text_row};
 use super::widgets::{self, Json};
 
 /// The dimension tabs: (dimension, module, tab title, singular word).
@@ -102,7 +102,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, dim: &str) {
         if dim == "fund" {
             if ui.button("Release from restriction…").clicked() {
                 app.dims.fund_move = Some(FundMove {
-                    date: app.today(),
+                    date: crate::fmt::date(&app.today()),
                     to: "General".into(),
                     ..FundMove::default()
                 });
@@ -110,7 +110,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, dim: &str) {
             if ui.button("Transfer between funds…").clicked() {
                 app.dims.fund_move = Some(FundMove {
                     transfer: true,
-                    date: app.today(),
+                    date: crate::fmt::date(&app.today()),
                     ..FundMove::default()
                 });
             }
@@ -353,7 +353,7 @@ fn move_dialog(app: &mut App, ui: &mut Ui) {
                     ui.end_row();
                 }
                 text_row(ui, "Amount", &mut m.amount, "0.00");
-                text_row(ui, "Date", &mut m.date, "YYYY-MM-DD");
+                date_row(ui, "Date", &mut m.date);
                 text_row(ui, "Memo", &mut m.memo, "");
             });
         if !m.transfer {
@@ -376,7 +376,7 @@ fn move_dialog(app: &mut App, ui: &mut Ui) {
         });
     });
     if save {
-        let mut a = json!({"amount": super::sales::amount_arg(&m.amount), "date": m.date.trim()});
+        let mut a = json!({"amount": super::sales::amount_arg(&m.amount), "date": crate::fmt::date_arg_lenient(&m.date)});
         put(&mut a, "memo", &m.memo);
         let cmd = if m.transfer {
             widgets::set(&mut a, "from", json!(m.from));

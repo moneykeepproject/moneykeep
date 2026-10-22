@@ -494,3 +494,57 @@ fn sync_subcommand_runs_connect_sync() {
     let p = run_ok(&["run", book, "connect.providers"]);
     assert_eq!(p[0]["network"], true);
 }
+
+/// app-desktop.md revision 20, acceptance test 124: the desktop's date format is a
+/// per-user display setting; the CLI and MCP keep ISO dates.
+#[test]
+fn app_desktop_at124_cli_and_mcp_keep_iso_dates() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    run_ok(&[
+        "run",
+        book,
+        "account.create",
+        r#"{"name":"Checking","type":"asset","subtype":"bank"}"#,
+    ]);
+    run_ok(&[
+        "run",
+        book,
+        "txn.create",
+        r#"{"date":"2026-10-22","splits":[{"account":"Checking","value":"5.00"},{"account":"Opening Balances","value":"-5.00"}]}"#,
+    ]);
+    let list = run_ok(&["run", book, "txn.list"]);
+    assert_eq!(list[0]["date"], "2026-10-22");
+    let mut child = bin()
+        .args(["mcp", book, "--read-only"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","clientInfo":{{"name":"cli-test"}}}}}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"txn_list","arguments":{{}}}}}}"#
+        )
+        .unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let last = text.lines().last().unwrap();
+    assert!(last.contains("2026-10-22"), "{last}");
+    assert!(!last.contains("10-22-2026"), "{last}");
+}

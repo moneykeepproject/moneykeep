@@ -5,7 +5,7 @@ use base64::Engine;
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
-use super::sales::{anchored, choice, put, text_row};
+use super::sales::{anchored, choice, date_row, put};
 use super::widgets::{self, Json};
 use super::{App, AppEvent};
 use crate::fmt;
@@ -64,8 +64,8 @@ pub(crate) fn open_statement(app: &mut App, customer: &str) {
     let to = app.today();
     app.statements.statement = Some(StatementForm {
         customer: customer.to_owned(),
-        from: month_before(&to),
-        to,
+        from: fmt::date(&month_before(&to)),
+        to: fmt::date(&to),
         ..StatementForm::default()
     });
 }
@@ -73,15 +73,15 @@ pub(crate) fn open_statement(app: &mut App, customer: &str) {
 pub(crate) fn open_batch(app: &mut App) {
     let to = app.today();
     app.statements.batch = Some(BatchForm {
-        from: month_before(&to),
-        to,
+        from: fmt::date(&month_before(&to)),
+        to: fmt::date(&to),
         ..BatchForm::default()
     });
 }
 
 pub(crate) fn open_late_fees(app: &mut App) {
     app.statements.late = Some(LateFeeForm {
-        as_of: app.today(),
+        as_of: fmt::date(&app.today()),
         ..LateFeeForm::default()
     });
 }
@@ -107,8 +107,7 @@ fn statement_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let kind = KINDS.get(f.kind).map_or("activity", |k| k.0);
-    let args =
-        json!({"customer": f.customer, "from": f.from.trim(), "to": f.to.trim(), "kind": kind});
+    let args = json!({"customer": f.customer, "from": fmt::date_arg_lenient(&f.from), "to": fmt::date_arg_lenient(&f.to), "kind": kind});
     let key = args.to_string();
     if f.data.as_ref().is_none_or(|(k, _)| *k != key) {
         match app.test_invoke("statement.render", args) {
@@ -130,8 +129,8 @@ fn statement_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                text_row(ui, "From date", &mut f.from, "YYYY-MM-DD");
-                text_row(ui, "To date", &mut f.to, "YYYY-MM-DD");
+                date_row(ui, "From date", &mut f.from);
+                date_row(ui, "To date", &mut f.to);
                 widgets::form_label(ui, "Kind");
                 let items: Vec<&str> = KINDS.iter().map(|k| k.1).collect();
                 choice(ui, "Statement kind", &mut f.kind, &items);
@@ -189,7 +188,7 @@ fn preview(ui: &mut Ui, d: &Value) {
                         ui.end_row();
                     }
                     for r in d.list("rows") {
-                        ui.label(r.str("date"));
+                        ui.label(fmt::date(r.str("date")));
                         ui.label(
                             format!("{} {}", r.str("kind"), r.str("reference"))
                                 .trim()
@@ -234,7 +233,10 @@ fn batch_dialog(app: &mut App, ui: &mut Ui) {
     if f.loaded_for != f.to {
         f.loaded_for = f.to.clone();
         let rows = app
-            .read("report.customer_balances", json!({"as_of": f.to.trim()}))
+            .read(
+                "report.customer_balances",
+                json!({"as_of": fmt::date_arg_lenient(&f.to)}),
+            )
             .map(|v| v.list("customers").to_vec())
             .unwrap_or_default();
         f.customers = rows
@@ -257,8 +259,8 @@ fn batch_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                text_row(ui, "From date", &mut f.from, "YYYY-MM-DD");
-                text_row(ui, "To date", &mut f.to, "YYYY-MM-DD");
+                date_row(ui, "From date", &mut f.from);
+                date_row(ui, "To date", &mut f.to);
                 widgets::form_label(ui, "Kind");
                 let items: Vec<&str> = KINDS.iter().map(|k| k.1).collect();
                 choice(ui, "Statement kind", &mut f.kind, &items);
@@ -305,9 +307,8 @@ fn batch_dialog(app: &mut App, ui: &mut Ui) {
             .map(|c| c.0.as_str())
             .collect();
         let kind = KINDS.get(f.kind).map_or("activity", |k| k.0);
-        let mut a =
-            json!({"to": f.to.trim(), "customers": chosen, "kind": kind, "combined": f.combined});
-        put(&mut a, "from", &f.from);
+        let mut a = json!({"to": fmt::date_arg_lenient(&f.to), "customers": chosen, "kind": kind, "combined": f.combined});
+        put(&mut a, "from", &fmt::date_arg_lenient(&f.from));
         match app.test_invoke("statement.batch", a) {
             Ok(v) => {
                 if f.combined {
@@ -338,10 +339,13 @@ fn late_fee_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.statements.late.take() else {
         return;
     };
-    let key = format!("{}|{}", app.generation, f.as_of.trim());
+    let key = format!("{}|{}", app.generation, fmt::date_arg_lenient(&f.as_of));
     if f.loaded_for.as_deref() != Some(key.as_str()) {
         f.loaded_for = Some(key);
-        match app.test_invoke("late_fee.preview", json!({"as_of": f.as_of.trim()})) {
+        match app.test_invoke(
+            "late_fee.preview",
+            json!({"as_of": fmt::date_arg_lenient(&f.as_of)}),
+        ) {
             Ok(v) => {
                 f.rows = v.list("fees").iter().map(|r| (r.clone(), true)).collect();
                 f.error = None;
@@ -360,7 +364,7 @@ fn late_fee_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                text_row(ui, "As of date", &mut f.as_of, "YYYY-MM-DD");
+                date_row(ui, "As of date", &mut f.as_of);
             });
         if f.rows.is_empty() && f.error.is_none() {
             ui.label(widgets::secondary(ui, "No late fees are due on that date."));
@@ -418,7 +422,7 @@ fn late_fee_dialog(app: &mut App, ui: &mut Ui) {
             .collect();
         match app.run(
             "late_fee.assess",
-            json!({"as_of": f.as_of.trim(), "invoices": chosen}),
+            json!({"as_of": fmt::date_arg_lenient(&f.as_of), "invoices": chosen}),
         ) {
             Ok(v) => {
                 let n = v.list("invoices").len();

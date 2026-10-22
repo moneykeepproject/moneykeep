@@ -168,7 +168,21 @@ pub struct TestBook {
     pub path: PathBuf,
 }
 
+/// The config the tests of revisions before 20 run with: ISO dates, as their
+/// expectations are written (revision 20 changed the default to MM-DD-YYYY; its own
+/// tests use [`new_book_app_with`] and the default).
+pub fn iso_config() -> UserConfig {
+    UserConfig {
+        date_format: "YYYY-MM-DD".into(),
+        ..UserConfig::default()
+    }
+}
+
 pub fn new_book_app() -> (App, TestBook) {
+    new_book_app_with(iso_config())
+}
+
+pub fn new_book_app_with(config: UserConfig) -> (App, TestBook) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.moneykeep");
     let mut app = App::new(
@@ -176,7 +190,7 @@ pub fn new_book_app() -> (App, TestBook) {
             session: None,
             name: None,
         }),
-        UserConfig::default(),
+        config,
     );
     app.create_book(path.to_str().unwrap(), "Test Books", "USD");
     (app, TestBook { dir, path })
@@ -185,7 +199,12 @@ pub fn new_book_app() -> (App, TestBook) {
 /// A harness over a fresh book with the standard test chart: Assets:Checking (bank),
 /// Expenses:Groceries, Liabilities:Visa (credit card), Income:Salary.
 pub fn harness_with_chart() -> (Harness<'static, App>, TestBook) {
-    let (app, book) = new_book_app();
+    harness_with_chart_config(iso_config())
+}
+
+/// [`harness_with_chart`] with a given user config.
+pub fn harness_with_chart_config(config: UserConfig) -> (Harness<'static, App>, TestBook) {
+    let (app, book) = new_book_app_with(config);
     let mut h = harness(app);
     for args in [
         json!({"name": "Assets", "type": "asset", "placeholder": true}),

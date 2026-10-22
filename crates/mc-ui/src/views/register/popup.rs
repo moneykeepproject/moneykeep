@@ -187,7 +187,20 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                             }
                             let id = popup_field_id(f);
                             let name = format!("Edit {}", label.to_lowercase());
-                            let resp = {
+                            let resp = if f == Field::Date {
+                                let date_w = field_w;
+                                // The pop-up shows a refused date under the field
+                                // itself (entry error).
+                                widgets::date_edit_with(
+                                    ui,
+                                    &mut p.entry.date,
+                                    date_w,
+                                    Some(id),
+                                    false,
+                                    |e| e,
+                                )
+                                .accessible_name(name)
+                            } else {
                                 let text = super::entry_text(&mut p.entry, f);
                                 let edit = if f == Field::Memo {
                                     egui::TextEdit::multiline(text).desired_rows(3)

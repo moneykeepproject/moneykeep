@@ -4,7 +4,7 @@
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
-use super::sales::{anchored, text_row};
+use super::sales::{anchored, date_row};
 use super::widgets::{self, Json};
 use super::{App, AppEvent};
 
@@ -274,8 +274,8 @@ pub(crate) fn open_export(app: &mut App) {
     let to = app.today();
     let from = format!("{}-01-01", to.get(..4).unwrap_or("2026"));
     app.iif.export = Some(ExportForm {
-        from,
-        to,
+        from: crate::fmt::date(&from),
+        to: crate::fmt::date(&to),
         ..ExportForm::default()
     });
 }
@@ -295,8 +295,8 @@ pub(crate) fn export_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                text_row(ui, "From date", &mut f.from, "YYYY-MM-DD");
-                text_row(ui, "To date", &mut f.to, "YYYY-MM-DD");
+                date_row(ui, "From date", &mut f.from);
+                date_row(ui, "To date", &mut f.to);
                 widgets::form_label(ui, "Accounts");
                 ui.vertical(|ui| {
                     if f.accounts.is_empty() {
@@ -348,7 +348,7 @@ pub(crate) fn export_dialog(app: &mut App, ui: &mut Ui) {
         });
     });
     if save {
-        let mut a = json!({"from": f.from.trim(), "to": f.to.trim()});
+        let mut a = json!({"from": crate::fmt::date_arg_lenient(&f.from), "to": crate::fmt::date_arg_lenient(&f.to)});
         if !f.accounts.is_empty() {
             widgets::set(&mut a, "accounts", json!(f.accounts));
         }

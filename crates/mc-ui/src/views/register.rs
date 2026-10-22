@@ -110,6 +110,12 @@ pub(crate) struct RegisterState {
     vendor_links: HashMap<String, String>,
 }
 
+/// The date a new entry starts with: the last saved date, else today (in the chosen
+/// style).
+fn default_entry_date(st: &RegisterState) -> String {
+    fmt::date(&st.last_date.clone().unwrap_or_else(today))
+}
+
 pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -184,11 +190,12 @@ fn args(st: &RegisterState, offset: usize, limit: usize) -> Value {
         "account": st.account, "offset": offset, "limit": limit,
         "order": if st.desc { "desc" } else { "asc" },
     });
-    if !st.from.trim().is_empty() {
-        widgets::set(&mut a, "from", json!(st.from.trim()));
+    // Range fields apply once they read as dates (revision 20).
+    if let Ok(Some(d)) = fmt::read_date(&st.from) {
+        widgets::set(&mut a, "from", json!(d));
     }
-    if !st.to.trim().is_empty() {
-        widgets::set(&mut a, "to", json!(st.to.trim()));
+    if let Ok(Some(d)) = fmt::read_date(&st.to) {
+        widgets::set(&mut a, "to", json!(d));
     }
     a
 }
@@ -248,7 +255,7 @@ fn sync(app: &mut App, account: &str) {
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
     if app.register.entry.date.is_empty() {
-        app.register.entry.date = app.register.last_date.clone().unwrap_or_else(today);
+        app.register.entry.date = default_entry_date(&app.register);
     }
 }
 
@@ -341,8 +348,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             f.request_focus();
             app.register.focus_filter = false;
         }
-        widgets::field(ui, "From date", &mut app.register.from, 90.0);
-        widgets::field(ui, "To date", &mut app.register.to, 90.0);
+        let w = widgets::date_width(ui);
+        widgets::date_field(ui, "From date", &mut app.register.from, w);
+        widgets::date_field(ui, "To date", &mut app.register.to, w);
         ui.checkbox(&mut app.register.desc, "Newest first");
         let mut show = !app.register.hide_scheduled;
         if ui.checkbox(&mut show, "Show scheduled").changed() {
@@ -370,6 +378,14 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     ui.separator();
     load_vendors(app);
     let mut cols = cols(first_title, second_title).to_vec();
+    // The Date column fits the longest date in the chosen style (revision 20).
+    if let Some(c) = cols.first_mut() {
+        // Values plus the field's margins, and the pattern (the placeholder and
+        // the guide) inside the text area.
+        let values = widgets::date_width_with(ui, 16.0, false);
+        let pattern = widgets::date_width_with(ui, 8.0, true);
+        c.min = values.max(pattern).max(c.min);
+    }
     if app.register.vendor_on {
         cols.push(Col::fixed("Vendor", 130.0, Align::Left));
     }
@@ -599,7 +615,13 @@ fn row_ui(
             .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
     }
     let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
-    text_cell(ui, cell(0), Align::Left, style(r.str("date")), "");
+    text_cell(
+        ui,
+        cell(0),
+        Align::Left,
+        style(&fmt::date(r.str("date"))),
+        "",
+    );
     text_cell(
         ui,
         cell(1),
@@ -661,7 +683,7 @@ fn row_ui(
     let summary = format!(
         "Row {}: {} {} {}, {money}, status {status}, balance {}",
         i + 1,
-        r.str("date"),
+        fmt::date(r.str("date")),
         payee,
         category,
         r.str("balance")
@@ -758,7 +780,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
         ui.close();
     }
     if ui.button("Reverse…").clicked() {
-        app.register.reverse = Some((txn.clone(), today()));
+        app.register.reverse = Some((txn.clone(), fmt::date(&today())));
         ui.close();
     }
     if ui.button("Delete").clicked() {
@@ -768,7 +790,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
     if ui.button("Copy as text").clicked() {
         let text = format!(
             "{}\t{}\t{}\t{}\t{}",
-            r.str("date"),
+            fmt::date(r.str("date")),
             r.str("payee"),
             category_text(&app.register.accounts, r),
             r.str("amount"),
@@ -812,7 +834,7 @@ fn keys(app: &mut App, ui: &Ui) {
     let account = app.register.account.clone();
     if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
         app.register.entry = Entry {
-            date: app.register.last_date.clone().unwrap_or_else(today),
+            date: default_entry_date(&app.register),
             ..Entry::default()
         };
         app.register.entry.focus = Some(Field::Date);
@@ -893,7 +915,7 @@ fn load_entry(app: &mut App, r: &Value) -> Option<(Entry, Option<Vec<SplitLine>>
     let raw: Decimal = mine.str("value").parse().unwrap_or_default();
     let display = to_raw(&header, raw);
     let mut e = Entry {
-        date: t.str("date").to_owned(),
+        date: fmt::date(t.str("date")),
         number: t.str("number").to_owned(),
         payee: t.str("payee").to_owned(),
         memo: t.str("memo").to_owned(),
@@ -963,6 +985,10 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
     // Date: + and - change by a day while focused.
     let date_id = field_id(&account, Field::Date);
     if ui.memory(|m| m.has_focus(date_id)) {
+        // `-` is also a date separator: it moves the date only when the field holds a
+        // complete date as the chosen style writes it (otherwise it is typed).
+        let current = app.register.entry.date.trim().to_owned();
+        let complete = fmt::normalise_date(&current).is_some_and(|d| d == current);
         let step = ui.ctx().input_mut(|i| {
             let mut step = 0;
             i.events.retain(|ev| match ev {
@@ -970,7 +996,7 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
                     step += 1;
                     false
                 }
-                egui::Event::Text(t) if t == "-" => {
+                egui::Event::Text(t) if t == "-" && complete => {
                     step -= 1;
                     false
                 }
@@ -979,16 +1005,9 @@ fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[
             step
         });
         if step != 0 {
-            if let Some(d) = app
-                .register
-                .entry
-                .date
-                .trim()
-                .parse::<Date>()
-                .ok()
-                .and_then(|d| d.add_days(step))
-            {
-                app.register.entry.date = d.to_string();
+            // Read and written in the chosen style (revision 20).
+            if let Some(d) = fmt::shift_date(&app.register.entry.date, step) {
+                app.register.entry.date = d;
                 app.register.entry.dirty = true;
             }
         }
@@ -1129,6 +1148,19 @@ fn entry_field(
     w: f32,
 ) -> egui::Response {
     let highlighted = app.register.entry.error_field == Some(f);
+    if f == Field::Date {
+        let color = crate::theme::decrease_color(ui.visuals().dark_mode);
+        let resp = widgets::date_edit_with(
+            ui,
+            &mut app.register.entry.date,
+            w,
+            Some(field_id(account, f)),
+            false,
+            |e| if highlighted { e.text_color(color) } else { e },
+        )
+        .accessible_name(format!("Entry {}", name.to_lowercase()));
+        return entry_field_after(app, ui, f, resp);
+    }
     let mut edit = egui::TextEdit::singleline(entry_text(&mut app.register.entry, f))
         .id(field_id(account, f))
         .desired_width(w)
@@ -1144,6 +1176,10 @@ fn entry_field(
     let resp = ui
         .add(edit)
         .accessible_name(format!("Entry {}", name.to_lowercase()));
+    entry_field_after(app, ui, f, resp)
+}
+
+fn entry_field_after(app: &mut App, ui: &mut Ui, f: Field, resp: egui::Response) -> egui::Response {
     if resp.has_focus() {
         app.register.entry.last_focus = Some(f);
     }
@@ -1470,7 +1506,8 @@ fn txn_args(
             splits.push(json!({"account": e.category.trim(), "value": (-raw).to_string()}));
         }
     }
-    let mut args = json!({"date": e.date.trim(), "number": e.number, "payee": e.payee, "memo": e.memo, "splits": splits});
+    let date = fmt::date_arg(&e.date).map_err(|m| (m, Some(Field::Date)))?;
+    let mut args = json!({"date": date, "number": e.number, "payee": e.payee, "memo": e.memo, "splits": splits});
     let cmd = match &e.editing {
         Some(id) => {
             widgets::set(&mut args, "id", json!(id));
@@ -1516,9 +1553,10 @@ fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> boo
     }
     match app.run(cmd, args) {
         Ok(_) => {
-            app.register.last_date = Some(e.date.trim().to_owned());
+            let iso = fmt::date_arg(&e.date).unwrap_or_default();
+            app.register.last_date = Some(iso.clone());
             app.register.entry = Entry {
-                date: e.date.trim().to_owned(),
+                date: fmt::date(&iso),
                 focus: Some(Field::Date),
                 ..Entry::default()
             };
@@ -1658,14 +1696,19 @@ fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
         let mut close = false;
         egui::Modal::new(Id::unique("reverse")).show(ui.ctx(), |ui| {
             ui.label("Create a reversing transaction dated:");
-            widgets::field(ui, "Reversal date", &mut date, 100.0);
+            let w = widgets::date_width(ui);
+            widgets::date_field(ui, "Reversal date", &mut date, w);
             ui.horizontal(|ui| {
                 if ui.button("Reverse").clicked() {
-                    if let Err(e) = app.run("txn.reverse", json!({"id": txn, "date": date.trim()}))
-                    {
-                        app.notify_error(&e);
+                    match fmt::date_arg(&date) {
+                        Ok(d) => {
+                            if let Err(e) = app.run("txn.reverse", json!({"id": txn, "date": d})) {
+                                app.notify_error(&e);
+                            }
+                            close = true;
+                        }
+                        Err(m) => app.notify(m),
                     }
-                    close = true;
                 }
                 if ui.button("Cancel").clicked() {
                     close = true;
@@ -1746,7 +1789,13 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
     } else {
         o.str("payee")
     };
-    text_cell(ui, cell(0), Align::Left, style(o.str("date")), "");
+    text_cell(
+        ui,
+        cell(0),
+        Align::Left,
+        style(&fmt::date(o.str("date"))),
+        "",
+    );
     text_cell(ui, cell(2), Align::Left, style(payee), payee);
     text_cell(
         ui,
@@ -1788,7 +1837,7 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
     );
     let label = format!(
         "Scheduled row: due {} {payee}, {} {shown}, projected balance {}",
-        o.str("date"),
+        fmt::date(o.str("date")),
         if amount_col(first_inc, increase) == 6 {
             first_title
         } else {
@@ -1820,7 +1869,10 @@ fn scheduled_actions(app: &mut App, ui: &mut Ui) {
     }
     .to_owned();
     ui.horizontal(|ui| {
-        ui.label(format!("Scheduled: {payee} due {}", o.str("due")));
+        ui.label(format!(
+            "Scheduled: {payee} due {}",
+            fmt::date(o.str("due"))
+        ));
         if ui
             .button("Enter")
             .accessible_name(format!("Enter scheduled {payee}"))

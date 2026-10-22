@@ -175,17 +175,26 @@ fn name(app: &App) -> &'static str {
         .map_or("spending", |r| r.0)
 }
 
+/// The To (or As of) date as ISO: the typed date when it reads, else today.
+fn to_or_today(app: &App) -> String {
+    match fmt::read_date(&app.reports.to) {
+        Ok(Some(d)) => d.to_string(),
+        _ => app.today(),
+    }
+}
+
 /// The report command's arguments from the controls.
 fn args(app: &App) -> Value {
     let report = name(app);
     let mut a = json!({"today": app.today()});
     match PRESETS.get(app.reports.preset).map(|p| p.0) {
         Some("custom") | None => {
-            if !app.reports.from.trim().is_empty() {
-                widgets::set(&mut a, "from", json!(app.reports.from.trim()));
+            // Range fields apply once they read as dates (revision 20).
+            if let Ok(Some(d)) = fmt::read_date(&app.reports.from) {
+                widgets::set(&mut a, "from", json!(d));
             }
-            if !app.reports.to.trim().is_empty() {
-                widgets::set(&mut a, "to", json!(app.reports.to.trim()));
+            if let Ok(Some(d)) = fmt::read_date(&app.reports.to) {
+                widgets::set(&mut a, "to", json!(d));
             }
         }
         Some(p) => widgets::set(&mut a, "preset", json!(p)),
@@ -204,12 +213,7 @@ fn args(app: &App) -> Value {
         widgets::set(&mut a, "group", json!(g));
     }
     if as_of_report(report) {
-        let as_of = if app.reports.to.trim().is_empty() {
-            app.today()
-        } else {
-            app.reports.to.trim().to_owned()
-        };
-        let mut b = json!({"as_of": as_of});
+        let mut b = json!({"as_of": to_or_today(app)});
         if report == "ap_aging" {
             let basis = if app.reports.aging_by_invoice {
                 "bill_date"
@@ -238,11 +242,7 @@ fn args(app: &App) -> Value {
         return json!({});
     }
     if report == "1099" {
-        let src = if app.reports.to.trim().is_empty() {
-            app.today()
-        } else {
-            app.reports.to.trim().to_owned()
-        };
+        let src = to_or_today(app);
         let year: i64 = src.get(..4).and_then(|y| y.parse().ok()).unwrap_or(2026);
         return json!({"year": year, "include_below_threshold": true});
     }
@@ -257,12 +257,7 @@ fn args(app: &App) -> Value {
     }
     if report == "holdings" {
         // As of the period's last date (custom To date, else today).
-        let as_of = if app.reports.to.trim().is_empty() {
-            app.today()
-        } else {
-            app.reports.to.trim().to_owned()
-        };
-        return json!({"as_of": as_of});
+        return json!({"as_of": to_or_today(app)});
     }
     if report == "profit_loss" {
         let cols = pl_columns(app);
@@ -346,9 +341,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             } else if d.at("from").is_null() && d.at("as_of").is_null() {
                 String::new()
             } else if d.at("as_of").is_string() {
-                format!("As of {}", d.str("as_of"))
+                format!("As of {}", fmt::date(d.str("as_of")))
             } else {
-                format!("{} to {}", d.str("from"), d.str("to"))
+                format!("{} to {}", fmt::date(d.str("from")), fmt::date(d.str("to")))
             };
             ui.label(widgets::secondary(ui, span));
             egui::ScrollArea::vertical()
@@ -533,8 +528,9 @@ fn controls(app: &mut App, ui: &mut Ui) {
         let presets: Vec<&str> = PRESETS.iter().map(|p| p.1).collect();
         combo(ui, "Period", &mut app.reports.preset, &presets);
         if PRESETS.get(app.reports.preset).map(|p| p.0) == Some("custom") {
-            widgets::field(ui, "From date", &mut app.reports.from, 96.0);
-            widgets::field(ui, "To date", &mut app.reports.to, 96.0);
+            let w = widgets::date_width(ui).max(96.0);
+            widgets::date_field(ui, "From date", &mut app.reports.from, w);
+            widgets::date_field(ui, "To date", &mut app.reports.to, w);
         }
         if matches!(
             report,
@@ -548,7 +544,8 @@ fn controls(app: &mut App, ui: &mut Ui) {
             combo(ui, "Group", &mut app.reports.perf_group, &items);
         }
         if as_of_report(report) {
-            widgets::field(ui, "As of date", &mut app.reports.to, 96.0);
+            let w = widgets::date_width(ui).max(96.0);
+            widgets::date_field(ui, "As of date", &mut app.reports.to, w);
         }
         if report == "ap_aging" {
             ui.checkbox(&mut app.reports.aging_by_invoice, "Age by bill date");
@@ -1126,13 +1123,14 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
     egui::Modal::new(Id::unique("report-drill")).show(ui.ctx(), |ui| {
         ui.set_width(640.0);
         ui.heading(format!("Transactions: {title}"));
-        let cols = [
+        let mut cols = [
             Col::fixed("Date", 92.0, Align::Left),
             Col::flex("Account", 80.0, 2.0),
             Col::flex("Payee", 80.0, 2.0),
             Col::flex("Memo", 60.0, 2.0),
             Col::fixed("Amount", 110.0, Align::Right),
         ];
+        widgets::fit_date_cols(ui, &mut cols);
         let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
         widgets::header_row(ui, &cols, &spans);
         egui::ScrollArea::vertical()
@@ -1141,7 +1139,7 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
                 for r in &rows {
                     let (rect, _) = widgets::row_rect(ui, ROW_H, Sense::hover());
                     let cell = |k| widgets::cell_of(rect, &spans, k);
-                    widgets::text_cell(ui, cell(0), Align::Left, r.str("date"), "");
+                    widgets::text_cell(ui, cell(0), Align::Left, fmt::date(r.str("date")), "");
                     widgets::text_cell(
                         ui,
                         cell(1),
@@ -1297,7 +1295,7 @@ fn wash_tip(r: &Value) -> String {
         .map(|x| {
             format!(
                 "{} {} shares of {} ({})",
-                x.str("date"),
+                fmt::date(x.str("date")),
                 x.str("quantity"),
                 x.str("symbol"),
                 x.str("account")
@@ -1333,7 +1331,7 @@ fn performance(ui: &mut Ui, d: &Value) {
         .map(|s| {
             s.list("points")
                 .iter()
-                .map(|p| p.str("date").to_owned())
+                .map(|p| fmt::date(p.str("date")))
                 .collect()
         })
         .unwrap_or_default();
@@ -1451,6 +1449,8 @@ fn simple_table(ui: &mut Ui, d: &Value, rows_key: &str, cols: &[(&str, &str)]) {
             for r in d.list(rows_key) {
                 for (i, (_, k)) in cols.iter().enumerate() {
                     let v = match r.at(k) {
+                        // Dates in the chosen format (revision 20).
+                        Value::String(s) if *k == "date" || k.ends_with("_date") => fmt::date(s),
                         Value::String(s) => s.clone(),
                         Value::Null => String::new(),
                         other => other.to_string(),
@@ -1501,7 +1501,11 @@ fn ar_aging(ui: &mut Ui, d: &Value) {
                 num(ui, &fmt::group(r.str("total")));
                 ui.end_row();
                 for i in r.list("invoices") {
-                    ui.label(format!("    {} due {}", i.str("number"), i.str("due_date")));
+                    ui.label(format!(
+                        "    {} due {}",
+                        i.str("number"),
+                        fmt::date(i.str("due_date"))
+                    ));
                     for c in &cols {
                         if i.str("bucket") == c {
                             num(ui, &fmt::group(i.str("balance")));

@@ -108,8 +108,65 @@ fn operation(app: &mut App, ui: &mut Ui) {
         ui,
         "Click an uncleared transaction to edit it in a pop-up window.",
     ));
+    date_format(app, ui);
     ui.separator();
     module_settings(app, ui, "book");
+}
+
+/// Settings → Operation → Date format (revision 20): per user, saved in the app
+/// config; never a book write.
+fn date_format(app: &mut App, ui: &mut Ui) {
+    use mc_core::datefmt::{DateStyle, group_of};
+    let current = app.date_style();
+    let today = app.today().parse::<mc_core::Date>().ok();
+    let example = |s: DateStyle| today.map(|d| s.format(d)).unwrap_or_default();
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        widgets::form_label(ui, "Date format");
+        // Tall enough to list every choice without scrolling.
+        let tall = ui.ctx().content_rect().height();
+        egui::ComboBox::from_id_salt("date-format")
+            .selected_text(current.pattern())
+            .height(tall)
+            .show_ui(ui, |ui| {
+                let mut group = "";
+                for s in DateStyle::all() {
+                    if group_of(s.pattern()) != group {
+                        group = group_of(s.pattern());
+                        ui.label(widgets::secondary(ui, group));
+                    }
+                    let mut text = egui::text::LayoutJob::default();
+                    let body = egui::TextStyle::Body.resolve(ui.style());
+                    text.append(
+                        s.pattern(),
+                        0.0,
+                        egui::TextFormat::simple(body.clone(), ui.visuals().text_color()),
+                    );
+                    text.append(
+                        &example(s),
+                        12.0,
+                        egui::TextFormat::simple(body, widgets::muted(ui)),
+                    );
+                    let resp = ui
+                        .selectable_label(s == current, text)
+                        .accessible_name(format!("{}  {}", s.pattern(), example(s)));
+                    if resp.clicked() {
+                        picked = Some(s);
+                    }
+                }
+            })
+            .response
+            .accessible_name("Date format");
+    });
+    if let Some(s) = picked.filter(|s| *s != current) {
+        app.config.date_format = s.pattern().to_owned();
+        app.sync_dates();
+        app.emit(AppEvent::ConfigChanged);
+    }
+    ui.label(widgets::secondary(
+        ui,
+        "How dates are shown and typed. Dates are always stored the same way, so changing this never changes your data.",
+    ));
 }
 
 fn features(app: &mut App, ui: &mut Ui) {
@@ -423,6 +480,36 @@ fn import(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    // Revision 21: which date imports take.
+    let posted = setting(app, "import.date_source").as_str() == Some("posted");
+    let (transaction_label, posted_label) = ("Transaction date when given", "Posting date");
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        widgets::form_label(ui, "Date to use");
+        egui::ComboBox::from_id_salt("import-date-source")
+            .selected_text(if posted {
+                posted_label
+            } else {
+                transaction_label
+            })
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(!posted, transaction_label).clicked() {
+                    choice = Some("transaction");
+                }
+                if ui.selectable_label(posted, posted_label).clicked() {
+                    choice = Some("posted");
+                }
+            })
+            .response
+            .accessible_name("Date to use");
+    });
+    if let Some(c) = choice.filter(|c| (*c == "posted") != posted) {
+        set(app, "import.date_source", json!(c));
+    }
+    ui.label(widgets::secondary(
+        ui,
+        "For OFX and QFX files and suggested CSV layouts.",
+    ));
     let mut auto = setting(app, "import.auto_commit").as_bool() == Some(true);
     if ui
         .checkbox(

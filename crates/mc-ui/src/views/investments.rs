@@ -199,7 +199,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         return;
     };
     if app.inv.as_of.trim().is_empty() {
-        app.inv.as_of = app.today();
+        app.inv.as_of = fmt::date(&app.today());
     }
     ui.horizontal_wrapped(|ui| {
         ui.heading(acc.str("full_name"));
@@ -270,9 +270,10 @@ fn holdings_cols() -> [Col; 9] {
 
 fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
     ui.horizontal(|ui| {
-        widgets::field(ui, "As of", &mut app.inv.as_of, 96.0);
+        let w = widgets::date_width(ui).max(96.0);
+        widgets::date_field(ui, "As of", &mut app.inv.as_of, w);
     });
-    let as_of = app.inv.as_of.trim().to_owned();
+    let as_of = fmt::date_arg_lenient(&app.inv.as_of);
     let Some(h) = app.read(
         "inv.holdings",
         json!({"accounts": [account], "as_of": as_of}),
@@ -284,7 +285,8 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         .as_array()
         .and_then(|a| a.first().cloned())
         .unwrap_or(Value::Null);
-    let cols = holdings_cols();
+    let mut cols = holdings_cols();
+    widgets::fit_date_cols(ui, &mut cols);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     for row in acc.list("holdings") {
@@ -305,7 +307,7 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
             let when = if row.at("price_note").is_string() {
                 row.str("price_note")
             } else {
-                row.str("price_date")
+                &fmt::date(row.str("price_date"))
             };
             widgets::text_cell(ui, cell(3), Align::Left, when, "");
             widgets::text_cell(
@@ -384,7 +386,8 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
     let Some(a) = app.read("inv.activity", json!({"account": account})) else {
         return;
     };
-    let cols = activity_cols();
+    let mut cols = activity_cols();
+    widgets::fit_date_cols(ui, &mut cols);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     let rows = a.list("rows").to_vec();
@@ -405,7 +408,13 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 } else {
                     r.str("label").to_owned()
                 };
-                widgets::text_cell(ui, cell(0), Align::Left, style(r.str("date")), "");
+                widgets::text_cell(
+                    ui,
+                    cell(0),
+                    Align::Left,
+                    style(&fmt::date(r.str("date"))),
+                    "",
+                );
                 widgets::text_cell(ui, cell(1), Align::Left, style(&what), &what);
                 widgets::text_cell(ui, cell(2), Align::Left, style(r.str("symbol")), "");
                 widgets::text_cell(
@@ -437,7 +446,7 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 });
                 let summary = format!(
                     "Activity {} {} {} {}, cash {}",
-                    r.str("date"),
+                    fmt::date(r.str("date")),
                     what,
                     r.str("symbol"),
                     r.str("shares"),
@@ -466,7 +475,7 @@ pub(crate) fn open_form(app: &mut App, action: &str, account: &str) {
     app.inv.form = Some(ActionForm {
         action,
         account: account.to_owned(),
-        date: app.today(),
+        date: fmt::date(&app.today()),
         lots_in: vec![[String::new(), String::new(), String::new()]],
         ratio_new: "2".into(),
         ratio_old: "1".into(),
@@ -493,7 +502,7 @@ fn open_edit(app: &mut App, txn: &str, account: &str) {
         action,
         editing: Some(txn.to_owned()),
         account: account.to_owned(),
-        date: a.str("date").to_owned(),
+        date: fmt::date(a.str("date")),
         security,
         quantity: a.str("quantity").to_owned(),
         price: a.str("price").to_owned(),
@@ -550,7 +559,7 @@ fn has(f: &ActionForm, field: &str) -> bool {
 
 /// The command arguments from the form's text.
 fn form_args(f: &ActionForm) -> Value {
-    let mut a = json!({"date": f.date.trim()});
+    let mut a = json!({"date": fmt::date_arg_lenient(&f.date)});
     let put = |a: &mut Value, k: &str, v: &str| {
         let v = v.trim().replace(',', "");
         if !v.is_empty() {
@@ -736,11 +745,17 @@ fn plain_error(e: &crate::UiError, f: &ActionForm) -> (Option<&'static str>, Str
         ("security \"", "security", "No security has that symbol"),
         ("give the amount", "amount", "Enter the amount"),
         ("the amount must be", "amount", "Enter an amount above zero"),
-        ("date", "date", "Enter the date as YYYY-MM-DD"),
+        ("date", "date", ""),
     ];
     for (needle, field, text) in pick {
         if m.contains(needle) {
-            return (Some(field), text.to_owned());
+            // Dates are asked for in the chosen format (revision 20).
+            let text = if field == "date" {
+                fmt::date_style().error()
+            } else {
+                text.to_owned()
+            };
+            return (Some(field), text);
         }
     }
     let mut c = m.chars();
@@ -759,7 +774,7 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
             f.held = app
                 .test_invoke(
                     "inv.holdings",
-                    json!({"accounts": [f.account], "as_of": f.date.trim()}),
+                    json!({"accounts": [f.account], "as_of": fmt::date_arg_lenient(&f.date)}),
                 )
                 .map(|h| {
                     h.at("accounts")
@@ -803,7 +818,7 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
             f.wash = if loss {
                 app.test_invoke(
                     "inv.wash_check",
-                    json!({"security": f.security.trim(), "date": f.date.trim(),
+                    json!({"security": f.security.trim(), "date": fmt::date_arg_lenient(&f.date),
                            "quantity": f.quantity.trim()}),
                 )
                 .ok()
@@ -826,7 +841,7 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
             let open = app
                 .test_invoke(
                     "inv.lots",
-                    json!({"account": f.account, "security": f.security.trim(), "as_of": f.date.trim()}),
+                    json!({"account": f.account, "security": f.security.trim(), "as_of": fmt::date_arg_lenient(&f.date)}),
                 )
                 .map(|v| v.list("lots").to_vec())
                 .unwrap_or_default();
@@ -955,7 +970,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         .show(ui, |ui| {
                             let snapshot = f.clone();
                             labelled_field(ui, &snapshot, "date", "Date", |ui| {
-                                input(ui, "Date field", hint("date"), &mut f.date, false);
+                                widgets::date_edit(ui, &mut f.date, FIELD_W, None)
+                                    .accessible_name("Date field");
                             });
                             let snapshot = f.clone();
                             labelled_field(ui, &snapshot, "security", "Security", |ui| {
@@ -1354,7 +1370,7 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
                     for r in recent {
                         ui.label(format!(
                             "{}  {} shares of {}  ({})",
-                            r.str("date"),
+                            fmt::date(r.str("date")),
                             r.str("quantity"),
                             r.str("symbol"),
                             r.str("account")
@@ -1371,7 +1387,7 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
     let Some((account, symbol)) = app.inv.lots_modal.clone() else {
         return;
     };
-    let as_of = app.inv.as_of.trim().to_owned();
+    let as_of = fmt::date_arg_lenient(&app.inv.as_of);
     let data = app.read(
         "inv.lots",
         json!({"account": account, "security": symbol, "as_of": as_of}),
@@ -1465,7 +1481,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
             }
         }
         if ui.button("Update prices…").clicked() {
-            let today = app.today();
+            let today = fmt::date(&app.today());
             app.inv.prices = Some(
                 list.iter()
                     .filter(|s| !s.str("shares").is_empty() && s.str("shares") != "0")
@@ -1521,7 +1537,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
             format!(
                 "{}  {}",
                 fmt::group(latest.str("price")),
-                latest.str("date")
+                fmt::date(latest.str("date"))
             )
         };
         widgets::text_cell(ui, cell(4), Align::Right, mono(lp.as_str()), "");
@@ -1547,7 +1563,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
                     for p in prices.iter().rev() {
                         ui.label(mono(format!(
                             "{}  {}",
-                            p.str("date"),
+                            fmt::date(p.str("date")),
                             fmt::group(p.str("price"))
                         )));
                     }
@@ -1651,7 +1667,8 @@ fn prices_dialog(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
                 for (sym, date, price) in rows.iter_mut() {
                     ui.label(sym.as_str());
-                    widgets::field(ui, &format!("Price date {sym}"), date, 100.0);
+                    let w = widgets::date_width(ui).max(100.0);
+                    widgets::date_field(ui, &format!("Price date {sym}"), date, w);
                     widgets::field(ui, &format!("Price {sym}"), price, 100.0);
                     ui.end_row();
                 }
@@ -1676,7 +1693,7 @@ fn prices_dialog(app: &mut App, ui: &mut Ui) {
             }
             match app.run(
                 "price.set",
-                json!({"security": sym, "date": date.trim(), "price": price.trim().replace(',', "")}),
+                json!({"security": sym, "date": fmt::date_arg_lenient(date), "price": price.trim().replace(',', "")}),
             ) {
                 Ok(_) => saved += 1,
                 Err(e) => {

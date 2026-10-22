@@ -645,7 +645,7 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
                 } else {
                     o.str("payee")
                 };
-                ui.label(o.str("due"));
+                ui.label(crate::fmt::date(o.str("due")));
                 ui.label(payee);
                 let amount = o.at("money").str("amount");
                 ui.label(

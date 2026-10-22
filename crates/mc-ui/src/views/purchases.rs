@@ -8,7 +8,7 @@ use mc_core::Decimal;
 use serde_json::{Value, json};
 
 use super::sales::{
-    TERMS, accounts_where, amount_arg, anchored, choice, money_cell, names, pick, put,
+    TERMS, accounts_where, amount_arg, anchored, choice, date_row, money_cell, names, pick, put,
     refresh_lists, terms_index, terms_value, text_row,
 };
 use super::widgets::{self, Json};
@@ -257,7 +257,7 @@ fn new_editor(app: &mut App, kind: &'static str, vendor: &str) {
         kind,
         status: "open".into(),
         vendor: vendor.to_owned(),
-        date: app.today(),
+        date: fmt::date(&app.today()),
         lines: vec![LineDraft::default()],
         ..Editor::default()
     });
@@ -293,14 +293,14 @@ fn open_editor(app: &mut App, kind: &'static str, id: &str) {
         status: d.str("status").to_owned(),
         vendor: d.str("vendor_name").to_owned(),
         number: d.str("number").to_owned(),
-        date: d.str("date").to_owned(),
+        date: fmt::date(d.str("date")),
         terms: if d.at("terms").is_null() {
             0
         } else {
             terms_index(d.at("terms"))
         },
-        due_date: d.str("due_date").to_owned(),
-        expected: d.str("expected_date").to_owned(),
+        due_date: fmt::date(d.str("due_date")),
+        expected: fmt::date(d.str("expected_date")),
         ship_to: d
             .list("ship_to")
             .iter()
@@ -321,7 +321,7 @@ fn bills_tab(app: &mut App, ui: &mut Ui) {
         }
         if ui.button("Pay bills…").clicked() {
             app.purchases.run = Some(RunForm {
-                date: app.today(),
+                date: fmt::date(&app.today()),
                 ..RunForm::default()
             });
         }
@@ -381,8 +381,8 @@ fn bills_tab(app: &mut App, ui: &mut Ui) {
                     open = Some(r.str("id").to_owned());
                 }
                 ui.label(r.str("number"));
-                ui.label(r.str("date"));
-                ui.label(r.str("due_date"));
+                ui.label(fmt::date(r.str("date")));
+                ui.label(fmt::date(r.str("due_date")));
                 money_cell(ui, r.str("total"));
                 money_cell(ui, r.str("balance"));
                 ui.horizontal(|ui| {
@@ -426,7 +426,7 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
             }
             ui.end_row();
             for r in &rows {
-                ui.label(r.str("date"));
+                ui.label(fmt::date(r.str("date")));
                 ui.label(r.str("vendor_name"));
                 ui.label(
                     METHODS
@@ -490,8 +490,8 @@ fn pos_tab(app: &mut App, ui: &mut Ui) {
                     open = Some(r.str("id").to_owned());
                 }
                 ui.label(r.str("vendor_name"));
-                ui.label(r.str("date"));
-                ui.label(r.str("expected_date"));
+                ui.label(fmt::date(r.str("date")));
+                ui.label(fmt::date(r.str("expected_date")));
                 money_cell(ui, r.str("total"));
                 widgets::chip(ui, status_label(r.str("status")));
                 ui.end_row();
@@ -675,7 +675,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
             app.purchases.refund = Some(VendorRefund {
                 vendor: v.str("name").to_owned(),
                 amount: credit,
-                date: app.today(),
+                date: fmt::date(&app.today()),
                 ..VendorRefund::default()
             });
         }
@@ -695,14 +695,14 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
         .show(ui, |ui| {
             for r in s.list("open_bills") {
                 let label = if r.str("number").is_empty() {
-                    r.str("date")
+                    fmt::date(r.str("date"))
                 } else {
-                    r.str("number")
+                    r.str("number").to_owned()
                 };
                 if ui.link(label).clicked() {
                     open = Some(r.str("id").to_owned());
                 }
-                ui.label(r.str("due_date"));
+                ui.label(fmt::date(r.str("due_date")));
                 money_cell(ui, r.str("balance"));
                 widgets::chip(ui, status_label(r.str("status")));
                 ui.end_row();
@@ -714,7 +714,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
         .striped(true)
         .show(ui, |ui| {
             for p in s.list("payments") {
-                ui.label(p.str("date"));
+                ui.label(fmt::date(p.str("date")));
                 ui.label(
                     p.at("check_number")
                         .as_i64()
@@ -730,7 +730,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
                 ui.end_row();
             }
             for t in s.list("tax_payments") {
-                ui.label(t.str("date"));
+                ui.label(fmt::date(t.str("date")));
                 ui.label("Sales tax");
                 money_cell(ui, t.str("amount"));
                 ui.label("");
@@ -921,14 +921,14 @@ fn doc_args(app: &App, e: &Editor, full: bool) -> Value {
         .collect();
     let mut a = json!({"lines": lines});
     put(&mut a, "vendor", &e.vendor);
-    put(&mut a, "date", &e.date);
+    put(&mut a, "date", &fmt::date_arg_lenient(&e.date));
     if e.kind == "bill" {
-        put(&mut a, "due_date", &e.due_date);
+        put(&mut a, "due_date", &fmt::date_arg_lenient(&e.due_date));
         if let Some(t) = terms_value(e.terms) {
             widgets::set(&mut a, "terms", t);
         }
     } else {
-        put(&mut a, "expected_date", &e.expected);
+        put(&mut a, "expected_date", &fmt::date_arg_lenient(&e.expected));
         let ship: Vec<&str> = e.ship_to.lines().filter(|l| !l.trim().is_empty()).collect();
         widgets::set(&mut a, "ship_to", json!(ship));
     }
@@ -1023,12 +1023,8 @@ fn editor(app: &mut App, ui: &mut Ui) {
             .accessible_name("Number");
             ui.end_row();
             widgets::form_label(ui, "Date");
-            ui.add(
-                egui::TextEdit::singleline(&mut e.date)
-                    .desired_width(120.0)
-                    .hint_text("YYYY-MM-DD"),
-            )
-            .accessible_name("Date");
+            let date_w = widgets::date_width(ui).max(120.0);
+            widgets::date_field(ui, "Date", &mut e.date, date_w);
             if e.kind == "bill" {
                 widgets::form_label(ui, "Terms");
                 let labels: Vec<&str> = TERMS
@@ -1041,22 +1037,23 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 let hint = e
                     .preview
                     .as_ref()
-                    .map(|p| p.str("due_date").to_owned())
+                    .map(|p| fmt::date(p.str("due_date")))
                     .unwrap_or_default();
-                ui.add(
-                    egui::TextEdit::singleline(&mut e.due_date)
-                        .desired_width(120.0)
-                        .hint_text(hint),
-                )
-                .accessible_name("Due date");
+                // Empty, the computed due date is the placeholder; otherwise the date
+                // format guide applies.
+                if e.due_date.is_empty() && !hint.is_empty() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut e.due_date)
+                            .desired_width(date_w)
+                            .hint_text(hint),
+                    )
+                    .accessible_name("Due date");
+                } else {
+                    widgets::date_field(ui, "Due date", &mut e.due_date, date_w);
+                }
             } else {
                 widgets::form_label(ui, "Expected");
-                ui.add(
-                    egui::TextEdit::singleline(&mut e.expected)
-                        .desired_width(120.0)
-                        .hint_text("YYYY-MM-DD"),
-                )
-                .accessible_name("Expected date");
+                widgets::date_field(ui, "Expected date", &mut e.expected, date_w);
                 ui.end_row();
                 widgets::form_label(ui, "Ship to");
                 ui.add(
@@ -1376,7 +1373,7 @@ fn act(app: &mut App, e: &mut Editor, action: &'static str) {
                     .collect();
                 app.purchases.receive = Some(ReceiveForm {
                     po: id,
-                    date: app.today(),
+                    date: fmt::date(&app.today()),
                     lines,
                     ..ReceiveForm::default()
                 });
@@ -1529,7 +1526,7 @@ fn open_pay(app: &mut App, vendor: &str, bill: Option<(String, String)>) {
     app.purchases.pay = Some(PayForm {
         vendor: vendor.to_owned(),
         bill,
-        date: app.today(),
+        date: fmt::date(&app.today()),
         amount,
         ..PayForm::default()
     });
@@ -1553,7 +1550,7 @@ fn pay_dialog(app: &mut App, ui: &mut Ui) {
                 widgets::form_label(ui, "Pay from");
                 from_changed = pick(ui, "Pay from", &mut f.from, &from, None);
                 ui.end_row();
-                text_row(ui, "Payment date", &mut f.date, "YYYY-MM-DD");
+                date_row(ui, "Payment date", &mut f.date);
                 widgets::form_label(ui, "Method");
                 let labels: Vec<&str> = METHODS.iter().map(|m| m.1).collect();
                 choice(ui, "Method", &mut f.method, &labels);
@@ -1588,8 +1585,7 @@ fn pay_dialog(app: &mut App, ui: &mut Ui) {
         return;
     }
     if save {
-        let mut a =
-            json!({"vendor": f.vendor, "date": f.date.trim(), "amount": amount_arg(&f.amount)});
+        let mut a = json!({"vendor": f.vendor, "date": fmt::date_arg_lenient(&f.date), "amount": amount_arg(&f.amount)});
         put(&mut a, "from_account", &f.from);
         if let Some((m, _)) = METHODS.get(f.method) {
             widgets::set(&mut a, "method", json!(m));
@@ -1637,7 +1633,9 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
     if f.overdue_only {
         widgets::set(&mut args, "overdue", json!(true));
     }
-    put(&mut args, "due_before", &f.due_by);
+    if let Ok(Some(d)) = fmt::read_date(&f.due_by) {
+        widgets::set(&mut args, "due_before", json!(d));
+    }
     let bills: Vec<Value> = app
         .test_invoke("bill.list", args)
         .ok()
@@ -1666,7 +1664,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
                 widgets::form_label(ui, "Pay from");
                 from_changed = pick(ui, "Pay from", &mut f.from, &from, None);
                 ui.end_row();
-                text_row(ui, "Payment date", &mut f.date, "YYYY-MM-DD");
+                date_row(ui, "Payment date", &mut f.date);
                 widgets::form_label(ui, "Method");
                 let labels: Vec<&str> = METHODS.iter().map(|m| m.1).collect();
                 choice(ui, "Method", &mut f.method, &labels);
@@ -1677,12 +1675,8 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
             });
         ui.horizontal(|ui| {
             widgets::form_label(ui, "Due by");
-            ui.add(
-                egui::TextEdit::singleline(&mut f.due_by)
-                    .desired_width(100.0)
-                    .hint_text("YYYY-MM-DD"),
-            )
-            .accessible_name("Due by");
+            let w = widgets::date_width(ui).max(100.0);
+            widgets::date_field(ui, "Due by", &mut f.due_by, w);
             ui.checkbox(&mut f.overdue_only, "Overdue");
         });
         egui::ScrollArea::vertical()
@@ -1706,13 +1700,13 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
                                 "Pay {} {} due {} balance {}",
                                 b.str("vendor_name"),
                                 b.str("number"),
-                                b.str("due_date"),
+                                fmt::date(b.str("due_date")),
                                 fmt::group(b.str("balance"))
                             );
                             ui.checkbox(&mut c.1, "").accessible_name(label.trim());
                             ui.label(b.str("vendor_name"));
                             ui.label(b.str("number"));
-                            ui.label(b.str("due_date"));
+                            ui.label(fmt::date(b.str("due_date")));
                             ui.add(egui::TextEdit::singleline(&mut c.2).desired_width(90.0))
                                 .accessible_name(format!("Amount for {}", label.trim()));
                             ui.end_row();
@@ -1755,7 +1749,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
             .filter(|c| c.1 && bills.iter().any(|b| b.str("id") == c.0))
             .map(|c| json!({"bill": c.0, "amount": amount_arg(&c.2)}))
             .collect();
-        let mut a = json!({"date": f.date.trim(), "bills": chosen});
+        let mut a = json!({"date": fmt::date_arg_lenient(&f.date), "bills": chosen});
         put(&mut a, "from_account", &f.from);
         if let Some((m, _)) = METHODS.get(f.method) {
             widgets::set(&mut a, "method", json!(m));
@@ -1790,7 +1784,7 @@ fn receive_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                text_row(ui, "Received date", &mut f.date, "YYYY-MM-DD");
+                date_row(ui, "Received date", &mut f.date);
                 text_row(ui, "Vendor invoice number", &mut f.bill_number, "optional");
                 for (n, label, amount, by_qty) in &mut f.lines {
                     let what = if *by_qty { "Quantity" } else { "Amount" };
@@ -1830,7 +1824,7 @@ fn receive_dialog(app: &mut App, ui: &mut Ui) {
                 json!({"po_line": n, key: amount_arg(amount)})
             })
             .collect();
-        let mut a = json!({"po": f.po, "date": f.date.trim(), "lines": lines});
+        let mut a = json!({"po": f.po, "date": fmt::date_arg_lenient(&f.date), "lines": lines});
         put(&mut a, "bill_number", &f.bill_number);
         match app.run("po.receive", a) {
             Ok(v) => {
@@ -2001,7 +1995,7 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
                 pick(ui, "Deposit to", &mut f.to, &to, None);
                 ui.end_row();
                 text_row(ui, "Refund amount", &mut f.amount, "0.00");
-                text_row(ui, "Refund date", &mut f.date, "YYYY-MM-DD");
+                date_row(ui, "Refund date", &mut f.date);
             });
         if let Some(err) = &f.error {
             widgets::error_text(ui, err);
@@ -2019,7 +2013,7 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
         return;
     }
     if save {
-        let a = json!({"vendor": f.vendor, "to_account": f.to, "amount": amount_arg(&f.amount), "date": f.date.trim()});
+        let a = json!({"vendor": f.vendor, "to_account": f.to, "amount": amount_arg(&f.amount), "date": fmt::date_arg_lenient(&f.date)});
         match app.run("vendor.refund_received", a) {
             Ok(v) => {
                 app.notify_with(

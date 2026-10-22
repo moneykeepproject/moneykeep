@@ -2,7 +2,81 @@
 //! exact decimal strings; this module only adds thousands separators and reads what
 //! the user types. It never computes a balance.
 
-use mc_core::Decimal;
+use std::cell::Cell;
+
+use mc_core::datefmt::DateStyle;
+use mc_core::{Date, Decimal};
+
+// ----- dates (app-desktop.md revision 20) ------------------------------------------
+//
+// Views hold dates as the user sees and types them; commands always receive and
+// return ISO `YYYY-MM-DD`. The chosen style and today's date are set by the app at the
+// start of every frame (and when a book opens), so every view and widget on the UI
+// thread uses the same rules without passing them around.
+
+thread_local! {
+    static STYLE: Cell<DateStyle> = Cell::new(DateStyle::default());
+    static TODAY: Cell<Option<Date>> = const { Cell::new(None) };
+}
+
+/// Set the date style and today's date for this thread's views.
+pub(crate) fn set_dates(style: DateStyle, today: Option<Date>) {
+    STYLE.with(|s| s.set(style));
+    TODAY.with(|t| t.set(today));
+}
+
+/// The chosen date style.
+pub(crate) fn date_style() -> DateStyle {
+    STYLE.with(Cell::get)
+}
+
+fn today() -> Option<Date> {
+    TODAY.with(Cell::get)
+}
+
+/// A command's ISO date (or date-time) as the user sees it; other text unchanged.
+pub(crate) fn date(iso: &str) -> String {
+    date_style().show(iso)
+}
+
+/// Read a typed date: `Ok(None)` for empty text, `Ok(Some(date))` for a valid one,
+/// and the refusal ("Enter the date as …") otherwise.
+pub(crate) fn read_date(text: &str) -> Result<Option<Date>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let style = date_style();
+    today()
+        .and_then(|t| style.read(text, t))
+        .map(Some)
+        .ok_or_else(|| style.error())
+}
+
+/// A typed date as the ISO text a command takes (empty text stays empty), or the
+/// refusal.
+pub(crate) fn date_arg(text: &str) -> Result<String, String> {
+    read_date(text).map(|d| d.map(|d| d.to_string()).unwrap_or_default())
+}
+
+/// A typed date as ISO when it reads, else the text as typed (trimmed): for filters
+/// and other places where a command reports the problem itself.
+pub(crate) fn date_arg_lenient(text: &str) -> String {
+    date_arg(text).unwrap_or_else(|_| text.trim().to_owned())
+}
+
+/// A typed date rewritten in the chosen style when it is valid; unchanged otherwise.
+pub(crate) fn normalise_date(text: &str) -> Option<String> {
+    match read_date(text) {
+        Ok(Some(d)) => Some(date_style().format(d)),
+        _ => None,
+    }
+}
+
+/// A typed date moved by `days` (the register's `+`/`-`), in the chosen style.
+pub(crate) fn shift_date(text: &str, days: i32) -> Option<String> {
+    let d = read_date(text).ok().flatten()?.add_days(days)?;
+    Some(date_style().format(d))
+}
 
 /// Insert thousands separators: `-1234.50` → `-1,234.50`.
 pub fn group(amount: &str) -> String {

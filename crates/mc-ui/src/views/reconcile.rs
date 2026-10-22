@@ -68,7 +68,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
                     };
                     let label = format!(
                         "Use statement from {file} ({}, {})",
-                        c.str("date"),
+                        fmt::date(c.str("date")),
                         fmt::group(c.str("amount"))
                     );
                     offered = true;
@@ -84,14 +84,17 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
         ui.label("Or enter the statement's closing date and balance:");
     }
     if app.reconcile.date.is_empty() {
-        app.reconcile.date = super::register::today();
+        app.reconcile.date = fmt::date(&super::register::today());
     }
     // Label/field pairs in a grid so the fields share one left edge.
     egui::Grid::new("reconcile-start")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            hinted_row(ui, "Statement date", "YYYY-MM-DD", &mut app.reconcile.date);
+            let l = ui.label("Statement date");
+            let w = widgets::date_width(ui).max(160.0);
+            widgets::date_edit(ui, &mut app.reconcile.date, w, None).labelled_by(l.id);
+            ui.end_row();
             hinted_row(
                 ui,
                 "Statement balance",
@@ -103,7 +106,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
         widgets::error_text(ui, &e);
     }
     if ui.add(crate::theme::primary("Start reconciling")).clicked() {
-        let args = json!({"account": account, "statement_date": app.reconcile.date.trim(), "statement_balance": app.reconcile.balance.trim().replace(',', "")});
+        let args = json!({"account": account, "statement_date": fmt::date_arg_lenient(&app.reconcile.date), "statement_balance": app.reconcile.balance.trim().replace(',', "")});
         match app.run("reconcile.start", args) {
             Ok(_) => app.reconcile.error = None,
             Err(e) => app.reconcile.error = Some(e.display()),
@@ -131,7 +134,7 @@ fn candidate_list(app: &mut App, ui: &mut Ui, account: &str, title: &str, items:
             let mut ticked = c.at("selected").as_bool() == Some(true);
             let label = format!(
                 "{} {} {}",
-                c.str("date"),
+                fmt::date(c.str("date")),
                 c.str("payee"),
                 fmt::group(c.str("amount"))
             );
@@ -263,7 +266,7 @@ fn history(app: &mut App, ui: &mut Ui, account: &str) {
     for p in &past {
         ui.label(format!(
             "{}  statement balance {}",
-            p.str("statement_date"),
+            fmt::date(p.str("statement_date")),
             fmt::group(p.str("statement_balance"))
         ));
     }

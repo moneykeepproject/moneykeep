@@ -248,7 +248,9 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         return;
     }
     let summaries: Vec<&str> = rows.iter().map(|r| r.str("summary")).collect();
-    let cols = with_repeats_width(ui, &UPCOMING_COLS, &summaries);
+    let mut base = UPCOMING_COLS;
+    widgets::fit_date_cols(ui, &mut base);
+    let cols = with_repeats_width(ui, &base, &summaries);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     let soon_days: Vec<u64> = rows
@@ -294,7 +296,7 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value, spans: &[(f32, f32)]) {
     let account = money.at("account").str("full_name");
     let category = money.str("category");
     let amount = amount_text(o);
-    widgets::text_cell(ui, cell(0), Align::Left, o.str("due"), "");
+    widgets::text_cell(ui, cell(0), Align::Left, fmt::date(o.str("due")), "");
     widgets::text_cell(ui, cell(1), Align::Left, payee, payee);
     widgets::text_cell(ui, cell(2), Align::Left, account, account);
     widgets::text_cell(ui, cell(3), Align::Left, category, category);
@@ -306,11 +308,11 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value, spans: &[(f32, f32)]) {
         ui,
         &format!(
             "Scheduled {payee} due {}, {amount}, {}",
-            o.str("due"),
+            fmt::date(o.str("due")),
             o.str("when")
         ),
     );
-    let due = o.str("due").to_owned();
+    let due = fmt::date(o.str("due"));
     crate::layout::put(ui, cell(6), Align::Center, |ui| {
         ui.horizontal(|ui| {
             if ui
@@ -354,7 +356,7 @@ pub(crate) fn enter(app: &mut App, o: &Value) {
             schedule,
             nominal,
             payee: o.str("payee").to_owned(),
-            date: o.str("due").to_owned(),
+            date: fmt::date(o.str("due")),
             amount: if amount.is_empty() {
                 o.str("amount").trim_start_matches('-').to_owned()
             } else {
@@ -371,7 +373,11 @@ pub(crate) fn enter(app: &mut App, o: &Value) {
         "schedule.enter",
         json!({"schedule": schedule, "date": nominal}),
     ) {
-        Ok(t) => app.notify(format!("Entered {} on {}", o.str("name"), t.str("date"))),
+        Ok(t) => app.notify(format!(
+            "Entered {} on {}",
+            o.str("name"),
+            fmt::date(t.str("date"))
+        )),
         Err(e) => app.scheduled.error = Some(e.display()),
     }
 }
@@ -406,7 +412,9 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
         return;
     }
     let summaries: Vec<&str> = list.iter().map(|r| r.str("summary")).collect();
-    let cols = with_repeats_width(ui, &ALL_COLS, &summaries);
+    let mut base = ALL_COLS;
+    widgets::fit_date_cols(ui, &mut base);
+    let cols = with_repeats_width(ui, &base, &summaries);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
     egui::ScrollArea::vertical()
@@ -437,7 +445,11 @@ fn schedule_row(app: &mut App, ui: &mut Ui, s: &Value, spans: &[(f32, f32)]) {
         ui,
         cell(4),
         Align::Left,
-        if next.is_empty() { "Ended" } else { next },
+        if next.is_empty() {
+            "Ended".to_owned()
+        } else {
+            fmt::date(next)
+        },
         "",
     );
     let paused = s.str("status") == "paused";
@@ -491,7 +503,7 @@ fn new_form(app: &App) -> ScheduleForm {
         repeats: 4,
         frequency: 3,
         interval: "1".into(),
-        start: app.today(),
+        start: fmt::date(&app.today()),
         remind: "7".into(),
         end_after: "12".into(),
         ..ScheduleForm::default()
@@ -506,7 +518,7 @@ pub(crate) fn edit(app: &mut App, id: &str) {
     let mut f = new_form(app);
     f.editing = Some(id.to_owned());
     f.name = s.str("name").to_owned();
-    f.start = s.str("start").to_owned();
+    f.start = fmt::date(s.str("start"));
     fill_template(app, &mut f, s.at("template"));
     fill_recurrence(&mut f, s.at("recurrence"));
     match s.at("end") {
@@ -516,7 +528,7 @@ pub(crate) fn edit(app: &mut App, id: &str) {
         }
         Value::Object(o) if o.contains_key("on") => {
             f.end_kind = 2;
-            f.end_on = s.at("end").str("on").to_owned();
+            f.end_on = fmt::date(s.at("end").str("on"));
         }
         _ => f.end_kind = 0,
     }
@@ -544,7 +556,7 @@ pub(crate) fn repeat_txn(app: &mut App, txn: &str) {
         "schedule.preview",
         json!({"recurrence": {"frequency": "monthly"}, "after": after}),
     ) {
-        f.start = p.str("start").to_owned();
+        f.start = fmt::date(p.str("start"));
     }
     f.original = Some(Box::new(f.clone()));
     app.scheduled.form = Some(f);
@@ -704,7 +716,7 @@ fn recurrence(f: &ScheduleForm) -> Value {
 fn end_value(f: &ScheduleForm) -> Value {
     match f.end_kind {
         1 => json!({"after": f.end_after.trim().parse::<u64>().unwrap_or(0)}),
-        2 => json!({"on": f.end_on.trim()}),
+        2 => json!({"on": fmt::date_arg_lenient(&f.end_on)}),
         _ => json!("never"),
     }
 }
@@ -751,7 +763,7 @@ fn schedule_args(app: &mut App, f: &ScheduleForm) -> Result<Value, String> {
         "name": f.name.trim(),
         "template": template,
         "recurrence": recurrence(f),
-        "start": f.start.trim(),
+        "start": fmt::date_arg_lenient(&f.start),
         "end": end_value(f),
         "weekend": weekend_value(f),
         "amount_kind": if f.estimate { "estimate" } else { "fixed" },
@@ -764,7 +776,7 @@ fn schedule_args(app: &mut App, f: &ScheduleForm) -> Result<Value, String> {
 fn refresh_preview(app: &mut App, f: &mut ScheduleForm) {
     let args = json!({
         "recurrence": recurrence(f),
-        "start": f.start.trim(),
+        "start": fmt::date_arg_lenient(&f.start),
         "end": end_value(f),
         "weekend": weekend_value(f),
         "count": 3,
@@ -1011,8 +1023,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         }
                     }
                     named_row(ui, "Start date", |ui, l| {
-                        ui.add(egui::TextEdit::singleline(&mut f.start).desired_width(110.0).hint_text("YYYY-MM-DD"))
-                            .labelled_by(l);
+                        let w = widgets::date_width(ui).max(110.0);
+                        widgets::date_edit(ui, &mut f.start, w, None).labelled_by(l);
                     });
                     named_row(ui, "Ends", |ui, l| {
                         ui.horizontal(|ui| {
@@ -1022,7 +1034,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                                     widgets::field(ui, "End after times", &mut f.end_after, 50.0);
                                 }
                                 2 => {
-                                    widgets::field(ui, "End date", &mut f.end_on, 110.0);
+                                    let w = widgets::date_width(ui).max(110.0);
+                                    widgets::date_field(ui, "End date", &mut f.end_on, w);
                                 }
                                 _ => {}
                             }
@@ -1052,7 +1065,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Next:");
                         for d in next {
-                            ui.label(d.as_str());
+                            ui.label(fmt::date(d));
                         }
                     });
                 }
@@ -1145,7 +1158,8 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .show(ui, |ui| {
                 labelled(ui, "Date", |ui| {
-                    widgets::field(ui, "Entry date", &mut f.date, 110.0);
+                    let w = widgets::date_width(ui).max(110.0);
+                    widgets::date_field(ui, "Entry date", &mut f.date, w);
                 });
                 labelled(ui, "Amount", |ui| {
                     let out = egui::TextEdit::singleline(&mut f.amount)
@@ -1194,7 +1208,7 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
         let amount = f.amount.trim().replace(',', "");
         let mut args = json!({
             "schedule": f.schedule, "date": f.nominal,
-            "entry_date": f.date.trim(), "memo": f.memo.trim(),
+            "entry_date": fmt::date_arg_lenient(&f.date), "memo": f.memo.trim(),
         });
         // A two-line bill: both lines take the new amount, keeping their signs.
         if f.splits.len() == 2 {
@@ -1214,7 +1228,11 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
         }
         match app.run("schedule.enter", args) {
             Ok(t) => {
-                app.notify(format!("Entered {} on {}", f.payee, t.str("date")));
+                app.notify(format!(
+                    "Entered {} on {}",
+                    f.payee,
+                    fmt::date(t.str("date"))
+                ));
                 return;
             }
             Err(e) => f.error = Some(e.display()),

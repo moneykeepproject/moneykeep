@@ -67,7 +67,7 @@ pub(crate) fn open(app: &mut App, kind: &'static str, account: &str) {
     app.inv.corp = Some(CorpForm {
         kind,
         account: account.to_owned(),
-        date: app.today(),
+        date: fmt::date(&app.today()),
         ratio_new: "1".into(),
         ratio_old: "1".into(),
         ..CorpForm::default()
@@ -83,7 +83,7 @@ fn put(a: &mut Value, key: &str, text: &str) {
 
 /// The command arguments from the form.
 fn args(f: &CorpForm) -> Value {
-    let mut a = json!({"date": f.date.trim()});
+    let mut a = json!({"date": fmt::date_arg_lenient(&f.date)});
     match f.kind {
         "merger" => {
             put(&mut a, "old_security", &f.security);
@@ -178,7 +178,10 @@ pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                field(ui, "Date", &mut f.date, "YYYY-MM-DD");
+                ui.label("Date");
+                let w = widgets::date_width(ui).max(200.0);
+                widgets::date_edit(ui, &mut f.date, w, None).accessible_name("Date field");
+                ui.end_row();
                 match f.kind {
                     "merger" => {
                         field(ui, "Old security", &mut f.security, "symbol");
@@ -274,7 +277,7 @@ fn preview(ui: &mut Ui, f: &CorpForm) {
     if f.kind == "symbol_change" {
         ui.label(format!(
             "From {}: {}",
-            f.date.trim(),
+            fmt::normalise_date(&f.date).unwrap_or_else(|| f.date.trim().to_owned()),
             p.at("security").str("symbol")
         ));
         return;

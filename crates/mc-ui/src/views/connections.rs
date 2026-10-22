@@ -162,6 +162,9 @@ pub(crate) struct ConnState {
     pub rename: Option<(String, String)>,
     /// Connection id whose Disconnect… is being confirmed.
     pub disconnect: Option<String>,
+    /// (connection id, label, earliest imported date) whose "Fix dates of imported
+    /// transactions…" is being confirmed (revision 21).
+    pub fix_dates: Option<(String, String, String)>,
     pub error: Option<String>,
     /// The `ui.input` time of the last scheduled sync check.
     pub last_check: Option<f64>,
@@ -252,7 +255,7 @@ fn when(t: &str) -> String {
         return "never".into();
     }
     match (t.get(..10), t.get(11..16)) {
-        (Some(d), Some(h)) => format!("{d} {h} UTC"),
+        (Some(d), Some(h)) => format!("{} {h} UTC", crate::fmt::date(d)),
         _ => t.to_owned(),
     }
 }
@@ -565,7 +568,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             start: app
                 .today()
                 .get(..8)
-                .map_or_else(String::new, |m| format!("{m}01")),
+                .map_or_else(String::new, |m| crate::fmt::date(&format!("{m}01"))),
             ..AddFlow::default()
         });
     }
@@ -727,6 +730,23 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                             run(app, "connect.disable", &id);
                         }
                     }
+                }
+                // Bank feeds (SimpleFIN, OFX) can fetch again to correct dates of
+                // imported transactions (revision 21).
+                let feed = matches!(c.str("provider"), "simplefin" | "ofx" | "");
+                let earliest = c.str("earliest_imported").to_owned();
+                if feed
+                    && !earliest.is_empty()
+                    && job_of(app, &id).is_none()
+                    && ui
+                        .add_enabled(
+                            active,
+                            egui::Button::new("Fix dates of imported transactions…"),
+                        )
+                        .accessible_name(format!("Fix dates of imported transactions {label}"))
+                        .clicked()
+                {
+                    app.conn.fix_dates = Some((id.clone(), label.clone(), earliest));
                 }
                 if c.str("credential_store").is_empty() {
                     return;
@@ -897,7 +917,7 @@ fn resume(app: &mut App, id: &str) {
                 start: app
                     .today()
                     .get(..8)
-                    .map_or_else(String::new, |m| format!("{m}01")),
+                    .map_or_else(String::new, |m| crate::fmt::date(&format!("{m}01"))),
                 ..AddFlow::default()
             });
         }
@@ -938,6 +958,39 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     switch_host_dialog(app, ui);
     rename_dialog(app, ui);
     disconnect_dialog(app, ui);
+    fix_dates_dialog(app, ui);
+}
+
+/// Revision 21: confirm, then sync the connection again from its earliest imported
+/// date (`connect.sync` with `from`); the import pipeline corrects the dates.
+fn fix_dates_dialog(app: &mut App, ui: &mut Ui) {
+    let Some((id, label, earliest)) = app.conn.fix_dates.take() else {
+        return;
+    };
+    let (mut go, mut cancel) = (false, false);
+    anchored(ui, "connection-fix-dates").show(ui.ctx(), |ui| {
+        ui.heading(format!("Fix dates: {label}"));
+        ui.label(format!(
+            "Fetch transactions again from {} and correct dates of ones already imported? Reconciled transactions and ones whose date you changed are left alone.",
+            crate::fmt::date(&earliest)
+        ));
+        ui.horizontal(|ui| {
+            go = ui.add(crate::theme::primary("Fetch again")).clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    if go {
+        if !syncing(app, &id) {
+            start(
+                app,
+                &id,
+                json!({"connection": id, "now": true, "from": earliest}),
+                true,
+            );
+        }
+    } else if !cancel {
+        app.conn.fix_dates = Some((id, label, earliest));
+    }
 }
 
 fn rename_dialog(app: &mut App, ui: &mut Ui) {
@@ -1269,7 +1322,8 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                         f.manual = Some(ManualForm::default());
                     }
                 }
-                widgets::field(ui, "Start from", &mut f.start, 110.0);
+                let w = widgets::date_width(ui).max(110.0);
+                widgets::date_field(ui, "Start from", &mut f.start, w);
                 ui.checkbox(&mut f.pending, "Include pending transactions");
                 ui.checkbox(
                     &mut f.auto,
@@ -1439,7 +1493,7 @@ fn advance(app: &mut App, f: &mut AddFlow) {
                 }
                 let mut a = json!({"connection": conn, "remote_account": r.remote,
                     "account": target, "include_pending": f.pending, "auto_commit": f.auto});
-                put(&mut a, "sync_from", &f.start);
+                put(&mut a, "sync_from", &crate::fmt::date_arg_lenient(&f.start));
                 if let Err(e) = app.run("connect.link_account", a) {
                     f.error = Some(e.display());
                     return;

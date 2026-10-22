@@ -27,7 +27,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             }
             ui.end_row();
             for e in entries {
-                let when = e.str("at").get(..16).unwrap_or("").replace('T', " ");
+                let when = crate::fmt::date(&e.str("at").get(..16).unwrap_or("").replace('T', " "));
                 ui.label(when);
                 ui.label(e.str("actor"));
                 let mut what = describe_command(e.str("command"));

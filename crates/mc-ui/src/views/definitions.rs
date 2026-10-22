@@ -392,7 +392,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 format!(
                     "{} · installed {} · {}",
                     p.str("id"),
-                    p.str("installed_at").get(..10).unwrap_or(""),
+                    crate::fmt::date(p.str("installed_at").get(..10).unwrap_or("")),
                     counts.join(", ")
                 ),
             ));

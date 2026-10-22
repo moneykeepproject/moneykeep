@@ -1618,3 +1618,105 @@ out from it.
 136. Reset display settings returns to unpinned, closed, All accounts, default width.
 137. At 200 % text size from 1400×900, rail icons and the pinned pane meet layout
      rule 1 (no clipping or overlap).
+
+## Revision 24 — every edit in a pop-up, fast entry, New button (2026-10-22, owner request)
+
+### Why
+
+The owner reported that the edit pop-up "is not working". Cause found: revision 9
+opens the pop-up only for **uncleared** rows, but downloaded bank and card rows are
+imported **cleared** (`import-pipeline`: OFX/QFX/QBO and CSV rows start `c`), so
+clicking almost any real row did nothing. The owner also wants the register's inline
+entry line removed and every edit done in a pop-up.
+
+### Changes to revisions 2, 8 and 9
+
+- The register's **entry row** (the always-present line for a new transaction) and
+  **inline editing** of rows are removed. The register shows only transaction rows.
+- Settings → Operation's **Edit with Pop-Up** checkbox is removed; the pop-up is
+  always used. The old config field is ignored when read.
+- **Opening the pop-up:** a single click on any posted row opens "Edit transaction" —
+  uncleared, cleared and reconciled alike (the revision 9 focus rule for the clicked
+  column stays). Enter on a selected row, the row menu's **Edit**, and a double-click
+  do the same. Voided rows open it too, read-only (see below).
+- **Status** control in the pop-up: Uncleared / Cleared, plus "Reconciled" shown (not
+  selectable) for a reconciled row. Changing Uncleared↔Cleared calls
+  `txn.set_reconcile` on save as before.
+- **Reconciled rows:** the pop-up shows the line "This transaction is reconciled.
+  Its date and amounts can't be changed here." under the title; Date, the amount
+  fields and Split editing are read-only (shown, not editable); Payee, Category (for a
+  two-split transaction), No., Memo and tags stay editable (`ledger-transactions`:
+  editing a reconciled split's value is rejected, its memo is allowed). Delete is not
+  offered; Void is.
+- **Voided rows:** every field read-only; buttons **Unvoid** and **Close**.
+- Space on a selected row (toggle cleared) and Delete (confirm, then delete) keep
+  working from the register without opening the pop-up.
+- The investment register (revision 10) opens its edit forms on click as if the old
+  setting were on.
+
+### New transaction
+
+- The register's header line (account name, balances) gains a **+ New** button at its
+  far right, primary style, tooltip "Add a transaction (Ctrl+N)". Ctrl+N (and Insert)
+  in the register do the same.
+- It opens the same pop-up titled **New transaction**, with the revision 9 field order
+  and these defaults: Date = the last date saved in this session, else today; other
+  fields empty; Status Uncleared. Payee suggestions pre-fill Category and amount from
+  last use, with the amount selected (the old entry row's behaviour). Focus starts in
+  Date with its text selected.
+- Buttons: **Save** (primary) and **Cancel**. Save calls `txn.create`; errors show in
+  the pop-up under the field they concern, keeping the values.
+- Keys as revision 9: Tab / Shift+Tab, Enter in a single-line field saves, Ctrl+Enter
+  saves from anywhere, Esc cancels.
+
+### Fast entry
+
+- A small toggle button in the pop-up's top-right corner, in both "New transaction"
+  and "Edit transaction". Its icon is MoneyKeep's own drawing of a **foot with small
+  wings at the heel**, painted as simple shapes in the text colour (not a font glyph),
+  about one text line high. When on, the button is drawn in the selected/accent style
+  and the icon is filled; when off, outlined.
+- Tooltip (always, on hover): when off, "Fast entry is off. Turn it on to add several
+  transactions in a row: Enter saves each one and a new blank one opens, without
+  closing this window."; when on, "Fast entry is on: Enter saves and starts the next
+  transaction. Click to turn it off." Accessible name "Fast entry", role toggle, with
+  its on/off state. Shortcut Ctrl+Shift+F while the pop-up is open.
+- On/off is remembered per user (app config). Default off.
+- **When on, in New transaction:** Enter (in any single-line field), Ctrl+Enter or
+  Save saves the transaction and, on success, the pop-up stays open and clears for the
+  next one: Date keeps the date just used, all other fields empty, Status Uncleared,
+  focus in Date with its text selected (so typing replaces it, Tab keeps it). The
+  register updates behind the pop-up. A line under the title counts what was saved in
+  this pop-up ("3 transactions added"). Esc or Cancel closes; a partly filled form is
+  discarded only after "Discard this transaction?" (Esc again or Discard confirms).
+  Each saved transaction is its own undo step.
+- **When on, in Edit transaction:** saving an edit, on success, turns the pop-up into a
+  New transaction form (same defaults, date = the edited transaction's date).
+- **When off:** Save closes the pop-up, as before.
+- A save that fails keeps the pop-up and the typed values, whatever the mode.
+
+### Acceptance tests (replacing tests 63, 65 and 66 and every entry-row test)
+
+138. A register shows no entry row; Settings → Operation has no "Edit with Pop-Up".
+139. Clicking the Payee cell of an imported (cleared) row opens "Edit transaction"
+     with Payee focused; changing the memo and pressing Enter saves via `txn.update`
+     and closes the pop-up (fast entry off).
+140. Clicking a reconciled row opens the pop-up with the reconciled line, Date and
+     amounts read-only, Memo editable; saving a memo change works; no Delete button.
+141. Clicking a voided row opens a read-only pop-up with Unvoid.
+142. **+ New** is the rightmost control on the register header; clicking it (or
+     Ctrl+N) opens "New transaction" with Date = today and focus in Date.
+143. Fast entry off: entering payee, category and amount then Enter creates the
+     transaction and closes the pop-up.
+144. Fast entry on: three transactions entered with Enter create three transactions,
+     the pop-up stays open showing "3 transactions added", Date keeps the last date,
+     other fields are empty; three Undo steps remove them one by one.
+145. Hovering the fast entry button shows the tooltip for its current state; clicking
+     toggles it; the state survives a config round trip; its accessible role is a
+     toggle with the right state.
+146. Fast entry on, a command error (closed period date) keeps the pop-up and values
+     and adds nothing to the count.
+147. Fast entry on in Edit transaction: saving an edit leaves a blank New transaction
+     form dated like the edited one.
+148. Space on a selected uncleared row still toggles it cleared without opening the
+     pop-up; Delete still asks to confirm.

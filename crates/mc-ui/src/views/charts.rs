@@ -194,7 +194,7 @@ fn x_labels(ui: &Ui, painter: &egui::Painter, plot: Rect, labels: &[String], cen
     let font = egui::TextStyle::Small.resolve(ui.style());
     let color = grey(ui);
     // The table's short labels: "Oct" with the year under the first month of a year;
-    // a date point reads "Oct 19".
+    // a date point reads as its day and month in the chosen format ("10-19").
     let heads = super::period_table::headers(labels);
     let bounds = Rect::from_min_max(
         pos2(plot.left() - 4.0, plot.top()),

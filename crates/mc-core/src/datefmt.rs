@@ -193,6 +193,42 @@ impl DateStyle {
         out
     }
 
+    /// The day and month of `date` without the year, for a single-date period heading
+    /// (revision 22): the pattern's own day/month order, padding and separator
+    /// (`MM-DD-YYYY` → `10-19`, `M/D/YYYY` → `1/5`, `DD.MM.YYYY` → `19.10`);
+    /// `YYYYMMDD`, which has none, uses `-`. Month names are always abbreviated
+    /// (`DD Month YYYY` → `19 Oct`, `Month DD, YYYY` → `Oct 19`).
+    pub fn day_month(self, date: Date) -> String {
+        let month = usize::from(date.month()).saturating_sub(1);
+        let name = MONTHS.get(month).copied().unwrap_or("");
+        let mut parts: Vec<String> = Vec::new();
+        let mut sep = String::new();
+        for t in tokens(self.0) {
+            match t {
+                Tok::Year4 | Tok::Year2 => {
+                    // A separator next to the year is not between day and month.
+                    if parts.len() == 1 {
+                        sep.clear();
+                    }
+                }
+                Tok::Month2 => parts.push(format!("{:02}", date.month())),
+                Tok::Month1 => parts.push(date.month().to_string()),
+                Tok::Day2 => parts.push(format!("{:02}", date.day())),
+                Tok::Day1 => parts.push(date.day().to_string()),
+                Tok::MonAbbr | Tok::MonthName => parts.push(name.chars().take(3).collect()),
+                Tok::Lit(c) => {
+                    if parts.len() == 1 && c != ',' {
+                        sep.push(c);
+                    }
+                }
+            }
+        }
+        if sep.is_empty() {
+            sep.push('-');
+        }
+        parts.join(&sep)
+    }
+
     /// A value from a command written for display: an ISO date (or the date part of an
     /// ISO date-time, whose time part is kept) in this style; anything else unchanged.
     pub fn show(self, text: &str) -> String {
@@ -445,6 +481,32 @@ mod tests {
         for s in DateStyle::all() {
             let text = s.format(d);
             assert_eq!(s.read(&text, today()), Some(d), "{} {text}", s.pattern());
+        }
+    }
+
+    #[test]
+    fn day_month_headings() {
+        let d = Date::from_ymd(2026, 10, 19).unwrap();
+        let jan = Date::from_ymd(2026, 1, 5).unwrap();
+        let cases = [
+            ("MM-DD-YYYY", "10-19", "01-05"),
+            ("MM/DD/YY", "10/19", "01/05"),
+            ("M/D/YYYY", "10/19", "1/5"),
+            ("DD.MM.YYYY", "19.10", "05.01"),
+            ("D/M/YYYY", "19/10", "5/1"),
+            ("YYYY-MM-DD", "10-19", "01-05"),
+            ("YYYY/MM/DD", "10/19", "01/05"),
+            ("YYYY.MM.DD", "10.19", "01.05"),
+            ("YYYYMMDD", "10-19", "01-05"),
+            ("DD-Mon-YYYY", "19-Oct", "05-Jan"),
+            ("DD Mon YYYY", "19 Oct", "05 Jan"),
+            ("DD Month YYYY", "19 Oct", "05 Jan"),
+            ("Mon DD, YYYY", "Oct 19", "Jan 05"),
+            ("Month DD, YYYY", "Oct 19", "Jan 05"),
+        ];
+        for (p, want, want_jan) in cases {
+            assert_eq!(style(p).day_month(d), want, "{p}");
+            assert_eq!(style(p).day_month(jan), want_jan, "{p}");
         }
     }
 

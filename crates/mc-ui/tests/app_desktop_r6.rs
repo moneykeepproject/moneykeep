@@ -252,7 +252,7 @@ fn app_desktop_at51_net_worth_last_column_scrollbar_and_axis_labels() {
     click(&mut h, "This year");
     h.run();
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
-    let oct19: Vec<egui::Rect> = h.query_all_by_label("Oct 19").map(|n| n.rect()).collect();
+    let oct19: Vec<egui::Rect> = h.query_all_by_label("10-19").map(|n| n.rect()).collect();
     assert!(!oct19.is_empty());
     assert!(oct19.iter().all(|r| window.contains_rect(*r)), "{oct19:?}");
     assert!(
@@ -282,7 +282,7 @@ fn app_desktop_at51_net_worth_last_column_scrollbar_and_axis_labels() {
         .into_iter()
         .filter(|(_, r)| r.intersects(chart))
         .collect();
-    assert!(inside.iter().any(|(t, _)| t == "Oct 19"), "{inside:?}");
+    assert!(inside.iter().any(|(t, _)| t == "10-19"), "{inside:?}");
     assert!(inside.iter().any(|(t, _)| t == "Jan"), "{inside:?}");
     for (t, r) in &inside {
         assert!(

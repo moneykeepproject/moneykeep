@@ -343,7 +343,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             } else if d.at("as_of").is_string() {
                 format!("As of {}", fmt::date(d.str("as_of")))
             } else {
-                format!("{} to {}", fmt::date(d.str("from")), fmt::date(d.str("to")))
+                format!("{} – {}", fmt::date(d.str("from")), fmt::date(d.str("to")))
             };
             ui.label(widgets::secondary(ui, span));
             egui::ScrollArea::vertical()
@@ -922,9 +922,9 @@ fn net_worth(ui: &mut Ui, d: &Value) {
     });
     // The last date (today, or the last period end) stays visible on the right while
     // earlier periods scroll.
-    let last_title = period_labels
+    let (last_year, last_title) = period_labels
         .last()
-        .map(|l| super::period_table::short_label(l).1)
+        .map(|l| super::period_table::short_label(l))
         .unwrap_or_default();
     let n = period_labels.len();
     for r in &mut rows {
@@ -936,13 +936,15 @@ fn net_worth(ui: &mut Ui, d: &Value) {
         .get(..n.saturating_sub(1))
         .unwrap_or(&[])
         .to_vec();
-    super::period_table::show(
+    // The year stays in the line above the last column's day and month.
+    super::period_table::show_with_year(
         ui,
         "net-worth",
         "Account",
         &earlier,
         &rows,
         Some(&last_title),
+        last_year.as_deref(),
     );
     ui.label(format!("Change {}", fmt::group(d.str("change"))));
     excluded(ui, d);

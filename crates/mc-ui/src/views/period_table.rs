@@ -35,7 +35,8 @@ pub(crate) struct Row {
 }
 
 /// Short header for a period label: months "Oct" (with the year above the first
-/// month of each year), quarters "Q4 2026", years "2026", dates as given.
+/// month of each year), quarters "Q4 2026", years "2026", a single date as its day
+/// and month in the chosen date format ("10-19" with the year above).
 pub(crate) fn short_label(label: &str) -> (Option<String>, String) {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -43,13 +44,10 @@ pub(crate) fn short_label(label: &str) -> (Option<String>, String) {
     if let Some((y, q)) = label.split_once("-Q") {
         return (None, format!("Q{q} {y}"));
     }
-    // A single date (net worth's "today" point): "Oct 19".
-    let parts: Vec<&str> = label.split('-').collect();
-    if let [y, m, d] = parts.as_slice() {
-        let idx = m.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-        if let (Some(name), Ok(day)) = (idx.and_then(|i| MONTHS.get(i)), d.parse::<u8>()) {
-            return (Some((*y).to_owned()), format!("{name} {day}"));
-        }
+    // A single date (net worth's "today" point): its day and month in the chosen
+    // date format, the year above (revision 22).
+    if let Ok(d) = label.parse::<mc_core::Date>() {
+        return (Some(d.year().to_string()), fmt::date_style().day_month(d));
     }
     match label.split_once('-') {
         Some((y, m)) if m.len() == 2 => {
@@ -105,6 +103,21 @@ pub(crate) fn show(
     labels: &[String],
     rows: &[Row],
     total_title: Option<&str>,
+) -> Option<usize> {
+    show_with_year(ui, id, first_title, labels, rows, total_title, None)
+}
+
+/// [`show`] with a year shown above the fixed right column's title (net worth's
+/// single-date column, revision 22).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_with_year(
+    ui: &mut Ui,
+    id: &str,
+    first_title: &str,
+    labels: &[String],
+    rows: &[Row],
+    total_title: Option<&str>,
+    total_year: Option<&str>,
 ) -> Option<usize> {
     let heads = headers(labels);
     // Column widths from content (amounts never shrink below their text).
@@ -243,7 +256,12 @@ pub(crate) fn show(
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let (r, _) = widgets::row_rect(ui, HEAD2_H, Sense::hover());
-                let (_, bottom) = crate::layout::split_rows(r);
+                let (top, bottom) = crate::layout::split_rows(r);
+                if let Some(y) = total_year {
+                    crate::layout::put(ui, top, crate::layout::Align::Right, |ui| {
+                        ui.label(widgets::secondary(ui, y))
+                    });
+                }
                 crate::layout::put(ui, bottom, crate::layout::Align::Right, |ui| {
                     ui.label(RichText::new(title).strong())
                 });

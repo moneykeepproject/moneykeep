@@ -780,7 +780,10 @@ fn app_desktop_at45_net_worth_ends_today() {
     click(&mut h, "Reports");
     click(&mut h, "Net worth");
     preset(&mut h, "This year");
-    assert!(present(&h, "Oct 19"), "today is the last column");
+    assert!(
+        present(&h, "10-19"),
+        "today is the last column (day and month in the date format)"
+    );
     assert!(
         !present(&h, "Nov") && !present(&h, "Dec"),
         "no future month ends"

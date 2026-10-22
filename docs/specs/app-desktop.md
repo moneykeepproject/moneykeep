@@ -1846,3 +1846,131 @@ to its tooltip's first words:
 157. A calculator dragged past the window edge stays fully inside the window.
 158. The app's window icon is set (the builder carries an icon of at least 256×256).
 159. The audit log is unchanged after using the calculator.
+
+## Revision 26 — book tiles on the start screen, book profile (2026-10-22, owner request)
+
+Sources: egui documentation (layout, `Grid`/wrapping, painter), PNG specification
+(W3C) and JPEG (ITU-T T.81) as already used for template logos
+(`business-dimensions.md` Part C), WCAG 2.2 SC 1.1.1, 1.4.3, 2.1.1; owner request.
+Tile design, symbols and wording are MoneyKeep's own (a tile grid like a phone's
+home screen, as the owner described); no target product observed.
+
+### Book profile (stored in the book)
+
+Each book gains a profile:
+
+| Field | Rules | Default |
+|---|---|---|
+| `name` | the existing book name; 1–80 characters, trimmed | as created |
+| `description` | plain text, 0–200 characters, single paragraph (line breaks become spaces); cleaned like other user text (`input-safety.md`) | empty |
+| `icon` | one of: `letter` with `text` (1–2 characters, shown upper-cased); `symbol` with a name from the list below; `image` (a stored picture) | `letter` with the first letter (character) of the name; for a name starting with a non-letter, its first character |
+| `color` | one of 10 named tile colours (list below) | chosen from the name: the colour at index (sum of the name's character codes) mod 10 |
+
+Symbols (MoneyKeep's own simple drawings, painted as shapes): `house`, `church`,
+`briefcase`, `shop`, `building`, `piggy-bank`, `wallet`, `chart`, `heart`, `star`,
+`leaf`, `car`, `tools`, `graduation-cap`, `people`, `paw`.
+
+Tile colours (each with white or near-black foreground chosen for at least 4.5:1
+contrast, WCAG 1.4.3): `teal`, `blue`, `indigo`, `purple`, `rose`, `red`, `orange`,
+`amber`, `green`, `slate`.
+
+**Image icons:** PNG or JPEG up to 2 MB, decoded with the same safe decoders and limits
+as template logos; centre-cropped to a square and scaled to 128 × 128, re-encoded as
+PNG and stored in the book. Any other file or a decode failure is refused with "Choose
+a PNG or JPEG picture up to 2 MB."
+
+**Commands** (all audited, undoable as compensating commands, available to CLI, JSON
+channel and MCP):
+
+- `book.info` also returns `description`, `icon` (`{kind, text|symbol}`; for `image`
+  also `image_png_base64`) and `color`.
+- `book.update_profile {name?, description?, icon? {kind: letter|symbol, text?,
+  symbol?}, color?}` — validates as above; changes only the given fields; renaming
+  never renames or moves the file.
+- `book.set_icon_image {content_base64}` — sets `icon` to `image`.
+- `book.clear_icon_image` — returns `icon` to the default letter.
+
+### Start screen
+
+- Title "MoneyKeep" stays at the top, then a **grid of tiles** that wraps to the
+  window width, centred, with even gaps (about 16 logical pixels). Tiles are about
+  150 logical pixels wide and 180 high (scaled with text size).
+- **One tile per recent book**, most recent first:
+  - a rounded rectangle in the book's colour holding the icon large and centred
+    (letter in bold about 48 px; symbol or image filling about 60 % of the square);
+  - under the coloured square: the book name (strong, up to 2 lines, then "…"), and
+    the description in secondary text (up to 2 lines, then "…");
+  - hover: the tile lifts slightly (outline or shadow) and a tooltip shows the full
+    name, full description and the file path;
+  - a small lock badge in the square's corner for a password-protected book
+    (accessible text "Password protected");
+  - click or Enter opens the book (as the recent-list link did); right-click opens a
+    menu: **Open**, **Remove from list**;
+  - a book that failed to open shows its tile dimmed with the error below it and a
+    **Remove from list** button (as before).
+  - Accessible name: "Open <name>", description "<description>".
+- **Create tile** after the books: a tile of the same size with a neutral outlined
+  square holding a large **+** (drawn), labelled underneath **Create a New Book**.
+  It opens a modal **Create a new book** dialog holding today's create form (Book name,
+  Base currency, Description (optional, new), Protect with a password with its
+  fields and recovery option, then Create book…). The new book's profile takes the
+  typed description and the default icon and colour.
+- Below the grid: **Open a book…** (secondary button), for books not in the list.
+- With no recent books, the grid holds only the Create tile.
+- Keyboard: tiles are in the tab order, left to right then down; arrow keys move
+  between tiles; Enter opens.
+
+### What the tiles show (cache)
+
+The start screen must not open books to draw tiles (protected books cannot be read
+without the password). The app keeps a **tile cache** per recent book in the user's
+config: name, description, icon (kind, text/symbol), colour, and for image icons the
+128 × 128 PNG saved as a file in the app's config folder (`book-icons/`, one file per
+book, named by a hash of the path). The cache is refreshed whenever the book is
+opened and whenever its profile changes. A recent book with no cache yet shows the
+file name, no description, the default letter and colour. Removing a book from the
+list deletes its cache entry and icon file.
+
+### Editing the profile (Settings → Book)
+
+- Settings gains a **Book** section, listed first (before Display), present while a
+  book is open.
+- Fields: **Name**, **Description** (multi-line box, 200-character limit with a
+  live "n / 200" count), **Icon** (choice: Letter / Symbol / Picture):
+  - Letter: a 2-character field, prefilled with the current letter;
+  - Symbol: a grid of the 16 symbols as toggle buttons (accessible names = the
+    symbol's plain name, e.g. "piggy bank");
+  - Picture: **Choose picture…** (file dialog, PNG/JPEG) and **Remove picture**;
+  **Colour**: 10 swatches as toggle buttons (accessible names = colour names).
+- A live **preview tile** shows the result.
+- Name and Description save when the field loses focus or Enter is pressed (as other
+  settings fields); icon and colour choices save immediately; errors show under the
+  field. Each save is one undo step.
+- The top bar shows the book's profile name (falling back to the file name).
+
+### Acceptance tests
+
+160. A new book "Household" shows on the start screen as a tile with "H" on its
+     default colour, the name under it and no description; the last tile is "Create a
+     New Book" with a plus.
+161. Clicking "Create a New Book" opens the dialog with Book name, Base currency,
+     Description and the password option; creating "Church Office" with description
+     "Weekly offerings" adds its tile (after reopening the start screen) with "C" and
+     that description.
+162. Settings → Book: changing the description and choosing symbol `church` and colour
+     `purple` calls `book.update_profile`; the preview updates; after closing the book
+     the tile shows the church symbol on purple with the new description; Undo
+     restores the previous profile.
+163. Choosing a 400 × 300 PNG as picture stores a 128 × 128 image and the tile shows it;
+     a 3 MB file or a text file is refused with the message.
+164. A password-protected book's tile shows its cached name, description and icon and
+     the lock badge without asking for the password.
+165. Renaming the book in Settings → Book changes the top bar and tile name but not
+     the file name.
+166. A tile whose file is missing shows dimmed with the error and Remove from list;
+     removing it deletes its cache entry.
+167. `book.update_profile` refuses a 201-character description, a 3-character letter,
+     an unknown symbol and an unknown colour, each with a clear message.
+168. Tiles are reachable by Tab and arrow keys, and Enter opens the focused book; each
+     tile's accessible name is "Open <name>".
+169. At 200 % text size from 1400×900 the tiles wrap without overlap or clipped names.

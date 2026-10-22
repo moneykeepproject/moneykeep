@@ -134,6 +134,7 @@ only to `docs/specs/`.
 | Report date headings and accounts slide-out pane (`app-desktop` rev. 22–23) | Claude session 2026-10-22 (spec-writer; sources: egui docs, WCAG 2.2 SC 1.4.13 and 2.1.1; owner request; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
 | Pop-up editing, fast entry and New button (`app-desktop` rev. 24) | Claude session 2026-10-22 (spec-writer; sources: owner request and defect report, MoneyKeep's own specs and code; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
 | Compact top bar, calculator, Features menu (`app-desktop` rev. 25) | Claude session 2026-10-22 (spec-writer; sources: egui/eframe docs, rust_decimal docs, WCAG 2.2; owner request; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
+| Book tiles and book profile (`app-desktop` rev. 26) | Claude session 2026-10-22 (spec-writer; sources: egui docs, PNG/JPEG specs, WCAG 2.2; owner request; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the template project repository layouts and READMEs (the structural template, not a target

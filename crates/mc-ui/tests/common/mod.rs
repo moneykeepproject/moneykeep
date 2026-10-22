@@ -28,6 +28,12 @@ thread_local! {
         std::cell::RefCell::new(mc_commands::connect::NetRunner::default());
 }
 
+thread_local! {
+    /// The test backend's tile picture cache (the app keeps files instead).
+    pub static TILE_IMAGES: std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
 fn err(e: &mc_commands::CommandError) -> UiError {
     UiError::new(e.code(), e.to_string())
 }
@@ -63,6 +69,18 @@ impl Backend for LocalBackend {
     }
     fn net_cancel(&mut self, id: u64) {
         RUNNER.with(|r| r.borrow_mut().cancel(id));
+    }
+    fn save_tile_image(&mut self, book_path: &str, png: Option<&[u8]>) {
+        TILE_IMAGES.with(|m| {
+            let mut m = m.borrow_mut();
+            match png {
+                Some(b) => m.insert(book_path.to_owned(), b.to_vec()),
+                None => m.remove(book_path),
+            };
+        });
+    }
+    fn load_tile_image(&self, book_path: &str) -> Option<Vec<u8>> {
+        TILE_IMAGES.with(|m| m.borrow().get(book_path).cloned())
     }
     fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
         self.session = Some(

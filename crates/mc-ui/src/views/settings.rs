@@ -38,8 +38,10 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
     set(app, "import.watch_folder", json!(path));
 }
 
-/// Settings sections, in order.
-const SECTIONS: [&str; 8] = [
+/// Settings sections, in order (Book first, revision 26; Display is shown when
+/// none was chosen yet).
+const SECTIONS: [&str; 9] = [
+    "Book",
     "Display",
     "Operation",
     "Security",
@@ -82,6 +84,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 .id_salt(("settings", current.as_str()))
                 .auto_shrink([false, true])
                 .show(ui, |ui| match current.as_str() {
+                    "Book" => super::profile::section(app, ui),
                     "Security" => super::security::settings_section(app, ui),
                     "Import" => import(app, ui),
                     "Definitions" => super::definitions::settings_section(app, ui),

@@ -24,7 +24,7 @@ fn empty_app(recent: Vec<String>) -> App {
             name: None,
         }),
         UserConfig {
-            recent,
+            recent: recent.into_iter().map(Into::into).collect(),
             ..UserConfig::default()
         },
     )
@@ -55,6 +55,7 @@ fn app_desktop_at47_create_protected_book_and_recovery_modal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("home.moneykeep");
     let mut h = harness(empty_app(Vec::new()));
+    click(&mut h, "Create a New Book");
     click(&mut h, "Protect with a password");
     assert!(has(&h, "A long passphrase of several words is best."));
     type_secret(&mut h, "Password", PW);
@@ -82,6 +83,7 @@ fn app_desktop_at47_create_protected_book_and_recovery_modal() {
     assert!(!has(&h, "Your recovery key"));
     // Mismatched confirmation is refused before any file is made.
     let mut h = harness(empty_app(Vec::new()));
+    click(&mut h, "Create a New Book");
     click(&mut h, "Protect with a password");
     type_secret(&mut h, "Password", PW);
     type_secret(&mut h, "Confirm password", "something else");

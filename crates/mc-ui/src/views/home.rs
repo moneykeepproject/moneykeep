@@ -7,16 +7,30 @@ use super::widgets::{self, Json};
 use super::{App, AppEvent, View};
 use crate::fmt;
 
-#[derive(Debug)]
 pub(crate) struct StartState {
     pub name: String,
     pub currency: String,
+    /// Description for the new book's profile (revision 26).
+    pub description: String,
     /// "Protect with a password".
     pub protect: bool,
     pub password: String,
     pub confirm: String,
     /// "Create a recovery key" unticked.
     pub no_recovery: bool,
+    /// The Create a new book dialog is open (revision 26).
+    pub dialog: bool,
+    /// Tile pictures loaded from the app's cache: (book path, texture).
+    textures: Vec<(String, Option<egui::TextureHandle>)>,
+}
+
+impl std::fmt::Debug for StartState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartState")
+            .field("name", &self.name)
+            .field("dialog", &self.dialog)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for StartState {
@@ -28,7 +42,17 @@ impl Default for StartState {
             confirm: String::new(),
             no_recovery: false,
             currency: "USD".into(),
+            description: String::new(),
+            dialog: false,
+            textures: Vec::new(),
         }
+    }
+}
+
+impl StartState {
+    /// Drop a loaded tile picture so it is read again from the cache.
+    pub(crate) fn forget_texture(&mut self, path: &str) {
+        self.textures.retain(|(p, _)| p != path);
     }
 }
 
@@ -47,38 +71,194 @@ pub(crate) fn book_label(path: &str) -> (String, String) {
 
 pub(crate) fn start_screen(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
-        // A centred column, at most 560 points wide.
-        let width = ui.available_width().min(560.0);
-        let margin = crate::layout::remaining(ui.available_width(), width, 0.0);
-        ui.horizontal(|ui| {
-            ui.add_space(crate::layout::half(margin));
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                start_column(app, ui);
-            });
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("start")
+            .auto_shrink([false, false])
+            .show(ui, |ui| start_column(app, ui));
     });
+    create_dialog(app, ui);
+}
+
+/// The picture of a recent book's tile, loaded once from the app's cache.
+fn tile_texture(app: &mut App, ui: &Ui, path: &str) -> Option<egui::TextureHandle> {
+    if let Some((_, t)) = app.start.textures.iter().find(|(p, _)| p == path) {
+        return t.clone();
+    }
+    let tex = app
+        .backend
+        .load_tile_image(path)
+        .and_then(|png| super::recent::png_texture(ui.ctx(), &format!("tile-{path}"), &png));
+    app.start.textures.push((path.to_owned(), tex.clone()));
+    tex
+}
+
+/// What the start screen shows for one recent book.
+struct TileRow {
+    path: String,
+    tile: super::recent::TileCache,
+    locked: bool,
+    error: Option<String>,
 }
 
 fn start_column(app: &mut App, ui: &mut Ui) {
     ui.add_space(24.0);
-    ui.heading(RichText::new("MoneyKeep").size(28.0));
-    if let Some((text, _)) = app.message.clone() {
-        widgets::error_text(ui, &text);
-        if let Some(d) = app.message_details.clone() {
-            egui::CollapsingHeader::new("Details")
-                .id_salt("start-details")
-                .show(ui, |ui| {
-                    ui.label(d);
-                });
+    ui.vertical_centered(|ui| {
+        ui.heading(RichText::new("MoneyKeep").size(28.0));
+        if let Some((text, _)) = app.message.clone().filter(|_| !app.start.dialog) {
+            widgets::error_text(ui, &text);
+            if let Some(d) = app.message_details.clone() {
+                egui::CollapsingHeader::new("Details")
+                    .id_salt("start-details")
+                    .show(ui, |ui| {
+                        ui.label(d);
+                    });
+            }
         }
-    }
+    });
     ui.add_space(16.0);
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("Create a new book").strong());
+    let rows: Vec<TileRow> = app
+        .config
+        .recent
+        .clone()
+        .into_iter()
+        .map(|r| {
+            let protected = app.backend.is_protected_file(&r.path);
+            let error = app
+                .open_errors
+                .iter()
+                .find(|(p, _)| *p == r.path)
+                .map(|(_, e)| e.clone())
+                .or_else(|| {
+                    protected
+                        .is_none()
+                        .then(|| "This book's file can't be found or read.".to_owned())
+                });
+            TileRow {
+                tile: r
+                    .tile
+                    .clone()
+                    .unwrap_or_else(|| super::recent::fallback_tile(&r.path)),
+                locked: protected == Some(true),
+                error,
+                path: r.path,
+            }
+        })
+        .collect();
+    let mut open = None;
+    let mut remove = None;
+    let mut create = false;
+    let count = rows.len() + 1;
+    // Tiles are in the tab order left to right, then down; arrow keys move between
+    // them by position (egui's directional focus).
+    super::tiles::grid(ui, count, |ui, i| {
+        let Some(row) = rows.get(i) else {
+            let resp = super::tiles::create_tile(ui);
+            if resp.clicked() {
+                create = true;
+            }
+            return;
+        };
+        let image = if row.tile.icon == super::recent::TileIcon::Image {
+            tile_texture(app, ui, &row.path)
+        } else {
+            None
+        };
+        let look = super::tiles::TileLook {
+            tile: &row.tile,
+            image: image.as_ref(),
+            locked: row.locked,
+            dimmed: row.error.is_some(),
+        };
+        let resp = super::tiles::book_tile(ui, &look, &format!("Open {}", row.tile.name), true);
+        let mut tip = row.tile.name.clone();
+        if !row.tile.description.is_empty() {
+            tip.push('\n');
+            tip.push_str(&row.tile.description);
+        }
+        tip.push('\n');
+        tip.push_str(&row.path);
+        if row.locked {
+            tip.push_str("\nPassword protected");
+        }
+        if row.locked {
+            widgets::a11y_note(ui, "Password protected");
+        }
+        let resp = resp.on_hover_text(tip);
+        // The accessible description is the book's description, not the tooltip.
+        let description = row.tile.description.clone();
+        ui.ctx().accesskit_node_builder(resp.id, |n| {
+            if description.is_empty() {
+                n.clear_description();
+            } else {
+                n.set_description(description);
+            }
+        });
+        if resp.clicked() {
+            open = Some(row.path.clone());
+        }
+        resp.context_menu(|ui| {
+            if ui.button("Open").clicked() {
+                open = Some(row.path.clone());
+                ui.close();
+            }
+            if ui.button("Remove from list").clicked() {
+                remove = Some(row.path.clone());
+                ui.close();
+            }
+        });
+        if let Some(err) = &row.error {
+            widgets::error_text(ui, err);
+            if ui
+                .button("Remove from list")
+                .on_hover_text(format!("Remove {} from the list", row.tile.name))
+                .clicked()
+            {
+                remove = Some(row.path.clone());
+            }
+        }
+    });
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        if ui.button("Open a book…").clicked() {
+            app.emit(AppEvent::ChooseBookToOpen);
+        }
+    });
+    if create {
+        app.start.dialog = true;
+        app.message = None;
+    }
+    if let Some(p) = open {
+        app.open_book(&p);
+    }
+    if let Some(p) = remove {
+        app.forget_recent(&p);
+    }
+}
+
+/// The Create a new book dialog (revision 26): today's create form plus an
+/// optional description.
+fn create_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.start.dialog {
+        return;
+    }
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("create-book")).show(ui.ctx(), |ui| {
+        ui.set_width(440.0);
+        ui.heading("Create a new book");
+        if let Some((text, true)) = app.message.clone() {
+            widgets::error_text(ui, &text);
+        }
         widgets::form_row(ui, "Book name", &mut app.start.name);
         widgets::form_row(ui, "Base currency", &mut app.start.currency);
+        ui.horizontal(|ui| {
+            let l = ui.label("Description (optional)");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.start.description)
+                    .char_limit(super::profile::MAX_DESCRIPTION)
+                    .desired_width(240.0),
+            )
+            .labelled_by(l.id);
+        });
         ui.checkbox(&mut app.start.protect, "Protect with a password");
         if app.start.protect {
             for (label, text) in [
@@ -100,71 +280,43 @@ fn start_column(app: &mut App, ui: &mut Ui) {
             ui.checkbox(&mut recovery, "Create a recovery key");
             app.start.no_recovery = !recovery;
         }
-        if ui.add(crate::theme::primary("Create book…")).clicked() {
-            let (name, currency) = (
-                app.start.name.trim().to_owned(),
-                app.start.currency.trim().to_uppercase(),
-            );
-            let problem = app
-                .start
-                .protect
-                .then(|| {
-                    super::security::new_password_problem(&app.start.password, &app.start.confirm)
-                })
-                .flatten();
-            if name.is_empty() {
-                app.notify("Give the book a name.");
-            } else if let Some(p) = problem {
-                app.notify(p);
-            } else {
-                app.emit(AppEvent::ChooseNewBookPath { name, currency });
-            }
-        }
-    });
-    ui.add_space(8.0);
-    if ui.button("Open a book…").clicked() {
-        app.emit(AppEvent::ChooseBookToOpen);
-    }
-    ui.add_space(16.0);
-    ui.label(RichText::new("Recent books").strong());
-    if app.config.recent.is_empty() {
-        ui.label(widgets::secondary(ui, "None yet."));
-    }
-    let mut remove = None;
-    let mut open = None;
-    for path in app.config.recent.clone() {
-        let (name, folder) = book_label(&path);
-        ui.add_space(4.0);
-        ui.vertical(|ui| {
-            if ui
-                .link(RichText::new(&name).strong())
-                .on_hover_text(&path)
-                .accessible_name(format!("Open {name}"))
-                .clicked()
-            {
-                open = Some(path.clone());
-            }
-            let line = if app.backend.is_protected_file(&path) == Some(true) {
-                format!("{folder} · Password protected")
-            } else {
-                folder.clone()
-            };
-            ui.label(widgets::secondary(ui, &line));
-            if let Some((_, err)) = app.open_errors.iter().find(|(p, _)| *p == path) {
-                widgets::error_text(ui, err);
-                if ui.button("Remove from list").clicked() {
-                    remove = Some(path.clone());
+        ui.horizontal(|ui| {
+            if ui.add(crate::theme::primary("Create book…")).clicked() {
+                let (name, currency) = (
+                    app.start.name.trim().to_owned(),
+                    app.start.currency.trim().to_uppercase(),
+                );
+                let problem = app
+                    .start
+                    .protect
+                    .then(|| {
+                        super::security::new_password_problem(
+                            &app.start.password,
+                            &app.start.confirm,
+                        )
+                    })
+                    .flatten();
+                if name.is_empty() {
+                    app.message = Some(("Give the book a name.".into(), true));
+                } else if let Some(p) = problem {
+                    app.message = Some((p, true));
+                } else {
+                    app.message = None;
+                    close = true;
+                    app.emit(AppEvent::ChooseNewBookPath { name, currency });
                 }
             }
+            if ui.button("Cancel").clicked() {
+                app.message = None;
+                close = true;
+            }
         });
+    });
+    if modal.should_close() {
+        close = true;
     }
-    if let Some(p) = open {
-        app.open_book(&p);
-    }
-    if let Some(p) = remove {
-        app.config.recent.retain(|x| *x != p);
-        app.open_errors.retain(|(x, _)| *x != p);
-        app.emit(AppEvent::ConfigChanged);
+    if close {
+        app.start.dialog = false;
     }
 }
 

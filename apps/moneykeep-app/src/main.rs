@@ -204,6 +204,26 @@ impl DesktopApp {
                     }
                 }
             }
+            AppEvent::ChooseBookIconFile => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("Picture", &["png", "jpg", "jpeg"])
+                    .pick_file();
+                if let Some(p) = file {
+                    // Larger files are refused by the command without reading them all.
+                    let too_big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 2 * 1024 * 1024);
+                    let bytes = if too_big {
+                        Ok(Vec::new())
+                    } else {
+                        std::fs::read(&p)
+                    };
+                    match bytes {
+                        Ok(bytes) => self.app.set_book_icon(&bytes),
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
+                    }
+                }
+            }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {

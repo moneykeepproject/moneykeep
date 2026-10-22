@@ -17,7 +17,8 @@ pub use app_icon::{APP_ICON_SIZE, app_icon_rgba};
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
 pub use theme::{Density, Theme};
 pub use views::{
-    AccountsPaneConfig, App, AppEvent, CalculatorConfig, FileRequest, Screen, UserConfig, View,
+    AccountsPaneConfig, App, AppEvent, CalculatorConfig, FileRequest, RecentBook, Screen,
+    TileCache, TileIcon, UserConfig, View,
 };
 
 /// An installed font family offered in Settings → Display.
@@ -194,4 +195,12 @@ pub trait Backend {
     }
     /// Stop waiting for a background job; it records nothing.
     fn net_cancel(&mut self, _id: u64) {}
+    /// Keep (`Some`) or delete (`None`) the cached 128 × 128 PNG of a recent book's
+    /// icon picture (the start screen's tile cache, app-desktop.md revision 26). The
+    /// app keeps one file per book in its config folder; failures are ignored.
+    fn save_tile_image(&mut self, _book_path: &str, _png: Option<&[u8]>) {}
+    /// The cached icon picture of a recent book, if any.
+    fn load_tile_image(&self, _book_path: &str) -> Option<Vec<u8>> {
+        None
+    }
 }

@@ -22,6 +22,8 @@ fn app_desktop_at1_create_book_from_start_screen() {
     );
     let mut h = harness(app);
     assert_eq!(h.state().screen(), Screen::Start);
+    // Revision 26: the form is in the Create a new book dialog.
+    click(&mut h, "Create a New Book");
     assert!(has(&h, "Create a new book"));
     h.get_by_label("Book name").focus();
     h.run();
@@ -50,7 +52,14 @@ fn app_desktop_at1_create_book_from_start_screen() {
         "Opening Balances in the accounts pane"
     );
     assert!(path.exists());
-    assert_eq!(h.state().config.recent, [path.to_str().unwrap().to_owned()]);
+    let recent: Vec<&str> = h
+        .state()
+        .config
+        .recent
+        .iter()
+        .map(|r| r.path.as_str())
+        .collect();
+    assert_eq!(recent, [path.to_str().unwrap()]);
 }
 
 #[test]

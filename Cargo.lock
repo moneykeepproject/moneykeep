@@ -2341,6 +2341,7 @@ dependencies = [
  "mc-core",
  "mc-import",
  "mc-store",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

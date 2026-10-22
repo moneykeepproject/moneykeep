@@ -19,8 +19,10 @@ mod import;
 mod inv_import;
 mod investments;
 mod period_table;
+mod profile;
 mod purchases;
 mod rail;
+mod recent;
 mod reconcile;
 mod register;
 mod reports;
@@ -31,6 +33,7 @@ mod settings;
 mod statements;
 mod tags;
 mod templates;
+mod tiles;
 mod widgets;
 
 use serde_json::{Value, json};
@@ -42,6 +45,7 @@ use widgets::Json;
 pub use calculator::CalculatorConfig;
 pub use import::FileRequest;
 pub use rail::AccountsPaneConfig;
+pub use recent::{RecentBook, TileCache, TileIcon};
 
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,13 +127,18 @@ pub enum AppEvent {
     /// Show an "open image" dialog (PNG or JPEG) for a document template's logo; the
     /// app calls [`App::set_template_logo`] with the template and the file.
     ChooseLogoFile { template: String },
+    /// Show an "open image" dialog (PNG or JPEG) for the open book's icon picture
+    /// (Settings → Book, revision 26); the app calls [`App::set_book_icon`].
+    ChooseBookIconFile,
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserConfig {
+    /// Recent books, most recent first, each with its tile cache (revision 26;
+    /// configs holding plain path strings still load).
     #[serde(default)]
-    pub recent: Vec<String>,
+    pub recent: Vec<RecentBook>,
     #[serde(default)]
     pub theme: Theme,
     #[serde(default)]
@@ -264,6 +273,10 @@ pub struct App {
     panel_gen: u32,
     /// When a debounced config change (a panel width) was first seen.
     config_dirty_since: Option<f64>,
+    /// The open book's profile name (revision 26), refreshed after profile changes.
+    profile_name: Option<String>,
+    /// Settings → Book (revision 26).
+    profile: profile::ProfileState,
 }
 
 fn kind_salt(kind: PanelKind) -> &'static str {
@@ -344,6 +357,8 @@ impl App {
             themed: false,
             panel_gen: 0,
             config_dirty_since: None,
+            profile_name: None,
+            profile: profile::ProfileState::default(),
         };
         app.sync_dates();
         if app.screen == Screen::Main {
@@ -491,6 +506,10 @@ impl App {
         if is_mutating(command) {
             self.generation += 1;
             self.refresh_history_hints();
+            // The tile cache follows profile changes, and undo/redo of them.
+            if command.starts_with("book.") || command.starts_with("history.") {
+                self.refresh_tile();
+            }
         }
         Ok(out)
     }
@@ -582,6 +601,7 @@ impl App {
     /// With "Protect with a password" ticked on the start screen, the book is
     /// created encrypted.
     pub fn create_book(&mut self, path: &str, name: &str, currency: &str) {
+        let description = std::mem::take(&mut self.start.description);
         if self.start.protect {
             let password = std::mem::take(&mut self.start.password);
             self.start.confirm.clear();
@@ -592,6 +612,7 @@ impl App {
             {
                 Ok(key) => {
                     self.start.protect = false;
+                    self.set_new_description(&description);
                     self.opened(path);
                     if let Some(k) = key {
                         self.security.recovery_key = Some((k, false));
@@ -602,8 +623,25 @@ impl App {
             return;
         }
         match self.backend.create_book(path, name, currency) {
-            Ok(()) => self.opened(path),
+            Ok(()) => {
+                self.set_new_description(&description);
+                self.opened(path);
+            }
             Err(e) => self.notify_file_error(true, path, &e),
+        }
+    }
+
+    /// The description typed in the Create a new book dialog becomes the new book's
+    /// profile description.
+    fn set_new_description(&mut self, description: &str) {
+        if description.trim().is_empty() {
+            return;
+        }
+        if let Err(e) = self
+            .backend
+            .invoke("book.update_profile", json!({"description": description}))
+        {
+            self.notify_error(&e);
         }
     }
 
@@ -640,6 +678,8 @@ impl App {
     pub fn close_book(&mut self) {
         self.backend.close_book();
         self.security.book_path = None;
+        self.profile_name = None;
+        self.profile = profile::ProfileState::default();
         self.screen = Screen::Start;
         self.view = View::Home;
         self.back.clear();
@@ -651,13 +691,80 @@ impl App {
     }
 
     fn remember(&mut self, path: &str) {
-        self.config.recent.retain(|p| p != path);
-        self.config.recent.insert(0, path.to_owned());
-        self.config.recent.truncate(10);
+        let tile = self
+            .config
+            .recent
+            .iter()
+            .find(|r| r.path == path)
+            .and_then(|r| r.tile.clone());
+        self.config.recent.retain(|r| r.path != path);
+        self.config.recent.insert(
+            0,
+            RecentBook {
+                path: path.to_owned(),
+                tile,
+            },
+        );
+        // Books that fall off the list take their cache with them.
+        for gone in self
+            .config
+            .recent
+            .split_off(10.min(self.config.recent.len()))
+        {
+            self.backend.save_tile_image(&gone.path, None);
+        }
         self.emit(AppEvent::ConfigChanged);
     }
 
+    /// Refresh the open book's profile name and its tile cache (revision 26): on
+    /// open and after every profile change.
+    pub(crate) fn refresh_tile(&mut self) {
+        let Ok(info) = self.backend.invoke("book.info", json!({})) else {
+            return;
+        };
+        self.profile_name = info.get("name").and_then(Value::as_str).map(str::to_owned);
+        let Some(path) = self.security.book_path.clone() else {
+            return;
+        };
+        let Some(tile) = recent::tile_from_info(&info) else {
+            return;
+        };
+        let image = if tile.icon == TileIcon::Image {
+            use base64::Engine;
+            info.at("icon")
+                .get("image_png_base64")
+                .and_then(Value::as_str)
+                .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        } else {
+            None
+        };
+        self.backend.save_tile_image(&path, image.as_deref());
+        self.start.forget_texture(&path);
+        if let Some(entry) = self.config.recent.iter_mut().find(|r| r.path == path) {
+            if entry.tile.as_ref() != Some(&tile) {
+                entry.tile = Some(tile);
+                self.emit(AppEvent::ConfigChanged);
+            }
+        }
+    }
+
+    /// Remove a book from the recent list with its tile cache and icon file.
+    pub(crate) fn forget_recent(&mut self, path: &str) {
+        self.config.recent.retain(|r| r.path != path);
+        self.open_errors.retain(|(p, _)| p != path);
+        self.backend.save_tile_image(path, None);
+        self.start.forget_texture(path);
+        self.emit(AppEvent::ConfigChanged);
+    }
+
+    /// Set the open book's icon picture from an image file (after
+    /// [`AppEvent::ChooseBookIconFile`]); a refusal shows under the field.
+    pub fn set_book_icon(&mut self, bytes: &[u8]) {
+        profile::set_picture(self, bytes);
+    }
+
     fn after_open(&mut self) {
+        self.refresh_tile();
         self.view = View::Home;
         self.generation += 1;
         self.message = None;
@@ -995,7 +1102,12 @@ impl App {
             {
                 self.go_forward();
             }
-            let name = self.backend.book_name().unwrap_or_default();
+            // The profile name (revision 26), else the backend's (file) name.
+            let name = self
+                .profile_name
+                .clone()
+                .or_else(|| self.backend.book_name())
+                .unwrap_or_default();
             ui.heading(name);
             ui.separator();
             // Undo and Redo: icon buttons, dimmed when there is nothing to do
@@ -1315,6 +1427,9 @@ pub(crate) fn describe_command(command: &str) -> String {
         "setting.set" => "setting change",
         "rule.create" => "new rule",
         "book.set_closing_date" => "closing date",
+        "book.update_profile" => "profile change",
+        "book.set_icon_image" => "icon picture",
+        "book.clear_icon_image" => "icon picture removal",
         "history.undo" => "undo",
         "history.redo" => "redo",
         "schedule.create" => "new schedule",

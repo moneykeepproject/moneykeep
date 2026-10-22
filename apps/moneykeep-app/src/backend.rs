@@ -372,6 +372,16 @@ impl Backend for WorkerBackend {
         self.book.clone()
     }
 
+    fn save_tile_image(&mut self, book_path: &str, png: Option<&[u8]>) {
+        if let Some(icons) = crate::config::icons_dir() {
+            crate::config::save_tile_image(&icons, book_path, png);
+        }
+    }
+
+    fn load_tile_image(&self, book_path: &str) -> Option<Vec<u8>> {
+        crate::config::load_tile_image(&crate::config::icons_dir()?, book_path)
+    }
+
     fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
         self.call(Request::Create {
             path: path.to_owned(),

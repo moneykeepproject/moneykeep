@@ -30,11 +30,6 @@ pub fn rows(row_height: f32, rows: f32) -> f32 {
     row_height * rows
 }
 
-/// Half of a length (centring margins).
-pub fn half(x: f32) -> f32 {
-    x / 2.0
-}
-
 /// How a column's cells are aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {

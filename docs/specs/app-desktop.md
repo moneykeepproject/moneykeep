@@ -1874,8 +1874,9 @@ Tile colours (each with white or near-black foreground chosen for at least 4.5:1
 contrast, WCAG 1.4.3): `teal`, `blue`, `indigo`, `purple`, `rose`, `red`, `orange`,
 `amber`, `green`, `slate`.
 
-**Image icons:** PNG or JPEG up to 2 MB, decoded with the same safe decoders and limits
-as template logos; centre-cropped to a square and scaled to 128 × 128, re-encoded as
+**Image icons:** PNG or JPEG up to 2 MB and up to 6,000 pixels on the longer side (so
+phone photos work), decoded with the same safe decoders as template logos (memory
+bounded: refused from the header before decoding when larger); centre-cropped to a square and scaled to 128 × 128, re-encoded as
 PNG and stored in the book. Any other file or a decode failure is refused with "Choose
 a PNG or JPEG picture up to 2 MB."
 

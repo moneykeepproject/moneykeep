@@ -378,6 +378,9 @@ impl App {
             "purchases" => self.navigate(View::Purchases),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
+            "import" if !arg.is_empty() => self.navigate(View::Import {
+                batch: arg.to_owned(),
+            }),
             _ => self.navigate(View::Home),
         }
     }

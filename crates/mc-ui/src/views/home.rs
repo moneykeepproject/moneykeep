@@ -595,7 +595,7 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
                             batch: it.str("batch").to_owned(),
                         },
                     ));
-                } else if it.str("kind") == "clearing" {
+                } else if matches!(it.str("kind"), "clearing" | "holdings") {
                     items.push((
                         msg,
                         View::Register {

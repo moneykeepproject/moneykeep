@@ -227,8 +227,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     for (si, s) in b.list("sections").iter().enumerate() {
         if s.str("kind") == "investment" {
             ui.separator();
+            let fed = feed_holdings(app, ui, &b, s);
             super::inv_import::rows_table(app, ui, &b, si);
-            super::inv_import::holdings_check(ui, s);
+            if !fed {
+                super::inv_import::holdings_check(ui, s);
+            }
         }
     }
     ui.separator();
@@ -783,4 +786,114 @@ fn processor_row(app: &mut App, ui: &mut Ui, b: &Value, r: &Value, staged: bool)
             });
         }
     });
+}
+
+/// Feed batches (revision 19): the provider's holdings and cash against MoneyKeep's
+/// after this import, differences highlighted, with a row offered for each.
+fn feed_holdings(app: &mut App, ui: &mut Ui, b: &Value, s: &Value) -> bool {
+    let account = s.str("account").to_owned();
+    if account.is_empty() || !super::connections::module_on(app) {
+        return false;
+    }
+    let Some(h) = app.read("connect.holdings_check", json!({"account": account})) else {
+        return false;
+    };
+    if h.str("batch") != b.str("id") {
+        return false;
+    }
+    let staged = b.str("status") == "staged";
+    let mut add: Option<String> = None;
+    ui.group(|ui| {
+        ui.label(RichText::new("Holdings check").strong());
+        ui.label(widgets::secondary(
+            ui,
+            format!(
+                "{} against MoneyKeep after this import, as of {}",
+                h.str("provider"),
+                h.str("as_of")
+            ),
+        ));
+        egui::Grid::new(("feed-holdings", b.str("id").to_owned(), account.clone()))
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                for t in [
+                    "Security",
+                    "Provider",
+                    "MoneyKeep after import",
+                    "Difference",
+                    "",
+                ] {
+                    ui.label(RichText::new(t).strong());
+                }
+                ui.end_row();
+                for p in h.list("positions") {
+                    let differs = p.at("differs").as_bool() == Some(true);
+                    let cell = |ui: &mut Ui, t: &str| {
+                        if differs {
+                            widgets::error_text(ui, t);
+                        } else {
+                            ui.label(t);
+                        }
+                    };
+                    cell(ui, p.str("security"));
+                    cell(ui, p.str("provider"));
+                    cell(ui, p.str("book_after"));
+                    cell(ui, p.str("difference"));
+                    if differs && staged {
+                        if ui
+                            .button("Add a shares-in/out row for the difference")
+                            .accessible_name(format!(
+                                "Add a row for the {} difference",
+                                p.str("security")
+                            ))
+                            .clicked()
+                        {
+                            add = Some(p.str("security").to_owned());
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                    if differs {
+                        ui.label(widgets::secondary(ui, p.str("message")))
+                            .widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Label, true, p.str("message"))
+                            });
+                        ui.end_row();
+                    }
+                }
+                let c = h.at("cash");
+                if c.is_object() {
+                    let differs = c.at("differs").as_bool() == Some(true);
+                    for t in [
+                        "Cash",
+                        c.str("provider"),
+                        c.str("book_after"),
+                        c.str("difference"),
+                    ] {
+                        if differs {
+                            widgets::error_text(ui, t);
+                        } else {
+                            ui.label(t);
+                        }
+                    }
+                    ui.label("");
+                    ui.end_row();
+                }
+            });
+        if h.at("agree").as_bool() == Some(true) {
+            ui.label("Holdings agree with the provider.");
+        }
+    });
+    if let Some(sec) = add {
+        match app.run(
+            "import.add_holding_row",
+            json!({"batch": b.str("id"), "security": sec}),
+        ) {
+            Ok(_) => app.import.error = None,
+            Err(e) => app.import.error = Some(e.display()),
+        }
+    }
+    true
 }

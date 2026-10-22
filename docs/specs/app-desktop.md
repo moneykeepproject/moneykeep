@@ -1345,3 +1345,155 @@ Spec: `connectivity-brokerage.md`.
      completes the sync.
 114. A SnapTrade sync with a quantity difference shows the Holdings check panel with
      the difference highlighted and a Home Attention entry.
+
+## Revision 20 — date format (2026-10-22, owner request)
+
+Sources added: ISO 8601 (calendar dates), Unicode CLDR English month names and
+abbreviations (public data), owner request. The format list and the wording below are
+MoneyKeep's own; no target product was observed.
+
+### Setting
+
+Settings → **Operation** gains **Date format**, a drop-down under "Edit with Pop-Up".
+Per user (app config, like revision 9's setting), not per book. Default
+**MM-DD-YYYY**. Each choice is listed as its pattern followed by today's date written
+in it in secondary text, e.g. "MM-DD-YYYY  10-22-2026". Description under it: "How
+dates are shown and typed. Dates are always stored the same way, so changing this
+never changes your data."
+
+The choices, in this order:
+
+| Group | Patterns |
+|---|---|
+| Month first | `MM-DD-YYYY` (default), `MM/DD/YYYY`, `MM.DD.YYYY`, `M/D/YYYY`, `MM-DD-YY`, `MM/DD/YY`, `M/D/YY` |
+| Day first | `DD-MM-YYYY`, `DD/MM/YYYY`, `DD.MM.YYYY`, `D/M/YYYY`, `D.M.YYYY`, `DD-MM-YY`, `DD/MM/YY`, `DD.MM.YY` |
+| Year first | `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, `YYYYMMDD` |
+| Month name | `DD-Mon-YYYY` (22-Oct-2026), `DD Mon YYYY` (22 Oct 2026), `Mon DD, YYYY` (Oct 22, 2026), `Month DD, YYYY` (October 22, 2026), `DD Month YYYY` (22 October 2026) |
+
+Token meanings: `YYYY` four-digit year; `YY` two-digit year; `MM`/`DD` two digits with
+leading zero; `M`/`D` no leading zero; `Mon` three-letter English month abbreviation
+(Jan … Dec, "Sep" for September); `Month` the full English month name.
+
+### What it changes
+
+- **Display:** every date the desktop app shows as a value — registers, the edit
+  pop-up, lists (invoices, bills, payments, scheduled, budgets, statements,
+  connections' last sync date), import review rows, reconciliation, investment
+  screens, on-screen reports, Home — is written in the chosen format. Date-and-time
+  values show the date part in the chosen format; the time part is unchanged.
+- **Entry:** every field where a date is typed reads the chosen format (rules below)
+  and, when the field loses focus or the form saves, rewrites a valid entry in the
+  chosen format.
+- **Not changed:** storage, commands, the JSON control channel, MCP, the CLI and
+  audit text keep ISO `YYYY-MM-DD`. Messages composed by commands that contain dates
+  are shown as sent. CSV exports keep ISO dates (they are data). PDFs (invoices,
+  statements, printed reports) are unchanged in this revision. Import profiles'
+  own date formats (CSV, investment profiles) are separate and unchanged.
+- Changing the setting re-renders immediately; no book write.
+- Date columns are wide enough for the longest value the chosen format can produce
+  (e.g. "September 30, 2026") at every supported text size (revision 7), with no
+  clipping.
+
+### Reading a typed date
+
+Given the chosen format F, a typed text (trimmed) is accepted when it matches one of:
+
+1. **F itself, leniently:** for numeric formats any of `-`, `/`, `.` or a space is
+   accepted as the separator, and leading zeros are optional (`1-5-2026` is fine
+   under `MM-DD-YYYY`). Field order always follows F. `YYYYMMDD` requires exactly
+   eight digits.
+2. **F's order without a year** (numeric formats with separators, and name formats):
+   the year is the current year (e.g. `10-22` under `MM-DD-YYYY`).
+3. **Two-digit years** are accepted where F has `YYYY`, and four-digit years where F
+   has `YY`. A two-digit year means the year ending in those digits within the range
+   current year − 80 … current year + 19.
+4. **ISO `YYYY-MM-DD`** is always accepted, whatever F is (a four-digit first field is
+   never ambiguous).
+5. **Name formats:** month names and abbreviations match case-insensitively, in any of
+   the name forms (so "oct 22 2026" and "October 22, 2026" are both fine under
+   `Mon DD, YYYY`); the comma is optional; the day/month order follows F.
+
+Anything else, or an impossible date (02-30-2026), is refused: the field shows the
+error "Enter the date as <F>" (e.g. "Enter the date as MM-DD-YYYY") under it, as for
+other field errors, and nothing is saved. Existing shortcuts keep working: in the
+register's Date field `+`/`-` (and the existing arrow keys) move the date by a day,
+reading and writing it in F.
+
+### Format guide in the field
+
+- An **empty** date field that is focused or being edited shows F as greyed
+  placeholder text (e.g. `MM-DD-YYYY`). Empty unfocused date fields show it too.
+- While the user types, the **rest of the pattern** is shown greyed immediately after
+  the typed text, as long as what is typed so far fits F character by character
+  (digits where F has digit tokens, F's separator — or one of the lenient
+  separators — where F has one, letters where F has a month name). E.g. under
+  `MM-DD-YYYY`, typing `10-2` shows `10-2` followed by the greyed rest of the pattern
+  from position 5 on, `D-YYYY`. When the
+  typed text stops fitting (e.g. leading zeros left out, or a name typed in full),
+  the guide is hidden rather than shown misaligned. The guide is never part of the
+  field's text, is not selectable, and is not read by screen readers as the value
+  (the accessible description of the field is "Date, format <F>").
+- This applies to every date field: register entry row and edit pop-up, investment
+  forms, invoice/bill/payment/refund/deposit forms, statement and report date ranges,
+  scheduled transactions, reconciliation statement date, import and connection
+  "sync from" dates.
+
+### Implementation notes (behaviour, not code)
+
+- One shared formatter/reader for all screens, so the rules above are identical
+  everywhere; pure date logic belongs below the UI (no IO), the widget in `mc-ui`.
+- Fields keep the text the user typed until it is valid; commands always receive
+  ISO dates.
+
+### Additional acceptance tests
+
+115. With a fresh config, Settings → Operation shows Date format = MM-DD-YYYY and the
+     register shows a transaction stored as 2026-10-22 as `10-22-2026`.
+116. Choosing `DD Mon YYYY` re-renders the register as `22 Oct 2026` without a book
+     write (audit log unchanged); restarting the app keeps the choice.
+117. Under MM-DD-YYYY, typing `1/5/26` in the register Date field and saving stores
+     2026-01-05 and shows `01-05-2026`; `2026-01-05` is also accepted; `13-01-2026`
+     shows "Enter the date as MM-DD-YYYY" and saves nothing.
+118. Under DD/MM/YYYY, `05/01/2026` stores 2026-01-05.
+119. Under `Mon DD, YYYY`, `oct 22 2026` and `October 22, 2026` both store
+     2026-10-22.
+120. Typing `10-22` with no year stores the current year.
+121. An empty focused date field under MM-DD-YYYY shows the greyed `MM-DD-YYYY`;
+     after typing `10-2` the greyed text after the typed characters is `D-YYYY`;
+     the field's value is `10-2` (the guide is not part of it).
+122. `+` in the register Date field under `DD.MM.YYYY` moves `31.12.2026` to
+     `01.01.2027`.
+123. At 200 % text size with `Month DD, YYYY`, "September 30, 2026" is not clipped in
+     the register Date column.
+124. The CLI's `txn list` output and MCP results still show `2026-10-22` whatever the
+     desktop setting is.
+
+## Revision 21 — imported dates are transaction dates (2026-10-22, owner request)
+
+The owner found that transactions imported from a credit-card download carried the
+**posting** date, while the bank's own register lists the **transaction** date, so
+the two never lined up. From now on imports use the transaction date whenever the
+source gives one: `import-ofx.md` revision 3, `import-csv.md` revision 2,
+`connectivity.md` revision 3, and the re-dating rule in `import-pipeline.md`
+revision 2.
+
+Screens:
+
+- Settings → **Import** gains **Date to use**: "Transaction date when given" (default)
+  / "Posting date" (core setting `import.date_source`). It applies to OFX/QFX files and
+  to suggested CSV profiles. Settings → Features → Bank feeds' existing date setting
+  now defaults to the transaction date (connectivity revision 3).
+- Import review shows rows whose only change is a corrected date as **Date
+  corrected** with "<old> → <new>" (dates in the revision 20 format); they are
+  committed like duplicates (no new transaction).
+- Connection rows (bank feeds) gain **Fix dates of imported transactions…**: a
+  confirmation ("Fetch transactions again from <earliest date> and correct dates of
+  ones already imported? Reconciled transactions and ones whose date you changed are
+  left alone.") then a sync from that date (`connect.sync` with `from`).
+
+Acceptance tests:
+
+125. Settings → Import shows Date to use = "Transaction date when given".
+126. Re-importing an OFX file whose rows now carry `DTUSER` earlier than the committed
+     dates shows those rows as Date corrected with old → new, and committing changes
+     the transactions' dates (audited; Undo restores them).

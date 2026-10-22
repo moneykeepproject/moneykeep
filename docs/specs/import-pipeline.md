@@ -219,3 +219,57 @@ Only `import.commit` (and its undo) changes the ledger.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-22) — transaction dates and date corrections
+
+Owner request: imported transactions must carry the date the bank's register shows,
+which is the transaction date, not the posting date (`app-desktop.md` revision 21).
+
+### Raw row
+
+- `date` is the **transaction date** when the source gives one, else the posting date.
+- New field `date_kind`: `transaction` (the source labelled it a transaction/user
+  date), `posted` (the source labelled it a posting date) or `unknown` (a single,
+  unlabelled date, e.g. QIF). Set by each format's reader.
+
+### Setting
+
+| Module | Key | Type | Default |
+|---|---|---|---|
+| core | `import.date_source` | `transaction` / `posted` | `transaction` |
+
+`transaction` = use the transaction date when the source gives one; `posted` = always
+use the posting date. Read by the OFX reader and the CSV profile suggestion; bank
+feeds keep their own setting (`connectivity.md`).
+
+### Date corrections
+
+A row that would be classified **duplicate** by an `ext:` fingerprint, whose
+`date_kind` is `transaction` and whose `date` differs from the existing transaction's
+date, is classified **date correction** instead when all of these hold:
+
+1. The existing transaction's date still equals the date it was given when it was
+   imported (recorded on the batch row that created or matched it) — the user has not
+   changed it.
+2. None of its splits is reconciled.
+3. Neither the old nor the new date is on or before the book's closing date.
+
+Otherwise it stays a duplicate, and review shows the note "Date differs from the
+bank (<date>); left unchanged because <it was edited | it is reconciled | the period
+is closed>".
+
+Commit of a date correction changes only the transaction's date, through the normal
+audited update (Undo restores the old date), and records the new date as the
+imported date. A batch containing only duplicates, matches, rule-categorised rows and
+date corrections may still auto-commit. Content (`hash:`) fingerprints include the
+date, so rows without an external id are never date corrections.
+
+### Acceptance tests
+
+13. An OFX file committed with posting dates, then re-staged with `DTUSER` two days
+    earlier on each row (same FITIDs): every row is a date correction; commit moves
+    the dates; the audit log has one update per transaction; Undo restores them.
+14. The same, but one transaction's date was edited by the user after import and
+    another has a reconciled split: both stay duplicates with the matching note.
+15. A re-staged row with `date_kind` `posted` and a different date stays a plain
+    duplicate.

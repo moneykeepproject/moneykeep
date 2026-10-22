@@ -121,3 +121,30 @@ None directly; see `import-pipeline.md`.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-22) — transaction date column
+
+Card and bank downloads often have both a transaction date and a posting date column
+(e.g. "Transaction Date" and "Posted Date"). Imports use the transaction date
+(`import-pipeline.md` revision 2, `app-desktop.md` revision 21).
+
+- **Suggested profile:** among headers that look like dates, the date role goes to a
+  header containing "trans" (transaction, trans., trans date) or equal to "date";
+  headers containing "post" or "settle" are chosen only when no other date header
+  exists. With `import.date_source` = `posted` the preference is reversed. This holds
+  whatever order the columns are in.
+- **Profiles** gain optional `date_kind` (`transaction` / `posted`). The suggestion
+  sets it from the chosen header ("post"/"settle" → `posted`; "trans" →
+  `transaction`; otherwise unset). Rows take it as their `date_kind` (unset →
+  `unknown`). Older profiles without it load unchanged.
+- **Warning on staging:** when a saved profile's date column header contains "post"
+  or "settle" and the file also has a header containing "trans" that looks like a
+  date, staging adds the warning "This profile uses the posting date (<header>). The
+  file also has <other header>; edit the profile to use the transaction date."
+
+Acceptance tests:
+
+13. A header `Posted Date,Transaction Date,Card No.,Description,Category,Debit,Credit`
+    suggests date = `Transaction Date` with `date_kind` `transaction`; with
+    `import.date_source` = `posted`, `Posted Date`.
+14. Staging that file with a saved profile mapped to `Posted Date` shows the warning.

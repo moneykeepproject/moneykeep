@@ -237,3 +237,27 @@ Review of the implementation found two problems:
 15. Cancelling a sync during the delay records no batch and no audit entry.
 16. A failure injected after the claim leaves a resumable connection whose credential
     is in the store; resuming lists accounts without a new claim.
+
+## Revision 3 (2026-10-22) — transaction dates by default
+
+Owner request (`app-desktop.md` revision 21): imported dates should match the bank's
+register, which lists transaction dates.
+
+- `bank-feeds.date_source` now defaults to **`transacted`**. A book that never set it
+  gets the new default; a book that explicitly chose `posted` keeps it.
+- A row dated from `transacted_at` has `date_kind` `transaction`; a row dated from
+  `posted` (because `transacted_at` is absent or the setting is `posted`) has
+  `posted`. Rows already committed with the posting date are corrected by the date
+  correction rule (`import-pipeline.md` revision 2) when they are fetched again.
+- `connect.sync` gains optional `from` (date): that run's `start-date` is `from`
+  instead of the usual window (still limited by what the provider returns). The
+  desktop app's **Fix dates of imported transactions…** uses the earliest date
+  imported for the connection's linked accounts.
+
+Acceptance tests:
+
+17. With no explicit setting, a transaction with `transacted_at` two days before
+    `posted` stages dated `transacted_at` (local date).
+18. A connection whose committed rows were dated by `posted`: `connect.sync` with
+    `from` = the earliest imported date stages them as date corrections; commit moves
+    them; reconciled ones stay duplicates with the note.

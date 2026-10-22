@@ -229,3 +229,30 @@ the row's memo is left empty so registers do not show the text twice.
 
 Acceptance test: a `STMTTRN` with `NAME` "ALDI INC" and `MEMO` "ALDI INC" stages
 payee "ALDI INC" and an empty memo; `MEMO` "Store 42" is kept.
+
+## Revision 3 (2026-10-22) — transaction date (`DTUSER`)
+
+OFX 2.2 §11.4.4.1 defines `DTUSER` in `<STMTTRN>` as the date the user initiated the
+transaction, if known, alongside the required `DTPOSTED` (the date posted). The
+owner's credit-card register lists the former, so:
+
+- With core setting `import.date_source` = `transaction` (default): when `DTUSER` is
+  present and valid, the row `date` is `DTUSER` and `date_kind` is `transaction`;
+  otherwise `date` is `DTPOSTED` and `date_kind` is `posted`. A present but invalid
+  `DTUSER` falls back to `DTPOSTED` with a warning naming the transaction.
+- With `posted`: `date` is always `DTPOSTED`, `date_kind` `posted`.
+- `DTPOSTED` remains required (a `STMTTRN` without it is still skipped).
+- Both dates are read as written (Dates section, first eight digits).
+- The same applies to `<STMTTRN>` in OFX Direct Connect replies
+  (`connectivity-brokerage.md`), credit-card statements (`CCSTMTRS`) and bank
+  statements alike. Investment transactions (`INVTRAN`, `DTTRADE`) are unchanged.
+- Corrections (`CORRECTACTION REPLACE`) use the same date choice.
+- Re-importing an earlier file after this change produces date corrections
+  (`import-pipeline.md` revision 2).
+
+Acceptance tests:
+
+16. A `CCSTMTRS` `STMTTRN` with `DTPOSTED 20261020` and `DTUSER 20261018` stages
+    date 2026-10-18; with `import.date_source` = `posted`, 2026-10-20.
+17. Without `DTUSER`, the row date is `DTPOSTED` and `date_kind` is `posted`.
+18. `DTUSER 20261340` falls back to `DTPOSTED` with a warning.

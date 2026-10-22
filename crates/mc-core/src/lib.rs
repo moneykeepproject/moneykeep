@@ -6,6 +6,7 @@
 mod commodity;
 pub mod currency;
 mod date;
+pub mod datefmt;
 mod error;
 mod id;
 pub mod ledger;

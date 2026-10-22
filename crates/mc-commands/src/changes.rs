@@ -21,6 +21,8 @@ pub(crate) enum Kind {
     Transaction,
     Setting,
     Book,
+    /// The book's name (app-desktop.md revision 26); id is the book id.
+    BookName,
     ImportBatch,
     ImportRow,
     ImportAccountMap,
@@ -89,7 +91,9 @@ impl Kind {
             Kind::Connection => DocTable::Connection,
             Kind::AccountLink => DocTable::AccountLink,
             Kind::OfxInstitution => DocTable::OfxInstitution,
-            Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book => return None,
+            Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book | Kind::BookName => {
+                return None;
+            }
         })
     }
 
@@ -323,6 +327,18 @@ impl Ctx<'_> {
             (Kind::of_table(t), id.to_owned()),
             old.map(serde_json::to_value).transpose()?,
             new.map(serde_json::to_value).transpose()?,
+        );
+        Ok(())
+    }
+
+    /// Rename the book.
+    pub(crate) fn save_book_name(&self, name: &str) -> CommandResult<()> {
+        let info = self.tx.info()?;
+        self.tx.set_name(name)?;
+        self.log(
+            (Kind::BookName, info.id),
+            Some(json!({ "name": info.name })),
+            Some(json!({ "name": name })),
         );
         Ok(())
     }

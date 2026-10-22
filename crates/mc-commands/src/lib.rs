@@ -6,6 +6,7 @@
 
 mod accounts;
 mod balances;
+mod book_profile;
 mod builtin;
 mod changes;
 pub mod connect;
@@ -324,6 +325,7 @@ impl Registry {
             connector: None,
         };
         builtin::register(&mut r);
+        book_profile::register(&mut r);
         accounts::register(&mut r);
         txns::register(&mut r);
         balances::register(&mut r);

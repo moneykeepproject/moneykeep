@@ -22,31 +22,107 @@ fn bad(m: impl Into<String>) -> ImportError {
     ImportError::Invalid(m.into())
 }
 
-fn too_big(w: u64, h: u64) -> ImportError {
+fn too_big(w: u64, h: u64, side: u32) -> ImportError {
     bad(format!(
-        "the image is {w} × {h} pixels; logos are at most {MAX_LOGO_SIDE} × {MAX_LOGO_SIDE}"
+        "the image is {w} × {h} pixels; images are at most {side} × {side}"
     ))
 }
 
 /// Decode and re-encode a logo file.
 pub fn decode_logo(bytes: &[u8]) -> ImportResult<Rgb> {
-    if bytes.len() > MAX_LOGO_BYTES {
+    decode_image(bytes, MAX_LOGO_BYTES, MAX_LOGO_SIDE)
+}
+
+/// Decode a PNG or JPEG file of at most `max_bytes` bytes and `max_side` pixels a
+/// side into a plain RGB raster (the logo decoders and limits, reused for book icons,
+/// app-desktop.md revision 26).
+pub fn decode_image(bytes: &[u8], max_bytes: usize, max_side: u32) -> ImportResult<Rgb> {
+    if bytes.len() > max_bytes {
         return Err(bad(format!(
-            "the file is {} KB; logos are at most 512 KB",
-            bytes.len().div_ceil(1024)
+            "the file is {} KB; images are at most {} KB",
+            bytes.len().div_ceil(1024),
+            max_bytes.div_ceil(1024)
         )));
     }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        decode_png(bytes)
+        decode_png(bytes, max_side)
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        decode_jpeg(bytes)
+        decode_jpeg(bytes, max_side)
     } else {
-        Err(bad("logos are PNG or JPEG images"))
+        Err(bad("images are PNG or JPEG files"))
     }
 }
 
-fn decode_png(bytes: &[u8]) -> ImportResult<Rgb> {
-    let limit = usize::try_from(MAX_LOGO_SIDE).unwrap_or(2000);
+/// Centre-crop a raster to a square and scale it to `side` × `side` (each output
+/// pixel is the average of the source pixels it covers; integer arithmetic only).
+pub fn square_thumbnail(img: &Rgb, side: u32) -> ImportResult<Rgb> {
+    let s = img.width.min(img.height);
+    if s == 0 || side == 0 {
+        return Err(bad("the image has no pixels"));
+    }
+    let (x0, y0) = ((img.width - s) / 2, (img.height - s) / 2);
+    let (s64, side64) = (u64::from(s), u64::from(side));
+    // Source span [start, end) along one axis for output index `o`.
+    let span = |o: u64| {
+        let start = o * s64 / side64;
+        let end = ((o + 1) * s64 / side64).max(start + 1).min(s64);
+        (start, end)
+    };
+    let width = usize::try_from(img.width).map_err(|_| bad("the image is too large"))?;
+    let mut data = Vec::with_capacity(pixels(side, side)?.saturating_mul(3));
+    for oy in 0..side64 {
+        let (ys, ye) = span(oy);
+        for ox in 0..side64 {
+            let (xs, xe) = span(ox);
+            let mut sum = [0u64; 3];
+            let mut n = 0u64;
+            for y in ys..ye {
+                for x in xs..xe {
+                    let at = usize::try_from(
+                        (y + u64::from(y0)) * u64::try_from(width).unwrap_or(0) + x + u64::from(x0),
+                    )
+                    .map_err(|_| bad("the image is too large"))?
+                    .saturating_mul(3);
+                    let px = img
+                        .data
+                        .get(at..at.saturating_add(3))
+                        .ok_or_else(|| bad("the image data is short"))?;
+                    for (acc, v) in sum.iter_mut().zip(px) {
+                        *acc += u64::from(*v);
+                    }
+                    n += 1;
+                }
+            }
+            for acc in sum {
+                data.push(u8::try_from((acc + n / 2) / n.max(1)).unwrap_or(255));
+            }
+        }
+    }
+    Ok(Rgb {
+        width: side,
+        height: side,
+        data,
+    })
+}
+
+/// Encode a raster as an 8-bit RGB PNG file (no metadata).
+pub fn encode_png(img: &Rgb) -> ImportResult<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, img.width, img.height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc
+            .write_header()
+            .map_err(|e| bad(format!("the PNG could not be written: {e}")))?;
+        w.write_image_data(&img.data)
+            .map_err(|e| bad(format!("the PNG could not be written: {e}")))?;
+    }
+    Ok(out)
+}
+
+fn decode_png(bytes: &[u8], max_side: u32) -> ImportResult<Rgb> {
+    let limit = usize::try_from(max_side).unwrap_or(2000);
     let mut d = png::Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
         png::Limits {
@@ -65,8 +141,8 @@ fn decode_png(bytes: &[u8]) -> ImportResult<Rgb> {
         let info = reader.info();
         (info.width, info.height, info.animation_control.is_some())
     };
-    if w > MAX_LOGO_SIDE || h > MAX_LOGO_SIDE {
-        return Err(too_big(u64::from(w), u64::from(h)));
+    if w > max_side || h > max_side {
+        return Err(too_big(u64::from(w), u64::from(h), max_side));
     }
     if w == 0 || h == 0 {
         return Err(bad("the image has no pixels"));
@@ -133,11 +209,11 @@ fn pixels(w: u32, h: u32) -> ImportResult<usize> {
     usize::try_from(u64::from(w) * u64::from(h)).map_err(|_| bad("the image is too large"))
 }
 
-fn decode_jpeg(bytes: &[u8]) -> ImportResult<Rgb> {
+fn decode_jpeg(bytes: &[u8], max_side: u32) -> ImportResult<Rgb> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
-    let side = usize::try_from(MAX_LOGO_SIDE).unwrap_or(2000);
+    let side = usize::try_from(max_side).unwrap_or(2000);
     let options = DecoderOptions::default()
         .set_max_width(side)
         .set_max_height(side)
@@ -147,7 +223,7 @@ fn decode_jpeg(bytes: &[u8]) -> ImportResult<Rgb> {
         let text = format!("{e:?}");
         if text.contains("width") || text.contains("height") || text.contains("Large") {
             bad(format!(
-                "the image is larger than {MAX_LOGO_SIDE} × {MAX_LOGO_SIDE} pixels"
+                "the image is larger than {max_side} × {max_side} pixels"
             ))
         } else {
             bad(format!("the JPEG could not be read: {text}"))
@@ -158,8 +234,8 @@ fn decode_jpeg(bytes: &[u8]) -> ImportResult<Rgb> {
         u32::try_from(w).map_err(|_| bad("the image is too large"))?,
         u32::try_from(h).map_err(|_| bad("the image is too large"))?,
     );
-    if w > MAX_LOGO_SIDE || h > MAX_LOGO_SIDE {
-        return Err(too_big(u64::from(w), u64::from(h)));
+    if w > max_side || h > max_side {
+        return Err(too_big(u64::from(w), u64::from(h), max_side));
     }
     if w == 0 || h == 0 {
         return Err(bad("the image has no pixels"));
@@ -232,6 +308,15 @@ mod tests {
                 .contains("512 KB")
         );
         let packed = deflate(&rgb.data);
+        // Book icons: a 2 MB limit, centre crop and scale to 128 × 128.
+        let wide = decode_image(&solid_png(400, 300, [10, 20, 30]), 2 << 20, 2000).unwrap();
+        let t = square_thumbnail(&wide, 128).unwrap();
+        assert_eq!((t.width, t.height, t.data.len()), (128, 128, 128 * 128 * 3));
+        assert_eq!(&t.data[..3], &[10, 20, 30]);
+        let back = decode_logo(&encode_png(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        let tiny = square_thumbnail(&decode_logo(&solid_png(3, 5, [1, 2, 3])).unwrap(), 128);
+        assert_eq!(tiny.unwrap().data.len(), 128 * 128 * 3);
         assert_eq!(inflate(&packed, 1 << 20).unwrap(), rgb.data);
     }
 }

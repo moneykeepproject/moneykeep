@@ -10,7 +10,7 @@ use crate::{CommandError, CommandResult, Ctx, ENABLED_KEY, Registry, is_module_e
 pub(crate) fn register(r: &mut Registry) {
     r.add(
         "book.info",
-        "Show the book's name, base currency and schema version",
+        "Show the book's name, base currency, schema version and profile (description, icon, tile colour)",
         false,
         book_info,
     );
@@ -52,15 +52,7 @@ pub(crate) fn register(r: &mut Registry) {
 pub(crate) struct NoArgs {}
 
 fn book_info(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
-    let info = ctx.tx.info()?;
-    let mut v = serde_json::to_value(&info)?;
-    if let Some(o) = v.as_object_mut() {
-        o.insert(
-            "opening_balances_account".into(),
-            json!(ctx.tx.opening_account_id()?),
-        );
-    }
-    Ok(v)
+    crate::book_profile::info_json(ctx)
 }
 
 fn module_list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {

@@ -206,7 +206,7 @@ fn apply(
     // Settings and the book first, then account creations/changes, transactions, and
     // account deletions last (so splits always point at existing accounts).
     let rank = |(k, id): &(Kind, String)| match k {
-        Kind::Setting | Kind::Book => 0,
+        Kind::Setting | Kind::Book | Kind::BookName => 0,
         // Import/rule/reconciliation documents never constrain ledger validation.
         Kind::ImportBatch
         | Kind::ImportRow
@@ -327,7 +327,8 @@ fn apply(
                         "bad setting snapshot {id}"
                     )));
                 }
-                if key != ENABLED_KEY && module != CORE {
+                // The book's own settings (fiscal year, profile) need no module.
+                if key != ENABLED_KEY && module != CORE && module != crate::book_profile::MODULE {
                     known_module(module)?;
                     if !is_module_enabled(ctx.tx, module)? {
                         return Err(CommandError::Rejected(format!(
@@ -380,6 +381,20 @@ fn apply(
                     return Err(stale(entry, "a stored record"));
                 }
                 ctx.save_doc(table, id, tgt.as_ref())?;
+            }
+            Kind::BookName => {
+                let name_of = |v: Option<&Value>| -> Option<String> {
+                    v.and_then(|v| v.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                let (Some(exp), Some(tgt)) = (name_of(exp), name_of(tgt)) else {
+                    return Err(CommandError::Integrity("bad book name snapshot".into()));
+                };
+                if ctx.tx.info()?.name != exp {
+                    return Err(stale(entry, "the book name"));
+                }
+                ctx.save_book_name(&tgt)?;
             }
             Kind::Book => {
                 let date_of = |v: Option<&Value>| -> CommandResult<Option<Date>> {

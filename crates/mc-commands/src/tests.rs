@@ -10,6 +10,7 @@ mod accounts_spec;
 mod advanced_spec;
 mod audit_spec;
 mod balances_spec;
+mod book_profile_spec;
 mod brokerage_spec;
 mod budgets_spec;
 mod connect_spec;

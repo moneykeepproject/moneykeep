@@ -533,6 +533,13 @@ impl WriteTx<'_> {
             .transpose()
     }
 
+    /// Rename the book (app-desktop.md revision 26); the file is never renamed.
+    pub fn set_name(&self, name: &str) -> StoreResult<()> {
+        self.tx
+            .execute("UPDATE book SET name = ?1", params![name])?;
+        Ok(())
+    }
+
     pub fn set_closing_date(&self, date: Option<Date>) -> StoreResult<()> {
         self.tx.execute(
             "UPDATE book SET closing_date = ?1",

@@ -386,6 +386,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         let pattern = widgets::date_width_with(ui, 8.0, true);
         c.min = values.max(pattern).max(c.min);
     }
+    // The amount columns are as wide as their content (layout rule 1): the longest
+    // amount loaded, at least a five-digit one, and their header.
+    let (amount_w, balance_w) = amount_widths(ui, &app.register);
+    for (k, c) in cols.iter_mut().enumerate().skip(6) {
+        let content = if k == 8 { balance_w } else { amount_w };
+        c.min = content.max(crate::layout::text_width(ui, c.title, 8.0));
+    }
     if app.register.vendor_on {
         cols.push(Col::fixed("Vendor", 130.0, Align::Left));
     }
@@ -556,11 +563,33 @@ fn scroll_style() -> egui::style::ScrollStyle {
 }
 
 /// The register's column spans for the current width, leaving the scroll bar's
-/// gutter free.
+/// gutter free. At large text sizes Payee, Category and Memo give way below their
+/// usual 8-character minimum so that the amounts and Balance stay in the window.
 fn spans(ui: &Ui, cols: &[Col]) -> Vec<(f32, f32)> {
     let width =
         crate::layout::remaining(ui.available_width(), scroll_style().allocated_width(), 0.0);
-    crate::layout::columns_in(ui, cols, width, GAP)
+    let hard_min = crate::layout::text_width(ui, "abc", 6.0);
+    crate::layout::columns_fitting(ui, cols, width, GAP, hard_min)
+}
+
+/// Widths of the amount columns and of Balance: the longest amount loaded (rows and
+/// scheduled rows, as shown), at least `99,999.99` / `-99,999.99`, plus padding.
+fn amount_widths(ui: &Ui, st: &RegisterState) -> (f32, f32) {
+    let (mut amount, mut balance) = (9, 10);
+    let rows = st
+        .pages
+        .values()
+        .flatten()
+        .chain(st.filtered.iter().flatten())
+        .chain(st.scheduled.iter());
+    for r in rows {
+        amount = amount.max(fmt::group(unsigned(r.str("amount"))).chars().count());
+        balance = balance.max(fmt::group(r.str("balance")).chars().count());
+    }
+    (
+        crate::layout::mono_width(ui, amount, 12.0),
+        crate::layout::mono_width(ui, balance, 12.0),
+    )
 }
 
 fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {

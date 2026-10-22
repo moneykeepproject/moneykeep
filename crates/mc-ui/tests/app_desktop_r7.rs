@@ -181,8 +181,18 @@ fn app_desktop_at54_number_font_lists_only_monospace() {
     assert!(has(&h, "Interface font: Test Sans") && has(&h, "Interface font: Test Mono"));
 }
 
-fn window(size: egui::Vec2) -> egui::Rect {
-    egui::Rect::from_min_size(egui::Pos2::ZERO, size)
+/// The window in points: node rects are in points, so at 200 % a 1400×900 window is
+/// 700×450 points.
+#[allow(clippy::float_arithmetic)]
+fn window(h: &H, size: egui::Vec2) -> egui::Rect {
+    let ppp = h.ctx.pixels_per_point();
+    let w = egui::Rect::from_min_size(egui::Pos2::ZERO, size / ppp);
+    assert!(
+        (h.ctx.content_rect().width() - w.width()).abs() < 1.0,
+        "{w:?} / {:?}",
+        h.ctx.content_rect()
+    );
+    w
 }
 
 fn no_cut_amounts(h: &H, what: &str) {
@@ -234,7 +244,7 @@ fn app_desktop_at55_layout_at_large_text_sizes() {
         );
         h.run();
         h.run();
-        let w = window(size);
+        let w = window(&h, size);
         // The account list is in the rail's pane (revision 23), which floats over
         // the main area and slides away once the register opens.
         open_register(&mut h, "Assets:Checking");
@@ -274,7 +284,10 @@ fn app_desktop_at56_settings_sections() {
     assert!(has(&h, "Text size 100 %"));
     click(&mut h, "Security");
     let r = h.get_by_label("Protect with a password…").rect();
-    assert!(window(egui::vec2(1400.0, 900.0)).contains_rect(r), "{r:?}");
+    assert!(
+        window(&h, egui::vec2(1400.0, 900.0)).contains_rect(r),
+        "{r:?}"
+    );
     assert!(has(&h, "Lock after"));
     // The last section is remembered per user.
     assert_eq!(h.state().config.settings_section, "Security");

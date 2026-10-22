@@ -220,6 +220,59 @@ pub fn text_width(ui: &egui::Ui, text: &str, extra: f32) -> f32 {
     w.ceil() + extra
 }
 
+/// Width of `chars` characters of monospaced text (amounts) plus `extra`.
+pub fn mono_width(ui: &egui::Ui, chars: usize, extra: f32) -> f32 {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let w = ui
+        .painter()
+        .layout_no_wrap("0".repeat(chars.min(64)), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    w.ceil() + extra
+}
+
+/// [`columns_in`] for a table that must fit its width (the register, layout rule 1):
+/// when the fixed columns and the text columns' floors do not fit, the floors give
+/// way proportionally, down to `hard_min` each (text and headers then truncate with
+/// an ellipsis and show the full text in a tooltip).
+pub fn columns_fitting(
+    ui: &egui::Ui,
+    cols: &[Col],
+    total: f32,
+    gap: f32,
+    hard_min: f32,
+) -> Vec<(f32, f32)> {
+    let mut cols: Vec<Col> = cols
+        .iter()
+        .map(|c| {
+            let mut c = *c;
+            if c.flex > 0.0 {
+                c.floor = text_floor(ui, c.title);
+            }
+            c
+        })
+        .collect();
+    let gaps = gap * cols.len().saturating_sub(1) as f32;
+    let fixed: f32 = cols.iter().filter(|c| c.flex == 0.0).map(|c| c.min).sum();
+    let flex: Vec<f32> = cols
+        .iter()
+        .filter(|c| c.flex > 0.0)
+        .map(|c| c.floor)
+        .collect();
+    let floors: f32 = flex.iter().sum();
+    let hard = hard_min * flex.len() as f32;
+    let room = total - gaps - fixed;
+    if room < floors && floors > hard {
+        let f = ((room - hard) / (floors - hard)).clamp(0.0, 1.0);
+        for c in cols.iter_mut().filter(|c| c.flex > 0.0) {
+            let floor = hard_min + (c.floor - hard_min).max(0.0) * f;
+            c.floor = floor;
+            c.min = c.min.min(floor);
+        }
+    }
+    columns(&cols, total, gap)
+}
+
 /// Width of a checkbox with a one-line label.
 pub fn checkbox_width(ui: &egui::Ui, label: &str) -> f32 {
     let s = ui.spacing();

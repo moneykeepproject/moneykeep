@@ -20,12 +20,10 @@ use serde_json::json;
 
 type H = egui_kittest::Harness<'static, App>;
 
-/// The rail's width in points.
-const RAIL: f32 = 40.0;
-
-/// The rail's right edge (the harness's root has a small margin before it).
+/// The rail's right edge (the harness's root has a small margin before it; the
+/// separator line takes the last point).
 fn rail_right(h: &H) -> f32 {
-    rail_tab(h, "All accounts").rect().left() + RAIL
+    rail_tab(h, "All accounts").rect().right() + 1.0
 }
 
 /// The standard chart with money in checking and on the card.
@@ -513,6 +511,9 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
             assert!(window.contains_rect(r), "{amount} at {r:?}");
         }
     }
+    // The rail stops growing at about 48 logical pixels (24 points at 200 %).
+    let rail_w = rail - rail_tab(&h, "All accounts").rect().left();
+    assert!(rail_w <= 48.0 / 2.0 + 1.0, "rail {rail_w} points");
     // In a window this narrow the pinned pane floats instead of docking, so the main
     // area keeps all its room beside the rail (and the pane stays open).
     assert!(
@@ -524,4 +525,28 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
     h.run();
     wait(&mut h, 2.0);
     assert!(has(&h, "Account Assets:Checking"), "pinned: stays open");
+    // The main area keeps layout rule 1 with the rail present: the register's Balance
+    // column and the entry row's save button fit, no amount truncated. (The pinned
+    // pane is closed to look at the register, as a user would.)
+    open_register(&mut h, "Assets:Checking");
+    click(&mut h, "Close account list");
+    h.run();
+    for label in ["Balance", "Add entry", "Spent", "Received"] {
+        let r = h.get_by_label(label).rect();
+        assert!(
+            window.contains_rect(r),
+            "{label} at {r:?} outside {window:?}"
+        );
+    }
+    for amount in ["1,000.00", "-35.94"] {
+        for r in h.query_all_by_label(amount).map(|n| n.rect()) {
+            assert!(window.contains_rect(r), "{amount} at {r:?}");
+        }
+    }
+    let cut: Vec<String> = texts(&h)
+        .into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| t.contains('…') && t.chars().any(|c| c.is_ascii_digit()))
+        .collect();
+    assert!(cut.is_empty(), "register: truncated amounts {cut:?}");
 }

@@ -9,8 +9,21 @@ use super::home::{self, GROUPS};
 use super::icons::{self, Icon};
 use super::{App, View};
 
-/// Width of the rail in points (scaled with the text size by egui's zoom).
-pub(crate) const RAIL_WIDTH: f32 = 40.0;
+/// Width of the rail in points at normal text sizes (scaled with the text size by
+/// egui's zoom).
+const RAIL_WIDTH: f32 = 40.0;
+/// At large text sizes the rail stops growing at about this many logical pixels,
+/// so the main area keeps its room (layout rule 1).
+const RAIL_MAX_PIXELS: f32 = 48.0;
+/// The narrowest the rail gets, in points.
+const RAIL_MIN: f32 = 24.0;
+/// The icons' size in points at most.
+const ICON: f32 = 18.0;
+
+/// The rail's width in points at the current zoom (text size).
+fn rail_width(ctx: &egui::Context) -> f32 {
+    (RAIL_MAX_PIXELS / ctx.zoom_factor().max(0.5)).clamp(RAIL_MIN, RAIL_WIDTH)
+}
 /// Height of one tab.
 const TAB_HEIGHT: f32 = 36.0;
 /// The pane's width when the user has not resized it.
@@ -154,7 +167,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let data = home::sidebar_data(app);
     let rail = egui::Panel::left("accounts-rail")
-        .exact_size(RAIL_WIDTH)
+        .exact_size(rail_width(&ctx))
         .resizable(false)
         .show_separator_line(true)
         .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -244,9 +257,11 @@ fn tabs(app: &mut App, ui: &mut Ui, data: &home::SidebarData, now: f64, esc: boo
             );
         }
         let text = visuals.text_color();
+        // The icon keeps its size in a narrowed rail, within the tab.
+        let side = (rect.width() - 6.0).clamp(8.0, ICON);
         icons::paint(
             painter,
-            rect.shrink2(vec2(6.0, 8.0)),
+            Rect::from_center_size(rect.center(), vec2(side, side)),
             icons::for_group(tab),
             text,
         );

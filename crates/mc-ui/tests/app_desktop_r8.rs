@@ -204,11 +204,14 @@ fn app_desktop_at61_window_and_panel_widths_round_trip() {
     );
     h.run();
     assert_eq!(h.state().config.panels.sidebar, Some(320));
+    // The accounts pane (revision 23) opens at that width, right of the 40-point rail.
+    open_pane(&mut h, "All accounts");
+    assert_eq!(h.state().config.panels.sidebar, Some(320));
     let books = h.get_by_label("Account Checking").rect();
     let ppp = h.ctx.pixels_per_point();
     assert!(
-        books.max.x <= 320.0 * ppp,
-        "sidebar content inside 320: {books:?}"
+        books.max.x <= (40.0 + 320.0) * ppp && books.min.x >= 40.0 * ppp,
+        "account list inside the 320-wide pane: {books:?}"
     );
     // … and Reset display settings forgets panel widths, not the window.
     click(&mut h, "Settings");

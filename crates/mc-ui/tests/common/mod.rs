@@ -273,9 +273,44 @@ pub fn events(h: &mut Harness<'static, App>) -> Vec<AppEvent> {
     h.state_mut().take_events()
 }
 
-/// Open the register of an account through the sidebar.
+/// Open the register of an account through the accounts pane (revision 23): the
+/// All accounts tab opens the pane when the account is not already shown.
 pub fn open_register(h: &mut Harness<'static, App>, full_name: &str) {
-    click(h, &format!("Account {full_name}"));
+    let label = format!("Account {full_name}");
+    if !has(h, &label) {
+        open_pane(h, "All accounts");
+    }
+    click(h, &label);
+}
+
+/// A rail tab by its group name ("All accounts", "Cash & bank", …); group tabs'
+/// accessible names carry the total after a comma.
+pub fn rail_tab<'h>(h: &'h Harness<'static, App>, group: &str) -> egui_kittest::Node<'h> {
+    let prefix = format!("{group},");
+    h.query_all_by_role(egui::accesskit::Role::Tab)
+        .find(|n| {
+            let l = n.accesskit_node().label().unwrap_or_default();
+            l == group || l.starts_with(&prefix)
+        })
+        .unwrap_or_else(|| panic!("no rail tab {group}"))
+}
+
+/// Click a rail tab, opening (or closing) the accounts pane on its group.
+pub fn open_pane(h: &mut Harness<'static, App>, group: &str) {
+    rail_tab(h, group).click();
+    h.run();
+}
+
+/// A config with the accounts pane pinned open on All accounts: the layout the
+/// app had before revision 23 (an always-visible account list beside the main
+/// area).
+pub fn pinned_config(mut config: UserConfig) -> UserConfig {
+    config.accounts_pane = mc_ui::AccountsPaneConfig {
+        pinned: true,
+        group: String::new(),
+        open: true,
+    };
+    config
 }
 
 /// Labels of every node whose label contains `part`.

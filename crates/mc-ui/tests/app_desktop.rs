@@ -44,9 +44,10 @@ fn app_desktop_at1_create_book_from_start_screen() {
     h.run();
     assert_eq!(h.state().screen(), Screen::Main);
     assert!(has(&h, "Household"), "book name in the top bar");
+    open_pane(&mut h, "All accounts");
     assert!(
         has(&h, "Account Opening Balances"),
-        "Opening Balances in the sidebar"
+        "Opening Balances in the accounts pane"
     );
     assert!(path.exists());
     assert_eq!(h.state().config.recent, [path.to_str().unwrap().to_owned()]);
@@ -64,6 +65,7 @@ fn app_desktop_at2_new_account_with_opening_balance() {
     type_into(&mut h, "Opening balance date", "2026-10-01");
     click(&mut h, "Create account");
     assert!(!has(&h, "Create account"), "dialog closed");
+    open_pane(&mut h, "All accounts");
     assert!(has(&h, "Account Checking"));
     assert!(!labels_containing(&h, "1,000.00").is_empty());
     let txns = cmd(&mut h, "txn.list", json!({"account": "Checking"}));
@@ -497,6 +499,7 @@ fn app_desktop_at14_sidebar_groups_and_net_worth() {
     }
     h.state_mut().navigate(mc_ui::View::Home);
     h.run();
+    open_pane(&mut h, "All accounts");
     assert!(
         has(&h, "Cash & bank  3,500.00"),
         "{:?}",
@@ -724,6 +727,7 @@ fn app_desktop_at20_sidebar_totals() {
         {"account": "Assets:Checking", "value": "2000.00"}, {"account": "Salary", "value": "-2000.00"}]}),
     );
     h.run();
+    open_pane(&mut h, "All accounts");
     assert!(
         labels_containing(&h, " total").is_empty(),
         "{:?}",
@@ -734,8 +738,12 @@ fn app_desktop_at20_sidebar_totals() {
         "{:?}",
         labels_containing(&h, "  ")
     );
-    assert!(has(&h, "Categories"), "Categories heading without a total");
-    click(&mut h, "Categories");
+    // The Categories heading (not its rail tab) has no total.
+    let heading = h
+        .query_all_by_label("Categories")
+        .find(|n| n.accesskit_node().role() != egui::accesskit::Role::Tab);
+    heading.expect("Categories heading without a total").click();
+    h.run();
     assert!(
         has(&h, "Income  2,000.00"),
         "{:?}",

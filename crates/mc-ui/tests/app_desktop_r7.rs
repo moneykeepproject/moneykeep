@@ -235,11 +235,14 @@ fn app_desktop_at55_layout_at_large_text_sizes() {
         h.run();
         h.run();
         let w = window(size);
-        // The sidebar collapses to a toggle; the register stays reachable.
-        assert!(has(&h, "Show account list"), "{percent} %: sidebar toggle");
-        click(&mut h, "Show account list");
-        click(&mut h, "Account Assets:Checking");
-        click(&mut h, "Hide account list");
+        // The account list is in the rail's pane (revision 23), which floats over
+        // the main area and slides away once the register opens.
+        open_register(&mut h, "Assets:Checking");
+        h.run();
+        assert!(
+            !has(&h, "Account Assets:Checking"),
+            "{percent} %: the pane slid away"
+        );
         for label in ["Balance", "Add entry"] {
             let r = h.get_by_label(label).rect();
             assert!(

@@ -113,6 +113,7 @@ fn app_desktop_at48_unlock_prompt_wrong_then_right() {
     click(&mut h, "Open");
     h.run();
     assert_eq!(h.state().screen(), Screen::Main);
+    open_pane(&mut h, "All accounts");
     assert!(has(&h, "Account Assets") || has_contains(&h, "Checking"));
     // Opening it again from another session is refused while it is open.
     let e = Session::open_with(
@@ -211,7 +212,9 @@ fn app_desktop_at50_lock_after_idle() {
 
 #[test]
 fn app_desktop_at51_net_worth_last_column_scrollbar_and_axis_labels() {
-    let (app, book) = new_book_app();
+    // The account list pinned open beside the main area, as it was when this test
+    // was written, so the periods do not fit.
+    let (app, book) = new_book_app_with(pinned_config(iso_config()));
     std::mem::forget(book);
     let mut h = harness(app);
     h.set_size(egui::vec2(1200.0, 800.0));

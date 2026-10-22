@@ -684,6 +684,10 @@ fn app_desktop_at43_period_columns_scroll_with_fixed_category_and_total() {
     let mut h = reports_book();
     let size = egui::vec2(1200.0, 800.0);
     h.set_size(size);
+    // The account list pinned beside the main area (as when this test was written),
+    // so the periods do not fit.
+    open_pane(&mut h, "All accounts");
+    click(&mut h, "Keep open");
     click(&mut h, "Reports");
     click(&mut h, "Income & expenses");
     preset(&mut h, "This year");

@@ -1,4 +1,4 @@
-//! Start screen, sidebar and Home.
+//! Start screen, the account list (shown in the accounts pane) and Home.
 
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
@@ -344,7 +344,17 @@ fn account_line(app: &mut App, ui: &mut Ui, a: &Value, balances: &[(String, Stri
     });
 }
 
-pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
+/// What the account list shows: accounts, their display balances and whether a
+/// brokerage account has a holding without a price.
+#[derive(Debug, Default)]
+pub(crate) struct SidebarData {
+    pub list: Vec<Value>,
+    pub balances: Vec<(String, String)>,
+    pub unpriced: bool,
+}
+
+/// The accounts the list shows, with their balances.
+pub(crate) fn sidebar_data(app: &mut App) -> SidebarData {
     let archived = app.sidebar.show_archived;
     let (mut list, mut balances) = accounts_with_balances(app, archived);
     // With investments on, brokerage accounts show their total market value (cash
@@ -360,62 +370,95 @@ pub(crate) fn sidebar(app: &mut App, ui: &mut Ui) {
             unpriced |= acc.at("unpriced").as_bool() == Some(true);
         }
     }
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for (gi, group) in GROUPS.iter().enumerate() {
-            let members = group_members(&list, gi);
-            if members
-                .iter()
-                .all(|a| a.at("placeholder").as_bool() == Some(true))
-            {
-                continue;
+    SidebarData {
+        list,
+        balances,
+        unpriced,
+    }
+}
+
+/// A group's heading ("Cash & bank  1,234.00"; Categories only its name), or `None`
+/// when the group has no account to show.
+pub(crate) fn group_title(data: &SidebarData, gi: usize) -> Option<String> {
+    let group = GROUPS.get(gi)?;
+    let members = group_members(&data.list, gi);
+    if members
+        .iter()
+        .all(|a| a.at("placeholder").as_bool() == Some(true))
+    {
+        return None;
+    }
+    // The heading carries the total; Categories has none (income plus expenses
+    // means nothing), only its Income and Expenses sub-totals.
+    Some(if gi == GROUPS.len() - 1 {
+        (*group).to_owned()
+    } else if gi == 2 && data.unpriced {
+        format!(
+            "{group}  {}  (no price)",
+            fmt::group(&sum_of(&members, &data.balances))
+        )
+    } else {
+        format!("{group}  {}", fmt::group(&sum_of(&members, &data.balances)))
+    })
+}
+
+/// A group's total as the heading shows it (`None` for Categories).
+pub(crate) fn group_total(data: &SidebarData, gi: usize) -> Option<String> {
+    (gi + 1 < GROUPS.len())
+        .then(|| fmt::group(&sum_of(&group_members(&data.list, gi), &data.balances)))
+}
+
+/// The account list: every group (`only` = `None`, as the sidebar always showed
+/// it) or one group, then "Show archived".
+pub(crate) fn sidebar(app: &mut App, ui: &mut Ui, data: &SidebarData, only: Option<usize>) {
+    let SidebarData { list, balances, .. } = data;
+    egui::ScrollArea::vertical()
+        .id_salt("account-list")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (gi, group) in GROUPS.iter().enumerate() {
+                if only.is_some_and(|o| o != gi) {
+                    continue;
+                }
+                let Some(title) = group_title(data, gi) else {
+                    continue;
+                };
+                let members = group_members(list, gi);
+                let categories = gi == GROUPS.len() - 1;
+                egui::CollapsingHeader::new(RichText::new(title).strong())
+                    .id_salt((group, only.is_some()))
+                    .default_open(!categories || only.is_some())
+                    .show(ui, |ui| {
+                        if categories {
+                            for (sub, ty) in [("Income", "income"), ("Expenses", "expense")] {
+                                let part: Vec<&Value> = members
+                                    .iter()
+                                    .copied()
+                                    .filter(|a| a.str("type") == ty)
+                                    .collect();
+                                if part.is_empty() {
+                                    continue;
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{sub}  {}",
+                                        fmt::group(&sum_of(&part, balances))
+                                    ))
+                                    .strong(),
+                                );
+                                for a in part {
+                                    account_line(app, ui, a, balances);
+                                }
+                            }
+                        } else {
+                            for a in members {
+                                account_line(app, ui, a, balances);
+                            }
+                        }
+                    });
             }
-            let categories = gi == GROUPS.len() - 1;
-            // The heading carries the total; Categories has none (income plus
-            // expenses means nothing), only its Income and Expenses sub-totals.
-            let title = if categories {
-                (*group).to_owned()
-            } else if gi == 2 && unpriced {
-                format!(
-                    "{group}  {}  (no price)",
-                    fmt::group(&sum_of(&members, &balances))
-                )
-            } else {
-                format!("{group}  {}", fmt::group(&sum_of(&members, &balances)))
-            };
-            egui::CollapsingHeader::new(RichText::new(title).strong())
-                .id_salt(group)
-                .default_open(!categories)
-                .show(ui, |ui| {
-                    if categories {
-                        for (sub, ty) in [("Income", "income"), ("Expenses", "expense")] {
-                            let part: Vec<&Value> = members
-                                .iter()
-                                .copied()
-                                .filter(|a| a.str("type") == ty)
-                                .collect();
-                            if part.is_empty() {
-                                continue;
-                            }
-                            ui.label(
-                                RichText::new(format!(
-                                    "{sub}  {}",
-                                    fmt::group(&sum_of(&part, &balances))
-                                ))
-                                .strong(),
-                            );
-                            for a in part {
-                                account_line(app, ui, a, &balances);
-                            }
-                        }
-                    } else {
-                        for a in members {
-                            account_line(app, ui, a, &balances);
-                        }
-                    }
-                });
-        }
-        ui.checkbox(&mut app.sidebar.show_archived, "Show archived");
-    });
+            ui.checkbox(&mut app.sidebar.show_archived, "Show archived");
+        });
 }
 
 // ----- home ----------------------------------------------------------------------

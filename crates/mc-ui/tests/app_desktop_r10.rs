@@ -115,13 +115,18 @@ fn app_desktop_at70_holdings_tab_and_sidebar() {
             labels_containing(&h, "VTI")
         );
     }
+    // The accounts pane (revision 23) lists the brokerage account at market value.
+    open_pane(&mut h, "All accounts");
     assert!(
         has(&h, "Investments  5,667.50"),
         "{:?}",
         labels_containing(&h, "Investments")
     );
-    // Security accounts are not listed in the sidebar.
+    assert!(has(&h, "Account Assets:Brokerage"));
+    // Security accounts are not listed in the account list.
     assert!(!has(&h, "Account Assets:Brokerage:VTI"));
+    open_pane(&mut h, "All accounts");
+    assert!(!has(&h, "Account Assets:Brokerage"), "the pane closed");
     // Clicking a holding opens its lots.
     h.get_by_label_contains("Holding VTI").click();
     h.run();
@@ -190,6 +195,7 @@ fn app_desktop_at72_update_prices_refreshes_holdings() {
     assert!(!has(&h, "Price VTI"), "the grid closed");
     open_register(&mut h, "Assets:Brokerage");
     assert!(h.query_all_by_label("793.00").count() >= 1, "6.1 × 130.00");
+    open_pane(&mut h, "Investments");
     assert!(has(&h, "Investments  5,698.00"));
 }
 

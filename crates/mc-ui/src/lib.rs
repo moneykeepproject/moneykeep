@@ -13,7 +13,7 @@ mod views;
 
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
 pub use theme::{Density, Theme};
-pub use views::{App, AppEvent, FileRequest, Screen, UserConfig, View};
+pub use views::{AccountsPaneConfig, App, AppEvent, FileRequest, Screen, UserConfig, View};
 
 /// An installed font family offered in Settings → Display.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,4 +1,5 @@
-//! The application shell: start screen, top bar, sidebar, navigation and shortcuts.
+//! The application shell: start screen, top bar, accounts rail, navigation and
+//! shortcuts.
 //! Each view lives in its own module.
 
 mod accounts;
@@ -11,12 +12,14 @@ mod dimensions;
 mod display;
 mod history;
 mod home;
+mod icons;
 mod iif;
 mod import;
 mod inv_import;
 mod investments;
 mod period_table;
 mod purchases;
+mod rail;
 mod reconcile;
 mod register;
 mod reports;
@@ -36,6 +39,7 @@ use crate::{Backend, UiError};
 use widgets::Json;
 
 pub use import::FileRequest;
+pub use rail::AccountsPaneConfig;
 
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +162,10 @@ pub struct UserConfig {
     /// `mc_core::datefmt::PATTERNS`; anything else reads as the default.
     #[serde(default = "default_date_format")]
     pub date_format: String,
+    /// The accounts pane: pinned, last group, open when pinned (revision 23). Its
+    /// width is `panels.sidebar`.
+    #[serde(default)]
+    pub accounts_pane: AccountsPaneConfig,
 }
 
 fn default_date_format() -> String {
@@ -187,6 +195,7 @@ impl Default for UserConfig {
             settings_section: String::new(),
             edit_popup: true,
             date_format: default_date_format(),
+            accounts_pane: AccountsPaneConfig::default(),
         }
     }
 }
@@ -227,8 +236,8 @@ pub struct App {
     purchases: purchases::PurchasesState,
     defs: definitions::DefState,
     fonts: display::FontState,
-    /// The sidebar is shown in a narrow window (it collapses to a toggle there).
-    sidebar_open: bool,
+    /// The accounts rail's pane (revision 23).
+    pane: rail::PaneState,
     /// Failures from the last `schedule.run_due`, listed under Attention.
     schedule_failures: Vec<String>,
     /// The current date for views and commands; tests inject one.
@@ -253,7 +262,6 @@ pub struct App {
 
 fn kind_salt(kind: PanelKind) -> &'static str {
     match kind {
-        PanelKind::Sidebar => "sidebar",
         PanelKind::Reports => "reports-list",
         PanelKind::Settings => "settings-list",
     }
@@ -262,7 +270,6 @@ fn kind_salt(kind: PanelKind) -> &'static str {
 /// The panels whose widths are remembered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelKind {
-    Sidebar,
     Reports,
     Settings,
 }
@@ -283,6 +290,7 @@ impl App {
         } else {
             Screen::Start
         };
+        let pane = rail::PaneState::from_config(&config.accounts_pane);
         let mut app = Self {
             backend,
             config,
@@ -315,7 +323,7 @@ impl App {
             sales: sales::SalesState::default(),
             purchases: purchases::PurchasesState::default(),
             fonts: display::FontState::default(),
-            sidebar_open: false,
+            pane,
             schedule_failures: Vec::new(),
             today_override: None,
             budgets_on: (0, false),
@@ -767,7 +775,6 @@ impl App {
 
     fn panel_slot(&mut self, kind: PanelKind) -> &mut Option<u32> {
         match kind {
-            PanelKind::Sidebar => &mut self.config.panels.sidebar,
             PanelKind::Reports => &mut self.config.panels.reports,
             PanelKind::Settings => &mut self.config.panels.settings,
         }
@@ -809,9 +816,11 @@ impl App {
         }
     }
 
-    /// Forget remembered panel widths (Reset display settings; not the window).
+    /// Forget remembered panel widths and the accounts pane's settings (Reset
+    /// display settings; not the window).
     pub(crate) fn reset_panels(&mut self) {
         self.config.panels = crate::PanelWidths::default();
+        self.reset_pane();
         self.panel_gen = self.panel_gen.wrapping_add(1);
     }
 
@@ -920,11 +929,8 @@ impl App {
                 }
             });
         }
-        // In a narrow window (large text) the sidebar collapses to a toggle.
-        let narrow = crate::layout::narrow(ui.ctx().content_rect().width());
-        if !narrow || self.sidebar_open {
-            self.remembered_panel(ui, PanelKind::Sidebar, 260.0, home::sidebar);
-        }
+        // The accounts rail and its pane (revision 23), before the main area.
+        rail::show(self, ui);
         egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
             View::Home => home::home(self, ui),
             View::Register { account } | View::Reconcile { account }
@@ -959,21 +965,6 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         // Wraps onto a second line rather than pushing the window wider.
         ui.horizontal_wrapped(|ui| {
-            if crate::layout::narrow(ui.ctx().content_rect().width()) {
-                let label = if self.sidebar_open {
-                    "Hide account list"
-                } else {
-                    "Show account list"
-                };
-                if ui
-                    .button("Account list")
-                    .on_hover_text(label)
-                    .accessible_name(label)
-                    .clicked()
-                {
-                    self.sidebar_open = !self.sidebar_open;
-                }
-            }
             if ui
                 .add_enabled(!self.back.is_empty(), egui::Button::new("<"))
                 .accessible_name("Back")

@@ -1497,3 +1497,124 @@ Acceptance tests:
 126. Re-importing an OFX file whose rows now carry `DTUSER` earlier than the committed
      dates shows those rows as Date corrected with old → new, and committing changes
      the transactions' dates (audited; Undo restores them).
+
+## Revision 22 — dates in report and chart headings (2026-10-22, owner request)
+
+Revision 20 left report period headings alone. Now:
+
+- A period heading that is a **single date** (e.g. the net worth report's "today"
+  column, and the same point on charts) is written as the day and month of the
+  revision 20 date format, without the year (the year stays in the line above, as
+  now): `MM-DD-YYYY` → `10-19`; `MM/DD/YY` → `10/19`; `M/D/YYYY` → `10/19` without
+  leading zeros (`1/5`); `DD.MM.YYYY` → `19.10`; `D/M/YYYY` → `19/10`; year-first
+  formats → `10-19` with their own separator (`YYYYMMDD` → `10-19`); `DD-Mon-YYYY` →
+  `19-Oct`; `DD Mon YYYY` and `DD Month YYYY` → `19 Oct`; `Mon DD, YYYY` and
+  `Month DD, YYYY` → `Oct 19`.
+- Month headings ("Oct" with the year above), quarters ("Q4 2026") and years stay as
+  they are: a month name is not ambiguous in any format.
+- Report titles and subtitles that show a date range ("Oct 1, 2026 – Oct 22, 2026" or
+  ISO), and "as of" dates, use the full date format.
+- Budget screen month titles ("October 2026") are unchanged.
+- On-screen only: CSV and PDF output keep their present dates.
+
+Acceptance tests:
+
+127. The net worth report's single-date column under `MM-DD-YYYY` is headed `10-22`
+     with `2026` above; under `DD Mon YYYY`, `22 Oct`; a monthly report still shows
+     `Oct`.
+128. A report's date-range subtitle under `DD/MM/YYYY` reads `01/10/2026 – 22/10/2026`.
+
+## Revision 23 — accounts slide-out pane with group tabs (2026-10-22, owner request)
+
+Sources: egui documentation (panels, `Area`, animation helpers, tooltips), WCAG 2.2
+SC 1.4.13 (content on hover) and 2.1.1 (keyboard); owner request. Icons are
+MoneyKeep's own simple drawings.
+
+The left accounts sidebar becomes a narrow **tab rail** plus a **pane** that slides
+out from it.
+
+### Tab rail
+
+- Always visible at the window's left edge, about 40 logical pixels wide (scaled by
+  text size), full height below the top bar.
+- One tab per sidebar group that has at least one non-placeholder account, in sidebar
+  order, preceded by an **All accounts** tab:
+
+  | Tab | Icon (drawn as simple vector shapes in the text colour, not font glyphs) |
+  |---|---|
+  | All accounts | three stacked horizontal lines |
+  | Cash & bank | a building with columns |
+  | Credit cards | a card with a stripe |
+  | Investments | a rising line chart |
+  | Other assets | a house |
+  | Loans & other debts | a document with a corner fold |
+  | Equity | a balance scale |
+  | Categories | a tag |
+
+- **Hover** shows a tooltip with the group name and its total (as the group heading
+  shows today; Categories shows only its name). The tooltip appears with egui's usual
+  tooltip delay.
+- **Hover for 3 seconds** (pointer resting on the same tab, not moving off it) opens
+  the pane on that tab's group. A small progress cue is not required.
+- **Click** opens the pane on that group immediately; clicking the tab of the group
+  already shown closes the pane.
+- The active tab (the group the open pane shows) is highlighted; when the pane is
+  closed, no tab is highlighted.
+- Keyboard: the tabs are in the focus order before the main area; Enter or Space acts
+  like a click; Ctrl+B toggles the pane on the last group shown. Each tab's accessible
+  name is the group name (and total), role tab, with its selected state.
+- Tooltip and pane contents meet WCAG 1.4.13: the tooltip is dismissable with Esc and
+  stays while the pointer is over it.
+
+### Pane
+
+- Shows the accounts of the selected group exactly as the sidebar does today (heading
+  with total, account lines with balances, click opens the register, Categories split
+  into Income and Expenses, the "no price" marker); **All accounts** shows every group
+  as today's sidebar does. "Show archived" stays at the bottom of the pane.
+- Header line: the group name (strong) and two small icon buttons on the right:
+  **Pin** (pushpin; tooltip "Keep open" / "Let it slide away") and **Close** (×,
+  tooltip "Close"). Both drawn shapes.
+- **Slides** in and out horizontally from the rail's right edge over about 150 ms.
+- **Resizable** by dragging its right edge; the width is remembered per user (the
+  existing remembered sidebar width, revision 8) and restored when the pane next
+  opens, pinned or not.
+- **Unpinned (default):** the pane floats over the main area (does not move it), with
+  a shadow. It closes when the pointer has been outside both the rail and the pane
+  for about 1 second, on Esc, on Close, or after an account is clicked (the register
+  opens). It does not close while the user is dragging its edge, or while a text
+  field or menu inside it has focus.
+- **Pinned:** the pane is docked beside the rail and the main area is laid out to its
+  right (like today's sidebar). It stays open until Close, its tab is clicked again,
+  or Ctrl+B. Hover-to-open still switches groups when it is open.
+- Remembered per user (app config, debounced like other display settings): width,
+  pinned, last group shown, and — when pinned — whether it was open, so a pinned open
+  pane reopens at start-up. An unpinned pane always starts closed. **Reset display
+  settings** resets these too (unpinned, closed, All accounts, default width).
+- At the layout sizes of revision 7, the pinned pane follows layout rule 1; the
+  floating pane may cover the main area but never extends past the window, and its
+  width is capped at half the window width.
+- The Reports and Settings section lists are unchanged.
+
+### Acceptance tests
+
+129. The rail shows All accounts plus one tab per group with accounts; a book with no
+     credit-card account has no Credit cards tab.
+130. Hovering the Cash & bank tab shows a tooltip containing "Cash & bank" and its
+     total; after 3 seconds of hovering the pane is open on Cash & bank showing only
+     that group; moving off before 3 seconds leaves it closed.
+131. Clicking the Credit cards tab opens the pane on Credit cards at once; clicking it
+     again closes it.
+132. Unpinned: the pane overlays the main area (the main area's left edge does not
+     move); moving the pointer away for over a second closes it; clicking an account
+     opens its register and closes the pane.
+133. Pinned: the main area starts right of the pane; moving the pointer away leaves it
+     open; after a config round trip it reopens pinned, open, on the same group, at
+     the same width.
+134. Dragging the pane's edge to 300 then closing and reopening (and after a config
+     round trip) shows it at 300.
+135. Keyboard: tabbing reaches the rail tabs; Enter opens the pane; Esc closes an
+     unpinned pane; Ctrl+B toggles it.
+136. Reset display settings returns to unpinned, closed, All accounts, default width.
+137. At 200 % text size from 1400×900, rail icons and the pinned pane meet layout
+     rule 1 (no clipping or overlap).

@@ -895,7 +895,10 @@ fn at15_holdings_check_and_price() {
     assert_eq!(last["price"], "231.17", "{prices}");
     assert_eq!(last["source"], "SnapTrade");
     // The review offers a row for the difference; nothing is adjusted by itself.
-    let b = p.b.run("import.add_holding_row", json!({"batch": r["batch"], "security": "VTI"}));
+    let b = p.b.run(
+        "import.add_holding_row",
+        json!({"batch": r["batch"], "security": "VTI"}),
+    );
     let added = b["inv_rows"]
         .as_array()
         .unwrap()

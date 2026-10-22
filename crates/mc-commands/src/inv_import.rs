@@ -986,7 +986,11 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
         .ok_or_else(|| CommandError::Rejected("this batch did not come from a feed".into()))?;
     let rows = load_rows(ctx, &batch.id)?;
     let mut found = None;
-    for sec in batch.sections.iter().filter(|s| s.kind == SectionKind::Investment) {
+    for sec in batch
+        .sections
+        .iter()
+        .filter(|s| s.kind == SectionKind::Investment)
+    {
         let Some(account) = sec.account else { continue };
         for l in crate::connect::links_of(ctx, &feed)? {
             if l.account.as_deref() != Some(account.to_string().as_str()) {
@@ -1008,7 +1012,10 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
         }
     }
     let (si, as_of, d) = found.ok_or_else(|| {
-        CommandError::NotFound(format!("a holdings difference for {} in this batch", a.security))
+        CommandError::NotFound(format!(
+            "a holdings difference for {} in this batch",
+            a.security
+        ))
     })?;
     let diff: Decimal = d
         .get("difference")
@@ -1017,7 +1024,11 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
         .replace(',', "")
         .parse()
         .map_err(|_| CommandError::Integrity("bad holdings difference".into()))?;
-    let key = d.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let key = d
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let date = as_of.map_or_else(mc_store::today_utc, Ok)?;
     let incoming = diff > Decimal::ZERO;
     let index = rows

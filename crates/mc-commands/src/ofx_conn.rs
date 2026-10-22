@@ -1231,6 +1231,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         m,
+        "connect.ofx_institutions",
+        "Installed OFX institution profiles (name, host, version; no secrets)",
+        false,
+        institutions_cmd,
+    );
+    r.add_in(
+        m,
         "connect.holdings_check",
         "The latest holdings check of an account linked to OFX or SnapTrade: provider quantities and cash against MoneyKeep's after the staged import",
         false,
@@ -2116,4 +2123,17 @@ impl crate::connect::Fetcher for FakeOfx {
             retry_after: None,
         })
     }
+}
+
+fn institutions_cmd(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
+    Ok(Value::Array(
+        institutions(ctx)?
+            .iter()
+            .map(|i| {
+                json!({"name": i.name, "url": i.url, "host": i.host(), "org": i.org, "fid": i.fid,
+                    "broker_id": i.broker_id, "ofx_version": i.ofx_version, "app_id": i.app_id,
+                    "app_ver": i.app_ver, "notes": i.notes})
+            })
+            .collect(),
+    ))
 }

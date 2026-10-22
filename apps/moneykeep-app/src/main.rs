@@ -355,15 +355,30 @@ impl eframe::App for DesktopApp {
     }
 }
 
+/// The window as built before the saved size and position are applied: title, drag
+/// and drop, and MoneyKeep's own calculator icon for the window and taskbar
+/// (app-desktop.md revision 25), drawn by the UI crate at start-up. (The Windows
+/// executable's file icon is not embedded: that needs a resource compiler at build
+/// time, rc.exe or windres, which the Linux CI build does not have.)
+fn base_viewport() -> egui::ViewportBuilder {
+    let side = mc_ui::APP_ICON_SIZE;
+    egui::ViewportBuilder::default()
+        .with_title("MoneyKeep")
+        .with_drag_and_drop(true)
+        .with_icon(egui::IconData {
+            rgba: mc_ui::app_icon_rgba(side),
+            width: side,
+            height: side,
+        })
+}
+
 fn main() -> eframe::Result {
     let saved = config::load().window.unwrap_or(window::DEFAULT);
     let screens: Arc<std::sync::Mutex<Option<Vec<mc_ui::ScreenRect>>>> =
         Arc::new(std::sync::Mutex::new(None));
     let hook_screens = Arc::clone(&screens);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("MoneyKeep")
-            .with_drag_and_drop(true),
+        viewport: base_viewport(),
         // Runs as the window is created, once the screens are known.
         window_builder: Some(Box::new(move |builder| {
             let known = hook_screens
@@ -388,4 +403,25 @@ fn main() -> eframe::Result {
     event_loop
         .run_app(&mut app)
         .map_err(eframe::Error::WinitEventLoop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// app-desktop.md AT158: the window builder carries an icon of at least 256×256.
+    #[test]
+    fn app_desktop_at158_window_icon_is_set() {
+        let builder = base_viewport();
+        let icon = builder.icon.as_ref();
+        assert!(icon.is_some(), "no window icon");
+        let icon = icon.map(|i| (i.width, i.height, i.rgba.len()));
+        assert!(
+            icon.is_some_and(|(w, h, n)| w >= 256 && h >= 256 && n == (w * h * 4) as usize),
+            "{icon:?}"
+        );
+        // The saved window state is applied on top and keeps the icon.
+        let restored = window::restore(builder, &window::DEFAULT, &[]);
+        assert!(restored.icon.is_some());
+    }
 }

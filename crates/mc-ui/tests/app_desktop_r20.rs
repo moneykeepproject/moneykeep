@@ -57,17 +57,17 @@ fn audit_len(h: &mut H) -> usize {
         .len()
 }
 
-/// Type a date in the register's entry row and save a 5.00 grocery entry.
+/// Type a date in the New transaction pop-up and save a 5.00 grocery entry.
 fn enter_dated(h: &mut H, date: &str) {
-    h.get_by_label("Entry date").focus();
-    h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry date").type_text(date);
-    h.run();
-    type_into(h, "Entry payee", "Bakery");
-    type_into(h, "Entry category", "Expenses:Groceries");
-    type_into(h, "Entry spent", "5.00");
-    click(h, "Add entry");
+    add_txn(
+        h,
+        &[
+            ("date", date),
+            ("payee", "Bakery"),
+            ("category", "Expenses:Groceries"),
+            ("spent", "5.00"),
+        ],
+    );
     h.run();
 }
 
@@ -168,13 +168,14 @@ fn app_desktop_at120_no_year_is_the_current_year() {
 fn app_desktop_at121_format_guide() {
     let (mut h, _b) = book(None);
     open_register(&mut h, "Assets:Checking");
-    h.get_by_label("Entry date").focus();
+    open_new(&mut h);
+    h.get_by_label("New date").focus();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     h.key_press(Key::Backspace);
     h.run();
-    assert_eq!(value(&h, "Entry date"), "");
-    let node = h.get_by_label("Entry date");
+    assert_eq!(value(&h, "New date"), "");
+    let node = h.get_by_label("New date");
     assert_eq!(
         node.accesskit_node().placeholder(),
         Some("MM-DD-YYYY"),
@@ -184,19 +185,15 @@ fn app_desktop_at121_format_guide() {
         node.accesskit_node().description().as_deref(),
         Some("Date, format MM-DD-YYYY")
     );
-    h.get_by_label("Entry date").type_text("10-2");
+    h.get_by_label("New date").type_text("10-2");
     h.run();
     let guide: Option<String> = h
         .ctx
         .data(|d| d.get_temp(egui::Id::unique("mc-date-guide")));
     assert_eq!(guide.as_deref(), Some("D-YYYY"));
-    assert_eq!(
-        value(&h, "Entry date"),
-        "10-2",
-        "the guide is not the value"
-    );
+    assert_eq!(value(&h, "New date"), "10-2", "the guide is not the value");
     // Text that no longer fits the pattern hides the guide.
-    h.get_by_label("Entry date").type_text("x");
+    h.get_by_label("New date").type_text("x");
     h.run();
     let guide: Option<String> = h
         .ctx
@@ -208,17 +205,18 @@ fn app_desktop_at121_format_guide() {
 fn app_desktop_at122_plus_moves_the_date_in_the_chosen_format() {
     let (mut h, _b) = book(Some("DD.MM.YYYY"));
     open_register(&mut h, "Assets:Checking");
-    h.get_by_label("Entry date").focus();
+    open_new(&mut h);
+    h.get_by_label("New date").focus();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry date").type_text("31.12.2026");
+    h.get_by_label("New date").type_text("31.12.2026");
     h.run();
-    h.get_by_label("Entry date").type_text("+");
+    h.get_by_label("New date").type_text("+");
     h.run();
-    assert_eq!(value(&h, "Entry date"), "01.01.2027");
-    h.get_by_label("Entry date").type_text("-");
+    assert_eq!(value(&h, "New date"), "01.01.2027");
+    h.get_by_label("New date").type_text("-");
     h.run();
-    assert_eq!(value(&h, "Entry date"), "31.12.2026");
+    assert_eq!(value(&h, "New date"), "31.12.2026");
 }
 
 #[test]

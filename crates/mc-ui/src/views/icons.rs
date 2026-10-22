@@ -4,7 +4,8 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
-/// The icons of the accounts rail and pane (app-desktop.md revision 23).
+/// The icons of the accounts rail and pane (app-desktop.md revision 23) and the
+/// transaction pop-up (revision 24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     /// All accounts: three stacked horizontal lines.
@@ -27,6 +28,9 @@ pub(crate) enum Icon {
     Pin { pinned: bool },
     /// Close: an ×.
     Close,
+    /// Fast entry: a foot seen from the side with small wings at the heel
+    /// (filled when on, outlined when off).
+    WingedFoot { filled: bool },
 }
 
 /// The icon of a rail tab: `None` for All accounts, else the sidebar group index.
@@ -41,6 +45,33 @@ pub(crate) fn for_group(group: Option<usize>) -> Icon {
         Some(5) => Icon::Scale,
         Some(_) => Icon::Tag,
     }
+}
+
+/// A toggle button about one text line high showing a drawn icon: drawn in the
+/// selected style when `on`. Its accessible role is a button with a toggled
+/// (pressed) state, named `name`.
+pub(crate) fn toggle_button(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Response {
+    let side = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if on {
+        painter.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        painter.rect_stroke(rect, 4.0, visuals.selection.stroke, StrokeKind::Inside);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect.expand(1.0),
+            4.0,
+            visuals.selection.stroke,
+            StrokeKind::Outside,
+        );
+    }
+    paint(painter, rect.shrink(3.0), icon, visuals.text_color());
+    resp
 }
 
 /// Paint `icon` inside `rect` (drawn in its central square) in `color`.
@@ -144,6 +175,46 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Close => {
             line(&[(0.22, 0.22), (0.78, 0.78)]);
             line(&[(0.78, 0.22), (0.22, 0.78)]);
+        }
+        Icon::WingedFoot { filled } => {
+            // Toes to the right; the wings fan out backwards from the heel. Every
+            // filled piece is convex and listed clockwise (screen coordinates).
+            let leg: &[(f32, f32)] = &[(0.40, 0.08), (0.60, 0.08), (0.60, 0.62), (0.40, 0.62)];
+            let foot: &[(f32, f32)] = &[
+                (0.38, 0.60),
+                (0.60, 0.55),
+                (0.86, 0.70),
+                (0.94, 0.80),
+                (0.92, 0.88),
+                (0.38, 0.88),
+                (0.34, 0.80),
+            ];
+            let wings: [&[(f32, f32)]; 3] = [
+                &[(0.39, 0.54), (0.38, 0.64), (0.06, 0.40)],
+                &[(0.37, 0.64), (0.36, 0.72), (0.04, 0.58)],
+                &[(0.35, 0.72), (0.35, 0.80), (0.10, 0.76)],
+            ];
+            let pts = |v: &[(f32, f32)]| v.iter().map(|(x, y)| p(*x, *y)).collect::<Vec<_>>();
+            if filled {
+                for piece in [leg, foot].into_iter().chain(wings) {
+                    painter.add(Shape::convex_polygon(pts(piece), color, Stroke::NONE));
+                }
+            } else {
+                closed(&[
+                    (0.40, 0.08),
+                    (0.60, 0.08),
+                    (0.60, 0.55),
+                    (0.86, 0.70),
+                    (0.94, 0.80),
+                    (0.92, 0.88),
+                    (0.38, 0.88),
+                    (0.34, 0.80),
+                    (0.40, 0.60),
+                ]);
+                for w in wings {
+                    closed(w);
+                }
+            }
         }
     }
 }

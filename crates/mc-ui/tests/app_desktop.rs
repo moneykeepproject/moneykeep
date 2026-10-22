@@ -79,7 +79,9 @@ fn app_desktop_at2_new_account_with_opening_balance() {
     );
 }
 
-/// Type the register entry row from the keyboard: Tab between fields, Enter saves.
+/// Enter a transaction from the keyboard only (revision 24: in the New transaction
+/// pop-up): Ctrl+N, then the Date's text is selected, Tab between fields, Enter
+/// saves.
 fn enter_keyboard(
     h: &mut egui_kittest::Harness<'static, App>,
     date: &str,
@@ -87,22 +89,28 @@ fn enter_keyboard(
     cat_prefix: &str,
     spent: &str,
 ) {
-    h.get_by_label("Entry date").focus();
+    h.state_mut().blur_for_tests();
     h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry date").type_text(date);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::N);
+    h.run();
+    h.run();
+    assert!(
+        h.get_by_label("New date").is_focused(),
+        "focus starts in Date"
+    );
+    h.get_by_label("New date").type_text(date);
     h.run();
     key(h, Key::Tab); // No.
     key(h, Key::Tab); // Payee
-    h.get_by_label("Entry payee").type_text(payee);
+    h.get_by_label("New payee").type_text(payee);
     h.run();
     key(h, Key::Tab); // Category
-    h.get_by_label("Entry category").type_text(cat_prefix);
+    h.get_by_label("New category").type_text(cat_prefix);
     h.run();
     h.run();
     key(h, Key::Tab); // accepts the first suggestion, moves to Memo
     key(h, Key::Tab); // Spent
-    h.get_by_label("Entry spent").type_text(spent);
+    h.get_by_label("New spent").type_text(spent);
     h.run();
     key(h, Key::Enter);
 }
@@ -122,10 +130,12 @@ fn app_desktop_at3_register_entry_from_keyboard() {
     let (mut h, _book) = harness_with_chart();
     opening(&mut h, "1000.00");
     open_register(&mut h, "Assets:Checking");
+    open_new(&mut h);
     assert!(
-        has(&h, "Entry spent") && has(&h, "Entry received"),
+        has(&h, "New spent") && has(&h, "New received"),
         "bank column titles"
     );
+    key(&mut h, Key::Escape);
     assert!(has(&h, "Spent") && has(&h, "Received"));
     enter_keyboard(&mut h, "2026-10-05", "Corner Grocery", "groc", "50.00");
     assert!(
@@ -135,10 +145,15 @@ fn app_desktop_at3_register_entry_from_keyboard() {
     );
     assert!(has_contains(&h, "status uncleared, balance 950.00"));
     assert!(has(&h, "Closing balance 950.00"));
-    // The entry row is ready for the next one: cleared, date kept, focus on Date.
-    assert_eq!(value(&h, "Entry payee"), "");
-    assert_eq!(value(&h, "Entry date"), "2026-10-05");
-    assert!(h.get_by_label("Entry date").is_focused());
+    // The pop-up closed (fast entry off); the next one is blank, dated like the
+    // last one saved, with focus in Date.
+    assert!(!has(&h, "New transaction"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::N);
+    h.run();
+    h.run();
+    assert_eq!(value(&h, "New payee"), "");
+    assert_eq!(value(&h, "New date"), "2026-10-05");
+    assert!(h.get_by_label("New date").is_focused());
 }
 
 #[test]
@@ -152,51 +167,59 @@ fn app_desktop_at4_payee_autocomplete_prefills() {
         {"account": "Expenses:Groceries", "value": "54.20"}, {"account": "Assets:Checking", "value": "-54.20"}]}),
     );
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "kro");
+    open_new(&mut h);
+    type_into(&mut h, "New payee", "kro");
     h.run();
     assert!(has(&h, "Payee suggestion KROGER #512"));
     click(&mut h, "Payee suggestion KROGER #512");
-    assert_eq!(value(&h, "Entry category"), "Expenses:Groceries");
-    assert_eq!(value(&h, "Entry spent"), "54.20");
+    assert_eq!(value(&h, "New category"), "Expenses:Groceries");
+    assert_eq!(value(&h, "New spent"), "54.20");
     // The amount is selected when reached, so typing replaces it.
-    h.get_by_label("Entry spent").focus();
+    h.get_by_label("New spent").focus();
     h.run();
-    h.get_by_label("Entry spent").type_text("60.00");
+    h.get_by_label("New spent").type_text("60.00");
     h.run();
-    assert_eq!(value(&h, "Entry spent"), "60.00");
+    assert_eq!(value(&h, "New spent"), "60.00");
 }
 
 #[test]
 fn app_desktop_at5_invalid_entry_shows_error_and_keeps_values() {
     let (mut h, _book) = harness_with_chart();
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "Mystery");
-    type_into(&mut h, "Entry category", "Nonexistent Category");
-    type_into(&mut h, "Entry spent", "12.00");
-    click(&mut h, "Add entry");
+    add_txn(
+        &mut h,
+        &[
+            ("payee", "Mystery"),
+            ("category", "Nonexistent Category"),
+            ("spent", "12.00"),
+        ],
+    );
     assert!(
         has_contains(&h, "no account with id, full name or code"),
-        "command's error under the row"
+        "command's error in the pop-up"
     );
-    assert_eq!(value(&h, "Entry payee"), "Mystery");
-    assert_eq!(value(&h, "Entry category"), "Nonexistent Category");
-    assert_eq!(value(&h, "Entry spent"), "12.00");
+    assert!(has(&h, "New transaction"), "the pop-up stays open");
+    assert_eq!(value(&h, "New payee"), "Mystery");
+    assert_eq!(value(&h, "New category"), "Nonexistent Category");
+    assert_eq!(value(&h, "New spent"), "12.00");
     assert_eq!(
         cmd(&mut h, "txn.list", json!({})).as_array().unwrap().len(),
         0
     );
 }
 
+/// Select a row without editing it: a click opens the pop-up (revision 24) and
+/// Esc closes it, leaving the row selected.
 fn select_row(h: &mut egui_kittest::Harness<'static, App>, part: &str) {
     h.get_by_label_contains(part).click();
+    h.run();
+    key(h, Key::Escape);
     h.run();
 }
 
 #[test]
 fn app_desktop_at6_space_toggles_status() {
     let (mut h, _book) = harness_with_chart();
-    // Selecting by click is the behaviour with Edit with Pop-Up off (revision 9).
-    h.state_mut().config.edit_popup = false;
     opening(&mut h, "1000.00");
     open_register(&mut h, "Assets:Checking");
     select_row(&mut h, "Row 1:");
@@ -231,8 +254,8 @@ fn app_desktop_at7_split_editor() {
     );
     opening(&mut h, "1000.00");
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "MegaMart");
-    type_into(&mut h, "Entry spent", "100.00");
+    open_new(&mut h);
+    fill_new(&mut h, &[("payee", "MegaMart"), ("spent", "100.00")]);
     click(&mut h, "Split…");
     assert!(has(&h, "Split transaction"));
     // Line 1 starts with the whole amount; change it and add a second line.
@@ -257,6 +280,7 @@ fn app_desktop_at7_split_editor() {
     assert!(!disabled(&h, "Save split"));
     click(&mut h, "Save split");
     assert!(!has(&h, "Split transaction"));
+    assert!(!has(&h, "New transaction"), "saved and closed");
     assert!(has_contains(&h, "MegaMart Split (2)"));
     let t = cmd(&mut h, "txn.list", json!({"account": "Household"}));
     assert_eq!(t[0]["splits"].as_array().unwrap().len(), 3);
@@ -269,8 +293,6 @@ fn app_desktop_at8_ctrl_z_undo_and_redo() {
     open_register(&mut h, "Assets:Checking");
     enter_keyboard(&mut h, "2026-10-05", "Corner Grocery", "groc", "50.00");
     assert!(has(&h, "Closing balance 950.00"));
-    // Leave the entry row so Ctrl+Z means "undo the last change".
-    key(&mut h, Key::Escape);
     h.state_mut().blur_for_tests();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
@@ -624,7 +646,7 @@ fn app_desktop_at18_everything_fits_from_1000x700() {
         open_register(&mut h, "Assets:Checking");
         h.run();
         inside(&h, "Balance", size);
-        inside(&h, "Add entry", size);
+        inside(&h, "+ New", size);
         stage_checking_import(&mut h);
         click(&mut h, "Account for section 1");
         click(&mut h, "Assets:Checking");
@@ -764,7 +786,8 @@ fn app_desktop_at21_suggestion_dropdown_keyboard() {
     spend(&mut h, "2026-10-02", "Costco", "80.00");
     spend(&mut h, "2026-10-03", "Corner Cafe", "4.50");
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "Co");
+    open_new(&mut h);
+    type_into(&mut h, "New payee", "Co");
     h.run();
     let shown = labels_containing(&h, "Payee suggestion ");
     assert_eq!(
@@ -772,37 +795,38 @@ fn app_desktop_at21_suggestion_dropdown_keyboard() {
         ["Payee suggestion Corner Cafe", "Payee suggestion Costco"],
         "dropdown under the field"
     );
-    let below = xs(&h, "Payee suggestion Corner Cafe").min.y >= xs(&h, "Entry payee").max.y - 1.0;
+    let below = xs(&h, "Payee suggestion Corner Cafe").min.y >= xs(&h, "New payee").max.y - 1.0;
     assert!(below, "the list opens under the field");
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::Enter);
-    assert_eq!(value(&h, "Entry payee"), "Costco");
+    assert_eq!(value(&h, "New payee"), "Costco");
     assert!(
         labels_containing(&h, "Payee suggestion ").is_empty(),
         "closed"
     );
     // A fresh "Co": Tab accepts the first (highlighted by default) suggestion.
-    h.get_by_label("Entry payee").focus();
+    h.get_by_label("New payee").focus();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry payee").type_text("Co");
+    h.get_by_label("New payee").type_text("Co");
     h.run();
     h.run();
     assert!(has(&h, "Payee suggestion Corner Cafe"));
     key(&mut h, Key::Tab);
-    assert_eq!(value(&h, "Entry payee"), "Corner Cafe");
-    assert_eq!(value(&h, "Entry category"), "Expenses:Groceries");
+    assert_eq!(value(&h, "New payee"), "Corner Cafe");
+    assert_eq!(value(&h, "New category"), "Expenses:Groceries");
     // Esc closes the list and keeps the text.
-    h.get_by_label("Entry payee").focus();
+    h.get_by_label("New payee").focus();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry payee").type_text("Cos");
+    h.get_by_label("New payee").type_text("Cos");
     h.run();
     h.run();
     assert!(has(&h, "Payee suggestion Costco"));
     key(&mut h, Key::Escape);
     assert!(labels_containing(&h, "Payee suggestion ").is_empty());
-    assert_eq!(value(&h, "Entry payee"), "Cos");
+    assert_eq!(value(&h, "New payee"), "Cos");
+    assert!(has(&h, "New transaction"), "Esc closed only the list");
 }
 
 #[test]
@@ -849,21 +873,42 @@ fn app_desktop_at23_one_focus_after_save() {
     let (mut h, _book) = harness_with_chart();
     opening(&mut h, "1000.00");
     open_register(&mut h, "Assets:Checking");
+    // Fast entry keeps the pop-up open after a save, with focus back in Date.
+    h.state_mut().config.fast_entry = true;
     // Save with Enter.
     enter_keyboard(&mut h, "2026-10-05", "Corner Grocery", "groc", "50.00");
     h.run();
     assert_eq!(focused_count(&h), 1);
-    assert!(h.get_by_label("Entry date").is_focused());
+    assert!(h.get_by_label("New date").is_focused());
     // Save with the button.
-    type_into(&mut h, "Entry payee", "Bakery");
-    type_into(&mut h, "Entry category", "Expenses:Groceries");
-    type_into(&mut h, "Entry spent", "5.00");
-    click(&mut h, "Add entry");
+    fill_new(
+        &mut h,
+        &[
+            ("payee", "Bakery"),
+            ("category", "Expenses:Groceries"),
+            ("spent", "5.00"),
+        ],
+    );
+    click(&mut h, "Save");
     h.run();
     assert!(has(&h, "Closing balance 945.00"));
     assert_eq!(focused_count(&h), 1);
-    assert!(h.get_by_label("Entry date").is_focused());
-    assert!(!h.get_by_label("Add entry").is_focused());
+    assert!(h.get_by_label("New date").is_focused());
+    assert!(!h.get_by_label("Save").is_focused());
+    // With fast entry off, a save closes the pop-up and leaves no focus ring on it.
+    h.state_mut().config.fast_entry = false;
+    fill_new(
+        &mut h,
+        &[
+            ("payee", "Bakery"),
+            ("category", "Expenses:Groceries"),
+            ("spent", "5.00"),
+        ],
+    );
+    key(&mut h, Key::Enter);
+    h.run();
+    assert!(!has(&h, "New transaction"));
+    assert!(focused_count(&h) <= 1);
 }
 
 fn tab_selected(h: &egui_kittest::Harness<'static, App>, label: &str) -> Option<bool> {
@@ -951,11 +996,13 @@ fn app_desktop_at25_no_text_under_12pt() {
     click(&mut h, "Categories");
     assert_min_text(&h, "home");
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "Co");
+    open_new(&mut h);
+    type_into(&mut h, "New payee", "Co");
     h.run();
     assert_min_text(&h, "register with suggestions");
     key(&mut h, Key::Escape);
     key(&mut h, Key::Escape);
+    assert!(!has(&h, "New transaction"));
     click(&mut h, "Reconcile…");
     assert_min_text(&h, "reconcile start");
     type_into(&mut h, "Statement balance", "920.00");
@@ -1144,14 +1191,15 @@ fn app_desktop_at31_prefilled_category_opens_no_list() {
     spend(&mut h, "2026-10-02", "Costco", "80.00");
     spend(&mut h, "2026-10-03", "Corner Cafe", "4.50");
     open_register(&mut h, "Assets:Checking");
-    type_into(&mut h, "Entry payee", "Co");
+    open_new(&mut h);
+    type_into(&mut h, "New payee", "Co");
     h.run();
     assert!(has(&h, "Payee suggestion Corner Cafe"));
     key(&mut h, Key::Enter);
     key(&mut h, Key::Tab);
     h.run();
-    assert_eq!(value(&h, "Entry payee"), "Corner Cafe");
-    assert_eq!(value(&h, "Entry category"), "Expenses:Groceries");
+    assert_eq!(value(&h, "New payee"), "Corner Cafe");
+    assert_eq!(value(&h, "New category"), "Expenses:Groceries");
     assert_eq!(focused_count(&h), 1);
     assert!(
         labels_containing(&h, "Category suggestion ").is_empty(),
@@ -1159,10 +1207,10 @@ fn app_desktop_at31_prefilled_category_opens_no_list() {
         labels_containing(&h, "Category suggestion ")
     );
     // Typing in Category opens the list again.
-    h.get_by_label("Entry category").focus();
+    h.get_by_label("New category").focus();
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    h.get_by_label("Entry category").type_text("Gro");
+    h.get_by_label("New category").type_text("Gro");
     h.run();
     h.run();
     assert!(has(&h, "Category suggestion Expenses:Groceries"));

@@ -1,5 +1,7 @@
-//! app-desktop.md revision 9 acceptance tests (63–69): Edit with Pop-Up and the
-//! register's scroll bar gutter.
+//! app-desktop.md revision 9 acceptance tests (63–69): the edit pop-up and the
+//! register's scroll bar gutter. Revision 24 removed the Edit with Pop-Up setting
+//! and opens every row in the pop-up, so tests 65 (a cleared row only selects) and
+//! 66 (the setting off) are gone; their replacements are in `app_desktop_r24.rs`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;
@@ -134,55 +136,6 @@ fn app_desktop_at64_change_amount_enter_saves_and_undo_reverts() {
 }
 
 #[test]
-fn app_desktop_at65_cleared_row_only_selects() {
-    let (mut h, _book) = harness_with_chart();
-    opening(&mut h);
-    let id = spend(&mut h, "2026-10-05", "Hardware Store", "Nails", "50.00");
-    cmd(
-        &mut h,
-        "txn.set_reconcile",
-        json!({"splits": [{"id": id, "split": 1, "state": "c"}]}),
-    );
-    open_register(&mut h, "Assets:Checking");
-    h.get_by_label("Nails").click();
-    h.run();
-    assert!(!popup_open(&h));
-    assert_eq!(row_selected(&h, "Hardware Store Expenses"), Some(true));
-}
-
-#[test]
-fn app_desktop_at66_setting_off_click_only_selects() {
-    let (mut h, _book) = harness_with_chart();
-    opening(&mut h);
-    spend(&mut h, "2026-10-05", "Hardware Store", "Nails", "50.00");
-    // The setting lives in Settings → Operation, ticked by default.
-    click(&mut h, "Settings");
-    click(&mut h, "Operation");
-    assert!(has(
-        &h,
-        "Click an uncleared transaction to edit it in a pop-up window."
-    ));
-    assert_eq!(
-        h.get_by_label("Edit with Pop-Up")
-            .accesskit_node()
-            .toggled(),
-        Some(egui::accesskit::Toggled::True)
-    );
-    click(&mut h, "Edit with Pop-Up");
-    assert!(!h.state().config.edit_popup);
-    assert!(events(&mut h).contains(&mc_ui::AppEvent::ConfigChanged));
-    open_register(&mut h, "Assets:Checking");
-    h.get_by_label("Nails").click();
-    h.run();
-    assert!(!popup_open(&h));
-    assert_eq!(row_selected(&h, "Hardware Store Expenses"), Some(true));
-    // Enter edits inline, as before.
-    key(&mut h, Key::Enter);
-    assert!(!popup_open(&h));
-    assert_eq!(value(&h, "Entry payee"), "Hardware Store");
-}
-
-#[test]
 fn app_desktop_at67_credit_card_popup_charge_then_payment() {
     let (mut h, _book) = harness_with_chart();
     cmd(
@@ -293,13 +246,15 @@ fn app_desktop_r9_popup_status_void_delete_and_splits() {
         &h,
         "Hardware Store Expenses:Groceries, Spent 50.00, status cleared"
     ));
-    // A cleared row no longer opens the pop-up; mark it uncleared again.
-    cmd(
-        &mut h,
-        "txn.set_reconcile",
-        json!({"splits": [{"id": id, "split": 1, "state": "n"}]}),
-    );
+    // A cleared row opens too (revision 24); Uncleared saves back to `n`.
+    h.get_by_label("Nails").click();
     h.run();
+    assert!(popup_open(&h));
+    click(&mut h, "Uncleared");
+    click(&mut h, "Save");
+    assert!(has_contains(&h, "Spent 50.00, status uncleared"));
+    let t = cmd(&mut h, "txn.get", json!({"id": id}));
+    assert_eq!(t["splits"][1]["reconcile"], "n", "{t}");
     // Void.
     h.get_by_label("Nails").click();
     h.run();
@@ -336,7 +291,11 @@ fn app_desktop_r9_popup_status_void_delete_and_splits() {
         "row and pop-up"
     );
     click(&mut h, "Edit splits…");
-    assert!(!popup_open(&h));
+    // The split editor opens over the pop-up (revision 24).
     assert!(has(&h, "Split transaction"));
     assert_eq!(value(&h, "Line 2 amount"), "4.00");
+    // Cancel goes back to the pop-up; Esc then closes it.
+    click(&mut h, "Cancel split");
+    assert!(!has(&h, "Split transaction"));
+    assert!(popup_open(&h));
 }

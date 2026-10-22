@@ -56,26 +56,26 @@ fn app_desktop_at59_credit_card_charge_then_payment_unsigned() {
     // The row summaries use the column words, unsigned.
     assert!(has_contains(&h, "Charge 35.94"));
     assert!(has_contains(&h, "Payment 1003.15"));
-    // The entry row's fields: Charge, then Payment.
-    let (c, p) = (xs(&h, "Entry charge"), xs(&h, "Entry payment"));
+    // The New transaction pop-up's fields (revision 24): Charge, then Payment.
+    open_new(&mut h);
+    let (c, p) = (xs(&h, "New charge"), xs(&h, "New payment"));
     assert!(
-        c.max.x <= p.min.x,
-        "entry Charge {c:?} before Payment {p:?}"
+        c.max.y <= p.min.y,
+        "pop-up Charge {c:?} before Payment {p:?}"
     );
-    assert!(overlaps(c, charge) && overlaps(p, payment));
     // Typing a charge records an increase of the amount owed.
-    type_into(&mut h, "Entry payee", "Corner Grocery");
-    type_into(&mut h, "Entry category", "Expenses:Groceries");
-    type_into(&mut h, "Entry charge", "12.00");
-    type_into(&mut h, "Entry payment", "3.00");
+    type_into(&mut h, "New payee", "Corner Grocery");
+    type_into(&mut h, "New category", "Expenses:Groceries");
+    type_into(&mut h, "New charge", "12.00");
+    type_into(&mut h, "New payment", "3.00");
     assert_eq!(
-        value(&h, "Entry charge"),
+        value(&h, "New charge"),
         "",
         "typing in one clears the other"
     );
-    type_into(&mut h, "Entry charge", "12.00");
-    assert_eq!(value(&h, "Entry payment"), "");
-    click(&mut h, "Add entry");
+    type_into(&mut h, "New charge", "12.00");
+    assert_eq!(value(&h, "New payment"), "");
+    click(&mut h, "Save");
     let reg = cmd(
         &mut h,
         "account.register",
@@ -108,8 +108,9 @@ fn app_desktop_at60_bank_spent_then_received_unsigned() {
     assert!(under(&h, "1,000.00", "Received"));
     assert!(!under(&h, "-50.00", "Spent"), "no minus sign");
     assert!(has_contains(&h, "Spent 50.00"));
-    let (s, r) = (xs(&h, "Entry spent"), xs(&h, "Entry received"));
-    assert!(s.max.x <= r.min.x);
+    open_new(&mut h);
+    let (s, r) = (xs(&h, "New spent"), xs(&h, "New received"));
+    assert!(s.max.y <= r.min.y, "Spent above Received in the pop-up");
 }
 
 #[test]

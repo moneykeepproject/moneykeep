@@ -283,6 +283,39 @@ pub fn open_register(h: &mut Harness<'static, App>, full_name: &str) {
     click(h, &label);
 }
 
+/// Open "New transaction" in the open register with its + New button (revision
+/// 24), unless the pop-up is already showing it.
+pub fn open_new(h: &mut Harness<'static, App>) {
+    if !has(h, "New transaction") {
+        click(h, "+ New");
+    }
+}
+
+/// Type into the New transaction pop-up's fields, given by their label in lower
+/// case ("date", "payee", "category", "spent", …). Date and amounts are selected
+/// when reached, so typing replaces them.
+pub fn fill_new(h: &mut Harness<'static, App>, fields: &[(&str, &str)]) {
+    for (field, text) in fields {
+        let label = format!("New {field}");
+        if *field == "date" || *field == "memo" {
+            h.get_by_label(&label).focus();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label(&label).type_text(text);
+            h.run();
+        } else {
+            type_into(h, &label, text);
+        }
+    }
+}
+
+/// Add a transaction through the pop-up: + New, type the fields, then Save.
+pub fn add_txn(h: &mut Harness<'static, App>, fields: &[(&str, &str)]) {
+    open_new(h);
+    fill_new(h, fields);
+    click(h, "Save");
+}
+
 /// A rail tab by its group name ("All accounts", "Cash & bank", …); group tabs'
 /// accessible names carry the total after a comma.
 pub fn rail_tab<'h>(h: &'h Harness<'static, App>, group: &str) -> egui_kittest::Node<'h> {

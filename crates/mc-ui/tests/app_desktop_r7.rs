@@ -253,7 +253,7 @@ fn app_desktop_at55_layout_at_large_text_sizes() {
             !has(&h, "Account Assets:Checking"),
             "{percent} %: the pane slid away"
         );
-        for label in ["Balance", "Add entry"] {
+        for label in ["Balance", "+ New"] {
             let r = h.get_by_label(label).rect();
             assert!(
                 w.contains_rect(r),

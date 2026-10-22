@@ -453,8 +453,9 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                     r.str("cash")
                 );
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+                // A click opens the edit form (revision 24: always, as if the
+                // old Edit with Pop-Up setting were on).
                 if resp.clicked()
-                    && app.config.edit_popup
                     && !r.at("action").is_null()
                     && !voided
                     && r.at("reconciled").as_bool() != Some(true)

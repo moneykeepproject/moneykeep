@@ -231,7 +231,7 @@ fn app_desktop_at74_module_off_hides_investment_screens() {
     open_register(&mut h, "Assets:Brokerage");
     assert!(!has(&h, "Holdings"));
     assert!(!has(&h, "Buy"));
-    assert!(has(&h, "Entry payee"), "the plain register");
+    assert!(has(&h, "+ New"), "the plain register");
     click(&mut h, "Accounts");
     assert!(!has(&h, "Securities"));
     click(&mut h, "Reports");

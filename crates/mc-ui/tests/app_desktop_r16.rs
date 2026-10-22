@@ -565,7 +565,7 @@ fn app_desktop_at104_iif_accounts_mapping() {
 }
 
 #[test]
-fn app_desktop_r16_tag_pickers_entry_row_and_required() {
+fn app_desktop_r16_tag_pickers_new_popup_and_required() {
     let (mut h, _b) = nonprofit("2026-10-05");
     cmd(
         &mut h,
@@ -574,35 +574,27 @@ fn app_desktop_r16_tag_pickers_entry_row_and_required() {
     );
     h.run();
     open_register(&mut h, "Assets:Checking");
-    assert!(has(&h, "Entry class") && has(&h, "Entry fund"));
-    h.get_by_label("Entry date").focus();
-    h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_label("Entry date").type_text("2026-10-05");
-    h.run();
-    h.get_by_label("Entry payee").focus();
-    h.run();
-    h.get_by_label("Entry payee").type_text("Bus Co");
-    h.run();
-    h.get_by_label("Entry category").focus();
-    h.run();
-    h.get_by_label("Entry category")
-        .type_text("Expenses:Youth Trips");
-    h.run();
-    h.get_by_label("Entry spent").focus();
-    h.run();
-    h.get_by_label("Entry spent").type_text("80.00");
-    h.run();
+    open_new(&mut h);
+    assert!(has(&h, "New class") && has(&h, "New fund"));
+    fill_new(
+        &mut h,
+        &[
+            ("date", "2026-10-05"),
+            ("payee", "Bus Co"),
+            ("category", "Expenses:Youth Trips"),
+            ("spent", "80.00"),
+        ],
+    );
     // A required class is asked for before saving.
-    click(&mut h, "Add entry");
+    click(&mut h, "Save");
     assert!(
         has(&h, "Choose a class."),
         "{:?}",
         labels_containing(&h, "class")
     );
-    choose(&mut h, "Entry class", "Youth");
-    choose(&mut h, "Entry fund", "Youth Mission");
-    click(&mut h, "Add entry");
+    choose(&mut h, "New class", "Youth");
+    choose(&mut h, "New fund", "Youth Mission");
+    click(&mut h, "Save");
     let txns = cmd(&mut h, "txn.list", json!({}));
     let bus = txns
         .as_array()

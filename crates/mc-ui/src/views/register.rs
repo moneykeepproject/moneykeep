@@ -1,6 +1,7 @@
-//! Register: one account's transactions with running balances, a keyboard-first
-//! entry row, row menu and split editor. Balances always come from
-//! `account.register`; the UI only maps typed amounts to signed split values.
+//! Register: one account's transactions with running balances, the row menu and
+//! the transaction pop-up (New / Edit transaction, with its split editor;
+//! app-desktop revision 24). Balances always come from `account.register`; the UI
+//! only maps typed amounts to signed split values.
 
 use std::collections::HashMap;
 
@@ -18,7 +19,7 @@ mod popup;
 const PAGE: usize = 200;
 const FILTER_LIMIT: usize = 5000;
 
-/// Entry fields, in Tab order.
+/// The pop-up's transaction fields, in Tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
     Date,
@@ -87,9 +88,8 @@ pub(crate) struct RegisterState {
     pub to: String,
     pub desc: bool,
     pub selected: Option<usize>,
-    pub entry: Entry,
+    /// The last date saved in this session (ISO): a new transaction starts there.
     pub last_date: Option<String>,
-    pub split: Option<SplitEditor>,
     pub confirm_delete: Option<String>,
     pub reverse: Option<(String, String)>,
     pub focus_filter: bool,
@@ -100,7 +100,7 @@ pub(crate) struct RegisterState {
     scheduled: Vec<Value>,
     scheduled_key: String,
     pub scheduled_selected: Option<usize>,
-    /// The "Edit with Pop-Up" window, when open.
+    /// The New / Edit transaction pop-up, when open.
     pub popup: Option<popup::Popup>,
     /// The Vendor column (1099 module): vendor names and transaction → vendor name,
     /// loaded once per generation.
@@ -108,12 +108,6 @@ pub(crate) struct RegisterState {
     vendor_on: bool,
     vendors: Vec<String>,
     vendor_links: HashMap<String, String>,
-}
-
-/// The date a new entry starts with: the last saved date, else today (in the chosen
-/// style).
-fn default_entry_date(st: &RegisterState) -> String {
-    fmt::date(&st.last_date.clone().unwrap_or_else(today))
 }
 
 pub(crate) fn today() -> String {
@@ -128,10 +122,6 @@ pub(crate) fn today() -> String {
         .and_then(|d| d.add_days(days))
         .map(|d| d.to_string())
         .unwrap_or_default()
-}
-
-fn field_id(account: &str, f: Field) -> Id {
-    Id::unique(("entry", account, f as u8))
 }
 
 /// The two amount columns by account kind (revision 8): the first and second
@@ -211,8 +201,6 @@ fn sync(app: &mut App, account: &str) {
     }
     if app.register.account != account {
         app.register.selected = None;
-        app.register.entry = Entry::default();
-        app.register.split = None;
         app.register.popup = None;
     }
     app.register.account = account.to_owned();
@@ -254,9 +242,6 @@ fn sync(app: &mut App, account: &str) {
         .read("account.list", json!({"include_archived": true}))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
-    if app.register.entry.date.is_empty() {
-        app.register.entry.date = default_entry_date(&app.register);
-    }
 }
 
 fn total(st: &RegisterState) -> usize {
@@ -334,45 +319,25 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     }
     let header = app.register.header.clone();
     let (first_title, second_title, _) = titles(&header);
-    ui.horizontal_wrapped(|ui| {
-        ui.heading(header.at("account").str("full_name"));
-        ui.separator();
-        let f = ui
-            .add(
-                egui::TextEdit::singleline(&mut app.register.filter)
-                    .desired_width(160.0)
-                    .hint_text("Filter"),
-            )
-            .accessible_name("Filter");
-        if app.register.focus_filter {
-            f.request_focus();
-            app.register.focus_filter = false;
-        }
-        let w = widgets::date_width(ui);
-        widgets::date_field(ui, "From date", &mut app.register.from, w);
-        widgets::date_field(ui, "To date", &mut app.register.to, w);
-        ui.checkbox(&mut app.register.desc, "Newest first");
-        let mut show = !app.register.hide_scheduled;
-        if ui.checkbox(&mut show, "Show scheduled").changed() {
-            app.register.hide_scheduled = !show;
-        }
-        // A linked account syncs its connection on request (revision 17).
-        let id = header.at("account").str("id").to_owned();
-        let feed = super::connections::linked_accounts(app)
-            .into_iter()
-            .find(|f| f.0 == id);
-        if let Some((_, conn, label, _)) = feed {
-            if let Some(job) = super::connections::job_of(app, &conn) {
-                super::connections::syncing_row(app, ui, job, &label);
-            } else if ui
-                .button("Sync now")
-                .on_hover_text(format!("Fetch new transactions from {label}"))
-                .clicked()
-            {
-                super::connections::sync_now(app, &conn);
-            }
-        }
+    // The header line: + New at its far right (revision 24), the rest wrapping in
+    // the width left of it.
+    let mut new_clicked = false;
+    let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        new_clicked = ui
+            .add(crate::theme::primary("+ New"))
+            .on_hover_text("Add a transaction (Ctrl+N)")
+            .clicked();
+        let rest = egui::vec2(ui.available_width(), line.y);
+        ui.allocate_ui_with_layout(
+            rest,
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| header_controls(app, ui, &header),
+        );
     });
+    if new_clicked {
+        popup::open_new(app);
+    }
     load_scheduled(app, account);
     keys(app, ui);
     ui.separator();
@@ -407,10 +372,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         app.register.scheduled.clone()
     };
     let m = sched.len();
-    let entry_first = app.register.desc;
-    if entry_first {
-        entry_row(app, ui, &header, &cols, &spans);
-    }
+    let newest_first = app.register.desc;
     ui.spacing_mut().scroll = scroll_style();
     egui::ScrollArea::vertical()
         .id_salt(("register", account))
@@ -423,7 +385,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         .auto_shrink([false, false])
         .show_rows(ui, row_h, n + m, |ui, range| {
             for i in range {
-                let (real, s) = if entry_first {
+                let (real, s) = if newest_first {
                     (i.checked_sub(m), (i < m).then_some(i))
                 } else {
                     ((i < n).then_some(i), i.checked_sub(n))
@@ -440,9 +402,6 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             }
         });
     scheduled_actions(app, ui);
-    if !entry_first {
-        entry_row(app, ui, &header, &cols, &spans);
-    }
     ui.separator();
     ui.horizontal(|ui| {
         for (label, key) in [
@@ -456,8 +415,49 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         }
     });
     popup::show(app, ui, &header);
-    split_editor(app, ui, &header);
     confirm_dialogs(app, ui);
+}
+
+/// The header line's controls left of + New: account name, filter, date range,
+/// options and Sync now.
+fn header_controls(app: &mut App, ui: &mut Ui, header: &Value) {
+    ui.heading(header.at("account").str("full_name"));
+    ui.separator();
+    let f = ui
+        .add(
+            egui::TextEdit::singleline(&mut app.register.filter)
+                .desired_width(160.0)
+                .hint_text("Filter"),
+        )
+        .accessible_name("Filter");
+    if app.register.focus_filter {
+        f.request_focus();
+        app.register.focus_filter = false;
+    }
+    let w = widgets::date_width(ui);
+    widgets::date_field(ui, "From date", &mut app.register.from, w);
+    widgets::date_field(ui, "To date", &mut app.register.to, w);
+    ui.checkbox(&mut app.register.desc, "Newest first");
+    let mut show = !app.register.hide_scheduled;
+    if ui.checkbox(&mut show, "Show scheduled").changed() {
+        app.register.hide_scheduled = !show;
+    }
+    // A linked account syncs its connection on request (revision 17).
+    let id = header.at("account").str("id").to_owned();
+    let feed = super::connections::linked_accounts(app)
+        .into_iter()
+        .find(|f| f.0 == id);
+    if let Some((_, conn, label, _)) = feed {
+        if let Some(job) = super::connections::job_of(app, &conn) {
+            super::connections::syncing_row(app, ui, job, &label);
+        } else if ui
+            .button("Sync now")
+            .on_hover_text(format!("Fetch new transactions from {label}"))
+            .clicked()
+        {
+            super::connections::sync_now(app, &conn);
+        }
+    }
 }
 
 /// The Vendor column's lists (revision 15), refreshed once per generation.
@@ -718,24 +718,20 @@ fn row_ui(
         r.str("balance")
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &summary));
-    if resp.clicked() {
+    // A click (or double-click) on any row opens it in the pop-up (revision 24),
+    // starting in the field of the clicked column.
+    if (resp.clicked() || resp.double_clicked()) && app.register.popup.is_none() {
         app.register.selected = Some(i);
-        if popup::eligible(app, r) {
-            // The pop-up starts in the field of the clicked column.
-            let col = resp
-                .interact_pointer_pos()
-                .and_then(|p| {
-                    spans.iter().position(|s| {
-                        let c = crate::layout::cell(rect, *s);
-                        c.min.x <= p.x && p.x < c.max.x
-                    })
+        let col = resp
+            .interact_pointer_pos()
+            .and_then(|p| {
+                spans.iter().position(|s| {
+                    let c = crate::layout::cell(rect, *s);
+                    c.min.x <= p.x && p.x < c.max.x
                 })
-                .unwrap_or(2);
-            popup::open(app, i, r, col);
-        }
-    }
-    if resp.double_clicked() && app.register.popup.is_none() {
-        start_edit(app, r);
+            })
+            .unwrap_or(2);
+        popup::open(app, i, r, col);
     }
     resp.context_menu(|ui| row_menu(app, ui, i, r));
 }
@@ -766,11 +762,7 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
     let voided = r.str("status") == "voided";
     let txn = r.str("txn").to_owned();
     if ui.button("Edit").clicked() {
-        if popup::eligible(app, r) {
-            popup::open(app, i, r, 2);
-        } else {
-            start_edit(app, r);
-        }
+        popup::open(app, i, r, 2);
         ui.close();
     }
     if let Some(expense) = r.at("release_for").as_str() {
@@ -780,8 +772,8 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
         }
     }
     if ui.button("Split…").clicked() {
-        start_edit(app, r);
-        open_split_editor(app);
+        popup::open(app, i, r, 2);
+        popup::open_split_editor(app);
         ui.close();
     }
     let mark = if r.str("reconcile") == "n" {
@@ -860,22 +852,24 @@ fn toggle_status(app: &mut App, r: &Value) {
 /// Register keys when no text field is being edited.
 fn keys(app: &mut App, ui: &Ui) {
     let ctx = ui.ctx().clone();
-    let account = app.register.account.clone();
-    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-        app.register.entry = Entry {
-            date: default_entry_date(&app.register),
-            ..Entry::default()
-        };
-        app.register.entry.focus = Some(Field::Date);
+    // The pop-up has its own keys (Ctrl+Shift+F, Enter, Esc).
+    if app.register.popup.is_some() || app.register.confirm_delete.is_some() {
+        return;
+    }
+    let editing_text = ctx.text_edit_focused();
+    let new = ctx.input_mut(|i| {
+        let ctrl_n = i.consume_key(Modifiers::COMMAND, Key::N);
+        // Insert, unless a text field takes it.
+        ctrl_n || (!editing_text && i.consume_key(Modifiers::NONE, Key::Insert))
+    });
+    if new {
+        popup::open_new(app);
+        return;
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
         app.register.focus_filter = true;
     }
-    if ctx.text_edit_focused()
-        || app.register.popup.is_some()
-        || app.register.split.is_some()
-        || app.register.confirm_delete.is_some()
-    {
+    if ctx.text_edit_focused() {
         return;
     }
     let n = total(&app.register);
@@ -904,29 +898,13 @@ fn keys(app: &mut App, ui: &Ui) {
     };
     let Some(r) = row(app, sel) else { return };
     if enter {
-        if popup::eligible(app, &r) {
-            popup::open(app, sel, &r, 2);
-        } else {
-            start_edit(app, &r);
-        }
-        let _ = &account;
+        popup::open(app, sel, &r, 2);
     }
     if space {
         toggle_status(app, &r);
     }
     if delete {
         app.register.confirm_delete = Some(r.str("txn").to_owned());
-    }
-}
-
-/// Load a row's transaction into the entry row (two splits) or the split editor.
-fn start_edit(app: &mut App, r: &Value) {
-    let Some((e, lines)) = load_entry(app, r) else {
-        return;
-    };
-    app.register.entry = e;
-    if let Some(lines) = lines {
-        app.register.split = Some(SplitEditor { lines, error: None });
     }
 }
 
@@ -985,7 +963,7 @@ fn load_entry(app: &mut App, r: &Value) -> Option<(Entry, Option<Vec<SplitLine>>
     }
 }
 
-// ----- entry row ----------------------------------------------------------------
+// ----- the pop-up's fields ----------------------------------------------------
 
 /// The entry field under the first amount column.
 fn first_amount_field(header: &Value) -> Field {
@@ -1006,156 +984,6 @@ fn entry_amount(e: &Entry) -> Result<Option<Decimal>, String> {
     })
 }
 
-fn entry_row(app: &mut App, ui: &mut Ui, header: &Value, cols: &[Col], spans: &[(f32, f32)]) {
-    let account = app.register.account.clone();
-    let focus = app.register.entry.focus.take();
-    let mut save = false;
-    let mut cancel = false;
-    // Date: + and - change by a day while focused.
-    let date_id = field_id(&account, Field::Date);
-    if ui.memory(|m| m.has_focus(date_id)) {
-        // `-` is also a date separator: it moves the date only when the field holds a
-        // complete date as the chosen style writes it (otherwise it is typed).
-        let current = app.register.entry.date.trim().to_owned();
-        let complete = fmt::normalise_date(&current).is_some_and(|d| d == current);
-        let step = ui.ctx().input_mut(|i| {
-            let mut step = 0;
-            i.events.retain(|ev| match ev {
-                egui::Event::Text(t) if t == "+" || t == "=" => {
-                    step += 1;
-                    false
-                }
-                egui::Event::Text(t) if t == "-" && complete => {
-                    step -= 1;
-                    false
-                }
-                _ => true,
-            });
-            step
-        });
-        if step != 0 {
-            // Read and written in the chosen style (revision 20).
-            if let Some(d) = fmt::shift_date(&app.register.entry.date, step) {
-                app.register.entry.date = d;
-                app.register.entry.dirty = true;
-            }
-        }
-    }
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
-    let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
-    let title = |k: usize| cols.get(k).map_or("", |c| c.title);
-    // The amount fields follow the columns: on a liability the first is the increase.
-    let (first, second) = if titles(header).2 {
-        (Field::Increase, Field::Decrease)
-    } else {
-        (Field::Decrease, Field::Increase)
-    };
-    let fields = [
-        (Field::Date, 0, title(0)),
-        (Field::Number, 1, title(1)),
-        (Field::Payee, 2, title(2)),
-        (Field::Category, 3, title(3)),
-        (Field::Memo, 4, title(4)),
-        (first, 6, title(6)),
-        (second, 7, title(7)),
-    ];
-    let mut rects = Vec::new();
-    for (f, k, name) in fields {
-        let r = cell(k);
-        let resp = crate::layout::put(ui, r, Align::Left, |ui| {
-            entry_field(app, ui, &account, f, name, r.width())
-        });
-        rects.push((f, resp.rect));
-        if focus == Some(f) {
-            resp.request_focus();
-        }
-        if resp.changed() {
-            // Typing in one amount clears the other.
-            match f {
-                Field::Decrease if !app.register.entry.decrease.is_empty() => {
-                    app.register.entry.increase.clear()
-                }
-                Field::Increase if !app.register.entry.increase.is_empty() => {
-                    app.register.entry.decrease.clear()
-                }
-                _ => {}
-            }
-        }
-        after_field(
-            &mut app.register.entry,
-            ui,
-            f,
-            &resp,
-            &mut save,
-            &mut cancel,
-        );
-    }
-    // Split and Save sit in the Balance column, so they are always inside the window.
-    let label = if app.register.entry.editing.is_some() {
-        "Save"
-    } else {
-        "Add"
-    };
-    let mut split = false;
-    let save_btn = crate::layout::put(ui, cell(8), Align::Right, |ui| {
-        let add = ui
-            .add(crate::theme::primary(label))
-            .on_hover_text("Save this entry (Enter)")
-            .accessible_name(if label == "Add" {
-                "Add entry"
-            } else {
-                "Save entry"
-            });
-        if ui
-            .small_button("Split…")
-            .on_hover_text("Split this transaction")
-            .clicked()
-        {
-            split = true;
-        }
-        add
-    });
-    if split {
-        open_split_editor(app);
-    }
-    if save_btn.clicked() {
-        save = true;
-    }
-    let mut e = std::mem::take(&mut app.register.entry);
-    suggestions(app, &mut e, ui, &rects, egui::Order::Foreground);
-    app.register.entry = e;
-    let tags_on = super::tags::options(app);
-    if tags_on.any() && app.register.split.is_none() {
-        ui.horizontal_wrapped(|ui| {
-            let mut t = std::mem::take(&mut app.register.entry.tags);
-            for (title, list, v) in [
-                ("Class", &tags_on.classes, &mut t.class),
-                ("Location", &tags_on.locations, &mut t.location),
-                ("Fund", &tags_on.funds, &mut t.fund),
-            ] {
-                if let Some(list) = list {
-                    widgets::form_label(ui, title);
-                    super::tags::picker(ui, &format!("Entry {}", title.to_lowercase()), v, list);
-                }
-            }
-            app.register.entry.tags = t;
-        });
-    }
-    if let Some(err) = app.register.entry.error.clone() {
-        widgets::error_text(ui, &err).on_hover_text("Entry error");
-    }
-    if cancel {
-        let date = app.register.entry.date.clone();
-        app.register.entry = Entry {
-            date,
-            ..Entry::default()
-        };
-    }
-    if save {
-        save_entry(app, header, None);
-    }
-}
-
 fn entry_text(e: &mut Entry, f: Field) -> &mut String {
     match f {
         Field::Date => &mut e.date,
@@ -1166,69 +994,6 @@ fn entry_text(e: &mut Entry, f: Field) -> &mut String {
         Field::Decrease => &mut e.decrease,
         Field::Increase => &mut e.increase,
     }
-}
-
-fn entry_field(
-    app: &mut App,
-    ui: &mut Ui,
-    account: &str,
-    f: Field,
-    name: &str,
-    w: f32,
-) -> egui::Response {
-    let highlighted = app.register.entry.error_field == Some(f);
-    if f == Field::Date {
-        let color = crate::theme::decrease_color(ui.visuals().dark_mode);
-        let resp = widgets::date_edit_with(
-            ui,
-            &mut app.register.entry.date,
-            w,
-            Some(field_id(account, f)),
-            false,
-            |e| if highlighted { e.text_color(color) } else { e },
-        )
-        .accessible_name(format!("Entry {}", name.to_lowercase()));
-        return entry_field_after(app, ui, f, resp);
-    }
-    let mut edit = egui::TextEdit::singleline(entry_text(&mut app.register.entry, f))
-        .id(field_id(account, f))
-        .desired_width(w)
-        .hint_text(name);
-    if matches!(f, Field::Decrease | Field::Increase) {
-        edit = edit
-            .align(egui::Align2::RIGHT_CENTER)
-            .font(egui::TextStyle::Monospace);
-    }
-    if highlighted {
-        edit = edit.text_color(crate::theme::decrease_color(ui.visuals().dark_mode));
-    }
-    let resp = ui
-        .add(edit)
-        .accessible_name(format!("Entry {}", name.to_lowercase()));
-    entry_field_after(app, ui, f, resp)
-}
-
-fn entry_field_after(app: &mut App, ui: &mut Ui, f: Field, resp: egui::Response) -> egui::Response {
-    if resp.has_focus() {
-        app.register.entry.last_focus = Some(f);
-    }
-    if resp.changed() {
-        app.register.entry.dirty = true;
-    }
-    if resp.gained_focus() && matches!(f, Field::Date | Field::Decrease | Field::Increase) {
-        // Select everything so typing replaces the value.
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
-            let n = entry_text(&mut app.register.entry, f).chars().count();
-            state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(n),
-                )));
-            state.store(ui.ctx(), resp.id);
-        }
-    }
-    resp
 }
 
 fn after_field(
@@ -1558,150 +1323,7 @@ fn error_field(msg: &str) -> Option<Field> {
     }
 }
 
-/// Save the entry row (`txn.create` / `txn.update`). With split lines, the other side
-/// is those lines.
-fn save_entry(app: &mut App, header: &Value, lines: Option<&[SplitLine]>) -> bool {
-    let e = app.register.entry.clone();
-    let fail = |app: &mut App, msg: String, field: Option<Field>| {
-        app.register.entry.error = Some(msg);
-        app.register.entry.error_field = field;
-        false
-    };
-    let (cmd, mut args) = match txn_args(header, &e, lines) {
-        Ok(x) => x,
-        Err((m, f)) => return fail(app, m, f),
-    };
-    let tags_on = super::tags::options(app);
-    if lines.is_none() && tags_on.any() {
-        if let Some(m) = super::tags::missing(&tags_on, &e.tags) {
-            return fail(app, m, None);
-        }
-        if let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1)) {
-            e.tags.apply(split, &tags_on);
-        }
-    }
-    match app.run(cmd, args) {
-        Ok(_) => {
-            let iso = fmt::date_arg(&e.date).unwrap_or_default();
-            app.register.last_date = Some(iso.clone());
-            app.register.entry = Entry {
-                date: fmt::date(&iso),
-                focus: Some(Field::Date),
-                ..Entry::default()
-            };
-            true
-        }
-        Err(err) => {
-            let msg = err.display();
-            let field = error_field(&msg);
-            fail(app, msg, field)
-        }
-    }
-}
-
-// ----- split editor and dialogs -------------------------------------------------
-
-fn open_split_editor(app: &mut App) {
-    if app.register.split.is_some() {
-        return;
-    }
-    let e = &app.register.entry;
-    let first = SplitLine {
-        category: e.category.clone(),
-        memo: String::new(),
-        amount: if e.decrease.is_empty() {
-            e.increase.clone()
-        } else {
-            e.decrease.clone()
-        },
-    };
-    app.register.split = Some(SplitEditor {
-        lines: vec![first, SplitLine::default()],
-        error: None,
-    });
-}
-
-fn split_editor(app: &mut App, ui: &mut Ui, header: &Value) {
-    let Some(mut ed) = app.register.split.take() else {
-        return;
-    };
-    let total = entry_amount(&app.register.entry)
-        .ok()
-        .flatten()
-        .map(|d| d.abs());
-    let mut sum = Decimal::ZERO;
-    let mut bad = false;
-    for l in &ed.lines {
-        match fmt::parse_entry(&l.amount) {
-            Ok(Some(a)) => sum += a,
-            Ok(None) => {}
-            Err(_) => bad = true,
-        }
-    }
-    let left = total.map(|t| t - sum);
-    let left_text = left.map_or_else(
-        || "enter the total first".into(),
-        |l| mc_core::currency::format_amount(l, Some(scale(header))),
-    );
-    let balanced = !bad && left.is_some_and(|l| l.is_zero());
-    let (first_title, second_title, first_inc) = titles(header);
-    let mut keep = true;
-    let mut do_save = false;
-    egui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
-        ui.heading("Split transaction");
-        ui.horizontal(|ui| {
-            let e = &mut app.register.entry;
-            let (a, b) = if first_inc {
-                (&mut e.increase, &mut e.decrease)
-            } else {
-                (&mut e.decrease, &mut e.increase)
-            };
-            widgets::field(ui, first_title, a, 90.0);
-            widgets::field(ui, second_title, b, 90.0);
-        });
-        for (i, l) in ed.lines.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                widgets::field(
-                    ui,
-                    &format!("Line {} category", i + 1),
-                    &mut l.category,
-                    180.0,
-                );
-                widgets::field(ui, &format!("Line {} memo", i + 1), &mut l.memo, 140.0);
-                widgets::field(ui, &format!("Line {} amount", i + 1), &mut l.amount, 90.0);
-            });
-        }
-        if ui.button("Add line").clicked() {
-            ed.lines.push(SplitLine::default());
-        }
-        ui.label(format!("Left to assign {left_text}"));
-        if let Some(err) = &ed.error {
-            widgets::error_text(ui, err);
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(balanced, crate::theme::primary("Save split"))
-                .clicked()
-            {
-                do_save = true;
-            }
-            if ui.button("Cancel").clicked() {
-                keep = false;
-            }
-        });
-    });
-    if do_save {
-        let lines = ed.lines.clone();
-        if save_entry(app, header, Some(&lines)) {
-            keep = false;
-        } else {
-            ed.error = app.register.entry.error.clone();
-        }
-    }
-    if keep {
-        app.register.split = Some(ed);
-    }
-}
+// ----- dialogs ------------------------------------------------------------------
 
 fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
     if let Some(txn) = app.register.confirm_delete.clone() {

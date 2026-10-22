@@ -155,9 +155,11 @@ pub struct UserConfig {
     /// The Settings section shown last.
     #[serde(default)]
     pub settings_section: String,
-    /// Edit with Pop-Up: a click on an uncleared row edits it in a pop-up window.
-    #[serde(default = "default_true")]
-    pub edit_popup: bool,
+    /// Fast entry in the transaction pop-up (revision 24): Enter saves and a new
+    /// blank transaction opens. (The old `edit_popup` field of revision 9 is
+    /// ignored when read.)
+    #[serde(default)]
+    pub fast_entry: bool,
     /// How dates are shown and typed (revision 20): one of
     /// `mc_core::datefmt::PATTERNS`; anything else reads as the default.
     #[serde(default = "default_date_format")]
@@ -170,10 +172,6 @@ pub struct UserConfig {
 
 fn default_date_format() -> String {
     mc_core::datefmt::DEFAULT_PATTERN.to_owned()
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_text_size() -> u32 {
@@ -193,7 +191,7 @@ impl Default for UserConfig {
             ui_font: None,
             number_font: None,
             settings_section: String::new(),
-            edit_popup: true,
+            fast_entry: false,
             date_format: default_date_format(),
             accounts_pane: AccountsPaneConfig::default(),
         }

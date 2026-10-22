@@ -526,12 +526,12 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
     wait(&mut h, 2.0);
     assert!(has(&h, "Account Assets:Checking"), "pinned: stays open");
     // The main area keeps layout rule 1 with the rail present: the register's Balance
-    // column and the entry row's save button fit, no amount truncated. (The pinned
+    // column and the + New button fit, no amount truncated. (The pinned
     // pane is closed to look at the register, as a user would.)
     open_register(&mut h, "Assets:Checking");
     click(&mut h, "Close account list");
     h.run();
-    for label in ["Balance", "Add entry", "Spent", "Received"] {
+    for label in ["Balance", "+ New", "Spent", "Received"] {
         let r = h.get_by_label(label).rect();
         assert!(
             window.contains_rect(r),

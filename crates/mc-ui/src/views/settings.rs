@@ -96,18 +96,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     super::connections::dialogs(app, ui);
 }
 
-/// Settings → Operation (revision 9).
+/// Settings → Operation (revisions 9, 20 and 24: transactions are always edited
+/// in the pop-up, so there is no Edit with Pop-Up choice).
 fn operation(app: &mut App, ui: &mut Ui) {
-    if ui
-        .checkbox(&mut app.config.edit_popup, "Edit with Pop-Up")
-        .changed()
-    {
-        app.emit(AppEvent::ConfigChanged);
-    }
-    ui.label(widgets::secondary(
-        ui,
-        "Click an uncleared transaction to edit it in a pop-up window.",
-    ));
     date_format(app, ui);
     ui.separator();
     module_settings(app, ui, "book");

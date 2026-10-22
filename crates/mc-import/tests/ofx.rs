@@ -12,7 +12,7 @@ fn fixture(path: &str) -> Vec<u8> {
 }
 
 fn parse(path: &str) -> Statement {
-    OfxParser.parse(&fixture(path)).unwrap()
+    OfxParser::default().parse(&fixture(path)).unwrap()
 }
 
 fn d(s: &str) -> mc_core::Decimal {
@@ -139,7 +139,7 @@ fn import_ofx_at12_qfx_extensions_ignored() {
 
 #[test]
 fn import_ofx_at13_doctype_rejected() {
-    let err = OfxParser
+    let err = OfxParser::default()
         .parse(&fixture("doctype-xxe.ofx"))
         .unwrap_err()
         .to_string();
@@ -163,7 +163,7 @@ fn import_ofx_at14_foreign_currency_flagged() {
 #[test]
 fn ofx_edge_cases() {
     assert!(
-        OfxParser
+        OfxParser::default()
             .parse(b"Date,Amount\n")
             .unwrap_err()
             .to_string()
@@ -173,7 +173,7 @@ fn ofx_edge_cases() {
     let body = String::from_utf8(fixture("checking-v1.ofx"))
         .unwrap()
         .replace("<FITID>CHK-0002", "");
-    let st = OfxParser.parse(body.as_bytes()).unwrap();
+    let st = OfxParser::default().parse(body.as_bytes()).unwrap();
     assert_eq!(st.row_count(), 2);
     assert!(
         st.warnings.iter().any(|w| w.contains("transaction 2")),
@@ -184,7 +184,7 @@ fn ofx_edge_cases() {
     let body = String::from_utf8(fixture("checking-v1.ofx"))
         .unwrap()
         .replace("<TRNTYPE>DIRECTDEP", "<TRNTYPE>DEBIT");
-    let st = OfxParser.parse(body.as_bytes()).unwrap();
+    let st = OfxParser::default().parse(body.as_bytes()).unwrap();
     assert_eq!(st.sections[0].rows[0].amount, d("1500.00"));
     assert!(st.warnings.iter().any(|w| w.contains("DEBIT")));
     // A 255-character FITID is accepted; EXTDNAME wins over NAME.
@@ -196,7 +196,7 @@ fn ofx_edge_cases() {
             "<NAME>Employer Payroll",
             "<NAME>EMPLOYER<EXTDNAME>Employer Payroll Services Ltd",
         );
-    let st = OfxParser.parse(body.as_bytes()).unwrap();
+    let st = OfxParser::default().parse(body.as_bytes()).unwrap();
     assert_eq!(
         st.sections[0].rows[0].external_id.as_deref(),
         Some(long.as_str())
@@ -210,20 +210,76 @@ fn ofx_edge_cases() {
     let card = String::from_utf8(fixture("creditcard-v1.ofx")).unwrap();
     let cc_part = &card[card.find("<CREDITCARDMSGSRSV1>").unwrap()..card.find("</OFX>").unwrap()];
     let both = bank.replace("</OFX>", &format!("{cc_part}</OFX>"));
-    assert_eq!(OfxParser.parse(both.as_bytes()).unwrap().sections.len(), 2);
+    assert_eq!(
+        OfxParser::default()
+            .parse(both.as_bytes())
+            .unwrap()
+            .sections
+            .len(),
+        2
+    );
     // Investment statements become investment sections (import-investments.md; the
     // command layer skips them when the investments module is off).
     let inv = bank.replace("</OFX>", "<INVSTMTMSGSRSV1><INVSTMTTRNRS><TRNUID>9<STATUS><CODE>0<SEVERITY>INFO</STATUS><INVSTMTRS></INVSTMTRS></INVSTMTTRNRS></INVSTMTMSGSRSV1></OFX>");
-    let st = OfxParser.parse(inv.as_bytes()).unwrap();
+    let st = OfxParser::default().parse(inv.as_bytes()).unwrap();
     assert_eq!(st.sections.len(), 2);
     assert_eq!(st.sections[1].kind, mc_import::SectionKind::Investment);
     // In-file corrections: a later DELETE drops the earlier row; REPLACE replaces it.
     let corr = bank.replace("</BANKTRANLIST>", "<STMTTRN><TRNTYPE>POS<DTPOSTED>20261006<TRNAMT>-19.00<FITID>CHK-0003B<CORRECTFITID>CHK-0003<CORRECTACTION>REPLACE<NAME>Corner Grocery</STMTTRN><STMTTRN><TRNTYPE>CHECK<DTPOSTED>20261003<TRNAMT>-42.10<FITID>X<CORRECTFITID>CHK-0002<CORRECTACTION>DELETE<NAME>x</STMTTRN></BANKTRANLIST>");
-    let st = OfxParser.parse(corr.as_bytes()).unwrap();
+    let st = OfxParser::default().parse(corr.as_bytes()).unwrap();
     let ids: Vec<&str> = st.sections[0]
         .rows
         .iter()
         .map(|r| r.external_id.as_deref().unwrap())
         .collect();
     assert_eq!(ids, ["CHK-0001", "CHK-0003B"]);
+}
+
+/// The credit-card fixture with `DTUSER` added to the third transaction.
+fn card_with_dtuser(dtuser: &str) -> String {
+    String::from_utf8(fixture("creditcard-v1.ofx"))
+        .unwrap()
+        .replace(
+            "<DTPOSTED>20261020</DTPOSTED>",
+            &format!("<DTPOSTED>20261020</DTPOSTED><DTUSER>{dtuser}</DTUSER>"),
+        )
+}
+
+#[test]
+fn import_ofx_at16_dtuser_is_the_transaction_date() {
+    let body = card_with_dtuser("20261018");
+    let st = OfxParser::default().parse(body.as_bytes()).unwrap();
+    let r = &st.sections[0].rows[2];
+    assert_eq!(r.date.to_string(), "2026-10-18");
+    assert_eq!(r.date_kind, mc_import::DateKind::Transaction);
+    let st = OfxParser { posted_dates: true }
+        .parse(body.as_bytes())
+        .unwrap();
+    let r = &st.sections[0].rows[2];
+    assert_eq!(r.date.to_string(), "2026-10-20");
+    assert_eq!(r.date_kind, mc_import::DateKind::Posted);
+}
+
+#[test]
+fn import_ofx_at17_without_dtuser_the_posting_date() {
+    let st = parse("creditcard-v1.ofx");
+    let r = &st.sections[0].rows[0];
+    assert_eq!(r.date.to_string(), "2026-10-04");
+    assert_eq!(r.date_kind, mc_import::DateKind::Posted);
+}
+
+#[test]
+fn import_ofx_at18_invalid_dtuser_falls_back_with_a_warning() {
+    let body = card_with_dtuser("20261340");
+    let st = OfxParser::default().parse(body.as_bytes()).unwrap();
+    let r = &st.sections[0].rows[2];
+    assert_eq!(r.date.to_string(), "2026-10-20");
+    assert_eq!(r.date_kind, mc_import::DateKind::Posted);
+    assert!(
+        st.warnings
+            .iter()
+            .any(|w| w.contains("transaction 3") && w.contains("DTUSER")),
+        "{:?}",
+        st.warnings
+    );
 }

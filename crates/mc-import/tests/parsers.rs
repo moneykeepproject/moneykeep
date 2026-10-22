@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use mc_import::{
     AmountMode, ClearedFlag, ColumnRef, CsvParser, CsvProfile, DateFormat, DateOrder, Parser,
-    QifOptions, QifParser, Statement, parse_records, suggest_profile,
+    QifOptions, QifParser, Statement, parse_records, suggest_profile, suggest_profile_with,
 };
 
 fn fixture(path: &str) -> Vec<u8> {
@@ -206,6 +206,7 @@ fn profile(columns: &[(&str, ColumnRef)], fmt: DateFormat) -> CsvProfile {
         debit_values: vec![],
         account: None,
         skip_if: vec![],
+        date_kind: None,
     }
 }
 
@@ -383,4 +384,62 @@ fn csv_edge_cases() {
     .unwrap();
     assert_eq!(st.sections[0].rows[0].external_id.as_deref(), Some("T-9"));
     assert_eq!(st.sections[0].rows[1].external_id, None);
+}
+
+const CARD_CSV: &str = "Posted Date,Transaction Date,Card No.,Description,Category,Debit,Credit\n10/20/2026,10/18/2026,1234,Furniture Store,Shopping,967.30,\n10/15/2026,10/15/2026,1234,Payment received,Payment,,200.00\n";
+
+#[test]
+fn import_csv_rev2_at13_suggestion_prefers_the_transaction_date() {
+    let np = suggest_profile(CARD_CSV).unwrap();
+    let s = &np.suggested;
+    assert_eq!(s.columns.get("date"), Some(&name("Transaction Date")));
+    assert_eq!(s.date_kind, Some(mc_import::DateKind::Transaction));
+    assert_eq!(s.amount_mode, AmountMode::Split);
+    // Column order does not matter.
+    let swapped =
+        "Transaction Date,Posted Date,Description,Amount\n10/18/2026,10/20/2026,X,-1.00\n";
+    let s = suggest_profile(swapped).unwrap().suggested;
+    assert_eq!(s.columns.get("date"), Some(&name("Transaction Date")));
+    // import.date_source = posted reverses the preference.
+    let s = suggest_profile_with(CARD_CSV, true).unwrap().suggested;
+    assert_eq!(s.columns.get("date"), Some(&name("Posted Date")));
+    assert_eq!(s.date_kind, Some(mc_import::DateKind::Posted));
+    // Rows take the profile's date kind.
+    let st = csv(
+        &suggest_profile(CARD_CSV).unwrap().suggested,
+        CARD_CSV.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(st.sections[0].rows[0].date.to_string(), "2026-10-18");
+    assert_eq!(
+        st.sections[0].rows[0].date_kind,
+        mc_import::DateKind::Transaction
+    );
+    // Older profiles without date_kind load unchanged; their rows are `unknown`.
+    let st = csv(&basic_profile(), &fixture("csv/basic.csv")).unwrap();
+    assert_eq!(
+        st.sections[0].rows[0].date_kind,
+        mc_import::DateKind::Unknown
+    );
+}
+
+#[test]
+fn import_csv_rev2_at14_posting_date_profile_warns() {
+    let mut p = suggest_profile_with(CARD_CSV, true).unwrap().suggested;
+    p.name = "Card".into();
+    let st = csv(&p, CARD_CSV.as_bytes()).unwrap();
+    assert_eq!(st.sections[0].rows[0].date.to_string(), "2026-10-20");
+    assert_eq!(
+        st.warnings,
+        [
+            "This profile uses the posting date (Posted Date). The file also has Transaction Date; edit the profile to use the transaction date."
+        ]
+    );
+    // A transaction-date profile has no warning.
+    let st = csv(
+        &suggest_profile(CARD_CSV).unwrap().suggested,
+        CARD_CSV.as_bytes(),
+    )
+    .unwrap();
+    assert!(st.warnings.is_empty(), "{:?}", st.warnings);
 }

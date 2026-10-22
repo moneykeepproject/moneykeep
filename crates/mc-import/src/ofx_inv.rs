@@ -328,7 +328,12 @@ const INV_AGGREGATES: &[&str] = &[
 ];
 
 /// Investment sections of an OFX document, appended to the statement.
-pub(crate) fn extract_investments(ofx: &Node, org: &str, st: &mut Statement) -> ImportResult<()> {
+pub(crate) fn extract_investments(
+    ofx: &Node,
+    org: &str,
+    st: &mut Statement,
+    posted_dates: bool,
+) -> ImportResult<()> {
     let secs = securities(ofx);
     let div_kind = "ordinary";
     let mut noted_401k = false;
@@ -387,8 +392,9 @@ pub(crate) fn extract_investments(ofx: &Node, org: &str, st: &mut Statement) -> 
             for (i, child) in list.children.iter().enumerate() {
                 if child.name == "INVBANKTRAN" {
                     if let Some(stmt) = child.child("STMTTRN") {
+                        let at = (n + 1, i + 1);
                         if let Some(row) =
-                            transaction(stmt, curdef.as_deref(), &mut st.warnings, n + 1, i + 1)
+                            transaction(stmt, curdef.as_deref(), &mut st.warnings, at, posted_dates)
                         {
                             sec.rows.push(row);
                         }

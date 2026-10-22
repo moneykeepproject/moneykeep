@@ -711,6 +711,7 @@ pub fn parse_with_profile(
         }
         if what == Mapped::Cash {
             sec.rows.push(RawRow {
+                date_kind: crate::DateKind::Unknown,
                 cleaned: Vec::new(),
                 class_hint: None,
                 pending: false,

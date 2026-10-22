@@ -24,11 +24,30 @@ pub struct RawSplit {
     pub class_hint: Option<String>,
 }
 
+/// Which date a source gave for a row (import-pipeline.md revision 2).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DateKind {
+    /// The source labelled it a transaction (user) date.
+    Transaction,
+    /// The source labelled it a posting date.
+    Posted,
+    /// A single, unlabelled date (QIF and the like).
+    #[default]
+    Unknown,
+}
+
 /// One transaction row, from the account holder's view (+ in, − out).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawRow {
     pub external_id: Option<String>,
+    /// The transaction date when the source gives one, else the posting date.
     pub date: Date,
+    /// What kind of date `date` is.
+    #[serde(default)]
+    pub date_kind: DateKind,
     pub amount: Decimal,
     pub payee: String,
     pub memo: String,

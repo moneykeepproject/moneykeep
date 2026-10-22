@@ -844,6 +844,7 @@ pub(crate) fn plan(
     secret_text: &str,
     by_user: bool,
     extra: Option<&Extra>,
+    from: Option<Date>,
 ) -> CommandResult<Result<OfxJob, String>> {
     let Some(settings) = conn.ofx.clone() else {
         return Ok(Err("the connection has no OFX profile".into()));
@@ -873,7 +874,7 @@ pub(crate) fn plan(
                 .or_else(|| today.add_days(-history))
                 .unwrap_or(today),
         };
-        let start = ofx_dc::ofx_date(start);
+        let start = ofx_dc::ofx_date(from.unwrap_or(start));
         let txn = match r.kind.as_str() {
             "bank" => Txn::Bank {
                 bank_id: r.bank_id.clone(),
@@ -1085,7 +1086,7 @@ pub(crate) fn apply(
     let mut digest_input = Vec::new();
     for (body, reply) in &replies {
         digest_input.extend_from_slice(body);
-        let parsed = mc_import::OfxParser
+        let parsed = crate::import::ofx_parser(ctx)?
             .parse(body)
             .map_err(|e| rejected(format!("The bank's statement could not be read: {e}")))?;
         st.warnings.extend(parsed.warnings);

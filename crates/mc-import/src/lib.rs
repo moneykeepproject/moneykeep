@@ -28,7 +28,7 @@ mod xml;
 pub use amount::{AmountStyle, parse_amount};
 pub use csv::{
     AmountMode, ColumnRef, CsvParser, CsvProfile, DateFormat, NeedsProfile, SkipIf, detect_profile,
-    parse_records, suggest_profile,
+    parse_records, suggest_profile, suggest_profile_with,
 };
 pub use decode::{decode_cp1252, decode_latin1, decode_text};
 pub use error::{ImportError, ImportResult};
@@ -46,8 +46,8 @@ pub use rules::{
     SplitShare, evaluate_rules, split_amount, validate_rule,
 };
 pub use statement::{
-    ClearedFlag, ClosingBalance, InvAction, InvRow, InvoiceApply, ListItem, Parser, Position,
-    RawRow, RawSplit, Section, SectionKind, SourceSecurity, Statement,
+    ClearedFlag, ClosingBalance, DateKind, InvAction, InvRow, InvoiceApply, ListItem, Parser,
+    Position, RawRow, RawSplit, Section, SectionKind, SourceSecurity, Statement,
 };
 
 /// Largest file accepted for import (50 MB).

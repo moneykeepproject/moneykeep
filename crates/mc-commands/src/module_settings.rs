@@ -423,7 +423,7 @@ pub(crate) const SCHEMA: &[Def] = &[
         "Transaction date",
         "Which of the provider's dates a feed transaction takes.",
         Kind::Choice(DATE_SOURCES),
-        "\"posted\"",
+        "\"transacted\"",
     ),
     d(
         "processors.history_days_first_sync",

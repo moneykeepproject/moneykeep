@@ -549,6 +549,7 @@ pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
         "created_at": c.created_at, "last_sync_at": c.last_sync_at,
         "last_error": c.last_error, "connections": c.connections, "errors": c.errors,
         "next_retry_at": c.next_retry_at, "accounts": accounts,
+        "earliest_imported": crate::import::earliest_imported(ctx, &c.id)?,
     }))
 }
 
@@ -1081,6 +1082,11 @@ struct SyncArgs {
     /// (`bank-feeds.sync_interval_hours` when `scheduled`).
     #[serde(default)]
     scheduled: bool,
+    /// Fetch from this date instead of the usual window (still limited by what the
+    /// provider returns); used to correct dates of imported transactions
+    /// (connectivity.md revision 3). Bank feeds (SimpleFIN, OFX) only.
+    #[serde(default)]
+    from: Option<Date>,
 }
 
 /// Registered for the schema and listings; the work is done in network steps.
@@ -1523,6 +1529,7 @@ impl Registry {
                     connection: Some(a.connection.clone()),
                     now: true,
                     scheduled: false,
+                    from: None,
                 };
                 let mut job =
                     self.read_phase(store, actor, |ctx| plan_sync(ctx, c, &sync, Some(&extra)))?;
@@ -2004,7 +2011,7 @@ fn plan_sync(
         {
             continue;
         }
-        let action = match plan_one(ctx, c, &conn, now, a.now, extra)? {
+        let action = match plan_one(ctx, c, &conn, now, a.now, extra, a.from)? {
             Ok(Planned::Http(req)) => {
                 requests.push(req);
                 PlanAction::Fetch(requests.len() - 1)
@@ -2057,6 +2064,7 @@ fn plan_one(
     now: i64,
     by_user: bool,
     extra: Option<&crate::ofx_conn::Extra>,
+    from: Option<Date>,
 ) -> CommandResult<Result<Planned, PlanAction>> {
     let skip = |m: &str| Ok(Err(PlanAction::Skip(m.to_owned())));
     match conn.status.as_str() {
@@ -2090,7 +2098,7 @@ fn plan_one(
     };
     if conn.provider == crate::ofx_conn::PROVIDER {
         return Ok(
-            match crate::ofx_conn::plan(ctx, c, conn, &credential, by_user, extra)? {
+            match crate::ofx_conn::plan(ctx, c, conn, &credential, by_user, extra, from)? {
                 Ok(job) => Ok(Planned::Ofx(Box::new(job))),
                 Err(m) => Err(PlanAction::Skip(m)),
             },
@@ -2142,6 +2150,9 @@ fn plan_one(
         if s < start {
             start = s;
         }
+    }
+    if let Some(f) = from {
+        start = f;
     }
     let mut q = format!(
         "/accounts?version={}&start-date={}",

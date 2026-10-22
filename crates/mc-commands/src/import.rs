@@ -13,7 +13,7 @@ use mc_import::{
     ClearedFlag, ClosingBalance, CsvParser, CsvProfile, DateOrder, MAX_FILE_BYTES, MAX_ROWS,
     Parser, QifOptions, QifParser, RawRow, RuleRow, Statement, content_fingerprint, detect_profile,
     evaluate_rules, external_fingerprint, normalise_payee, occurrences, split_amount,
-    suggest_profile,
+    suggest_profile_with,
 };
 use mc_ledger::sort_splits;
 use mc_store::{Doc, DocTable, now_rfc3339};
@@ -31,6 +31,24 @@ use crate::{CommandError, CommandResult, Ctx, Registry};
 pub(crate) const UNCAT_EXPENSE: &str = "Uncategorized Expense";
 pub(crate) const UNCAT_INCOME: &str = "Uncategorized Income";
 const WINDOW_KEY: &str = "import.match_window_days";
+/// Core setting: `transaction` (default) or `posted` (import-pipeline.md revision 2).
+pub(crate) const DATE_SOURCE_KEY: &str = "import.date_source";
+
+/// Whether imports should always take the posting date (`import.date_source` =
+/// `posted`).
+pub(crate) fn posted_dates(ctx: &Ctx<'_>) -> CommandResult<bool> {
+    Ok(ctx
+        .tx
+        .get_setting("core", DATE_SOURCE_KEY)?
+        .is_some_and(|v| v.as_str() == Some("posted")))
+}
+
+/// The OFX reader with the book's date choice.
+pub(crate) fn ofx_parser(ctx: &Ctx<'_>) -> CommandResult<mc_import::OfxParser> {
+    Ok(mc_import::OfxParser {
+        posted_dates: posted_dates(ctx)?,
+    })
+}
 
 pub(crate) fn register(r: &mut Registry) {
     r.add(
@@ -174,6 +192,9 @@ pub(crate) enum Class {
     Correction,
     /// OFX correction that deletes (voids) a committed transaction.
     CorrectionDelete,
+    /// A duplicate whose only change is a corrected (transaction) date
+    /// (import-pipeline.md revision 2).
+    DateCorrection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -199,6 +220,8 @@ pub(crate) enum Link {
     Correct { txn: TransactionId, split: usize },
     /// OFX DELETE correction: void that transaction.
     Void { txn: TransactionId },
+    /// Date correction: move that transaction from `from` to the row's date.
+    Redate { txn: TransactionId, from: Date },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -452,7 +475,8 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
                 None => match detect_profile(&text, &profiles) {
                     Some(p) => p.clone(),
                     None => {
-                        let np = suggest_profile(&text).map_err(invalid)?;
+                        let np =
+                            suggest_profile_with(&text, posted_dates(ctx)?).map_err(invalid)?;
                         return Ok(Parsed::NeedsProfile(json!({ "needs_profile": np })));
                     }
                 },
@@ -465,7 +489,7 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
             Ok(Parsed::Statement(st, Some(profile)))
         }
         "ofx" | "qfx" | "qbo" => {
-            let st = mc_import::OfxParser.parse(bytes).map_err(invalid)?;
+            let st = ofx_parser(ctx)?.parse(bytes).map_err(invalid)?;
             Ok(Parsed::Statement(st, None))
         }
         other => Err(CommandError::InvalidArgs(format!(
@@ -816,6 +840,77 @@ struct Env<'c> {
     account_map: HashMap<String, AccountId>,
     /// IIF class text (lower-cased) → class id.
     class_map: HashMap<String, String>,
+    /// Fingerprint → the date its transaction was given when last imported (built on
+    /// first use).
+    imported: std::cell::RefCell<Option<HashMap<String, Date>>>,
+}
+
+impl Env<'_> {
+    /// The date the transaction carrying `fp` was given by the import that created,
+    /// matched or last corrected it (import-pipeline.md revision 2, rule 1).
+    fn imported_date(&self, fp: &str) -> CommandResult<Option<Date>> {
+        if self.imported.borrow().is_none() {
+            let map = imported_dates(self.ctx)?;
+            *self.imported.borrow_mut() = Some(map);
+        }
+        Ok(self
+            .imported
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.get(fp).copied()))
+    }
+}
+
+/// The earliest date imported by a bank feed's committed batches (the start of the
+/// desktop's "Fix dates of imported transactions…", connectivity.md revision 3).
+pub(crate) fn earliest_imported(ctx: &Ctx<'_>, feed: &str) -> CommandResult<Option<Date>> {
+    let mut earliest: Option<Date> = None;
+    for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
+        let b: BatchDoc = from_doc(&d)?;
+        if b.status != "committed" || b.feed.as_deref() != Some(feed) {
+            continue;
+        }
+        for r in load_rows(ctx, &b.id)? {
+            if r.result
+                .as_ref()
+                .is_some_and(|v| v.get("skipped").is_none())
+            {
+                earliest = Some(earliest.map_or(r.raw.date, |e| e.min(r.raw.date)));
+            }
+        }
+    }
+    Ok(earliest)
+}
+
+/// Fingerprint → imported date, from the rows of committed batches in batch order
+/// (later imports win).
+fn imported_dates(ctx: &Ctx<'_>) -> CommandResult<HashMap<String, Date>> {
+    let mut map = HashMap::new();
+    for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
+        let b: BatchDoc = from_doc(&d)?;
+        if b.status != "committed" {
+            continue;
+        }
+        let mut rows = load_rows(ctx, &b.id)?;
+        rows.sort_by_key(row_ord);
+        for r in rows {
+            let applied = r.result.as_ref().is_some_and(|v| {
+                [
+                    "created",
+                    "matched",
+                    "linked",
+                    "corrected",
+                    "date_corrected",
+                ]
+                .iter()
+                .any(|k| v.get(*k).is_some())
+            });
+            if let (true, Some(fp)) = (applied, r.fingerprint) {
+                map.insert(fp, r.raw.date);
+            }
+        }
+    }
+    Ok(map)
 }
 
 /// Recompute fingerprints, classification and proposals for every row of a batch.
@@ -830,6 +925,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
         ctx,
         account_map: crate::iif::account_map(batch),
         class_map: crate::iif::class_map(batch),
+        imported: std::cell::RefCell::new(None),
     };
     let mut rows = load_rows(ctx, &batch.id)?;
     rows.sort_by_key(row_ord);
@@ -928,10 +1024,17 @@ fn classify_row(
         row.action = RowAction::Skip;
         return Ok(row);
     };
-    // 1. Duplicate.
-    if seen.contains(&fp) || ctx.tx.fingerprint_exists(target, &fp)? {
+    // 1. Duplicate (or, revision 2, a date correction).
+    if seen.contains(&fp) {
         row.class = Class::Duplicate;
         row.action = RowAction::Skip;
+        return Ok(row);
+    }
+    if ctx.tx.fingerprint_exists(target, &fp)? {
+        row.class = Class::Duplicate;
+        row.action = RowAction::Skip;
+        seen.insert(fp.clone());
+        classify_redate(env, &mut row, target, &fp)?;
         return Ok(row);
     }
     seen.insert(fp.clone());
@@ -1003,6 +1106,60 @@ fn classify_row(
         link_transfer(env, &mut row, target, used, rows, batch)?;
     }
     Ok(row)
+}
+
+/// Revision 2: a duplicate by external id whose transaction date differs from the
+/// committed transaction's becomes a date correction when the transaction still has
+/// its imported date, no reconciled split and both dates are after the closing date;
+/// otherwise it stays a duplicate with a note.
+fn classify_redate(
+    env: &Env<'_>,
+    row: &mut RowDoc,
+    target: AccountId,
+    fp: &str,
+) -> CommandResult<()> {
+    let ctx = env.ctx;
+    if row.raw.external_id.is_none() || row.raw.date_kind != mc_import::DateKind::Transaction {
+        return Ok(());
+    }
+    let Some((txn, _)) = ctx.tx.fingerprint_split(target, fp)? else {
+        return Ok(());
+    };
+    let Some(t) = ctx.tx.transaction(txn)? else {
+        return Ok(());
+    };
+    if t.date == row.raw.date || t.status != TxnStatus::Posted {
+        return Ok(());
+    }
+    let closing = ctx.tx.closing_date()?;
+    let reason = if env.imported_date(fp)? != Some(t.date) {
+        Some("it was edited")
+    } else if t
+        .splits
+        .iter()
+        .any(|s| s.reconcile == Reconcile::Reconciled)
+    {
+        Some("it is reconciled")
+    } else if closing.is_some_and(|c| t.date <= c || row.raw.date <= c) {
+        Some("the period is closed")
+    } else {
+        None
+    };
+    if let Some(why) = reason {
+        row.warnings.push(format!(
+            "Date differs from the bank ({}); left unchanged because {why}",
+            row.raw.date
+        ));
+        return Ok(());
+    }
+    row.class = Class::DateCorrection;
+    row.action = if row.overrides.action == Some(RowAction::Skip) {
+        RowAction::Skip
+    } else {
+        RowAction::Match
+    };
+    row.link = Some(Link::Redate { txn, from: t.date });
+    Ok(())
 }
 
 /// Classify an OFX correction whose earlier FITID may be committed. Returns `None`
@@ -1470,6 +1627,9 @@ fn row_json(chart: &Chart, r: &RowDoc) -> CommandResult<Value> {
         o.insert("number".into(), json!(r.raw.number));
         o.insert("category_hint".into(), json!(r.raw.category_hint));
         o.insert("cleared".into(), json!(r.raw.cleared));
+        if let Some(Link::Redate { from, .. }) = &r.link {
+            o.insert("date_from".into(), json!(from));
+        }
     }
     Ok(v)
 }
@@ -1518,6 +1678,7 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
             Class::New => "new",
             Class::Correction => "correction",
             Class::CorrectionDelete => "correction_delete",
+            Class::DateCorrection => "date_correction",
         };
         *counts.entry(k).or_default() += 1;
     }
@@ -1899,6 +2060,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let mut created_by_row: HashMap<String, TransactionId> = HashMap::new();
     let (mut created, mut matched, mut skipped) = (0usize, 0usize, 0usize);
+    let mut redated = 0usize;
     for row in &mut rows {
         let Some(target) = batch.sections.get(row.section).and_then(|s| s.account) else {
             continue;
@@ -1906,6 +2068,28 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
         let Some(fp) = row.fingerprint.clone() else {
             continue;
         };
+        // Revision 2: a date correction changes only the transaction's date.
+        if let (RowAction::Match, Some(Link::Redate { txn, from })) = (&row.action, &row.link) {
+            let old = ctx.tx.transaction(*txn)?.ok_or_else(|| {
+                CommandError::Rejected(
+                    "the transaction to re-date no longer exists; re-stage".into(),
+                )
+            })?;
+            if old.date != *from {
+                return Err(CommandError::Rejected(format!(
+                    "row at line {}: the transaction's date changed since staging; re-stage",
+                    row.raw.line
+                )));
+            }
+            let mut new = old.clone();
+            new.date = row.raw.date;
+            validate_change(ctx, Some(&old), Some(&new))
+                .map_err(|e| prefix_line(e, row.raw.line))?;
+            ctx.save_txn(Some(&old), &new)?;
+            redated += 1;
+            row.result = Some(json!({ "date_corrected": txn, "from": from }));
+            continue;
+        }
         if row.action == RowAction::Skip
             || row.class == Class::Duplicate
             || ctx.tx.fingerprint_exists(target, &fp)?
@@ -2016,6 +2200,8 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                 matched += 1;
                 row.result = Some(json!({ "voided": txn }));
             }
+            // Handled above.
+            (RowAction::Match, Some(Link::Redate { .. })) => {}
             (RowAction::Match, None) => {
                 return Err(CommandError::Integrity(format!(
                     "match row {} has no link",
@@ -2151,6 +2337,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
         "batch": batch.id, "status": batch.status,
         "created": created + inv.created, "matched": matched + inv.matched,
         "skipped": skipped + inv.skipped, "voided": inv.voided,
+        "date_corrected": redated,
     }))
 }
 
@@ -2186,8 +2373,8 @@ fn discard(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     Ok(json!({ "batch": batch.id, "status": batch.status }))
 }
 
-/// Whether every row of a batch is a duplicate, match or rule-categorised (for the
-/// watch folder's optional auto-commit).
+/// Whether every row of a batch is a duplicate, match, date correction or
+/// rule-categorised (for the watch folder's optional auto-commit).
 pub fn auto_committable(batch: &Value) -> bool {
     let resolved = batch["sections"]
         .as_array()
@@ -2195,8 +2382,10 @@ pub fn auto_committable(batch: &Value) -> bool {
     let rows_ok = batch["rows"].as_array().is_some_and(|rows| {
         rows.iter().all(|r| {
             r["needs_review"] == false
-                && (matches!(r["class"].as_str(), Some("duplicate" | "match"))
-                    || (r["class"] == "new" && r["other_source"] == "rule")
+                && (matches!(
+                    r["class"].as_str(),
+                    Some("duplicate" | "match" | "date_correction")
+                ) || (r["class"] == "new" && r["other_source"] == "rule")
                     || r["action"] == "skip")
         })
     });

@@ -950,6 +950,7 @@ fn base_row(
     raw: String,
 ) -> RawRow {
     RawRow {
+        date_kind: mc_import::DateKind::Unknown,
         external_id: Some(external),
         date,
         amount,

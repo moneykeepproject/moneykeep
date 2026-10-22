@@ -334,6 +334,7 @@ fn bank_row(r: &Record, checks: &mut DateCheck, opts: QifOptions) -> ImportResul
         })
         .collect::<ImportResult<Vec<_>>>()?;
     Ok(RawRow {
+        date_kind: crate::DateKind::Unknown,
         cleaned: Vec::new(),
         class_hint: None,
         pending: false,

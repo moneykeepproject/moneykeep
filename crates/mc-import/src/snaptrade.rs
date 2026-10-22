@@ -555,6 +555,7 @@ fn unsupported(a: &Activity, date: Date, why: String, line: usize) -> InvRow {
 
 fn cash_row(a: &Activity, date: Date, line: usize) -> RawRow {
     RawRow {
+        date_kind: crate::DateKind::Unknown,
         external_id: Some(a.id.clone()),
         date,
         amount: a.amount.unwrap_or_default(),

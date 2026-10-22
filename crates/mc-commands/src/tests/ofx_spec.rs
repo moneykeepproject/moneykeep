@@ -357,3 +357,199 @@ fn import_ofx_r2_memo_equal_to_name_left_empty() {
     assert_eq!(by_fitid("CC-3")["payee"], "ALDI INC");
     assert_eq!(by_fitid("CC-3")["memo"], "Store 42");
 }
+
+// ----- import-pipeline.md revision 2: date corrections ------------------------------
+
+/// The credit-card fixture with `DTUSER` two days before every `DTPOSTED`.
+fn card_with_dtuser() -> String {
+    let p = format!(
+        "{}/../../examples/fixtures/ofx/creditcard-v1.ofx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(p).unwrap();
+    [
+        ("20261004", "20261002"),
+        ("20261015", "20261013"),
+        ("20261020", "20261018"),
+    ]
+    .iter()
+    .fold(text, |t, (posted, user)| {
+        t.replace(
+            &format!("<DTPOSTED>{posted}</DTPOSTED>"),
+            &format!("<DTPOSTED>{posted}</DTPOSTED><DTUSER>{user}</DTUSER>"),
+        )
+    })
+}
+
+fn stage_dtuser(b: &mut Book) -> Value {
+    b.run(
+        "import.stage",
+        json!({"format": "ofx", "content": card_with_dtuser(), "account": "Liabilities:Visa"}),
+    )
+}
+
+fn visa_dates(b: &mut Book) -> Vec<String> {
+    let mut d: Vec<String> = b
+        .run("txn.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["date"].as_str().unwrap().to_owned())
+        .collect();
+    d.sort();
+    d
+}
+
+fn txn_with_date(b: &mut Book, date: &str) -> Value {
+    b.run("txn.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["date"] == date)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn import_pipeline_rev2_at13_restage_with_dtuser_corrects_dates() {
+    let mut b = book();
+    let first = stage(&mut b, "creditcard-v1.ofx", Some("Liabilities:Visa"));
+    b.commit(&first);
+    assert_eq!(
+        visa_dates(&mut b),
+        ["2026-10-04", "2026-10-15", "2026-10-20"]
+    );
+    let again = stage_dtuser(&mut b);
+    assert_eq!(
+        classes(&again),
+        ["date_correction", "date_correction", "date_correction"]
+    );
+    assert_eq!(again["rows"][2]["date"], "2026-10-18");
+    assert_eq!(again["rows"][2]["date_from"], "2026-10-20");
+    assert_eq!(again["counts"]["date_correction"], 3);
+    let before = b.state();
+    let n = b.txn_count();
+    let out = b.commit(&again);
+    assert_eq!(out["date_corrected"], 3);
+    assert_eq!(out["created"], 0);
+    assert_eq!(b.txn_count(), n, "no new transaction");
+    assert_eq!(
+        visa_dates(&mut b),
+        ["2026-10-02", "2026-10-13", "2026-10-18"]
+    );
+    // One audited update per transaction, inside the commit's entry.
+    let entry = b.s.audit_entries(1).unwrap().into_iter().next().unwrap();
+    assert_eq!(entry.command, "import.commit");
+    let txns: Vec<&Value> = entry
+        .after
+        .as_ref()
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "transaction")
+        .collect();
+    assert_eq!(txns.len(), 3);
+    // A further re-stage is all duplicates: the corrected date is the imported date.
+    let third = stage_dtuser(&mut b);
+    assert_eq!(classes(&third), ["duplicate", "duplicate", "duplicate"]);
+    b.run("import.discard", json!({"batch": third["id"]}));
+    // Undo of the commit restores the dates (the discard is undone first).
+    b.run("history.undo", json!({}));
+    b.run("history.undo", json!({}));
+    b.run("history.undo", json!({}));
+    assert_eq!(b.state(), before);
+    assert_eq!(
+        visa_dates(&mut b),
+        ["2026-10-04", "2026-10-15", "2026-10-20"]
+    );
+}
+
+#[test]
+fn import_pipeline_rev2_at14_edited_and_reconciled_stay_duplicates() {
+    let mut b = book();
+    let first = stage(&mut b, "creditcard-v1.ofx", Some("Liabilities:Visa"));
+    b.commit(&first);
+    // The user moves the first transaction's date.
+    let t = txn_with_date(&mut b, "2026-10-04");
+    let splits: Vec<Value> = t["splits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| json!({"account": s["account"], "value": s["value"]}))
+        .collect();
+    b.run(
+        "txn.update",
+        json!({"id": t["id"], "date": "2026-10-05", "payee": t["payee"], "splits": splits}),
+    );
+    // The second has a reconciled split.
+    let t = txn_with_date(&mut b, "2026-10-15");
+    let idx = t["splits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["account_name"] == "Liabilities:Visa")
+        .unwrap();
+    b.run(
+        "txn.set_reconcile",
+        json!({"splits": [{"id": t["id"], "split": idx, "state": "r"}]}),
+    );
+    let again = stage_dtuser(&mut b);
+    assert_eq!(
+        classes(&again),
+        ["duplicate", "duplicate", "date_correction"]
+    );
+    assert_eq!(
+        again["rows"][0]["warnings"][0],
+        "Date differs from the bank (2026-10-02); left unchanged because it was edited"
+    );
+    assert_eq!(
+        again["rows"][1]["warnings"][0],
+        "Date differs from the bank (2026-10-13); left unchanged because it is reconciled"
+    );
+    // A closed period keeps the third one too.
+    b.run("book.set_closing_date", json!({"date": "2026-10-18"}));
+    let closed = stage_dtuser(&mut b);
+    assert_eq!(classes(&closed), ["duplicate", "duplicate", "duplicate"]);
+    assert_eq!(
+        closed["rows"][2]["warnings"][0],
+        "Date differs from the bank (2026-10-18); left unchanged because the period is closed"
+    );
+}
+
+#[test]
+fn import_pipeline_rev2_at15_posted_rows_stay_plain_duplicates() {
+    let mut b = book();
+    let first = stage(&mut b, "creditcard-v1.ofx", Some("Liabilities:Visa"));
+    b.commit(&first);
+    // With import.date_source = posted the rows are read with DTPOSTED (date_kind
+    // posted); a different posting date is still a plain duplicate.
+    b.run(
+        "setting.set",
+        json!({"module": "core", "key": "import.date_source", "value": "posted"}),
+    );
+    let moved = card_with_dtuser().replace("<DTPOSTED>20261020", "<DTPOSTED>20261021");
+    let again = b.run(
+        "import.stage",
+        json!({"format": "ofx", "content": moved, "account": "Liabilities:Visa"}),
+    );
+    assert_eq!(classes(&again), ["duplicate", "duplicate", "duplicate"]);
+    assert_eq!(again["rows"][2]["raw"]["date_kind"], "posted");
+    assert_eq!(again["rows"][2]["date"], "2026-10-21");
+    assert!(again["rows"][2]["warnings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn import_ofx_rev3_date_source_setting_reaches_the_reader() {
+    let mut b = book();
+    let batch = stage_dtuser(&mut b);
+    assert_eq!(batch["rows"][0]["date"], "2026-10-02");
+    assert_eq!(batch["rows"][0]["raw"]["date_kind"], "transaction");
+    b.run("import.discard", json!({"batch": batch["id"]}));
+    b.run(
+        "setting.set",
+        json!({"module": "core", "key": "import.date_source", "value": "posted"}),
+    );
+    let batch = stage_dtuser(&mut b);
+    assert_eq!(batch["rows"][0]["date"], "2026-10-04");
+}

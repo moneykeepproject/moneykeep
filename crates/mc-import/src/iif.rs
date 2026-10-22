@@ -237,6 +237,7 @@ fn parse_iif(text: &str, order: DateOrder) -> ImportResult<Statement> {
         // Columns beyond the documented ones stay in `raw` only.
         let memo = field(&t.trns, "MEMO").to_owned();
         let row = RawRow {
+            date_kind: crate::DateKind::Unknown,
             external_id: None,
             date,
             amount: total,

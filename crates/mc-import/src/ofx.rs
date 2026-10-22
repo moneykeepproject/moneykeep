@@ -7,12 +7,18 @@ use mc_core::{CommodityCode, Date, Decimal};
 use sha2::{Digest, Sha256};
 
 use crate::decode::{decode_cp1252, decode_latin1};
-use crate::statement::{ClosingBalance, Parser, RawRow, Section, Statement};
+use crate::statement::{ClosingBalance, DateKind, Parser, RawRow, Section, Statement};
 use crate::{ImportError, ImportResult};
 
 /// The OFX/QFX/QBO parser.
+///
+/// By default a `STMTTRN` takes its transaction date (`DTUSER`) when the file gives
+/// one, else `DTPOSTED`; `posted_dates` always takes `DTPOSTED` (import-ofx.md
+/// revision 3, core setting `import.date_source`).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct OfxParser;
+pub struct OfxParser {
+    pub posted_dates: bool,
+}
 
 impl Parser for OfxParser {
     fn format(&self) -> &'static str {
@@ -22,7 +28,7 @@ impl Parser for OfxParser {
     fn parse(&self, bytes: &[u8]) -> ImportResult<Statement> {
         let (body, xml) = decode_body(bytes)?;
         let root = build_tree(&tokenize(&body, xml)?, xml)?;
-        extract(&root)
+        extract(&root, self.posted_dates)
     }
 }
 
@@ -614,7 +620,7 @@ pub(crate) fn parse_tree(bytes: &[u8]) -> ImportResult<Node> {
     build_tree(&tokenize(&body, xml)?, xml)
 }
 
-fn extract(root: &Node) -> ImportResult<Statement> {
+fn extract(root: &Node, posted_dates: bool) -> ImportResult<Statement> {
     let ofx = root.child("OFX").ok_or_else(not_ofx)?;
     let fi = ofx.path(&["SIGNONMSGSRSV1", "SONRS", "FI"]);
     let org = fi.and_then(|f| f.text_of("ORG")).unwrap_or_default();
@@ -694,7 +700,9 @@ fn extract(root: &Node) -> ImportResult<Statement> {
         if let Some(list) = list {
             pending += list.all("STMTTRNP").count();
             for (i, t) in list.all("STMTTRN").enumerate() {
-                if let Some(row) = transaction(t, curdef.as_deref(), &mut st.warnings, n + 1, i + 1)
+                let at = (n + 1, i + 1);
+                if let Some(row) =
+                    transaction(t, curdef.as_deref(), &mut st.warnings, at, posted_dates)
                 {
                     apply_in_file_correction(&mut rows, row, &mut st.warnings);
                 }
@@ -721,7 +729,7 @@ fn extract(root: &Node) -> ImportResult<Statement> {
             .push(format!("pending transactions not imported ({pending})"));
     }
     if invst > 0 {
-        crate::ofx_inv::extract_investments(ofx, &org, &mut st)?;
+        crate::ofx_inv::extract_investments(ofx, &org, &mut st, posted_dates)?;
     }
     if loans > 0 {
         st.warnings
@@ -734,8 +742,8 @@ pub(crate) fn transaction(
     t: &Node,
     curdef: Option<&str>,
     warnings: &mut Vec<String>,
-    stmt: usize,
-    pos: usize,
+    (stmt, pos): (usize, usize),
+    posted_dates: bool,
 ) -> Option<RawRow> {
     let at = format!("statement {stmt}, transaction {pos} (line {})", t.line);
     let (Some(fitid), Some(posted), Some(amt)) = (
@@ -748,9 +756,25 @@ pub(crate) fn transaction(
         ));
         return None;
     };
-    let Some(date) = parse_ofx_date(&posted) else {
+    let Some(posted_date) = parse_ofx_date(&posted) else {
         warnings.push(format!("{at} skipped: invalid date {posted:?}"));
         return None;
+    };
+    // Revision 3: the transaction date (DTUSER) when given and wanted.
+    let user = if posted_dates {
+        None
+    } else {
+        t.text_of("DTUSER").filter(|u| !u.trim().is_empty())
+    };
+    let (date, date_kind) = match user.as_deref().map(|u| (u, parse_ofx_date(u))) {
+        Some((_, Some(d))) => (d, DateKind::Transaction),
+        Some((u, None)) => {
+            warnings.push(format!(
+                "{at}: invalid DTUSER {u:?}; the posting date is used"
+            ));
+            (posted_date, DateKind::Posted)
+        }
+        None => (posted_date, DateKind::Posted),
     };
     let Some(amount) = parse_ofx_amount(&amt) else {
         warnings.push(format!("{at} skipped: invalid amount {amt:?}"));
@@ -790,6 +814,7 @@ pub(crate) fn transaction(
         payee
     );
     Some(RawRow {
+        date_kind,
         cleaned: Vec::new(),
         class_hint: None,
         pending: false,

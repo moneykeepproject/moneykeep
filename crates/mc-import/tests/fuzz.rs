@@ -189,7 +189,7 @@ proptest! {
 
     #[test]
     fn fuzz_ofx(b in input()) {
-        timed("ofx", || sanitized(OfxParser.parse(&b)));
+        timed("ofx", || sanitized(OfxParser::default().parse(&b)));
     }
 
     #[test]
@@ -302,7 +302,7 @@ fn input_safety_at4_hostile_xml_rejected_quickly() {
 #[test]
 fn adversarial_corpus_is_rejected_or_cleaned() {
     assert!(
-        OfxParser
+        OfxParser::default()
             .parse(&adversarial("deep-aggregates.ofx"))
             .is_err()
     );

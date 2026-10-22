@@ -749,3 +749,136 @@ fn at16_resumable_after_a_failure_following_the_claim() {
             .is_empty()
     );
 }
+
+// ----- connectivity.md revision 3: transaction dates by default --------------------
+
+/// t1 and t3 with `transacted_at` two days before `posted`.
+fn with_transacted() -> String {
+    V2.replace(
+        r#""id": "t1", "posted": 1790553600,"#,
+        r#""id": "t1", "posted": 1790553600, "transacted_at": 1790380800,"#,
+    )
+    .replace(
+        r#""id": "t3", "posted": 1790726400,"#,
+        r#""id": "t3", "posted": 1790726400, "transacted_at": 1790553600,"#,
+    )
+}
+
+fn row_by_payee<'a>(batch: &'a Value, payee: &str) -> &'a Value {
+    batch["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["payee"] == payee)
+        .unwrap()
+}
+
+#[test]
+fn connectivity_rev3_at17_transacted_at_by_default() {
+    let (mut f, id) = connected(&with_transacted());
+    let s = f.b.run("module.settings", json!({"module": "bank-feeds"}));
+    let ds = s["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["key"] == "bank-feeds.date_source")
+        .unwrap()
+        .clone();
+    assert_eq!(ds["value"], "transacted");
+    link_all(&mut f, &id);
+    let out = sync(&mut f, true);
+    let batch = f.b.run(
+        "import.get",
+        json!({"batch": out["connections"][0]["batch"]}),
+    );
+    let r = row_by_payee(&batch, "Corner Grocery");
+    assert_eq!(r["date"], "2026-09-26", "transacted_at, not posted (09-28)");
+    assert_eq!(r["raw"]["date_kind"], "transaction");
+    let r = row_by_payee(&batch, "Payroll");
+    assert_eq!(r["date"], "2026-09-29");
+    assert_eq!(r["raw"]["date_kind"], "posted");
+}
+
+#[test]
+fn connectivity_rev3_at18_sync_from_corrects_posted_dates() {
+    let (mut f, id) = connected(&with_transacted());
+    f.b.run(
+        "module.set_setting",
+        json!({"key": "bank-feeds.date_source", "value": "posted"}),
+    );
+    link_all(&mut f, &id);
+    let out = sync(&mut f, true);
+    let batch = f.b.run(
+        "import.get",
+        json!({"batch": out["connections"][0]["batch"]}),
+    );
+    assert_eq!(row_by_payee(&batch, "Corner Grocery")["date"], "2026-09-28");
+    f.b.commit(&batch);
+    // Reconcile the card's Stream Co split.
+    let t =
+        f.b.run("txn.list", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["payee"] == "Stream Co")
+            .unwrap()
+            .clone();
+    let idx = t["splits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["account_name"] == "Liabilities:Card")
+        .unwrap();
+    f.b.run(
+        "txn.set_reconcile",
+        json!({"splits": [{"id": t["id"], "split": idx, "state": "r"}]}),
+    );
+    f.b.run(
+        "module.set_setting",
+        json!({"key": "bank-feeds.date_source", "value": "transacted"}),
+    );
+    let c = f.b.run("connect.get", json!({"connection": id}));
+    assert_eq!(c["earliest_imported"], "2026-09-28");
+    let out = f.b.run(
+        "connect.sync",
+        json!({"connection": id, "now": true, "from": c["earliest_imported"]}),
+    );
+    let (_, url, _) = f.fake.requests().last().unwrap().clone();
+    // 2026-09-28 00:00 UTC.
+    assert!(url.contains("start-date=1790553600"), "{url}");
+    let batch = f.b.run(
+        "import.get",
+        json!({"batch": out["connections"][0]["batch"]}),
+    );
+    let grocery = row_by_payee(&batch, "Corner Grocery");
+    assert_eq!(grocery["class"], "date_correction");
+    assert_eq!(grocery["date_from"], "2026-09-28");
+    let stream = row_by_payee(&batch, "Stream Co");
+    assert_eq!(stream["class"], "duplicate");
+    assert_eq!(
+        stream["warnings"][0],
+        "Date differs from the bank (2026-09-28); left unchanged because it is reconciled"
+    );
+    assert_eq!(row_by_payee(&batch, "Payroll")["class"], "duplicate");
+    f.b.commit(&batch);
+    let dates: Vec<(String, String)> =
+        f.b.run("txn.list", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["payee"].as_str().unwrap().to_owned(),
+                    t["date"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+    assert!(
+        dates.contains(&("Corner Grocery".into(), "2026-09-26".into())),
+        "{dates:?}"
+    );
+    assert!(
+        dates.contains(&("Stream Co".into(), "2026-09-30".into())),
+        "{dates:?}"
+    );
+}

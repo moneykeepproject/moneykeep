@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::amount::{AmountStyle, parse_amount};
 use crate::decode::decode_text;
-use crate::statement::{ClosingBalance, Parser, RawRow, Section, Statement};
+use crate::statement::{ClosingBalance, DateKind, Parser, RawRow, Section, Statement};
 use crate::{ImportError, ImportResult};
 
 /// A column, by header name (case-insensitive, trimmed) or 1-based index.
@@ -178,6 +178,10 @@ pub struct CsvProfile {
     pub account: Option<String>,
     #[serde(default)]
     pub skip_if: Vec<SkipIf>,
+    /// Which date the date column holds (`transaction` / `posted`); unset rows are
+    /// `unknown` (revision 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_kind: Option<DateKind>,
 }
 
 const ROLES: [&str; 11] = [
@@ -545,6 +549,7 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
         }
         let ext = cols.get("external_id", rec);
         rows.push(RawRow {
+            date_kind: profile.date_kind.unwrap_or_default(),
             cleaned: Vec::new(),
             class_hint: None,
             pending: false,
@@ -567,6 +572,11 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
         });
     }
     let closing = closing_balance(&rows, &balances);
+    let warnings = header
+        .as_deref()
+        .and_then(|h| posting_date_warning(h, &records, &cols))
+        .into_iter()
+        .collect();
     Ok(Statement {
         sections: vec![Section {
             closing,
@@ -574,8 +584,58 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
             ..Section::default()
         }],
         lists: Vec::new(),
-        warnings: Vec::new(),
+        warnings,
     })
+}
+
+fn is_posting_header(h: &str) -> bool {
+    let l = h.trim().to_lowercase();
+    l.contains("post") || l.contains("settle")
+}
+
+fn is_transaction_header(h: &str) -> bool {
+    let l = h.trim().to_lowercase();
+    l.contains("trans") || l == "date"
+}
+
+/// Whether column `i` looks like a date: its header says "date", or it is named for a
+/// transaction or posting ("Trans.", "Posted") and its sample values all read as dates
+/// in one of the supported formats.
+fn looks_like_date(header: &str, i: usize, sample: &[Vec<String>]) -> bool {
+    if header.trim().to_lowercase().contains("date") {
+        return true;
+    }
+    if !(header.to_lowercase().contains("trans") || is_posting_header(header)) {
+        return false;
+    }
+    let values: Vec<&str> = sample
+        .iter()
+        .filter_map(|r| r.get(i).map(String::as_str))
+        .filter(|v| !v.trim().is_empty())
+        .collect();
+    !values.is_empty()
+        && DateFormat::ALL
+            .into_iter()
+            .any(|f| values.iter().all(|v| f.parse(v).is_some()))
+}
+
+/// Revision 2: the warning when a profile reads a posting-date column while the file
+/// also has a transaction-date column.
+fn posting_date_warning(header: &[String], records: &[Record], cols: &Columns) -> Option<String> {
+    let used = *cols.map.get("date")?;
+    let used_name = header.get(used)?;
+    if !is_posting_header(used_name) {
+        return None;
+    }
+    let sample: Vec<Vec<String>> = records.iter().take(5).map(|r| r.fields.clone()).collect();
+    let other = header.iter().enumerate().find(|(i, h)| {
+        *i != used && h.trim().to_lowercase().contains("trans") && looks_like_date(h, *i, &sample)
+    })?;
+    Some(format!(
+        "This profile uses the posting date ({}). The file also has {}; edit the profile to use the transaction date.",
+        used_name.trim(),
+        other.1.trim()
+    ))
 }
 
 /// The closing balance: the last row's balance by file order, or the first row's if
@@ -636,8 +696,15 @@ pub fn detect_profile<'a>(text: &str, profiles: &'a [CsvProfile]) -> Option<&'a 
     }
 }
 
-/// Guess a profile from the file: delimiter, header roles and date format.
+/// Guess a profile from the file: delimiter, header roles and date format. The date
+/// role prefers a transaction-date column (revision 2).
 pub fn suggest_profile(text: &str) -> ImportResult<NeedsProfile> {
+    suggest_profile_with(text, false)
+}
+
+/// [`suggest_profile`], preferring a posting-date column when `prefer_posted`
+/// (`import.date_source` = `posted`).
+pub fn suggest_profile_with(text: &str, prefer_posted: bool) -> ImportResult<NeedsProfile> {
     let first_line = text.lines().next().unwrap_or("");
     let delim = [',', ';', '\t', '|']
         .into_iter()
@@ -655,10 +722,44 @@ pub fn suggest_profile(text: &str) -> ImportResult<NeedsProfile> {
         .map(|r| r.fields.clone())
         .collect();
     let mut columns = std::collections::BTreeMap::new();
+    // The date role: among date-like headers, rank transaction dates (or a plain
+    // "date") first, posting/settlement dates last; reversed for `posted`.
+    let rank = |h: &str| -> u8 {
+        let (first, last) = if prefer_posted {
+            (is_posting_header(h), is_transaction_header(h))
+        } else {
+            (is_transaction_header(h), is_posting_header(h))
+        };
+        if first {
+            0
+        } else if last {
+            2
+        } else {
+            1
+        }
+    };
+    let date_header = header
+        .iter()
+        .enumerate()
+        .filter(|(i, h)| looks_like_date(h, *i, &sample))
+        .min_by_key(|(_, h)| rank(h))
+        .map(|(_, h)| h.trim().to_owned());
+    let date_kind = date_header.as_deref().and_then(|h| {
+        if is_posting_header(h) {
+            Some(DateKind::Posted)
+        } else if h.to_lowercase().contains("trans") {
+            Some(DateKind::Transaction)
+        } else {
+            None
+        }
+    });
+    if let Some(h) = &date_header {
+        columns.insert("date".to_owned(), ColumnRef::Name(h.clone()));
+    }
     for h in &header {
         let l = h.trim().to_lowercase();
-        let role = if l.contains("date") {
-            "date"
+        let role = if Some(h.trim()) == date_header.as_deref() || l.contains("date") {
+            continue;
         } else if l.contains("debit") || l == "withdrawal" || l.contains("withdrawals") {
             "debit"
         } else if l.contains("credit") || l == "deposit" || l.contains("deposits") {
@@ -725,6 +826,7 @@ pub fn suggest_profile(text: &str) -> ImportResult<NeedsProfile> {
             debit_values: Vec::new(),
             account: None,
             skip_if: Vec::new(),
+            date_kind,
         },
     })
 }

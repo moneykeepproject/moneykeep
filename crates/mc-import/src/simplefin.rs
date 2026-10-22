@@ -9,7 +9,7 @@ use mc_core::{Date, Decimal};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::statement::RawRow;
+use crate::statement::{DateKind, RawRow};
 use crate::{ImportError, ImportResult};
 
 /// Longest setup-token URL and Access URL (characters).
@@ -554,14 +554,14 @@ pub fn row_of(
     offset_secs: i32,
     line: usize,
 ) -> ImportResult<RawRow> {
-    let when = if transacted {
-        t.transacted_at.unwrap_or(t.posted)
-    } else if t.posted > 0 {
-        t.posted
-    } else {
-        t.transacted_at.unwrap_or(0)
+    // Connectivity revision 3: a date from `transacted_at` is a transaction date.
+    let (when, date_kind) = match (transacted, t.transacted_at) {
+        (true, Some(x)) => (x, DateKind::Transaction),
+        (false, Some(x)) if t.posted <= 0 => (x, DateKind::Transaction),
+        _ => (t.posted, DateKind::Posted),
     };
     Ok(RawRow {
+        date_kind,
         external_id: Some(t.id.clone()),
         date: epoch_date(when, offset_secs)?,
         amount: t.amount,

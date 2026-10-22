@@ -4,6 +4,7 @@
 
 mod accounts;
 mod budget;
+mod calculator;
 mod charts;
 mod connections;
 mod corporate;
@@ -38,6 +39,7 @@ use crate::theme::{self, Density, Theme};
 use crate::{Backend, UiError};
 use widgets::Json;
 
+pub use calculator::CalculatorConfig;
 pub use import::FileRequest;
 pub use rail::AccountsPaneConfig;
 
@@ -168,6 +170,9 @@ pub struct UserConfig {
     /// width is `panels.sidebar`.
     #[serde(default)]
     pub accounts_pane: AccountsPaneConfig,
+    /// The calculator: position, pinned, open when pinned (revision 25).
+    #[serde(default)]
+    pub calculator: CalculatorConfig,
 }
 
 fn default_date_format() -> String {
@@ -194,6 +199,7 @@ impl Default for UserConfig {
             fast_entry: false,
             date_format: default_date_format(),
             accounts_pane: AccountsPaneConfig::default(),
+            calculator: CalculatorConfig::default(),
         }
     }
 }
@@ -236,6 +242,8 @@ pub struct App {
     fonts: display::FontState,
     /// The accounts rail's pane (revision 23).
     pane: rail::PaneState,
+    /// The floating calculator (revision 25).
+    calc: calculator::CalcState,
     /// Failures from the last `schedule.run_due`, listed under Attention.
     schedule_failures: Vec<String>,
     /// The current date for views and commands; tests inject one.
@@ -289,6 +297,7 @@ impl App {
             Screen::Start
         };
         let pane = rail::PaneState::from_config(&config.accounts_pane);
+        let calc = calculator::CalcState::from_config(&config.calculator);
         let mut app = Self {
             backend,
             config,
@@ -322,6 +331,7 @@ impl App {
             purchases: purchases::PurchasesState::default(),
             fonts: display::FontState::default(),
             pane,
+            calc,
             schedule_failures: Vec::new(),
             today_override: None,
             budgets_on: (0, false),
@@ -873,6 +883,10 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // Ctrl+, opens Settings (revision 25).
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.navigate(View::Settings);
+        }
         let (undo, redo) = ctx.input_mut(|i| {
             let redo = i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -893,6 +907,8 @@ impl App {
     }
 
     fn main_window(&mut self, ui: &mut egui::Ui) {
+        // Keys typed into the focused calculator go to it before anything else.
+        self.calculator_keys(ui.ctx());
         self.shortcuts(ui.ctx());
         egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
         if let Some((text, is_error)) = self.message.clone() {
@@ -958,6 +974,8 @@ impl App {
         });
         scheduled::dialogs(self, ui);
         iif::export_dialog(self, ui);
+        // Above all other content (revision 25).
+        self.calculator_window(ui.ctx());
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -980,17 +998,37 @@ impl App {
             let name = self.backend.book_name().unwrap_or_default();
             ui.heading(name);
             ui.separator();
-            let undo = ui.button("Undo").on_hover_text(match &self.undo_hint {
+            // Undo and Redo: icon buttons, dimmed when there is nothing to do
+            // (revision 25).
+            let tip = match &self.undo_hint {
                 Some(h) => format!("Undo {h}"),
                 None => "Nothing to undo".into(),
-            });
+            };
+            let undo = icons::icon_button(
+                ui,
+                icons::Icon::Undo,
+                "Undo",
+                &tip,
+                self.undo_hint.is_some(),
+                None,
+                egui::Role::Button,
+            );
             if undo.clicked() {
                 self.undo();
             }
-            let redo = ui.button("Redo").on_hover_text(match &self.redo_hint {
+            let tip = match &self.redo_hint {
                 Some(h) => format!("Redo {h}"),
                 None => "Nothing to redo".into(),
-            });
+            };
+            let redo = icons::icon_button(
+                ui,
+                icons::Icon::Redo,
+                "Redo",
+                &tip,
+                self.redo_hint.is_some(),
+                None,
+                egui::Role::Button,
+            );
             if redo.clicked() {
                 self.redo();
             }
@@ -1004,48 +1042,131 @@ impl App {
                 }
             }
             ui.separator();
-            // Navigation: the current view is highlighted (rule 5). Budget shows only
-            // while the module is on; Register, Reconcile and Import review appear
-            // while open.
+            // Navigation: the current view is highlighted (rule 5). The module
+            // screens sit in the Features menu (revision 25); Register, Reconcile and
+            // Import review appear while open.
             let current = self.view.clone();
-            let mut items: Vec<(&str, View)> =
-                vec![("Home", View::Home), ("Scheduled", View::Scheduled)];
-            if self.budgets_enabled() {
-                items.push(("Budget", View::Budget));
-            }
-            if sales::module_on(self, "invoicing") {
-                items.push(("Sales", View::Sales));
-            }
-            if sales::module_on(self, "bills") {
-                items.push(("Purchases", View::Purchases));
-            }
-            items.push(("Reports", View::Reports));
+            self.nav_items(
+                ui,
+                &current,
+                &[("Home", View::Home), ("Scheduled", View::Scheduled)],
+            );
+            self.features_menu(ui, &current);
+            let mut items: Vec<(&str, View)> = vec![("Reports", View::Reports)];
             match &current {
                 View::Register { .. } => items.push(("Register", current.clone())),
                 View::Reconcile { .. } => items.push(("Reconcile", current.clone())),
                 View::Import { .. } => items.push(("Import review", current.clone())),
                 _ => {}
             }
-            items.extend([
-                ("Accounts", View::Accounts),
-                ("History", View::History),
-                ("Settings", View::Settings),
-            ]);
-            for (label, view) in items {
-                let selected = same_kind(&current, &view);
-                let resp = ui.selectable_label(selected, label);
-                resp.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label)
-                });
-                if resp.clicked() && !selected {
-                    self.navigate(view);
-                }
+            items.extend([("Accounts", View::Accounts), ("History", View::History)]);
+            self.nav_items(ui, &current, &items);
+            // Calculator, Settings and Close book at the far right.
+            icons::push_right(ui, 3);
+            if icons::icon_button(
+                ui,
+                icons::Icon::Calculator,
+                "Calculator",
+                "Calculator",
+                true,
+                Some(self.calc.open),
+                egui::Role::Button,
+            )
+            .clicked()
+            {
+                self.toggle_calculator(ui.ctx());
             }
-            ui.separator();
-            if ui.button("Close book").clicked() {
+            let settings = matches!(current, View::Settings);
+            if icons::icon_button(
+                ui,
+                icons::Icon::Gear,
+                "Settings",
+                "Settings",
+                true,
+                Some(settings),
+                egui::Role::Tab,
+            )
+            .clicked()
+                && !settings
+            {
+                self.navigate(View::Settings);
+            }
+            if icons::icon_button(
+                ui,
+                icons::Icon::CloseBook,
+                "Close book",
+                "Close book",
+                true,
+                None,
+                egui::Role::Button,
+            )
+            .clicked()
+            {
                 self.close_book();
             }
         });
+    }
+
+    /// Navigation items as selectable tabs; the current view's is selected.
+    fn nav_items(&mut self, ui: &mut egui::Ui, current: &View, items: &[(&str, View)]) {
+        for (label, view) in items {
+            let selected = same_kind(current, view);
+            let resp = ui.selectable_label(selected, *label);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+            if resp.clicked() && !selected {
+                self.navigate(view.clone());
+            }
+        }
+    }
+
+    /// The screens of the modules that are on, alphabetically (revision 25).
+    pub(crate) fn feature_screens(&mut self) -> Vec<(&'static str, View)> {
+        let mut items = Vec::new();
+        if self.budgets_enabled() {
+            items.push(("Budget", View::Budget));
+        }
+        if sales::module_on(self, "bills") {
+            items.push(("Purchases", View::Purchases));
+        }
+        if sales::module_on(self, "invoicing") {
+            items.push(("Sales", View::Sales));
+        }
+        if sales::module_on(self, "investments") {
+            items.push(("Securities", View::Securities));
+        }
+        items.sort_by_key(|(label, _)| *label);
+        items
+    }
+
+    /// The Features drop-down: hidden when no module screen is on; selected while
+    /// one of its screens is open, which is checked in the menu.
+    fn features_menu(&mut self, ui: &mut egui::Ui, current: &View) {
+        let items = self.feature_screens();
+        if items.is_empty() {
+            return;
+        }
+        let selected = items.iter().any(|(_, v)| same_kind(current, v));
+        let resp = icons::menu_button(ui, "Features", selected);
+        let shown = egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(140.0);
+            let mut chosen = None;
+            for (label, view) in &items {
+                let checked = same_kind(current, view);
+                if icons::menu_item(ui, label, checked).clicked() && !checked {
+                    chosen = Some(view.clone());
+                }
+            }
+            chosen
+        });
+        let expanded = shown.is_some();
+        ui.ctx().accesskit_node_builder(resp.id, |n| {
+            n.set_has_popup(egui::accesskit::HasPopup::Menu);
+            n.set_expanded(expanded);
+            n.set_selected(selected);
+        });
+        if let Some(view) = shown.and_then(|r| r.inner) {
+            self.navigate(view);
+        }
     }
 }
 

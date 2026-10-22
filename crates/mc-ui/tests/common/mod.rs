@@ -346,6 +346,54 @@ pub fn pinned_config(mut config: UserConfig) -> UserConfig {
     config
 }
 
+/// The top bar's Features menu button (revision 25), when shown.
+pub fn features_button<'h>(h: &'h Harness<'static, App>) -> Option<egui_kittest::Node<'h>> {
+    h.query_by_role_and_label(egui::accesskit::Role::Button, "Features")
+}
+
+/// The items of the Features menu, top to bottom (opening and closing it); empty
+/// when Features is hidden.
+pub fn feature_items(h: &mut Harness<'static, App>) -> Vec<String> {
+    let Some(button) = features_button(h) else {
+        return Vec::new();
+    };
+    button.click();
+    h.run();
+    let mut items: Vec<(f32, String)> = h
+        .query_all_by_role(egui::accesskit::Role::MenuItemCheckBox)
+        .map(|n| {
+            (
+                n.rect().top(),
+                n.accesskit_node().label().unwrap_or_default(),
+            )
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    features_button(h).unwrap().click();
+    h.run();
+    items.into_iter().map(|(_, l)| l).collect()
+}
+
+/// Open a module screen ("Budget", "Purchases", "Sales", "Securities") from the
+/// top bar's Features menu (revision 25; they were navigation items before).
+pub fn open_feature(h: &mut Harness<'static, App>, item: &str) {
+    features_button(h)
+        .unwrap_or_else(|| panic!("no Features menu for {item}"))
+        .click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItemCheckBox, item)
+        .click();
+    h.run();
+}
+
+/// Click a section in Settings' section list ("Display", "Features", …): its tab,
+/// not the top bar's Features menu.
+pub fn settings_section(h: &mut Harness<'static, App>, name: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, name)
+        .click();
+    h.run();
+}
+
 /// Labels of every node whose label contains `part`.
 pub fn labels_containing(h: &Harness<'static, App>, part: &str) -> Vec<String> {
     h.query_all_by_label_contains(part)

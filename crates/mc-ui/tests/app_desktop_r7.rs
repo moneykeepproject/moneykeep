@@ -291,7 +291,7 @@ fn app_desktop_at56_settings_sections() {
     assert!(has(&h, "Lock after"));
     // The last section is remembered per user.
     assert_eq!(h.state().config.settings_section, "Security");
-    click(&mut h, "Features");
+    settings_section(&mut h, "Features");
     assert!(has(&h, "Estimates"));
     click(&mut h, "Import");
     assert!(has_contains(&h, "Watched folder"));

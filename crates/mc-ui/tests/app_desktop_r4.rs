@@ -320,12 +320,15 @@ fn app_desktop_at36_register_shows_scheduled_with_projected_balance() {
 fn app_desktop_at37_budget_item_follows_module_and_start_empty() {
     let (mut h, _book) = harness_with_chart();
     h.state_mut().set_today("2026-10-20");
-    assert!(!has(&h, "Budget"), "no Budget item while the module is off");
+    assert!(
+        !feature_items(&mut h).contains(&"Budget".to_owned()),
+        "no Budget item while the module is off"
+    );
     click(&mut h, "Settings");
-    click(&mut h, "Features");
+    settings_section(&mut h, "Features");
     click(&mut h, "Budgets");
-    assert!(has(&h, "Budget"), "Budget item appears");
-    click(&mut h, "Budget");
+    assert_eq!(feature_items(&mut h), ["Budget"], "Budget item appears");
+    open_feature(&mut h, "Budget");
     assert!(has(&h, "Start empty") && has(&h, "Start from my spending"));
     click(&mut h, "Start empty");
     let list = cmd(&mut h, "budget.list", json!({}));
@@ -357,7 +360,7 @@ fn budget_book() -> H {
 #[test]
 fn app_desktop_at38_edit_budget_cell() {
     let mut h = budget_book();
-    click(&mut h, "Budget");
+    open_feature(&mut h, "Budget");
     assert!(has(
         &h,
         "Expenses:Groceries: budget 400.00, spent 350.00, remaining 50.00, 87.5%"
@@ -388,7 +391,7 @@ fn app_desktop_at38_edit_budget_cell() {
 fn app_desktop_at39_fill_from_history_is_one_change() {
     let mut h = budget_book();
     spend(&mut h, "2026-09-05", "Expenses:Groceries", "120.00");
-    click(&mut h, "Budget");
+    open_feature(&mut h, "Budget");
     let before = cmd(&mut h, "history.list", json!({"limit": 500}))
         .as_array()
         .unwrap()
@@ -592,7 +595,7 @@ fn app_desktop_at41_new_views_follow_layout_rules() {
         // Budget.
         let mut h = budget_book();
         h.set_size(size);
-        click(&mut h, "Budget");
+        open_feature(&mut h, "Budget");
         inside(&h, "Progress", size);
         let headers: Vec<egui::Rect> = h.query_all_by_label("Budget").map(|n| n.rect()).collect();
         let cell = rect(&h, "Budget for Expenses:Groceries");

@@ -72,8 +72,7 @@ fn invoice(h: &mut H) {
 }
 
 fn open_sales(h: &mut H, tab: &str) {
-    h.get_by_role_and_label(Role::Tab, "Sales").click();
-    h.run();
+    open_feature(h, "Sales");
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run();
 }
@@ -99,7 +98,7 @@ fn app_desktop_at91_module_settings_in_features() {
     let (app, _book) = new_book_app();
     let mut h = harness(app);
     click(&mut h, "Settings");
-    click(&mut h, "Features");
+    settings_section(&mut h, "Features");
     assert!(!has(&h, "Default days valid"));
     click(&mut h, "Estimates");
     assert!(
@@ -227,15 +226,15 @@ fn app_desktop_at94_make_deposit() {
 #[test]
 fn app_desktop_at95_no_sales_without_invoicing() {
     let (mut h, _b) = harness_with_chart();
-    assert!(h.query_by_role_and_label(Role::Tab, "Sales").is_none());
+    assert!(feature_items(&mut h).is_empty(), "no Features menu");
     cmd(&mut h, "module.enable", json!({"module": "invoicing"}));
     h.state_mut().set_today("2026-09-20");
     h.run();
-    assert!(h.query_by_role_and_label(Role::Tab, "Sales").is_some());
+    assert_eq!(feature_items(&mut h), ["Sales"]);
     cmd(&mut h, "module.disable", json!({"module": "invoicing"}));
     h.state_mut().set_today("2026-09-21");
     h.run();
-    assert!(h.query_by_role_and_label(Role::Tab, "Sales").is_none());
+    assert!(feature_items(&mut h).is_empty(), "no Features menu");
 }
 
 #[test]

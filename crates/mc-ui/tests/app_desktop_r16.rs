@@ -374,8 +374,7 @@ fn sales_book(today: &str) -> (H, TestBook) {
 }
 
 fn open_sales(h: &mut H, tab: &str) {
-    h.get_by_role_and_label(Role::Tab, "Sales").click();
-    h.run();
+    open_feature(h, "Sales");
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run();
 }

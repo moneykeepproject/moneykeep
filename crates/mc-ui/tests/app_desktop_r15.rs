@@ -45,8 +45,7 @@ fn purchases_book(today: &str) -> (H, TestBook) {
 }
 
 fn open_purchases(h: &mut H, tab: &str) {
-    h.get_by_role_and_label(Role::Tab, "Purchases").click();
-    h.run();
+    open_feature(h, "Purchases");
     h.get_by_role_and_label(Role::Tab, tab).click();
     h.run();
 }
@@ -216,15 +215,15 @@ fn app_desktop_at98_1099_tab() {
 #[test]
 fn app_desktop_at99_no_purchases_without_bills() {
     let (mut h, _b) = harness_with_chart();
-    assert!(h.query_by_role_and_label(Role::Tab, "Purchases").is_none());
+    assert!(feature_items(&mut h).is_empty(), "no Features menu");
     cmd(&mut h, "module.enable", json!({"module": "bills"}));
     h.state_mut().set_today("2026-09-20");
     h.run();
-    assert!(h.query_by_role_and_label(Role::Tab, "Purchases").is_some());
+    assert_eq!(feature_items(&mut h), ["Purchases"]);
     cmd(&mut h, "module.disable", json!({"module": "bills"}));
     h.state_mut().set_today("2026-09-21");
     h.run();
-    assert!(h.query_by_role_and_label(Role::Tab, "Purchases").is_none());
+    assert!(feature_items(&mut h).is_empty(), "no Features menu");
 }
 
 #[test]

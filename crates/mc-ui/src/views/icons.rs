@@ -25,12 +25,36 @@ pub(crate) enum Icon {
     /// Categories: a tag.
     Tag,
     /// Keep the pane open: a pushpin (filled when pinned).
-    Pin { pinned: bool },
+    Pin {
+        pinned: bool,
+    },
     /// Close: an ×.
     Close,
     /// Fast entry: a foot seen from the side with small wings at the heel
     /// (filled when on, outlined when off).
-    WingedFoot { filled: bool },
+    WingedFoot {
+        filled: bool,
+    },
+    /// Undo: a circular arrow turning counter-clockwise (revision 25).
+    Undo,
+    /// Redo: a circular arrow turning clockwise.
+    Redo,
+    /// Calculator: a body, a display strip and 3×3 keys.
+    Calculator,
+    /// Settings: a gear.
+    Gear,
+    /// Close book: a closed book with an arrow pointing out of it to the right.
+    CloseBook,
+    /// A small down-chevron (the Features menu).
+    ChevronDown,
+    /// A check mark (the checked Features menu item).
+    Check,
+    /// Calculator keys whose signs are drawn rather than typed: ÷ × − ± ⌫.
+    Divide,
+    Multiply,
+    Minus,
+    PlusMinus,
+    Backspace,
 }
 
 /// The icon of a rail tab: `None` for All accounts, else the sidebar group index.
@@ -71,6 +95,152 @@ pub(crate) fn toggle_button(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str)
         );
     }
     paint(painter, rect.shrink(3.0), icon, visuals.text_color());
+    resp
+}
+
+/// An icon button about one text line high (the top bar's Undo, Redo, Calculator,
+/// Settings and Close book, revision 25): `tip` on hover (also while disabled),
+/// accessible name `name` with `role`; drawn in the selected style when
+/// `selected` is `Some(true)`, and dimmed when disabled. A tab-role button also
+/// carries its selected state.
+pub(crate) fn icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    tip: &str,
+    enabled: bool,
+    selected: Option<bool>,
+    role: egui::Role,
+) -> egui::Response {
+    let side = bar_button_side(ui);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+    let on = selected == Some(true);
+    resp.widget_info(|| match selected {
+        Some(s) => egui::WidgetInfo::selected(role, enabled, s, name),
+        None => egui::WidgetInfo::labeled(role, enabled, name),
+    });
+    if role == egui::Role::Tab {
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_selected(on));
+    }
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if on {
+        painter.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        painter.rect_stroke(rect, 4.0, visuals.selection.stroke, StrokeKind::Inside);
+    } else if enabled && resp.hovered() {
+        painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect.expand(1.0),
+            4.0,
+            visuals.selection.stroke,
+            StrokeKind::Outside,
+        );
+    }
+    let color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    paint(painter, rect.shrink(3.0), icon, color);
+    // A disabled button senses hover only, so its tooltip still shows.
+    resp.on_hover_text(tip.to_owned())
+}
+
+/// The side of a top-bar icon button: the height of a text button, so the bar
+/// keeps its height.
+fn bar_button_side(ui: &egui::Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+/// In a horizontal line, skip the space that leaves room for exactly `count` icon
+/// buttons at the right edge.
+pub(crate) fn push_right(ui: &mut egui::Ui, count: usize) {
+    let side = bar_button_side(ui);
+    let n = count as f32;
+    let needed = n * side + (n - 1.0).max(0.0) * ui.spacing().item_spacing.x + 1.0;
+    let room = ui.available_size_before_wrap().x - needed;
+    if room > 0.0 {
+        ui.add_space(room);
+    }
+}
+
+/// A text button with a small down-chevron that opens a menu (the top bar's
+/// Features, revision 25); drawn in the selected style when `selected`.
+pub(crate) fn menu_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let pad = ui.spacing().button_padding;
+    let chevron = galley.size().y * 0.7;
+    let size = egui::vec2(
+        galley.size().x + chevron + 4.0 + 2.0 * pad.x,
+        (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y),
+    );
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, 4.0, visuals.selection.stroke, StrokeKind::Inside);
+    }
+    let text_pos = Pos2::new(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
+    painter.galley(text_pos, galley.clone(), color);
+    let c = Rect::from_center_size(
+        Pos2::new(rect.right() - pad.x - chevron / 2.0, rect.center().y),
+        egui::vec2(chevron, chevron),
+    );
+    paint(painter, c, Icon::ChevronDown, color);
+    resp
+}
+
+/// A menu item with a check mark when `checked` (accessible as a checkable menu
+/// item with its state).
+pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, checked: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let pad = ui.spacing().button_padding;
+    let check = galley.size().y;
+    let size = egui::vec2(
+        ui.available_width()
+            .max(galley.size().x + check + 6.0 + 2.0 * pad.x),
+        (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y),
+    );
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::MenuItemCheckBox, true, checked, text)
+    });
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        painter.rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if checked {
+        let c = Rect::from_min_size(
+            Pos2::new(rect.left() + pad.x, rect.center().y - check / 2.0),
+            egui::vec2(check, check),
+        );
+        paint(painter, c.shrink(1.0), Icon::Check, color);
+    }
+    let text_pos = Pos2::new(
+        rect.left() + pad.x + check + 6.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, galley, color);
     resp
 }
 
@@ -215,6 +385,122 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     closed(w);
                 }
             }
+        }
+        Icon::Undo | Icon::Redo => {
+            // Three quarters of a circle with an arrow head at its open end: the
+            // arc runs from the top right round the bottom to the top left, and
+            // the head points the way it turns.
+            let c = (0.5, 0.55);
+            let r = 0.32;
+            let n = 20;
+            let (from, to) = (-std::f32::consts::FRAC_PI_4, 1.25 * std::f32::consts::PI);
+            let arc: Vec<(f32, f32)> = (0..=n)
+                .map(|i| {
+                    let t = from + (to - from) * (i as f32) / (n as f32);
+                    (c.0 + r * t.cos(), c.1 + r * t.sin())
+                })
+                .collect();
+            let arc: Vec<(f32, f32)> = if icon == Icon::Redo {
+                arc.into_iter().map(|(x, y)| (1.0 - x, y)).collect()
+            } else {
+                arc
+            };
+            line(&arc);
+            // Head at the arc's first point (top right for Undo), pointing up.
+            let (hx, hy) = arc.first().copied().unwrap_or((0.73, 0.32));
+            let dir = if icon == Icon::Redo { -1.0 } else { 1.0 };
+            line(&[
+                (hx - dir * 0.2, hy - 0.04),
+                (hx, hy),
+                (hx + dir * 0.02, hy - 0.2),
+            ]);
+        }
+        Icon::Calculator => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.2, 0.06), p(0.8, 0.94)),
+                side * 0.08,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_filled(Rect::from_min_max(p(0.3, 0.16), p(0.7, 0.32)), 0.0, color);
+            let key = side * 0.07;
+            for row in 0..3 {
+                for col in 0..3 {
+                    let x = 0.33 + 0.17 * col as f32;
+                    let y = 0.48 + 0.16 * row as f32;
+                    painter.rect_filled(
+                        Rect::from_center_size(p(x, y), egui::vec2(key * 1.4, key * 1.4)),
+                        0.0,
+                        color,
+                    );
+                }
+            }
+        }
+        Icon::Gear => {
+            let c = p(0.5, 0.5);
+            let teeth = 8;
+            let thick = Stroke::new(side * 0.16, color);
+            for i in 0..teeth {
+                let t = std::f32::consts::TAU * (i as f32) / (teeth as f32);
+                let (s, co) = t.sin_cos();
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + co * side * 0.26, c.y + s * side * 0.26),
+                        Pos2::new(c.x + co * side * 0.44, c.y + s * side * 0.44),
+                    ],
+                    thick,
+                );
+            }
+            painter.circle_stroke(c, side * 0.27, Stroke::new(side * 0.12, color));
+            painter.circle_stroke(c, side * 0.1, stroke);
+        }
+        Icon::CloseBook => {
+            // The book: a cover with its spine on the left.
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.1), p(0.56, 0.9)),
+                side * 0.04,
+                stroke,
+                StrokeKind::Middle,
+            );
+            line(&[(0.2, 0.1), (0.2, 0.9)]);
+            // The arrow leaving it to the right.
+            line(&[(0.38, 0.5), (0.94, 0.5)]);
+            line(&[(0.78, 0.34), (0.94, 0.5), (0.78, 0.66)]);
+        }
+        Icon::ChevronDown => {
+            line(&[(0.2, 0.36), (0.5, 0.66), (0.8, 0.36)]);
+        }
+        Icon::Check => {
+            line(&[(0.15, 0.52), (0.4, 0.76), (0.86, 0.24)]);
+        }
+        Icon::Divide => {
+            line(&[(0.2, 0.5), (0.8, 0.5)]);
+            painter.circle_filled(p(0.5, 0.26), side * 0.07, color);
+            painter.circle_filled(p(0.5, 0.74), side * 0.07, color);
+        }
+        Icon::Multiply => {
+            line(&[(0.25, 0.25), (0.75, 0.75)]);
+            line(&[(0.75, 0.25), (0.25, 0.75)]);
+        }
+        Icon::Minus => {
+            line(&[(0.2, 0.5), (0.8, 0.5)]);
+        }
+        Icon::PlusMinus => {
+            line(&[(0.2, 0.38), (0.8, 0.38)]);
+            line(&[(0.5, 0.12), (0.5, 0.64)]);
+            line(&[(0.2, 0.84), (0.8, 0.84)]);
+        }
+        Icon::Backspace => {
+            // A key shape pointing left with an × in it.
+            closed(&[
+                (0.06, 0.5),
+                (0.3, 0.2),
+                (0.94, 0.2),
+                (0.94, 0.8),
+                (0.3, 0.8),
+            ]);
+            line(&[(0.46, 0.36), (0.74, 0.64)]);
+            line(&[(0.74, 0.36), (0.46, 0.64)]);
         }
     }
 }

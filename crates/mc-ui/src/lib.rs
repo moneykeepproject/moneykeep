@@ -6,14 +6,19 @@
 //! commands on a worker thread and owns files, dialogs and config; tests use an
 //! in-process backend.
 
+mod app_icon;
+mod calc;
 pub mod fmt;
 mod layout;
 pub mod theme;
 mod views;
 
+pub use app_icon::{APP_ICON_SIZE, app_icon_rgba};
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
 pub use theme::{Density, Theme};
-pub use views::{AccountsPaneConfig, App, AppEvent, FileRequest, Screen, UserConfig, View};
+pub use views::{
+    AccountsPaneConfig, App, AppEvent, CalculatorConfig, FileRequest, Screen, UserConfig, View,
+};
 
 /// An installed font family offered in Settings → Display.
 #[derive(Debug, Clone, PartialEq, Eq)]

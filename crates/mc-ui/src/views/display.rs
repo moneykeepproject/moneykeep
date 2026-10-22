@@ -258,6 +258,7 @@ impl App {
         self.config.number_font = None;
         self.fonts.dirty = true;
         self.reset_panels();
+        self.reset_calculator();
         theme::apply(ctx, self.config.theme);
         self.set_text_size(ctx, DEFAULT_SIZE);
         self.emit(AppEvent::ConfigChanged);

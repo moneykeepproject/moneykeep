@@ -272,7 +272,7 @@ struct ImageArgs {
 /// Decode, centre-crop, scale and re-encode an icon picture.
 pub(crate) fn icon_png(bytes: &[u8]) -> CommandResult<Vec<u8>> {
     let rgb =
-        mc_import::image::decode_image(bytes, MAX_IMAGE_BYTES, mc_import::image::MAX_LOGO_SIDE)
+        mc_import::image::decode_image(bytes, MAX_IMAGE_BYTES, mc_import::image::MAX_ICON_SIDE)
             .map_err(|_| refused(IMAGE_REFUSED))?;
     let square =
         mc_import::image::square_thumbnail(&rgb, IMAGE_SIDE).map_err(|_| refused(IMAGE_REFUSED))?;

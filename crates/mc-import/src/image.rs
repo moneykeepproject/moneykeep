@@ -10,6 +10,12 @@ pub const MAX_LOGO_BYTES: usize = 512 * 1024;
 /// Largest logo width or height.
 pub const MAX_LOGO_SIDE: u32 = 2000;
 
+/// Largest width or height of a book icon picture (app-desktop.md revision 26):
+/// phone photos are accepted, since icons are always scaled down to 128 × 128.
+/// The size is checked from the file's header before any pixel buffer is made, so
+/// decoding needs at most about `6,000² × 7` bytes.
+pub const MAX_ICON_SIDE: u32 = 6000;
+
 /// A decoded logo: 8-bit RGB, row-major, `width * height * 3` bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rgb {
@@ -127,10 +133,13 @@ fn decode_png(bytes: &[u8], max_side: u32) -> ImportResult<Rgb> {
         std::io::Cursor::new(bytes),
         png::Limits {
             // RGBA at 16 bits per sample at the largest size, plus working room.
+            // The decoder's own buffers (rows, chunks); the pixel buffer is made
+            // below, after the header's size is checked.
             bytes: limit
                 .saturating_mul(limit)
                 .saturating_mul(8)
-                .saturating_add(1 << 20),
+                .saturating_add(1 << 20)
+                .min(64 << 20),
         },
     );
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

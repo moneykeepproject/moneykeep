@@ -110,6 +110,28 @@ fn app_desktop_at163_icon_picture() {
 }
 
 #[test]
+fn app_desktop_at163_phone_photo_and_too_wide_picture() {
+    let mut b = Book::new();
+    // A 4,000 × 3,000 JPEG under 2 MB (a phone photo) is accepted.
+    let jpeg = include_bytes!("fixtures/photo_4000x3000.jpg");
+    assert!(jpeg.len() < 2 * 1024 * 1024);
+    let info = b.run("book.set_icon_image", json!({"content_base64": b64(jpeg)}));
+    let stored = base64::engine::general_purpose::STANDARD
+        .decode(info["icon"]["image_png_base64"].as_str().unwrap())
+        .unwrap();
+    let rgb = mc_import::image::decode_logo(&stored).unwrap();
+    assert_eq!((rgb.width, rgb.height), (128, 128));
+    // 7,000 pixels wide is refused with the same message (checked from the header).
+    let wide = mc_import::image::solid_png(7000, 4, [1, 2, 3]);
+    assert!(wide.len() < 2 * 1024 * 1024);
+    let e = b.err("book.set_icon_image", json!({"content_base64": b64(&wide)}));
+    assert_eq!(message(&e), "Choose a PNG or JPEG picture up to 2 MB.");
+    // Exactly 6,000 is still fine.
+    let edge = mc_import::image::solid_png(6000, 4, [9, 9, 9]);
+    b.run("book.set_icon_image", json!({"content_base64": b64(&edge)}));
+}
+
+#[test]
 fn app_desktop_at165_rename_keeps_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("household.moneykeep");

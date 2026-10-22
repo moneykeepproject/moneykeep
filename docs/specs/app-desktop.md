@@ -1720,3 +1720,129 @@ entry line removed and every edit done in a pop-up.
      form dated like the edited one.
 148. Space on a selected uncleared row still toggles it cleared without opening the
      pop-up; Delete still asks to confirm.
+
+## Revision 25 — compact top bar, calculator, Features menu (2026-10-22, owner request)
+
+Sources: egui documentation (`Window`, `Area`, menus, tooltips), eframe
+`ViewportBuilder::with_icon`, rust_decimal documentation, WCAG 2.2 SC 1.1.1 (text
+alternatives) and 2.1.1; owner request. All icons are MoneyKeep's own drawings,
+painted with simple shapes (no font glyphs, no third-party artwork).
+
+### Icon buttons
+
+Undo, Redo, Settings and Close book become small icon buttons (about one text line
+high, same size as each other), each with a hover tooltip and an accessible name equal
+to its tooltip's first words:
+
+| Button | Icon | Tooltip / accessible name |
+|---|---|---|
+| Undo | a circular arrow turning counter-clockwise | "Undo <change>" (from `history.list`, as now) or "Nothing to undo"; name "Undo" |
+| Redo | a circular arrow turning clockwise | "Redo <change>" or "Nothing to redo"; name "Redo" |
+| Calculator (new) | a small calculator (body, display strip, 3×3 keys) | "Calculator"; name "Calculator" |
+| Settings | a gear | "Settings"; name "Settings" |
+| Close book | a closed book with an arrow pointing out of it to the right | "Close book"; name "Close book" |
+
+- Undo and Redo stay where they are (after the book name) and are disabled (dimmed,
+  tooltip still shown) when there is nothing to undo/redo.
+- Calculator, Settings and Close book move to the **far right** of the top bar, in that
+  order. Settings is no longer a text item in the navigation; the gear is highlighted
+  (selected style) while the Settings view is open, and its role is tab with the
+  selected state, like the other navigation items.
+- Keyboard: all are in the tab order; Enter/Space activate; Ctrl+Z / Ctrl+Shift+Z keep
+  working; Ctrl+, opens Settings (new).
+
+### Features menu
+
+- The navigation items **Budget**, **Sales** and **Purchases** are replaced by one
+  drop-down **Features** (text, with a small down-chevron).
+- Its menu lists, **alphabetically**, the screens of modules that are turned on:
+
+  | Menu item | Shown when module on | Opens |
+  |---|---|---|
+  | Budget | `budgets` | Budget view |
+  | Purchases | `bills` | Purchases view (bills, vendors, …) |
+  | Sales | `invoicing` | Sales view (invoices, estimates, …) |
+  | Securities | `investments` | Securities view |
+
+  Future module screens join this list in alphabetical order.
+- **Features** is hidden when none of these modules is on.
+- **Features** shows the selected style while one of its screens is open, and the open
+  one is checked in the menu. Accessible: Features is a menu button; items are menu
+  items with their checked state.
+- Settings → Features (the module switches) is unchanged.
+
+### Calculator
+
+- The Calculator button opens a small floating calculator window titled
+  "Calculator", above all other content, about 240 logical pixels wide (scaled with
+  text size). Clicking the button again (or Esc while it has focus, or its × button)
+  closes it.
+- **Move:** drag it by its title bar anywhere inside the app window; it is kept fully
+  inside the window (also after a window resize).
+- **Pin** (pushpin icon button in its title bar, tooltip "Pin in place" / "Unpin",
+  accessible toggle): when pinned, the calculator cannot be dragged, stays open while
+  the user moves between screens and stays open after Esc (only × or the Calculator
+  button closes it), and it reopens pinned at start-up if it was open. Unpinned it
+  can be dragged and closes on Esc; it also stays open across screen changes until
+  closed.
+- Position, pinned state and (when pinned) open state are remembered per user (app
+  config), and Reset display settings resets them.
+- **Display:** the current entry or result in large monospaced digits, right-aligned,
+  grouped with commas (the user's number style), and above it in secondary text the
+  pending operation ("1,250.00 +"). Errors show in the display: "Can't divide by zero".
+- **Keys (buttons):** 7 8 9 ÷ / 4 5 6 × / 1 2 3 − / 0 . = + and a top row
+  **C** (clear all), **⌫** (delete last digit), **±**, **%**. The labels ÷ × − ⌫ ±
+  must render in the app's fonts; if a glyph is missing, draw it as a shape.
+  Plus **Copy** (copies the displayed value, ungrouped, e.g. `1250.5`, to the
+  clipboard; tooltip "Copy the result").
+- **Arithmetic:** exact decimal (no binary floating point). Operations evaluate left
+  to right as entered (a simple calculator, no precedence): `2 + 3 × 4 =` → 20.
+  Repeated `=` repeats the last operation. `%` turns the entry into a percentage of the
+  pending left operand for + and − (`200 + 10 %` → `200 + 20`) and into entry ÷ 100
+  otherwise. Division results are rounded to 10 decimal places (half to even) and
+  trailing zeros dropped. Values beyond 28 significant digits show "Too large".
+- **Keyboard** while the calculator has focus: digits, `.`, `+ - * /`, Enter or `=`,
+  Backspace, Esc (clear the entry first; Esc on an empty entry closes when unpinned),
+  Delete (clear all), Ctrl+C (copy). Typing in other fields is unaffected when it
+  does not have focus.
+- The calculator never changes the book (no command, no audit entry).
+- Accessible names: each key's name is its meaning ("seven", "divide", "equals",
+  "clear", "delete last digit", "change sign", "percent"); the display is a live
+  read-only value "Result 1,250.00".
+
+### App icon
+
+- The window and taskbar icon is MoneyKeep's own **small calculator** drawing (same
+  design as the toolbar icon, in colour: a dark rounded body, a light display strip,
+  accent-coloured keys), generated by the app at start-up (an RGBA image, at least
+  256×256) and passed to the window builder.
+- On Windows, where practical, the same image is embedded as the executable's file
+  icon at build time; if that needs a build tool that is not available, it is left
+  out and noted.
+
+### Acceptance tests
+
+149. The top bar shows Undo, Redo, Calculator, Settings and Close book as icon
+     buttons with accessible names "Undo", "Redo", "Calculator", "Settings", "Close
+     book"; hovering Settings shows "Settings"; hovering Undo after a change shows
+     "Undo <change>".
+150. There is no "Settings" text navigation item; clicking the gear opens Settings
+     and the gear shows selected; Ctrl+, opens Settings.
+151. Calculator, Settings and Close book are the three rightmost controls of the top
+     bar, in that order.
+152. With invoicing, bills and budgets on and investments off, Features lists Budget,
+     Purchases, Sales in that order; with all four off, Features is absent; with
+     only investments on, it lists Securities.
+153. Opening Sales from Features shows Features selected and Sales checked.
+154. The calculator: clicking 1 2 . 5 + 7 . 5 = shows 20; `2 + 3 × 4 =` shows 20;
+     `10 ÷ 3 =` shows 3.3333333333; `1 ÷ 0 =` shows "Can't divide by zero";
+     `200 + 10 % =` shows 220; `=` again shows 240 (repeats + 20).
+155. Keyboard: with the calculator focused, typing `12*3` Enter shows 36; Ctrl+C puts
+     `36` on the clipboard; typing in a register pop-up field while the calculator is
+     open but not focused goes to that field.
+156. Unpinned: dragging the title bar moves it; Esc on an empty entry closes it.
+     Pinned: dragging does not move it; Esc does not close it; navigating to Reports
+     keeps it open; after a config round trip it reopens pinned at the same position.
+157. A calculator dragged past the window edge stays fully inside the window.
+158. The app's window icon is set (the builder carries an icon of at least 256×256).
+159. The audit log is unchanged after using the calculator.

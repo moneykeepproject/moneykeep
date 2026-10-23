@@ -140,6 +140,17 @@ pub enum AppEvent {
     ChooseReceiptFiles { target: ReceiptTarget },
     /// Open a PDF receipt in the system's PDF viewer (after the user confirmed).
     OpenReceiptPdf { file_name: String, data: Vec<u8> },
+    /// Show a save dialog for an expense report PDF and write it; once it is
+    /// written the app calls [`App::expense_report_saved`] with `expenses`, which
+    /// marks them reported (expenses.md revision 2). Cancelling marks nothing.
+    SaveExpenseReport {
+        file_name: String,
+        data: Vec<u8>,
+        expenses: Vec<String>,
+    },
+    /// The open book was closed: the app deletes this session's temporary copies of
+    /// PDF receipts (expenses.md revision 2).
+    BookClosed,
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -716,6 +727,7 @@ impl App {
 
     pub fn close_book(&mut self) {
         self.backend.close_book();
+        self.emit(AppEvent::BookClosed);
         self.security.book_path = None;
         self.profile_name = None;
         self.profile = profile::ProfileState::default();
@@ -1028,6 +1040,12 @@ impl App {
             return Some(ReceiptTarget::TransactionPopup);
         }
         expenses::drop_target(self)
+    }
+
+    /// The expense report PDF was written after [`AppEvent::SaveExpenseReport`]:
+    /// mark its expenses reported (one undo step).
+    pub fn expense_report_saved(&mut self, expenses: &[String]) {
+        expenses::report_saved(self, expenses);
     }
 
     /// Add receipt files the app read after [`AppEvent::ChooseReceiptFiles`].
@@ -1482,6 +1500,7 @@ fn is_mutating(command: &str) -> bool {
             | "expense.get"
             | "expense.list"
             | "expense.match_candidates"
+            | "expense.report"
             | "receipt.get"
             | "receipt.thumbnail"
             | "receipt.inbox"
@@ -1607,7 +1626,7 @@ pub(crate) fn describe_command(command: &str) -> String {
         "expense.delete" => "expense delete",
         "expense.post" => "expense posting",
         "expense.record_reimbursement" => "reimbursement",
-        "expense.report" => "expenses marked reported",
+        "expense.mark_reported" => "expenses marked reported",
         "receipt.add" => "new receipt",
         "receipt.link" => "receipt attached",
         "receipt.unlink" => "receipt removed",

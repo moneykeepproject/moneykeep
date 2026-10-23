@@ -267,6 +267,81 @@ fn app_desktop_at178_report_saved_through_the_save_dialog() {
     assert!(!has(&h, "Save PDF…"), "the dialog closed");
 }
 
+/// expenses.md revision 2: "Mark these expenses as reported" marks them only after
+/// the PDF is written, through `expense.mark_reported` (the report itself is
+/// read-only).
+#[test]
+fn report_marks_expenses_reported_only_once_saved() {
+    let (mut h, _b) = book();
+    let e = cmd(
+        &mut h,
+        "expense.create",
+        json!({"date": "2026-10-08", "merchant": "Cafe Lune", "amount": "18.75",
+               "category": "Expenses:Office Supplies", "paid_with": "personal"}),
+    );
+    open_feature(&mut h, "Expenses");
+    click(&mut h, "Expense report…");
+    click(&mut h, "Mark these expenses as reported");
+    events(&mut h);
+    click(&mut h, "Save PDF…");
+    let (data, expenses) = events(&mut h)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AppEvent::SaveExpenseReport { data, expenses, .. } => Some((data, expenses)),
+            _ => None,
+        })
+        .expect("a save dialog that marks after saving");
+    assert!(data.starts_with(b"%PDF-1.4"));
+    assert_eq!(expenses, vec![e["id"].as_str().unwrap().to_owned()]);
+    // Not marked while the save dialog is open (or if it is cancelled).
+    let got = cmd(&mut h, "expense.get", json!({"expense": e["id"]}));
+    assert_eq!(got["reported"], false);
+    h.state_mut().expense_report_saved(&expenses);
+    h.run();
+    assert!(has(&h, "Marked 1 expense as reported."));
+    let got = cmd(&mut h, "expense.get", json!({"expense": e["id"]}));
+    assert_eq!(got["reported"], true);
+}
+
+/// expenses.md revision 2: opening a PDF receipt says a temporary unencrypted copy
+/// will be opened, then hands the file to the app shell.
+#[test]
+fn pdf_receipt_confirmation_mentions_the_temporary_copy() {
+    let (mut h, _b) = book();
+    open_feature(&mut h, "Expenses");
+    let pdf = b"%PDF-1.4\n<< /Type /Page >>\n%%EOF".to_vec();
+    drop_file(&mut h, "invoice.pdf", pdf.clone());
+    by_role(&h, Role::Tab, "Inbox").click();
+    h.run();
+    click(&mut h, "PDF receipt invoice.pdf");
+    assert!(has(&h, "Open PDF receipt"));
+    assert!(has(&h, "A temporary unencrypted copy will be opened."));
+    events(&mut h);
+    click(&mut h, "Open");
+    let opened = events(&mut h)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AppEvent::OpenReceiptPdf { file_name, data } => Some((file_name, data)),
+            _ => None,
+        })
+        .expect("the PDF goes to the system viewer");
+    assert_eq!(opened.0, "invoice.pdf");
+    assert_eq!(opened.1, pdf);
+}
+
+/// Closing the book tells the app shell, which deletes the temporary PDF copies.
+#[test]
+fn closing_the_book_is_announced_to_the_app() {
+    let (mut h, _b) = book();
+    events(&mut h);
+    h.state_mut().close_book();
+    assert!(
+        events(&mut h)
+            .iter()
+            .any(|ev| matches!(ev, AppEvent::BookClosed))
+    );
+}
+
 fn base64_of(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)

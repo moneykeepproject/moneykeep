@@ -25,6 +25,9 @@ struct DesktopApp {
     watch_stop: Option<Arc<AtomicBool>>,
     watch_rx: Option<Receiver<String>>,
     window_save: window::Debounce,
+    /// Temporary copies of PDF receipts opened in the system viewer (deleted when
+    /// the book closes and on exit; leftovers removed on start).
+    pdf_copies: receipt_viewer::TempCopies,
 }
 
 impl DesktopApp {
@@ -45,6 +48,7 @@ impl DesktopApp {
             watch_stop: None,
             watch_rx: None,
             window_save: window::Debounce::default(),
+            pdf_copies: receipt_viewer::TempCopies::start(),
         }
     }
 
@@ -254,13 +258,32 @@ impl DesktopApp {
                 }
             }
             AppEvent::OpenReceiptPdf { file_name, data } => {
-                match receipt_viewer::open_pdf(&file_name, &data) {
+                match self.pdf_copies.open(&file_name, &data) {
                     Ok(()) => {}
                     Err(e) => self
                         .app
                         .watch_reported(&format!("Couldn't open {file_name}: {e}")),
                 }
             }
+            AppEvent::SaveExpenseReport {
+                file_name,
+                data,
+                expenses,
+            } => {
+                // Cancelling the dialog, or a failed write, marks nothing.
+                if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
+                    match std::fs::write(&p, data) {
+                        Ok(()) => {
+                            self.app.watch_reported(&format!("Saved {}", p.display()));
+                            self.app.expense_report_saved(&expenses);
+                        }
+                        Err(e) => self
+                            .app
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                    }
+                }
+            }
+            AppEvent::BookClosed => self.pdf_copies.clear(),
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {
@@ -409,6 +432,7 @@ impl eframe::App for DesktopApp {
             stop.store(true, Ordering::Relaxed);
         }
         config::save(&self.app.config);
+        self.pdf_copies.clear();
     }
 }
 

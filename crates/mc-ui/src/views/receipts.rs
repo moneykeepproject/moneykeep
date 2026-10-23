@@ -360,6 +360,8 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
         ui.label(format!(
             "Open {name} in your PDF viewer? MoneyKeep never shows PDF files itself."
         ));
+        // expenses.md revision 2: the viewer gets a decrypted copy on disk.
+        ui.label("A temporary unencrypted copy will be opened.");
         ui.horizontal(|ui| {
             if ui.add(crate::theme::primary("Open")).clicked() {
                 choice = Some(true);

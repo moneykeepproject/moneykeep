@@ -443,21 +443,41 @@ fn expenses_at7_mark_reported_and_undo() {
                "category": "Expenses:Meals", "paid_with": "personal"}),
     );
     let n = b.audit_len();
+    // The report itself is read-only (revision 2) and lists what it included.
     let out = b.run(
+        "expense.report",
+        json!({"from": "2026-10-01", "to": "2026-10-31"}),
+    );
+    assert_eq!(b.audit_len(), n, "a report writes nothing");
+    assert!(out.get("marked_reported").is_none());
+    let ids = out["expense_ids"].clone();
+    assert_eq!(ids.as_array().unwrap().len(), 2);
+    let e = b.err(
         "expense.report",
         json!({"from": "2026-10-01", "to": "2026-10-31", "mark_reported": true}),
     );
+    assert!(e.to_string().contains("mark_reported"), "{e}");
+    // Marking is its own command: one audited undo step.
+    let out = b.run("expense.mark_reported", json!({"expenses": ids}));
     assert_eq!(out["marked_reported"], 2);
     assert_eq!(b.audit_len(), n + 1, "one undo step");
-    // The audit entry does not carry the PDF.
     let entry = &b.s.audit_entries(1).unwrap()[0];
-    assert!(!entry.result.to_string().contains("content_base64"));
+    assert_eq!(entry.command, "expense.mark_reported");
     for e in [&e1, &e2] {
         assert_eq!(
             b.run("expense.get", json!({"expense": e["id"]}))["reported"],
             true
         );
     }
+    // Marking them again changes nothing and leaves no entry.
+    let again = b.run("expense.mark_reported", json!({"expenses": [e1["id"]]}));
+    assert_eq!(again["marked_reported"], 0);
+    assert_eq!(b.audit_len(), n + 1);
+    assert!(
+        b.err("expense.mark_reported", json!({"expenses": []}))
+            .to_string()
+            .contains("at least one")
+    );
     let reported = b.run("expense.list", json!({"status": "reported"}));
     assert_eq!(reported.as_array().unwrap().len(), 2);
     b.run("history.undo", json!({}));

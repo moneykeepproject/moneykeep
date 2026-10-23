@@ -873,6 +873,7 @@ fn expenses_at10_receipt_files_not_over_mcp() {
         "expense_match_candidates",
         "expense_record_reimbursement",
         "expense_report",
+        "expense_mark_reported",
         "receipt_link",
         "receipt_unlink",
         "receipt_inbox",
@@ -889,4 +890,24 @@ fn expenses_at10_receipt_files_not_over_mcp() {
         json!({"content_base64": "AAAA", "file_name": "a.jpg"}),
     );
     assert!(out[0].get("error").is_some(), "{}", out[0]);
+}
+
+/// expenses.md revision 2: the report is read-only, so a read-only server still
+/// offers it; marking expenses reported is a writing tool and is hidden there.
+#[test]
+fn expenses_report_is_read_only_and_marking_is_not() {
+    let mut store = store();
+    let r = Registry::with_builtins();
+    let actor = mc_commands::Actor("app".into());
+    r.invoke(
+        &mut store,
+        &actor,
+        "module.enable",
+        json!({"module": "expenses"}),
+    )
+    .unwrap();
+    let mut s = Server::with_registry(r, store, true);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    assert!(names.contains(&"expense_report".to_owned()), "{names:?}");
+    assert!(!names.contains(&"expense_mark_reported".to_owned()));
 }

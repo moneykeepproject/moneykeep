@@ -995,7 +995,6 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
         "from": from, "to": to,
         "filter": if d.reimbursable { "reimbursable" } else { "all" },
         "include_receipts": d.include_receipts,
-        "mark_reported": d.mark_reported,
         "title": d.title.trim(),
     });
     if !d.paid_with.is_empty() {
@@ -1012,10 +1011,22 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
                         app.notify(t.to_owned());
                     }
                 }
-                app.emit(AppEvent::SaveBytes {
-                    file_name: v.str("file_name").to_owned(),
-                    data,
-                });
+                let file_name = v.str("file_name").to_owned();
+                if d.mark_reported {
+                    // Marked only once the file is written (revision 2).
+                    let expenses = v
+                        .list("expense_ids")
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect();
+                    app.emit(AppEvent::SaveExpenseReport {
+                        file_name,
+                        data,
+                        expenses,
+                    });
+                } else {
+                    app.emit(AppEvent::SaveBytes { file_name, data });
+                }
             }
             Err(_) => {
                 d.error = Some("The report could not be made.".into());
@@ -1026,6 +1037,28 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
             d.error = Some(e.display());
             app.expenses.report = Some(d);
         }
+    }
+}
+
+/// After the report PDF was saved: flag its expenses reported.
+pub(crate) fn report_saved(app: &mut App, expenses: &[String]) {
+    if expenses.is_empty() {
+        return;
+    }
+    match app.run("expense.mark_reported", json!({ "expenses": expenses })) {
+        Ok(v) => {
+            let n = v
+                .get("marked_reported")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if n > 0 {
+                app.notify(format!(
+                    "Marked {n} expense{} as reported.",
+                    if n == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        Err(e) => app.notify_error(&e),
     }
 }
 

@@ -95,9 +95,16 @@ pub(crate) fn register(r: &mut Registry) {
     r.add_in(
         MODULE,
         "expense.report",
-        "The expense report PDF for a period (optionally with receipt pictures, optionally marking the expenses reported)",
-        true,
+        "The expense report PDF for a period (optionally with receipt pictures); changes nothing",
+        false,
         expense_report,
+    );
+    r.add_in(
+        MODULE,
+        "expense.mark_reported",
+        "Mark expenses as reported (after their report was saved); one undo step",
+        true,
+        expense_mark_reported,
     );
     r.add_in(
         MODULE,
@@ -1651,9 +1658,6 @@ struct ReportArgs {
     /// Default "Expense report".
     #[serde(default)]
     title: Option<String>,
-    /// Mark the included expenses as reported (one undo step).
-    #[serde(default)]
-    mark_reported: bool,
 }
 
 fn yes() -> bool {
@@ -1661,7 +1665,6 @@ fn yes() -> bool {
 }
 
 fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
-    ctx.quiet_noop.set(true);
     let chart = Chart::load(ctx)?;
     if a.to < a.from {
         return Err(invalid("the period ends before it starts"));
@@ -1793,26 +1796,44 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
     };
     let (bytes, replaced) = crate::expense_pdf::render(&report);
     let file = format!("{title} {} to {}", a.from, a.to);
-    let n_bytes = bytes.len();
     let mut out = crate::sales::pdf_answer(&file, bytes, &replaced);
-    let mut marked = 0usize;
-    if a.mark_reported {
-        for e in &list {
-            if !e.reported {
-                let mut x = e.clone();
-                x.reported = true;
-                save_expense(ctx, &x)?;
-                marked += 1;
-            }
-        }
-    }
     set_key(&mut out, "expenses", json!(list.len()));
     set_key(&mut out, "total", json!(money(total)));
-    set_key(&mut out, "marked_reported", json!(marked));
-    *ctx.audit_result.borrow_mut() = Some(json!({
-        "pdf_bytes": n_bytes, "expenses": list.len(), "marked_reported": marked,
-    }));
+    // The included expenses, for `expense.mark_reported` once the PDF is saved.
+    set_key(
+        &mut out,
+        "expense_ids",
+        json!(list.iter().map(|e| e.id.clone()).collect::<Vec<_>>()),
+    );
     Ok(out)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MarkReportedArgs {
+    /// The expenses to flag as reported (usually a saved report's `expense_ids`).
+    expenses: Vec<String>,
+}
+
+/// Set the `reported` flag (expenses.md revision 2). Expenses already flagged are
+/// left alone; when nothing changes no audit entry is written.
+fn expense_mark_reported(ctx: &Ctx<'_>, a: MarkReportedArgs) -> CommandResult<Value> {
+    ctx.quiet_noop.set(true);
+    if a.expenses.is_empty() {
+        return Err(invalid("Choose at least one expense."));
+    }
+    let mut seen = HashSet::new();
+    let mut marked = 0usize;
+    for r in &a.expenses {
+        let mut e = load_expense(ctx, r)?;
+        if !seen.insert(e.id.clone()) || e.reported {
+            continue;
+        }
+        e.reported = true;
+        save_expense(ctx, &e)?;
+        marked += 1;
+    }
+    Ok(json!({"marked_reported": marked, "expenses": seen.len()}))
 }
 
 /// Insert a key into a JSON object (no-op for other values).

@@ -1975,3 +1975,71 @@ list deletes its cache entry and icon file.
 168. Tiles are reachable by Tab and arrow keys, and Enter opens the focused book; each
      tile's accessible name is "Open <name>".
 169. At 200 % text size from 1400×900 the tiles wrap without overlap or clipped names.
+
+## Revision 27 — sort order, scroll bar width and visibility, pop-up buttons (2026-10-22, owner request)
+
+Sources: egui documentation (`style::ScrollStyle`: `bar_width`, `floating`,
+`foreground_color`, handle colours), WCAG 2.2 SC 1.4.11 (non-text contrast, 3:1) and
+2.5.8 (target size); owner request. No target product observed.
+
+### Sort transactions by date (Settings → Operation)
+
+- New setting **Sort transactions by date**: **Descending** (newest first, default)
+  / **Ascending** (oldest first). Per user (app config).
+- Applies to every account register (`account.register` `order`) and the investment
+  register. Running balances stay correct either way (they are computed in date
+  order by the command).
+- The register's existing **Newest first** checkbox is removed; the setting replaces
+  it. Changing the setting re-renders open registers immediately; the selected row
+  stays selected and scrolled into view.
+- On opening a register, it is scrolled to the newest transaction: the top when
+  Descending, the bottom when Ascending.
+
+### Scroll bar width (Settings → Display)
+
+- New setting **Scroll bar width** in pixels: a slider with a number box, 6–30,
+  default **14**. Per user (app config); Reset display settings resets it.
+- Applies to every scroll area in the app (registers, lists, reports, settings,
+  pop-ups, the accounts pane).
+- Hit target: at least the bar width; the handle is at least 24 pixels long.
+
+### Scroll bars always visible
+
+- Scroll bars are **solid**, not floating: shown at all times whenever content
+  overflows, never hidden until hovered, and they take their own space (no content
+  under them — revision 9's gutter rule holds for all of them).
+- Colours, in both light and dark themes: a visible **track** (a tone distinct from
+  the panel background) and a **handle** with at least 3:1 contrast against the track
+  (WCAG 1.4.11), darker/brighter on hover and while dragging. The handle is never
+  white on a white/light background.
+- Clicking the track pages by one view; dragging the handle scrolls; mouse wheel
+  unchanged.
+
+### Pop-up buttons (revisions 9 and 24)
+
+- The **fast entry** toggle moves from the pop-up's top-right corner to the bottom
+  button row, immediately to the **left of Save**, same size as the other buttons'
+  height (icon only; tooltip, accessible name, shortcut and states unchanged).
+- A **close button (×)**, drawn as a shape, is placed in the pop-up's top-right
+  corner (title bar), tooltip "Close", accessible name "Close". It acts exactly like
+  Cancel (including the fast-entry "Discard this transaction?" question).
+- Applies to "New transaction", "Edit transaction" and the split editor (× = its
+  Cancel).
+
+### Acceptance tests
+
+170. Fresh config: Settings → Operation shows Sort transactions by date = Descending;
+     a register with transactions on 10-01, 10-05 and 10-03 lists 10-05, 10-03,
+     10-01 top to bottom, with correct running balances; the register has no "Newest
+     first" checkbox.
+171. Choosing Ascending lists 10-01, 10-03, 10-05; the choice survives a config round
+     trip.
+172. Settings → Display shows Scroll bar width = 14; setting 24 makes the register's
+     vertical scroll bar 24 points wide (measured on the bar's rect); a config round
+     trip keeps it; values outside 6–30 are clamped.
+173. With more rows than fit, the register's scroll bar is drawn without hovering
+     (present in the first frame, pointer elsewhere) and its handle colour has at
+     least 3:1 contrast with the track in both light and dark themes.
+174. The pop-up's bottom row shows the fast entry toggle immediately left of Save; the
+     top-right × closes the pop-up like Cancel (with the discard question when fast
+     entry has a partly filled form).

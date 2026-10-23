@@ -134,3 +134,8 @@ opt-level = 3
 
 [profile.dev.package.zune-jpeg]
 opt-level = 3
+
+# Receipt pictures (expenses.md): scaling, turning and JPEG encoding of
+# multi-megapixel photos in tests.
+[profile.dev.package.mc-import]
+opt-level = 3

@@ -2043,3 +2043,45 @@ Sources: egui documentation (`style::ScrollStyle`: `bar_width`, `floating`,
 174. The pop-up's bottom row shows the fast entry toggle immediately left of Save; the
      top-right × closes the pop-up like Cancel (with the discard question when fast
      entry has a partly filled form).
+
+## Revision 28 — Expenses screen and phone capture settings (Phase 6a/6b, 2026-10-23)
+
+Specs: `expenses.md`, `mobile-capture.md`.
+
+- **Features menu** (revision 25) gains **Expenses** (module `expenses`), in
+  alphabetical order.
+- **Expenses screen:** tabs **Expenses** and **Inbox**.
+  - Expenses: a list (Date, Merchant, Category, Paid with, Amount, Receipt
+    paperclip/"Missing", Status, "From phone" badge) with filters (period, status,
+    paid with, text) and buttons **+ New expense**, **Add receipts…**, **Expense
+    report…**, **Record reimbursement…** (for selected reimbursable posted expenses).
+    Dropping image/PDF files on the screen adds them to the Inbox.
+  - The expense form is a pop-up in the revision 9/24 style: receipts strip at the top
+    (thumbnails; click to view large in a viewer with zoom and rotate-for-viewing),
+    then Date, Merchant, Amount, Category, Paid with (accounts plus "Personal funds
+    (reimbursable)"), Purpose, tags; buttons **Save**, **Save and post**, Cancel, ×,
+    and the fast entry toggle (revision 24). Posting with a match candidate shows the
+    candidate(s) (date, payee, amount) with **Match**, or **Create new**.
+  - Inbox: receipt thumbnails with added date and source; each has **New expense**,
+    **Attach to transaction…** (search by amount/date/payee), **Delete**.
+  - Expense report dialog: period, filter, include receipts, mark as reported, title;
+    **Save PDF…**.
+- **Register edit pop-up:** a **Receipts** row (thumbnails, Add receipt…, View,
+  Remove); drag and drop onto the pop-up; paperclip on register rows with receipts.
+- **Settings → Phone capture** as `mobile-capture.md` (server address, token, Test
+  connection, Pair a phone… with the large code and countdown, Paired phones with
+  Revoke, Collect automatically, **Collect now**).
+- **Home Attention:** "N expenses from your phone to review", "N receipts in the
+  inbox".
+
+### Acceptance tests
+
+175. With `expenses` on, Features lists Expenses; the screen shows both tabs.
+176. Creating an expense with a dropped JPEG, then Save and post with no candidate,
+     creates the transaction; the register row shows the paperclip and the pop-up's
+     Receipts row shows the thumbnail.
+177. Posting with one candidate shows it with Match; Match links it (no new row).
+178. Expense report dialog saves a PDF file through the save dialog.
+179. Settings → Phone capture: Test connection against the test server succeeds; Pair
+     a phone shows an 8-character code; Collect now brings a phone submission into
+     Expenses with the From phone badge and a Home Attention entry.

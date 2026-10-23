@@ -390,10 +390,18 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
     widgets::fit_date_cols(ui, &mut cols);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
-    let rows = a.list("rows").to_vec();
+    // The command lists oldest first with running cash balances; Sort transactions
+    // by date (revision 27) only changes the order they are shown in. Opening shows
+    // the newest: the top when newest first, the bottom (kept there) otherwise.
+    let mut rows = a.list("rows").to_vec();
+    let newest_first = app.config.date_order == super::DateOrder::Descending;
+    if newest_first {
+        rows.reverse();
+    }
     egui::ScrollArea::vertical()
-        .id_salt(("activity", account))
+        .id_salt(("activity", account, newest_first))
         .auto_shrink([false, true])
+        .stick_to_bottom(!newest_first)
         .show(ui, |ui| {
             for r in &rows {
                 let (rect, resp) = widgets::row_rect(ui, ROW_H, Sense::click());

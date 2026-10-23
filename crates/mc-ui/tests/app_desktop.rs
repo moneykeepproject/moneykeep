@@ -318,7 +318,8 @@ fn app_desktop_at8_ctrl_z_undo_and_redo() {
 
 #[test]
 fn app_desktop_at9_void_row_struck_through_balance_unchanged() {
-    let (mut h, _book) = harness_with_chart();
+    // Row 2 is the later transaction: oldest first (revision 27).
+    let (mut h, _book) = harness_with_chart_config(ascending(iso_config()));
     opening(&mut h, "1000.00");
     cmd(
         &mut h,

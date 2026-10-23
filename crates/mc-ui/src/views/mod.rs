@@ -182,9 +182,24 @@ pub struct UserConfig {
     /// The calculator: position, pinned, open when pinned (revision 25).
     #[serde(default)]
     pub calculator: CalculatorConfig,
+    /// Sort transactions by date (revision 27): every account register and the
+    /// investment register.
+    #[serde(default)]
+    pub date_order: DateOrder,
     /// Scroll bar width in points (revision 27; 6–30, values outside are clamped).
     #[serde(default = "default_scroll_width")]
     pub scroll_bar_width: u32,
+}
+
+/// Sort transactions by date (Settings → Operation, revision 27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateOrder {
+    /// Newest first.
+    #[default]
+    Descending,
+    /// Oldest first.
+    Ascending,
 }
 
 fn default_scroll_width() -> u32 {
@@ -216,6 +231,7 @@ impl Default for UserConfig {
             date_format: default_date_format(),
             accounts_pane: AccountsPaneConfig::default(),
             calculator: CalculatorConfig::default(),
+            date_order: DateOrder::default(),
             scroll_bar_width: theme::SCROLL_WIDTH_DEFAULT,
         }
     }

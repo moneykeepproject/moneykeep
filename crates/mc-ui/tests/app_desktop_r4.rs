@@ -272,7 +272,8 @@ fn app_desktop_at35_open_book_runs_due_schedules_once() {
 
 #[test]
 fn app_desktop_at36_register_shows_scheduled_with_projected_balance() {
-    let (mut h, _book) = harness_with_chart();
+    // Scheduled rows follow the last real row when oldest first (revision 27).
+    let (mut h, _book) = harness_with_chart_config(ascending(iso_config()));
     h.state_mut().set_today("2026-10-20");
     opening(&mut h, "1000.00");
     cmd(

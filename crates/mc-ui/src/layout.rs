@@ -25,6 +25,24 @@ pub fn indent(depth: u64, step: f32) -> f32 {
     d * step
 }
 
+/// A list row's step: its height plus the spacing between rows.
+pub fn row_step(row_height: f32, spacing: f32) -> f32 {
+    row_height + spacing
+}
+
+/// Height of `count` rows of `step` points each.
+pub fn rows_height(step: f32, count: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let n = count.min(10_000_000) as f32;
+    n * step
+}
+
+/// Scroll offset that puts row `index` (rows of `step` points) in the middle of a
+/// view `view` points high (never negative).
+pub fn centred_offset(step: f32, index: usize, view: f32) -> f32 {
+    (rows_height(step, index) - (view - step) / 2.0).max(0.0)
+}
+
 /// Minimum list height of `rows` rows.
 pub fn rows(row_height: f32, rows: f32) -> f32 {
     row_height * rows

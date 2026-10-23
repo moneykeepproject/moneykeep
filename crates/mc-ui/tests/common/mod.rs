@@ -196,6 +196,16 @@ pub fn iso_config() -> UserConfig {
     }
 }
 
+/// `config` with Sort transactions by date = Ascending (oldest first): for tests
+/// written before revision 27 made Descending the default, where row order or row
+/// numbers matter.
+pub fn ascending(config: UserConfig) -> UserConfig {
+    UserConfig {
+        date_order: mc_ui::DateOrder::Ascending,
+        ..config
+    }
+}
+
 pub fn new_book_app() -> (App, TestBook) {
     new_book_app_with(iso_config())
 }

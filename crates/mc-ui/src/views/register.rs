@@ -86,7 +86,12 @@ pub(crate) struct RegisterState {
     pub filter: String,
     pub from: String,
     pub to: String,
-    pub desc: bool,
+    /// The order the rows were loaded in: newest first (Settings → Operation → Sort
+    /// transactions by date, revision 27).
+    desc: bool,
+    /// Scroll the rows to this offset in the next frame (opening a register, or the
+    /// selected row after the order changed).
+    scroll_to: Option<ScrollTo>,
     pub selected: Option<usize>,
     /// The last date saved in this session (ISO): a new transaction starts there.
     pub last_date: Option<String>,
@@ -108,6 +113,15 @@ pub(crate) struct RegisterState {
     vendor_on: bool,
     vendors: Vec<String>,
     vendor_links: HashMap<String, String>,
+}
+
+/// Where the register scrolls in the next frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollTo {
+    /// The newest transaction: the top when newest first, the bottom otherwise.
+    Newest,
+    /// Real row `i` (the selected one) into view.
+    Row(usize),
 }
 
 pub(crate) fn today() -> String {
@@ -190,11 +204,12 @@ fn args(st: &RegisterState, offset: usize, limit: usize) -> Value {
     a
 }
 
-/// Reload when the book, account or arguments changed.
+/// Reload when the book, account, arguments or sort order changed.
 fn sync(app: &mut App, account: &str) {
+    let desc = app.config.date_order == super::DateOrder::Descending;
     let key = format!(
-        "{}|{account}|{}|{}|{}|{}",
-        app.generation, app.register.filter, app.register.from, app.register.to, app.register.desc
+        "{}|{account}|{}|{}|{}|{desc}",
+        app.generation, app.register.filter, app.register.from, app.register.to
     );
     if app.register.key == key {
         return;
@@ -202,7 +217,20 @@ fn sync(app: &mut App, account: &str) {
     if app.register.account != account {
         app.register.selected = None;
         app.register.popup = None;
+        app.register.scroll_to = Some(ScrollTo::Newest);
+    } else if app.register.desc != desc {
+        // The order flipped: the selected row stays selected, at its new index,
+        // and is scrolled into view.
+        let n = total(&app.register);
+        if let Some(i) = app.register.selected.filter(|i| *i < n) {
+            let j = n - 1 - i;
+            app.register.selected = Some(j);
+            app.register.scroll_to = Some(ScrollTo::Row(j));
+        } else {
+            app.register.scroll_to = Some(ScrollTo::Newest);
+        }
     }
+    app.register.desc = desc;
     app.register.account = account.to_owned();
     app.register.key = key;
     app.register.pages.clear();
@@ -373,33 +401,48 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     };
     let m = sched.len();
     let newest_first = app.register.desc;
-    egui::ScrollArea::vertical()
+    let max_h = crate::layout::remaining(
+        ui.available_height(),
+        120.0,
+        crate::layout::rows(row_h, 3.0),
+    );
+    // The bar is always there (solid, revision 27), so its gutter is reserved from
+    // the first frame (revision 9).
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("register", account))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .max_height(crate::layout::remaining(
-            ui.available_height(),
-            120.0,
-            crate::layout::rows(row_h, 3.0),
-        ))
-        .auto_shrink([false, false])
-        .show_rows(ui, row_h, n + m, |ui, range| {
-            for i in range {
-                let (real, s) = if newest_first {
-                    (i.checked_sub(m), (i < m).then_some(i))
-                } else {
-                    ((i < n).then_some(i), i.checked_sub(n))
-                };
-                match (real, s.and_then(|k| sched.get(k).map(|o| (k, o)))) {
-                    (Some(ri), _) if ri < n => {
-                        if let Some(r) = row(app, ri) {
-                            row_ui(app, ui, ri, &r, row_h, &cols, &spans);
-                        }
-                    }
-                    (_, Some((k, o))) => scheduled_row(app, ui, k, o, row_h, &spans),
-                    _ => {}
-                }
+        .max_height(max_h)
+        .auto_shrink([false, false]);
+    if let Some(to) = app.register.scroll_to.take() {
+        let step = crate::layout::row_step(row_h, ui.spacing().item_spacing.y);
+        let offset = match to {
+            ScrollTo::Newest if newest_first => 0.0,
+            ScrollTo::Newest => crate::layout::rows_height(step, n + m),
+            ScrollTo::Row(i) => {
+                let shown = if newest_first { i + m } else { i };
+                crate::layout::centred_offset(step, shown, max_h)
             }
-        });
+        };
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.show_rows(ui, row_h, n + m, |ui, range| {
+        for i in range {
+            let (real, s) = if newest_first {
+                (i.checked_sub(m), (i < m).then_some(i))
+            } else {
+                ((i < n).then_some(i), i.checked_sub(n))
+            };
+            match (real, s.and_then(|k| sched.get(k).map(|o| (k, o)))) {
+                (Some(ri), _) if ri < n => {
+                    if let Some(r) = row(app, ri) {
+                        row_ui(app, ui, ri, &r, row_h, &cols, &spans);
+                    }
+                }
+                (_, Some((k, o))) => scheduled_row(app, ui, k, o, row_h, &spans),
+                _ => {}
+            }
+        }
+    });
     scheduled_actions(app, ui);
     ui.separator();
     ui.horizontal(|ui| {
@@ -436,7 +479,6 @@ fn header_controls(app: &mut App, ui: &mut Ui, header: &Value) {
     let w = widgets::date_width(ui);
     widgets::date_field(ui, "From date", &mut app.register.from, w);
     widgets::date_field(ui, "To date", &mut app.register.to, w);
-    ui.checkbox(&mut app.register.desc, "Newest first");
     let mut show = !app.register.hide_scheduled;
     if ui.checkbox(&mut show, "Show scheduled").changed() {
         app.register.hide_scheduled = !show;

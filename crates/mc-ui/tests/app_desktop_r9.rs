@@ -224,7 +224,8 @@ fn app_desktop_at69_balance_left_of_scroll_bar_at_1000x700() {
         balance.max.x <= bar_left + 0.5,
         "Balance header {balance:?} left of the scroll bar at {bar_left}"
     );
-    let cells: Vec<egui::Rect> = h.query_all_by_label("999.00").map(|n| n.rect()).collect();
+    // The newest row (28 spends of 1.00) is at the top, newest first (revision 27).
+    let cells: Vec<egui::Rect> = h.query_all_by_label("972.00").map(|n| n.rect()).collect();
     assert!(!cells.is_empty());
     for c in cells {
         assert!(c.max.x <= bar_left + 0.5, "balance cell {c:?}");

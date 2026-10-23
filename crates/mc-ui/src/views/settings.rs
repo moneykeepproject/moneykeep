@@ -104,7 +104,29 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
 fn operation(app: &mut App, ui: &mut Ui) {
     date_format(app, ui);
     ui.separator();
+    date_order(app, ui);
+    ui.separator();
     module_settings(app, ui, "book");
+}
+
+/// Settings → Operation → Sort transactions by date (revision 27): per user, for
+/// every account register and the investment register.
+fn date_order(app: &mut App, ui: &mut Ui) {
+    use super::DateOrder;
+    let mut order = app.config.date_order;
+    ui.horizontal(|ui| {
+        ui.label("Sort transactions by date");
+        ui.radio_value(
+            &mut order,
+            DateOrder::Descending,
+            "Descending (newest first)",
+        );
+        ui.radio_value(&mut order, DateOrder::Ascending, "Ascending (oldest first)");
+    });
+    if order != app.config.date_order {
+        app.config.date_order = order;
+        app.emit(AppEvent::ConfigChanged);
+    }
 }
 
 /// Settings → Operation → Date format (revision 20): per user, saved in the app

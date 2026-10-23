@@ -14,7 +14,11 @@ use serde_json::json;
 type H = egui_kittest::Harness<'static, App>;
 
 fn book() -> (H, TestBook) {
-    let (mut h, b) = harness_with_chart();
+    book_with(iso_config())
+}
+
+fn book_with(config: UserConfig) -> (H, TestBook) {
+    let (mut h, b) = harness_with_chart_config(config);
     h.state_mut().set_today("2026-10-22");
     cmd(
         &mut h,
@@ -269,13 +273,7 @@ fn app_desktop_at142_new_button_rightmost_opens_new_transaction() {
         new.min.y < heading.max.y && heading.min.y < new.max.y,
         "on the header line: {new:?} / {heading:?}"
     );
-    for other in [
-        "Filter",
-        "From date",
-        "To date",
-        "Newest first",
-        "Show scheduled",
-    ] {
+    for other in ["Filter", "From date", "To date", "Show scheduled"] {
         let r = h.get_by_label(other).rect();
         assert!(r.max.x < new.min.x, "{other} {r:?} left of + New {new:?}");
     }
@@ -532,7 +530,7 @@ fn app_desktop_at147_fast_entry_edit_save_leaves_a_new_form() {
 
 #[test]
 fn app_desktop_at148_space_and_delete_work_without_the_popup() {
-    let (mut h, _b) = book();
+    let (mut h, _b) = book_with(ascending(iso_config()));
     spend(&mut h, "2026-10-05", "Hardware Store", "Nails", "50.00");
     open_register(&mut h, "Assets:Checking");
     // Select with the keyboard (a click would open the pop-up).

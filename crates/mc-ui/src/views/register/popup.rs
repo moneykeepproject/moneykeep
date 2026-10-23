@@ -5,8 +5,9 @@
 //!   editable, reconciled rows keep their date and amounts, voided rows are shown
 //!   read-only with Unvoid.
 //! - **New transaction** opens from the register's + New button, Ctrl+N or Insert.
-//! - **Fast entry** (a per-user toggle in the top-right corner) keeps the pop-up open
-//!   after each save and starts the next new transaction.
+//! - **Fast entry** (a per-user toggle in the bottom row, left of Save, revision 27)
+//!   keeps the pop-up open after each save and starts the next new transaction.
+//! - A drawn **×** in the title bar acts exactly like Cancel (revision 27).
 //!
 //! Saving goes through the registry commands: `txn.create` / `txn.update`, then
 //! `txn.set_reconcile` when the Status asked for differs from the saved one.
@@ -272,13 +273,38 @@ const FAST_ON_TIP: &str =
 
 /// The fast entry toggle: a winged foot, filled and in the selected style when on.
 fn fast_entry_button(ui: &mut Ui, on: bool) -> egui::Response {
-    crate::views::icons::toggle_button(
+    crate::views::icons::row_toggle_button(
         ui,
         crate::views::icons::Icon::WingedFoot { filled: on },
         on,
         "Fast entry",
     )
     .on_hover_text(if on { FAST_ON_TIP } else { FAST_OFF_TIP })
+}
+
+/// The title bar: the heading on the left, a drawn × ("Close", acting like
+/// Cancel) at the right. Returns whether the × was clicked.
+fn title_bar(ui: &mut Ui, title: &str) -> bool {
+    egui::Sides::new()
+        .show(
+            ui,
+            |ui| {
+                ui.heading(title);
+            },
+            |ui| {
+                crate::views::icons::icon_button(
+                    ui,
+                    crate::views::icons::Icon::Close,
+                    "Close",
+                    "Close",
+                    true,
+                    None,
+                    egui::Role::Button,
+                )
+                .clicked()
+            },
+        )
+        .1
 }
 
 /// `+` / `-` move a focused, editable Date by a day (revision 20: read and
@@ -351,14 +377,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
     };
     egui::Modal::new(Id::unique("edit-transaction")).show(ui.ctx(), |ui| {
         ui.set_width(480.0);
-        ui.horizontal(|ui| {
-            ui.heading(title);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if fast_entry_button(ui, fast).clicked() {
-                    act.toggle_fast = true;
-                }
-            });
-        });
+        if title_bar(ui, title) {
+            act.cancel = true;
+        }
         if p.reconciled() {
             ui.label("This transaction is reconciled. Its date and amounts can't be changed here.");
         }
@@ -510,7 +531,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         }
         confirmations(ui, &mut p, &mut act);
         ui.separator();
-        buttons(ui, &mut p, &mut act);
+        buttons(ui, &mut p, &mut act, fast);
     });
     let mut e = std::mem::take(&mut p.entry);
     suggestions(app, &mut e, ui, &rects, egui::Order::Tooltip);
@@ -565,10 +586,11 @@ fn confirmations(ui: &mut Ui, p: &mut Popup, act: &mut Actions) {
     }
 }
 
-/// The bottom row: Save and Cancel on the right (Close for a voided row); on the
+/// The bottom row: Save and Cancel on the right (Close for a voided row) with the
+/// fast entry toggle immediately left of Save (of Close for a voided row); on the
 /// left Split… for a two-split transaction (after the fields in the Tab order),
 /// and Delete… and Void (or Unvoid) when editing.
-fn buttons(ui: &mut Ui, p: &mut Popup, act: &mut Actions) {
+fn buttons(ui: &mut Ui, p: &mut Popup, act: &mut Actions, fast: bool) {
     ui.horizontal(|ui| {
         if p.lines.is_none()
             && p.splits_editable()
@@ -599,17 +621,20 @@ fn buttons(ui: &mut Ui, p: &mut Popup, act: &mut Actions) {
                 if ui.button("Close").clicked() {
                     act.cancel = true;
                 }
-                return;
+            } else {
+                if ui.button("Cancel").clicked() {
+                    act.cancel = true;
+                }
+                if ui
+                    .add(crate::theme::primary("Save"))
+                    .on_hover_text("Save (Enter, Ctrl+Enter)")
+                    .clicked()
+                {
+                    act.save = true;
+                }
             }
-            if ui.button("Cancel").clicked() {
-                act.cancel = true;
-            }
-            if ui
-                .add(crate::theme::primary("Save"))
-                .on_hover_text("Save (Enter, Ctrl+Enter)")
-                .clicked()
-            {
-                act.save = true;
+            if fast_entry_button(ui, fast).clicked() {
+                act.toggle_fast = true;
             }
         });
     });
@@ -641,7 +666,10 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
     let (first_title, second_title, first_inc) = titles(header);
     let mut keep = true;
     egui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
-        ui.heading("Split transaction");
+        // The × is the split editor's Cancel.
+        if title_bar(ui, "Split transaction") {
+            keep = false;
+        }
         ui.horizontal(|ui| {
             let e = &mut p.entry;
             let (a, b) = if first_inc {

@@ -231,7 +231,11 @@ fn app_desktop_at141_voided_row_read_only_with_unvoid() {
             "no {gone} button"
         );
     }
-    assert!(has(&h, "Close"));
+    // The bottom-row Close and the title bar's ×.
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, "Close").count(),
+        2
+    );
     click(&mut h, "Unvoid");
     assert!(!editing(&h));
     let t = cmd(&mut h, "txn.get", json!({"id": id}));
@@ -242,8 +246,17 @@ fn app_desktop_at141_voided_row_read_only_with_unvoid() {
     h.run();
     h.get_by_label("Nails").click();
     h.run();
-    click(&mut h, "Close");
+    close_button(&h).click();
+    h.run();
     assert!(!editing(&h));
+}
+
+/// The voided pop-up's bottom-row Close button (the title bar's × is also named
+/// "Close", revision 27).
+fn close_button<'h>(h: &'h H) -> egui_kittest::Node<'h> {
+    h.query_all_by_role_and_label(Role::Button, "Close")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .unwrap()
 }
 
 #[test]

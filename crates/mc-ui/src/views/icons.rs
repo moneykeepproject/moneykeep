@@ -76,6 +76,27 @@ pub(crate) fn for_group(group: Option<usize>) -> Icon {
 /// (pressed) state, named `name`.
 pub(crate) fn toggle_button(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Response {
     let side = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    toggle_button_sized(ui, icon, on, name, side)
+}
+
+/// [`toggle_button`] as high as a text button (a dialog's button row, revision 27).
+pub(crate) fn row_toggle_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    on: bool,
+    name: &str,
+) -> egui::Response {
+    let side = bar_button_side(ui);
+    toggle_button_sized(ui, icon, on, name, side)
+}
+
+fn toggle_button_sized(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    on: bool,
+    name: &str,
+    side: f32,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
     let visuals = ui.visuals();

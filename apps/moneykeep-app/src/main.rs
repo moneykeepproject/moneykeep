@@ -9,6 +9,7 @@
 mod backend;
 mod config;
 mod fonts;
+mod receipt_viewer;
 mod window;
 
 use std::sync::Arc;
@@ -222,6 +223,42 @@ impl DesktopApp {
                             .app
                             .watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
+                }
+            }
+            AppEvent::ChooseReceiptFiles { target } => {
+                let files = rfd::FileDialog::new()
+                    .add_filter("Receipt", &["png", "jpg", "jpeg", "pdf", "heic", "heif"])
+                    .pick_files()
+                    .unwrap_or_default();
+                let picked: Vec<mc_ui::PickedFile> = files
+                    .iter()
+                    .map(|p| {
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("receipt")
+                            .to_owned();
+                        // Larger files are refused without reading them.
+                        let too_big =
+                            std::fs::metadata(p).is_ok_and(|m| m.len() > mc_ui::MAX_RECEIPT_BYTES);
+                        let bytes = if too_big {
+                            Err(mc_ui::TOO_BIG.to_owned())
+                        } else {
+                            std::fs::read(p).map_err(|e| format!("Cannot read the file: {e}"))
+                        };
+                        mc_ui::PickedFile { name, bytes }
+                    })
+                    .collect();
+                if !picked.is_empty() {
+                    self.app.add_receipt_files(target, picked);
+                }
+            }
+            AppEvent::OpenReceiptPdf { file_name, data } => {
+                match receipt_viewer::open_pdf(&file_name, &data) {
+                    Ok(()) => {}
+                    Err(e) => self
+                        .app
+                        .watch_reported(&format!("Couldn't open {file_name}: {e}")),
                 }
             }
             AppEvent::SaveFile { file_name, content } => {

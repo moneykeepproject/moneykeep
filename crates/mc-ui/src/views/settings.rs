@@ -372,8 +372,22 @@ fn setting_field(
             };
             ui.add(egui::Label::new(shown)).accessible_name(label);
         }
-        "account" | "tax_rate" | "terms" => {
+        "account" | "tax_rate" | "terms" | "paid_with" => {
             let options: Vec<(Value, String)> = match d.str("type") {
+                // Expenses' default paid with (revision 28): a bank, cash or credit
+                // card account, or personal funds.
+                "paid_with" => accounts
+                    .iter()
+                    .filter(|a| {
+                        matches!(a.str("subtype"), "bank" | "cash" | "credit-card")
+                            && a.at("placeholder").as_bool() != Some(true)
+                    })
+                    .map(|a| (json!(a.str("id")), a.str("full_name").to_owned()))
+                    .chain(std::iter::once((
+                        json!("personal"),
+                        "Personal funds (reimbursable)".to_owned(),
+                    )))
+                    .collect(),
                 "account" => {
                     let subtypes: Vec<&str> = d
                         .list("subtypes")

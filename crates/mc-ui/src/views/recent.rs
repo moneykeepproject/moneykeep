@@ -162,12 +162,25 @@ pub(crate) fn png_texture(
     name: &str,
     bytes: &[u8],
 ) -> Option<egui::TextureHandle> {
+    png_texture_max(ctx, name, bytes, MAX_SIDE)
+}
+
+/// [`png_texture`] for pictures up to `max_side` pixels a side (receipt views,
+/// revision 28).
+pub(crate) fn png_texture_max(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+    max_side: u32,
+) -> Option<egui::TextureHandle> {
+    let side = usize::try_from(max_side).ok()?;
+    let limit = side.saturating_mul(side).saturating_mul(8).max(4 << 20);
     let mut d =
-        png::Decoder::new_with_limits(std::io::Cursor::new(bytes), png::Limits { bytes: 4 << 20 });
+        png::Decoder::new_with_limits(std::io::Cursor::new(bytes), png::Limits { bytes: limit });
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = d.read_info().ok()?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+    if w == 0 || h == 0 || w > max_side || h > max_side {
         return None;
     }
     let mut buf = vec![0; reader.output_buffer_size()?];

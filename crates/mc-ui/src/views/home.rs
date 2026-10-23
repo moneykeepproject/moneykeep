@@ -777,6 +777,28 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
             }
         }
     }
+    // Expenses (revision 28): phone expenses to review and receipts in the inbox.
+    if super::sales::module_on(app, super::expenses::MODULE) {
+        let phone = app
+            .read("expense.list", json!({}))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| e.str("source") == "phone" && matches!(e.str("status"), "draft" | "ready"))
+            .count();
+        if phone > 0 {
+            let s = if phone == 1 { "" } else { "s" };
+            items.push((
+                format!("{phone} expense{s} from your phone to review"),
+                View::Expenses,
+            ));
+        }
+        let n = super::expenses::inbox(app).len();
+        if n > 0 {
+            let s = if n == 1 { "" } else { "s" };
+            items.push((format!("{n} receipt{s} in the inbox"), View::Expenses));
+        }
+    }
     // Bank feeds (revision 17): staged feed batches and connections needing attention.
     let mut conn_items: Vec<String> = Vec::new();
     if super::connections::module_on(app) {
@@ -818,6 +840,13 @@ pub(crate) fn home(app: &mut App, ui: &mut Ui) {
             }
             if conn_items.contains(&label) {
                 app.config.settings_section = "Connections".into();
+            }
+            if view == View::Expenses {
+                app.expenses.tab = if label.ends_with("in the inbox") {
+                    super::expenses::Tab::Inbox
+                } else {
+                    super::expenses::Tab::Expenses
+                };
             }
             app.navigate(view);
         }

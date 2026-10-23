@@ -11,6 +11,7 @@ mod corporate;
 mod definitions;
 mod dimensions;
 mod display;
+mod expenses;
 mod history;
 mod home;
 mod icons;
@@ -22,6 +23,7 @@ mod period_table;
 mod profile;
 mod purchases;
 mod rail;
+mod receipts;
 mod recent;
 mod reconcile;
 mod register;
@@ -45,6 +47,7 @@ use widgets::Json;
 pub use calculator::CalculatorConfig;
 pub use import::FileRequest;
 pub use rail::AccountsPaneConfig;
+pub use receipts::{MAX_RECEIPT_BYTES, PickedFile, ReceiptTarget, TOO_BIG};
 pub use recent::{RecentBook, TileCache, TileIcon};
 
 /// What the main area shows.
@@ -72,6 +75,8 @@ pub enum View {
     Sales,
     /// Bills, bill payments, purchase orders, vendors and 1099 (bills module).
     Purchases,
+    /// Expenses and the receipt inbox (expenses module, revision 28).
+    Expenses,
 }
 
 /// A link shown after the banner message.
@@ -130,6 +135,11 @@ pub enum AppEvent {
     /// Show an "open image" dialog (PNG or JPEG) for the open book's icon picture
     /// (Settings → Book, revision 26); the app calls [`App::set_book_icon`].
     ChooseBookIconFile,
+    /// Show an "open files" dialog for receipts (PNG, JPEG or PDF; several at
+    /// once, revision 28); the app calls [`App::add_receipt_files`] with `target`.
+    ChooseReceiptFiles { target: ReceiptTarget },
+    /// Open a PDF receipt in the system's PDF viewer (after the user confirmed).
+    OpenReceiptPdf { file_name: String, data: Vec<u8> },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -271,6 +281,8 @@ pub struct App {
     security: security::SecurityState,
     sales: sales::SalesState,
     purchases: purchases::PurchasesState,
+    expenses: expenses::ExpensesState,
+    receipts: receipts::ReceiptsState,
     defs: definitions::DefState,
     fonts: display::FontState,
     /// The accounts rail's pane (revision 23).
@@ -366,6 +378,8 @@ impl App {
             security: security::SecurityState::default(),
             sales: sales::SalesState::default(),
             purchases: purchases::PurchasesState::default(),
+            expenses: expenses::ExpensesState::default(),
+            receipts: receipts::ReceiptsState::default(),
             fonts: display::FontState::default(),
             pane,
             calc,
@@ -452,6 +466,7 @@ impl App {
             "securities" => self.navigate(View::Securities),
             "sales" => self.navigate(View::Sales),
             "purchases" => self.navigate(View::Purchases),
+            "expenses" => self.navigate(View::Expenses),
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             "import" if !arg.is_empty() => self.navigate(View::Import {
@@ -966,6 +981,26 @@ impl App {
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        // Receipts (revision 28): onto an open expense or transaction pop-up, or
+        // the Expenses screen.
+        if !dropped.is_empty() && self.screen == Screen::Main {
+            if let Some(target) = self.receipt_drop_target() {
+                let files = dropped
+                    .iter()
+                    .map(|f| PickedFile {
+                        name: f
+                            .path()
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("receipt")
+                            .to_owned(),
+                        bytes: f.bytes(),
+                    })
+                    .collect();
+                receipts::add_files(self, target, files);
+                return;
+            }
+        }
         for f in dropped {
             if self.screen != Screen::Main {
                 self.notify("Open a book before importing files.");
@@ -982,6 +1017,22 @@ impl App {
                 Err(e) => self.notify(format!("Cannot read {name}: {e}")),
             }
         }
+    }
+
+    /// Where dropped files go as receipts, if anywhere.
+    fn receipt_drop_target(&mut self) -> Option<ReceiptTarget> {
+        if !sales::module_on(self, expenses::MODULE) {
+            return None;
+        }
+        if self.register.popup.is_some() && matches!(self.view, View::Register { .. }) {
+            return Some(ReceiptTarget::TransactionPopup);
+        }
+        expenses::drop_target(self)
+    }
+
+    /// Add receipt files the app read after [`AppEvent::ChooseReceiptFiles`].
+    pub fn add_receipt_files(&mut self, target: ReceiptTarget, files: Vec<PickedFile>) {
+        receipts::add_files(self, target, files);
     }
 
     /// Stage an import file the app read (dialog or drop) and open its review.
@@ -1103,7 +1154,12 @@ impl App {
             View::Sales => home::home(self, ui),
             View::Purchases if sales::module_on(self, "bills") => purchases::view(self, ui),
             View::Purchases => home::home(self, ui),
+            View::Expenses if sales::module_on(self, expenses::MODULE) => {
+                expenses::view(self, ui);
+            }
+            View::Expenses => home::home(self, ui),
         });
+        receipts::dialogs(self, ui);
         scheduled::dialogs(self, ui);
         iif::export_dialog(self, ui);
         // Above all other content (revision 25).
@@ -1265,6 +1321,9 @@ impl App {
         if sales::module_on(self, "bills") {
             items.push(("Purchases", View::Purchases));
         }
+        if sales::module_on(self, expenses::MODULE) {
+            items.push(("Expenses", View::Expenses));
+        }
         if sales::module_on(self, "invoicing") {
             items.push(("Sales", View::Sales));
         }
@@ -1420,6 +1479,14 @@ fn is_mutating(command: &str) -> bool {
             | "connect.attention"
             | "connect.unused"
             | "processor.settings"
+            | "expense.get"
+            | "expense.list"
+            | "expense.match_candidates"
+            | "receipt.get"
+            | "receipt.thumbnail"
+            | "receipt.inbox"
+            | "receipt.list"
+            | "receipt.find_transactions"
     ) && !command.starts_with("report.")
 }
 
@@ -1535,6 +1602,16 @@ pub(crate) fn describe_command(command: &str) -> String {
         "connect.resume" => "connection finished",
         "connect.delete_credential" => "unused credential delete",
         "processor.set" => "processor settings",
+        "expense.create" => "new expense",
+        "expense.update" => "expense edit",
+        "expense.delete" => "expense delete",
+        "expense.post" => "expense posting",
+        "expense.record_reimbursement" => "reimbursement",
+        "expense.report" => "expenses marked reported",
+        "receipt.add" => "new receipt",
+        "receipt.link" => "receipt attached",
+        "receipt.unlink" => "receipt removed",
+        "receipt.delete" => "receipt delete",
         other => return other.to_owned(),
     }
     .to_owned()

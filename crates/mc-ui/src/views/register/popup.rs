@@ -75,6 +75,9 @@ pub(crate) struct Popup {
     pub added: usize,
     /// The split editor, open over the pop-up.
     pub split: Option<SplitEditor>,
+    /// Receipts added to a new transaction before its first save (revision 28):
+    /// they wait in the inbox and are attached when it is saved.
+    pub receipts_pending: Vec<String>,
 }
 
 impl Popup {
@@ -264,6 +267,8 @@ struct Actions {
     open_split: bool,
     save_split: bool,
     toggle_fast: bool,
+    add_receipt: bool,
+    receipt: Option<crate::views::receipts::StripAction>,
 }
 
 const FAST_OFF_TIP: &str = "Fast entry is off. Turn it on to add several transactions in a \
@@ -375,6 +380,8 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         Mode::New => ("New transaction", "New"),
         Mode::Edit => ("Edit transaction", "Edit"),
     };
+    // Receipts row (revision 28), while the expenses module is on.
+    let receipts = receipt_items(app, ui.ctx(), &p);
     egui::Modal::new(Id::unique("edit-transaction")).show(ui.ctx(), |ui| {
         ui.set_width(480.0);
         if title_bar(ui, title) {
@@ -522,6 +529,16 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         ui.label("Status");
                         ui.horizontal(|ui| status_control(ui, &mut p));
                         ui.end_row();
+                        if let Some(items) = &receipts {
+                            ui.label("Receipts");
+                            ui.vertical(|ui| {
+                                act.receipt = crate::views::receipts::strip(ui, items, !p.voided);
+                                if !p.voided && ui.button("Add receipt…").clicked() {
+                                    act.add_receipt = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
                     });
             });
         if p.entry.error_field.is_none() {
@@ -729,10 +746,70 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
     }
 }
 
+/// The receipts the pop-up shows (`None` while the expenses module is off): the
+/// transaction's own and those added before its first save.
+fn receipt_items(
+    app: &mut App,
+    ctx: &egui::Context,
+    p: &Popup,
+) -> Option<Vec<(Value, Option<egui::TextureHandle>)>> {
+    if !crate::views::sales::module_on(app, "expenses") {
+        return None;
+    }
+    let mut list: Vec<Value> = match &p.entry.editing {
+        Some(t) => app
+            .backend
+            .invoke("receipt.list", json!({"transaction": t}))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if !p.receipts_pending.is_empty() {
+        list.extend(
+            crate::views::expenses::inbox(app)
+                .into_iter()
+                .filter(|r| p.receipts_pending.iter().any(|x| x == r.str("id"))),
+        );
+    }
+    Some(
+        list.into_iter()
+            .map(|r| {
+                let tex = crate::views::receipts::thumbnail(app, ctx, r.str("id"));
+                (r, tex)
+            })
+            .collect(),
+    )
+}
+
 fn finish(app: &mut App, header: &Value, mut p: Popup, act: &Actions) {
     if act.toggle_fast {
         app.config.fast_entry = !app.config.fast_entry;
         app.emit(AppEvent::ConfigChanged);
+    }
+    if act.add_receipt {
+        app.emit(AppEvent::ChooseReceiptFiles {
+            target: crate::views::ReceiptTarget::TransactionPopup,
+        });
+    }
+    match &act.receipt {
+        Some(crate::views::receipts::StripAction::View(r)) => crate::views::receipts::view(app, r),
+        Some(crate::views::receipts::StripAction::Remove(id)) => {
+            let pending = p.receipts_pending.iter().any(|x| x == id);
+            let cmd = if pending {
+                "receipt.delete"
+            } else {
+                "receipt.unlink"
+            };
+            match app.run(cmd, json!({"receipt": id})) {
+                Ok(_) => {
+                    p.receipts_pending.retain(|x| x != id);
+                    crate::views::receipts::forget(app, id);
+                }
+                Err(e) => p.entry.error = Some(e.display()),
+            }
+        }
+        None => {}
     }
     if act.open_split {
         start_split(&mut p);
@@ -851,6 +928,14 @@ fn save(
         .editing
         .clone()
         .unwrap_or_else(|| out.str("id").to_owned());
+    // Receipts added before the first save go onto the new transaction.
+    for r in &p.receipts_pending {
+        run(
+            app,
+            "receipt.link",
+            json!({"receipt": r, "transaction": id}),
+        )?;
+    }
     let wanted = match p.status {
         Status::Uncleared => "n",
         Status::Cleared => "c",

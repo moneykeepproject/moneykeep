@@ -715,7 +715,24 @@ fn row_ui(
     } else {
         payee.to_owned()
     };
-    text_cell(ui, cell(2), Align::Left, style(&payee_text), &tip);
+    // Rows with receipts carry a small paperclip at the payee's right (revision 28).
+    let receipts = r.at("receipts").as_u64().unwrap_or(0) > 0;
+    let payee_rect = cell(2);
+    let clip = ui.text_style_height(&egui::TextStyle::Body);
+    let (text_rect, at) = crate::views::receipts::clip_rects(payee_rect, clip, receipts);
+    text_cell(ui, text_rect, Align::Left, style(&payee_text), &tip);
+    if receipts {
+        let id = ui.scope_id().with(("has-receipts", i));
+        let hint = ui.interact(at, id, Sense::hover());
+        hint.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Has receipts"));
+        crate::views::icons::paint(
+            ui.painter(),
+            at,
+            crate::views::icons::Icon::Paperclip,
+            ui.visuals().text_color(),
+        );
+        hint.on_hover_text("Has receipts");
+    }
     text_cell(ui, cell(3), Align::Left, style(&category), &category);
     text_cell(
         ui,
@@ -749,12 +766,13 @@ fn row_ui(
     };
     let money = format!("{} {amount}", cols.get(k).map_or("", |c| c.title));
     let summary = format!(
-        "Row {}: {} {} {}, {money}, status {status}, balance {}",
+        "Row {}: {} {} {}, {money}, status {status}, balance {}{}",
         i + 1,
         fmt::date(r.str("date")),
         payee,
         category,
-        r.str("balance")
+        r.str("balance"),
+        if receipts { ", has receipts" } else { "" }
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &summary));
     // A click (or double-click) on any row opens it in the pop-up (revision 24),

@@ -55,6 +55,8 @@ pub(crate) enum Icon {
     Minus,
     PlusMinus,
     Backspace,
+    /// Has receipts (revision 28): a paperclip, two nested rounded loops.
+    Paperclip,
 }
 
 /// The icon of a rail tab: `None` for All accounts, else the sidebar group index.
@@ -522,6 +524,31 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             line(&[(0.46, 0.36), (0.74, 0.64)]);
             line(&[(0.74, 0.36), (0.46, 0.64)]);
+        }
+        Icon::Paperclip => {
+            // Outer loop down the right, round the bottom, up the left and round
+            // the top; then the inner loop back down.
+            line(&[
+                (0.62, 0.3),
+                (0.62, 0.78),
+                (0.58, 0.88),
+                (0.5, 0.92),
+                (0.42, 0.88),
+                (0.38, 0.78),
+                (0.38, 0.18),
+                (0.42, 0.1),
+                (0.5, 0.07),
+                (0.6, 0.1),
+                (0.7, 0.18),
+                (0.7, 0.7),
+            ]);
+            line(&[
+                (0.46, 0.22),
+                (0.46, 0.72),
+                (0.5, 0.78),
+                (0.54, 0.72),
+                (0.54, 0.3),
+            ]);
         }
     }
 }

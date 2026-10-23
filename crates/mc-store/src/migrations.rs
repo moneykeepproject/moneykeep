@@ -293,6 +293,23 @@ CREATE TABLE secret (id TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE ofx_institution (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
 "#,
     },
+    Migration {
+        version: 14,
+        name: "expenses, receipts and receipt files",
+        fix: None,
+        sql: r#"
+-- Expenses (expenses.md), grouped by status.
+CREATE TABLE expense (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Receipts: what each receipt is and what it is attached to (grp = "expense:<id>",
+-- "txn:<id>" or "inbox").
+CREATE TABLE receipt (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX receipt_grp ON receipt (grp, ord);
+-- The stored files themselves, keyed by the SHA-256 of the stored content. Written
+-- once and never changed, so audit entries and undo refer to them by id instead of
+-- carrying their bytes.
+CREATE TABLE receipt_file (id TEXT PRIMARY KEY, content BLOB NOT NULL, thumbnail BLOB);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

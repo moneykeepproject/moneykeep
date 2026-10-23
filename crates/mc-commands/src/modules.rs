@@ -90,6 +90,11 @@ pub const CATALOG: &[ModuleSpec] = &[
         &[],
     ),
     m("bank-feeds", "Live transaction feeds from providers", &[]),
+    m(
+        "expenses",
+        "Expenses and receipts: record spending with photos of receipts and print expense reports",
+        &[],
+    ),
 ];
 
 const fn m(

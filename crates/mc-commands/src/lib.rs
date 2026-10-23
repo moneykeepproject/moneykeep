@@ -14,6 +14,8 @@ mod corporate;
 mod definitions;
 mod dimension_reports;
 mod dimensions;
+mod expense_pdf;
+mod expenses;
 mod history;
 mod iif;
 mod import;
@@ -149,10 +151,14 @@ impl From<mc_core::CoreError> for CommandError {
 pub type CommandResult<T> = Result<T, CommandError>;
 
 /// Commands never offered over MCP: they handle a credential (connectivity.md).
+/// Receipt upload and download move whole files and are for local front ends only
+/// (expenses.md).
 pub const NOT_OVER_MCP: &[&str] = &[
     "connect.add",
     "connect.disconnect",
     "connect.answer_challenge",
+    "receipt.add",
+    "receipt.get",
 ];
 
 /// Static description of a command, used for help text, menus and MCP tool listings.
@@ -231,6 +237,9 @@ pub struct Ctx<'a> {
     /// Replacement for the arguments recorded in the audit entry (e.g. a file's digest
     /// instead of its content).
     pub(crate) audit_args: RefCell<Option<Value>>,
+    /// Replacement for the result recorded in the audit entry (e.g. a PDF's size
+    /// instead of its bytes).
+    pub(crate) audit_result: RefCell<Option<Value>>,
     pub(crate) files: Option<&'a dyn FileReader>,
     /// Set while undoing a reconciliation: its splits leave the reconciled state and
     /// its adjustment transaction (with a reconciled split) is removed.
@@ -266,6 +275,7 @@ impl<'a> Ctx<'a> {
             suppress_usage: Cell::new(false),
             restoring: Cell::new(false),
             audit_args: RefCell::new(None),
+            audit_result: RefCell::new(None),
             files: None,
             unreconciling: Cell::new(false),
             actor_as: RefCell::new(None),
@@ -356,6 +366,7 @@ impl Registry {
         connect::register(&mut r);
         processors::register(&mut r);
         ofx_conn::register(&mut r);
+        expenses::register(&mut r);
         r
     }
 
@@ -497,6 +508,7 @@ impl Registry {
                 let (before, after) = ctx.changes.borrow().to_audit();
                 let links = ctx.links.get();
                 let audit_args = ctx.audit_args.borrow_mut().take();
+                let audit_result = ctx.audit_result.borrow_mut().take();
                 let actor_name = ctx
                     .actor_as
                     .borrow()
@@ -506,7 +518,7 @@ impl Registry {
                     actor: &actor_name,
                     command: spec.name,
                     args: audit_args.unwrap_or_else(|| args.clone()),
-                    result: result.clone(),
+                    result: audit_result.unwrap_or_else(|| result.clone()),
                     before,
                     after,
                     undoes: links.undoes,

@@ -73,7 +73,7 @@ pub(crate) struct Logo {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Font {
+pub(crate) enum Font {
     Regular,
     Bold,
     TimesRegular,
@@ -169,13 +169,13 @@ fn width_of(b: u8, f: Font) -> i64 {
         .map_or(556, |w| i64::from(*w))
 }
 
-struct Writer {
-    replaced: Vec<char>,
+pub(crate) struct Writer {
+    pub replaced: Vec<char>,
 }
 
 impl Writer {
     /// Encode text to WinAnsi bytes, replacing what cannot be printed with `?`.
-    fn encode(&mut self, s: &str) -> Vec<u8> {
+    pub(crate) fn encode(&mut self, s: &str) -> Vec<u8> {
         let mut out = Vec::new();
         for c in s.chars() {
             if c.is_control() {
@@ -197,7 +197,7 @@ impl Writer {
 }
 
 /// Text width in 1/1000 point.
-fn width(bytes: &[u8], f: Font, size: i64) -> i64 {
+pub(crate) fn width(bytes: &[u8], f: Font, size: i64) -> i64 {
     bytes
         .iter()
         .map(|b| width_of(*b, f))
@@ -206,7 +206,7 @@ fn width(bytes: &[u8], f: Font, size: i64) -> i64 {
 }
 
 /// Break encoded text into lines no wider than `max` points.
-fn wrap(bytes: &[u8], f: Font, size: i64, max: i64) -> Vec<Vec<u8>> {
+pub(crate) fn wrap(bytes: &[u8], f: Font, size: i64, max: i64) -> Vec<Vec<u8>> {
     let limit = max.saturating_mul(1000);
     let mut lines = Vec::new();
     for para in bytes.split(|b| *b == b'\n') {
@@ -254,12 +254,12 @@ fn literal(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Content of one page under construction.
-struct Page {
-    ops: Vec<u8>,
+pub(crate) struct Page {
+    pub ops: Vec<u8>,
 }
 
 impl Page {
-    fn text(&mut self, x: i64, y: i64, f: Font, size: i64, bytes: &[u8]) {
+    pub(crate) fn text(&mut self, x: i64, y: i64, f: Font, size: i64, bytes: &[u8]) {
         let name = if f.bold() { "F2" } else { "F1" };
         self.ops
             .extend_from_slice(format!("BT /{name} {size} Tf {x} {y} Td ").as_bytes());
@@ -267,12 +267,12 @@ impl Page {
         self.ops.extend_from_slice(b" Tj ET\n");
     }
 
-    fn right(&mut self, x: i64, y: i64, f: Font, size: i64, bytes: &[u8]) {
+    pub(crate) fn right(&mut self, x: i64, y: i64, f: Font, size: i64, bytes: &[u8]) {
         let w = width(bytes, f, size) / 1000;
         self.text(x.saturating_sub(w), y, f, size, bytes);
     }
 
-    fn rule(&mut self, x1: i64, x2: i64, y: i64) {
+    pub(crate) fn rule(&mut self, x1: i64, x2: i64, y: i64) {
         self.ops
             .extend_from_slice(format!("0.5 w {x1} {y} m {x2} {y} l S\n").as_bytes());
     }

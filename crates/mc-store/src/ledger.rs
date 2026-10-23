@@ -519,6 +519,8 @@ pub enum DocTable {
     Connection,
     AccountLink,
     OfxInstitution,
+    Expense,
+    Receipt,
 }
 
 impl DocTable {
@@ -555,9 +557,14 @@ impl DocTable {
             DocTable::Connection => "connection",
             DocTable::AccountLink => "account_link",
             DocTable::OfxInstitution => "ofx_institution",
+            DocTable::Expense => "expense",
+            DocTable::Receipt => "receipt",
         }
     }
 }
+
+/// A stored receipt file: its content and its thumbnail.
+pub type ReceiptFile = (Vec<u8>, Option<Vec<u8>>);
 
 /// One stored document.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -658,6 +665,33 @@ impl WriteTx<'_> {
                 })
             })
             .collect()
+    }
+
+    /// Store a receipt file (content-addressed: an existing id is left as it is).
+    pub fn put_receipt_file(
+        &self,
+        id: &str,
+        content: &[u8],
+        thumbnail: Option<&[u8]>,
+    ) -> StoreResult<()> {
+        self.tx.execute(
+            "INSERT INTO receipt_file (id, content, thumbnail) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO NOTHING",
+            params![id, content, thumbnail],
+        )?;
+        Ok(())
+    }
+
+    /// A receipt file's content and thumbnail.
+    pub fn receipt_file(&self, id: &str) -> StoreResult<Option<ReceiptFile>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT content, thumbnail FROM receipt_file WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// The transaction and split index in `account` carrying `fingerprint`, if any.

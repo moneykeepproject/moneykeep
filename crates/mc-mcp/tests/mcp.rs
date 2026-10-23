@@ -846,3 +846,47 @@ fn brokerage_tools_and_new_host_refused() {
         "{text}"
     );
 }
+
+/// expenses.md AT10: the expense and receipt tools are listed, except the binary
+/// upload and download of receipt files.
+#[test]
+fn expenses_at10_receipt_files_not_over_mcp() {
+    let mut store = store();
+    let r = Registry::with_builtins();
+    let actor = mc_commands::Actor("app".into());
+    r.invoke(
+        &mut store,
+        &actor,
+        "module.enable",
+        json!({"module": "expenses"}),
+    )
+    .unwrap();
+    let mut s = Server::with_registry(r, store, false);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    for t in [
+        "expense_create",
+        "expense_update",
+        "expense_delete",
+        "expense_get",
+        "expense_list",
+        "expense_post",
+        "expense_match_candidates",
+        "expense_record_reimbursement",
+        "expense_report",
+        "receipt_link",
+        "receipt_unlink",
+        "receipt_inbox",
+        "receipt_thumbnail",
+    ] {
+        assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
+    }
+    assert!(!names.contains(&"receipt_add".to_owned()));
+    assert!(!names.contains(&"receipt_get".to_owned()));
+    let out = modern_call(
+        &mut s,
+        2,
+        "receipt_add",
+        json!({"content_base64": "AAAA", "file_name": "a.jpg"}),
+    );
+    assert!(out[0].get("error").is_some(), "{}", out[0]);
+}

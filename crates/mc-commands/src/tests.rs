@@ -16,6 +16,7 @@ mod budgets_spec;
 mod connect_spec;
 mod definitions_spec;
 mod dimensions_spec;
+mod expenses_spec;
 mod import_cleared;
 mod import_props;
 mod import_spec;

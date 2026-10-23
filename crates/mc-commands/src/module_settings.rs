@@ -61,6 +61,9 @@ pub(crate) enum Kind {
     Thresholds,
     /// A document template (stored as its id).
     Template,
+    /// What an expense is paid with: a bank, cash or credit card account (stored as
+    /// its id) or `personal` (expenses.md).
+    PaidWith,
 }
 
 /// One setting of a module's schema.
@@ -481,6 +484,27 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::Int { min: 6, max: 168 },
         "24",
     ),
+    d(
+        "expenses.reimbursement_account",
+        "Reimbursement account",
+        "The liability account expenses paid with personal funds are owed from (created as Reimbursements Payable on first use).",
+        Kind::Account(&[AccountSubtype::Payable, AccountSubtype::OtherLiability]),
+        "null",
+    ),
+    d(
+        "expenses.match_days",
+        "Match within (days)",
+        "Posting an expense looks for a transaction of the same amount this many days either side of its date.",
+        Kind::Int { min: 0, max: 30 },
+        "5",
+    ),
+    d(
+        "expenses.default_paid_with",
+        "Default paid with",
+        "What new expenses are paid with: an account, or personal funds.",
+        Kind::PaidWith,
+        "null",
+    ),
 ];
 
 const OFX_VERSIONS: &[(&str, &str)] = &[
@@ -571,6 +595,7 @@ fn kind_json(k: &Kind) -> Value {
         Kind::AccountList(t) => json!({"type": "account_list", "account_types": t}),
         Kind::Thresholds => json!({"type": "thresholds"}),
         Kind::Template => json!({"type": "template"}),
+        Kind::PaidWith => json!({"type": "paid_with"}),
     }
 }
 
@@ -769,6 +794,12 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
                 .ok_or_else(|| invalid("must name a template".into()))?;
             json!(crate::templates::find(ctx, r)?.id)
         }
+        Kind::PaidWith => {
+            let r = v
+                .as_str()
+                .ok_or_else(|| invalid("an account or personal".into()))?;
+            json!(crate::expenses::paid_with_ref(ctx, r)?)
+        }
         Kind::Thresholds => {
             let o = v
                 .as_object()
@@ -882,6 +913,7 @@ fn shown(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
             .unwrap_or(Value::Null),
         (Kind::Terms, _) => json!(terms_label(v)),
         (Kind::Template, Some(id)) => json!(crate::templates::find(ctx, id).ok().map(|t| t.name)),
+        (Kind::PaidWith, Some(id)) => json!(crate::expenses::paid_with_name(ctx, id)?),
         _ => v.clone(),
     })
 }
@@ -897,6 +929,8 @@ fn default_label(d: &Def) -> Option<&'static str> {
         "invoicing.default_template" => Some("None"),
         "statements.late_fee_account" => Some("Late Fee Income"),
         "sales-tax.default_rate" => Some("None"),
+        "expenses.reimbursement_account" => Some("Reimbursements Payable"),
+        "expenses.default_paid_with" => Some("None"),
         _ => None,
     }
 }

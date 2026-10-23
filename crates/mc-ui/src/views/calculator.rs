@@ -408,7 +408,7 @@ impl App {
         });
         let visuals = ui.visuals();
         let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
+        painter.rect_filled(rect, 4.0, visuals.text_edit_bg_color());
         if resp.has_focus() {
             painter.rect_stroke(
                 rect,

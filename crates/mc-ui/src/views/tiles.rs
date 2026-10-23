@@ -290,7 +290,7 @@ pub(crate) fn paint_icon(
 fn lock_badge(painter: &Painter, sq: Rect, visuals: &egui::Visuals) {
     let r = sq.width() * 0.15;
     let c = Pos2::new(sq.right() - r * 0.6, sq.top() + r * 0.6);
-    painter.circle_filled(c, r, visuals.extreme_bg_color);
+    painter.circle_filled(c, r, visuals.text_edit_bg_color());
     painter.circle_stroke(c, r, Stroke::new(1.0, visuals.weak_text_color()));
     let color = visuals.strong_text_color();
     let body = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.2), egui::vec2(r * 0.9, r * 0.7));

@@ -214,7 +214,8 @@ fn app_desktop_at69_balance_left_of_scroll_bar_at_1000x700() {
     open_register(&mut h, "Assets:Checking");
     h.run();
     let ppp = h.ctx.pixels_per_point();
-    let bar = egui::style::ScrollStyle::solid().allocated_width() * ppp;
+    // The user's scroll bar width (revision 27; default 14).
+    let bar = h.ctx.global_style().spacing.scroll.allocated_width() * ppp;
     // The bar sits at the right edge of the register; a full bar's width must be
     // free between every Balance cell and the window's right edge.
     let bar_left = size.x * ppp - bar;

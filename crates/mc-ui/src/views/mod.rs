@@ -182,6 +182,13 @@ pub struct UserConfig {
     /// The calculator: position, pinned, open when pinned (revision 25).
     #[serde(default)]
     pub calculator: CalculatorConfig,
+    /// Scroll bar width in points (revision 27; 6–30, values outside are clamped).
+    #[serde(default = "default_scroll_width")]
+    pub scroll_bar_width: u32,
+}
+
+fn default_scroll_width() -> u32 {
+    theme::SCROLL_WIDTH_DEFAULT
 }
 
 fn default_date_format() -> String {
@@ -209,6 +216,7 @@ impl Default for UserConfig {
             date_format: default_date_format(),
             accounts_pane: AccountsPaneConfig::default(),
             calculator: CalculatorConfig::default(),
+            scroll_bar_width: theme::SCROLL_WIDTH_DEFAULT,
         }
     }
 }
@@ -864,6 +872,7 @@ impl App {
             self.apply_startup_display(ui.ctx());
         }
         self.display_shortcuts(ui.ctx());
+        theme::apply_scroll(ui.ctx(), self.config.scroll_bar_width);
         self.rebuild_fonts(ui.ctx());
         if std::mem::take(&mut self.blur) {
             ui.memory_mut(|m| {

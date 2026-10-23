@@ -509,7 +509,7 @@ fn progress(ui: &mut Ui, rect: egui::Rect, row: &Value, income: bool) {
     let bar = rect.shrink2(egui::vec2(2.0, 8.0));
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
-    painter.rect_filled(bar, 3.0, visuals.extreme_bg_color);
+    painter.rect_filled(bar, 3.0, visuals.text_edit_bg_color());
     let fill = if over {
         crate::theme::decrease_color(visuals.dark_mode)
     } else {

@@ -373,7 +373,6 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     };
     let m = sched.len();
     let newest_first = app.register.desc;
-    ui.spacing_mut().scroll = scroll_style();
     egui::ScrollArea::vertical()
         .id_salt(("register", account))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
@@ -556,18 +555,16 @@ fn cols(first: &'static str, second: &'static str) -> [Col; 9] {
 
 const GAP: f32 = 6.0;
 
-/// The register's column spans for the current width.
-/// The rows' scroll bar has its own gutter (revision 9): no column is drawn under it.
-fn scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle::solid()
-}
-
 /// The register's column spans for the current width, leaving the scroll bar's
-/// gutter free. At large text sizes Payee, Category and Memo give way below their
+/// gutter free (revision 9: no column is drawn under it; its width is the user's
+/// Scroll bar width, revision 27). At large text sizes Payee, Category and Memo give way below their
 /// usual 8-character minimum so that the amounts and Balance stay in the window.
 fn spans(ui: &Ui, cols: &[Col]) -> Vec<(f32, f32)> {
-    let width =
-        crate::layout::remaining(ui.available_width(), scroll_style().allocated_width(), 0.0);
+    let width = crate::layout::remaining(
+        ui.available_width(),
+        ui.spacing().scroll.allocated_width(),
+        0.0,
+    );
     let hard_min = crate::layout::text_width(ui, "abc", 6.0);
     crate::layout::columns_fitting(ui, cols, width, GAP, hard_min)
 }

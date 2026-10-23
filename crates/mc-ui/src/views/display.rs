@@ -115,6 +115,20 @@ impl App {
         clamp_size(self.config.text_size)
     }
 
+    /// The scroll bar width in points (revision 27), within 6–30.
+    pub fn scroll_bar_width(&self) -> u32 {
+        theme::clamp_scroll_width(self.config.scroll_bar_width)
+    }
+
+    pub(crate) fn set_scroll_bar_width(&mut self, ctx: &egui::Context, width: u32) {
+        let w = theme::clamp_scroll_width(width);
+        if w != self.config.scroll_bar_width {
+            self.config.scroll_bar_width = w;
+            self.emit(AppEvent::ConfigChanged);
+        }
+        theme::apply_scroll(ctx, w);
+    }
+
     /// The fonts in use: (interface, number); `None` means built-in.
     pub fn active_fonts(&self) -> (Option<String>, Option<String>) {
         (
@@ -133,6 +147,8 @@ impl App {
         // MoneyKeep moves through its own size steps.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         self.config.text_size = clamp_size(self.config.text_size);
+        self.config.scroll_bar_width = theme::clamp_scroll_width(self.config.scroll_bar_width);
+        theme::apply_scroll(ctx, self.config.scroll_bar_width);
         ctx.set_zoom_factor(crate::layout::zoom(self.config.text_size));
         let mut missing = Vec::new();
         for f in [self.config.ui_font.clone(), self.config.number_font.clone()]
@@ -250,9 +266,11 @@ impl App {
         self.emit(AppEvent::ConfigChanged);
     }
 
-    /// Theme, density, text size and both fonts back to their defaults.
+    /// Theme, density, text size, both fonts and the scroll bar width back to their
+    /// defaults.
     pub(crate) fn reset_display(&mut self, ctx: &egui::Context) {
         self.config.theme = Theme::default();
+        self.set_scroll_bar_width(ctx, theme::SCROLL_WIDTH_DEFAULT);
         self.config.density = Density::default();
         self.config.ui_font = None;
         self.config.number_font = None;
@@ -332,9 +350,30 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
     });
     font_picker(app, ui, false);
     font_picker(app, ui, true);
+    scroll_width(app, ui);
     ui.add_space(6.0);
     if ui.button("Reset display settings").clicked() {
         app.reset_display(ui.ctx());
+    }
+}
+
+/// Scroll bar width (revision 27): a slider with a number box, 6–30 points.
+fn scroll_width(app: &mut App, ui: &mut Ui) {
+    let mut w = app.scroll_bar_width();
+    let changed = ui
+        .horizontal(|ui| {
+            let l = ui.label("Scroll bar width");
+            ui.add(
+                egui::Slider::new(&mut w, theme::SCROLL_WIDTH_MIN..=theme::SCROLL_WIDTH_MAX)
+                    .suffix(" px")
+                    .clamping(egui::SliderClamping::Always),
+            )
+            .labelled_by(l.id)
+            .changed()
+        })
+        .inner;
+    if changed {
+        app.set_scroll_bar_width(ui.ctx(), w);
     }
 }
 

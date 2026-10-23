@@ -180,3 +180,17 @@ uncategorized transaction); reimbursements are normal transfers.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-23) — review decisions
+
+- `reported` is a flag kept with `posted`/`matched`, not a separate status.
+- `expense.report` stays read-only; marking moves to a new command
+  `expense.mark_reported {expenses}` (audited, undoable). The report dialog's "Mark
+  as reported" calls it after the PDF is saved.
+- Deleted receipts' bytes may stay inside the book for Undo (still encrypted with
+  the book). `book.compact` (future) may purge unreferenced bytes.
+- Opening a PDF receipt in the system viewer writes a decrypted temporary copy: the
+  confirmation says "A temporary unencrypted copy will be opened."; the copy goes in
+  a per-session folder with owner-only permissions and is deleted when the book
+  closes or the app exits (and any leftovers from earlier sessions on start).
+- AT1 means: the stored image is 1,800 wide × 2,400 high.

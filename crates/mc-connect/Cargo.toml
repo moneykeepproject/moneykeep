@@ -22,6 +22,11 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 
 [dev-dependencies]
 serde_json.workspace = true
+# Phone capture tests run the real capture server on 127.0.0.1.
+moneykeep-server = { path = "../../apps/moneykeep-server" }
+mc-capture-api.workspace = true
+mc-import.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

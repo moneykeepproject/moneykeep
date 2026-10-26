@@ -206,6 +206,7 @@ pub(crate) fn http(inst: &Institution, body: String) -> HttpRequest {
             ("Accept".into(), "application/x-ofx".into()),
         ],
         body: Some(body.into_bytes()),
+        allow_http: false,
     }
 }
 

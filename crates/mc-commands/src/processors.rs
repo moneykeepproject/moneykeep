@@ -251,6 +251,7 @@ fn token_request(cred: &Credential) -> HttpRequest {
             ),
         ],
         body: Some(b"grant_type=client_credentials".to_vec()),
+        allow_http: false,
     }
 }
 

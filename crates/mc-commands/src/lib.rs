@@ -34,6 +34,7 @@ mod sales_reports;
 pub mod snap_conn;
 pub use import::auto_committable;
 mod budgets;
+mod capture;
 pub mod modules;
 mod profiles;
 mod reconcile;
@@ -152,8 +153,11 @@ pub type CommandResult<T> = Result<T, CommandError>;
 
 /// Commands never offered over MCP: they handle a credential (connectivity.md).
 /// Receipt upload and download move whole files and are for local front ends only
-/// (expenses.md).
+/// (expenses.md). Phone capture's server token and pairing codes stay local
+/// (mobile-capture.md).
 pub const NOT_OVER_MCP: &[&str] = &[
+    "capture.pair_code",
+    "capture.set_server",
     "connect.add",
     "connect.disconnect",
     "connect.answer_challenge",
@@ -367,6 +371,7 @@ impl Registry {
         processors::register(&mut r);
         ofx_conn::register(&mut r);
         expenses::register(&mut r);
+        capture::register(&mut r);
         r
     }
 

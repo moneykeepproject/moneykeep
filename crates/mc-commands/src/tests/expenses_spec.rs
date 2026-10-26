@@ -695,7 +695,10 @@ fn expenses_module_settings() {
         [
             "expenses.reimbursement_account",
             "expenses.match_days",
-            "expenses.default_paid_with"
+            "expenses.default_paid_with",
+            // mobile-capture.md settings belong to the expenses module.
+            "capture.auto_collect",
+            "capture.collect_minutes"
         ]
     );
     assert_eq!(s["settings"][1]["value"], 5);

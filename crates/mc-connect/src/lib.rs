@@ -51,7 +51,9 @@ impl HttpsFetcher {
         }
     }
 
-    fn agent(&self) -> ureq::Agent {
+    /// The agent; `plain_http` allows `http://` and uses no proxy (the phone capture
+    /// server on the loopback address or a trusted LAN).
+    fn agent_for(&self, plain_http: bool) -> ureq::Agent {
         let ders: Vec<Vec<u8>> = match &self.trust {
             Trust::System => system_roots(),
             Trust::Only(ders) => ders.clone(),
@@ -68,11 +70,11 @@ impl HttpsFetcher {
             .build();
         let mut cfg = ureq::Agent::config_builder()
             .tls_config(tls)
-            .https_only(true)
+            .https_only(!plain_http)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(TIMEOUT));
-        if !self.env_proxy {
+        if !self.env_proxy || plain_http {
             cfg = cfg.proxy(None);
         }
         cfg.build().new_agent()
@@ -93,9 +95,13 @@ fn system_roots() -> Vec<Vec<u8>> {
         .clone()
 }
 
-/// `host[:port]` of an `https://` URL; `None` for anything else.
-fn authority_of(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
+/// `host[:port]` of an `https://` URL, or of an `http://` URL when `http` is allowed.
+fn authority_with(url: &str, http: bool) -> Option<String> {
+    let rest = match url.strip_prefix("https://") {
+        Some(r) => r,
+        None if http => url.strip_prefix("http://")?,
+        None => return None,
+    };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let auth = rest.get(..end)?;
     if auth.contains('@') || auth.is_empty() {
@@ -133,7 +139,8 @@ fn same_authority(a: &str, b: &str) -> bool {
 
 impl Fetcher for HttpsFetcher {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, FetchError> {
-        let agent = self.agent();
+        let plain = req.allow_http && req.url.starts_with("http://");
+        let agent = self.agent_for(plain);
         let mut url = req.url.clone();
         let auth = req.basic.as_ref().map(|(u, p)| {
             format!(
@@ -142,7 +149,7 @@ impl Fetcher for HttpsFetcher {
             )
         });
         for hop in 0..=MAX_REDIRECTS {
-            let Some(host) = authority_of(&url) else {
+            let Some(host) = authority_with(&url, plain) else {
                 return Err(FetchError::Refused(
                     "only https:// addresses without credentials are allowed".into(),
                 ));
@@ -164,8 +171,22 @@ impl Fetcher for HttpsFetcher {
                     }
                     r.call()
                 }
-                HttpMethod::Post => {
-                    let mut r = agent.post(&url);
+                HttpMethod::Delete => {
+                    let mut r = agent.delete(&url);
+                    if let Some(a) = &auth {
+                        r = r.header("Authorization", a);
+                    }
+                    for (k, v) in &req.headers {
+                        r = r.header(k.as_str(), v.as_str());
+                    }
+                    r.call()
+                }
+                HttpMethod::Post | HttpMethod::Put => {
+                    let mut r = if req.method == HttpMethod::Put {
+                        agent.put(&url)
+                    } else {
+                        agent.post(&url)
+                    };
                     if let Some(a) = &auth {
                         r = r.header("Authorization", a);
                     }
@@ -329,8 +350,12 @@ mod tests {
             resolve("https://a.test/x", "https://b.test/").as_deref(),
             Some("https://b.test/")
         );
-        assert_eq!(authority_of("https://u:p@a.test/"), None);
-        assert_eq!(authority_of("http://a.test/"), None);
+        assert_eq!(authority_with("https://u:p@a.test/", false), None);
+        assert_eq!(authority_with("http://a.test/", false), None);
+        assert_eq!(
+            authority_with("http://127.0.0.1:8787/x", true).as_deref(),
+            Some("127.0.0.1:8787")
+        );
         assert!(same_authority("a.test:443", "a.test"));
     }
 }

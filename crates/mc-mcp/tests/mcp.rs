@@ -911,3 +911,40 @@ fn expenses_report_is_read_only_and_marking_is_not() {
     assert!(names.contains(&"expense_report".to_owned()), "{names:?}");
     assert!(!names.contains(&"expense_mark_reported".to_owned()));
 }
+
+/// mobile-capture.md AT14: the phone capture commands that handle the desktop token or
+/// a pairing code are not offered over MCP; the others are.
+#[test]
+fn capture_secret_commands_not_over_mcp() {
+    let mut store = store();
+    let r = Registry::with_builtins();
+    let actor = mc_commands::Actor("app".into());
+    r.invoke(
+        &mut store,
+        &actor,
+        "module.enable",
+        json!({"module": "expenses"}),
+    )
+    .unwrap();
+    let mut s = Server::with_registry(r, store, false);
+    let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
+    for t in [
+        "capture_settings",
+        "capture_test",
+        "capture_collect",
+        "capture_devices",
+        "capture_revoke_device",
+        "capture_publish_lists",
+    ] {
+        assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
+    }
+    assert!(!names.contains(&"capture_set_server".to_owned()));
+    assert!(!names.contains(&"capture_pair_code".to_owned()));
+    let out = modern_call(
+        &mut s,
+        2,
+        "capture_set_server",
+        json!({"url": "https://capture.example.com", "token": "x"}),
+    );
+    assert!(out[0].get("error").is_some(), "{}", out[0]);
+}

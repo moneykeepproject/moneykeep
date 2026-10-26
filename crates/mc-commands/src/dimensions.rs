@@ -235,7 +235,7 @@ fn save_record(ctx: &Ctx<'_>, r: &DimRecord) -> CommandResult<()> {
     )
 }
 
-fn module_of(dim: &str) -> &'static str {
+pub(crate) fn module_of(dim: &str) -> &'static str {
     match dim {
         "class" => CLASSES,
         "location" => LOCATIONS,

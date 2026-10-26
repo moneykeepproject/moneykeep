@@ -237,6 +237,10 @@ pub(crate) struct ExpenseDoc {
     #[serde(default)]
     pub reimbursement: Option<TransactionId>,
     pub created_at: String,
+    /// Notes about how it was made (e.g. a category from the phone that the book
+    /// does not have, mobile-capture.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl ExpenseDoc {
@@ -491,6 +495,7 @@ fn expense_json(ctx: &Ctx<'_>, chart: &Chart, e: &ExpenseDoc) -> CommandResult<V
         "transaction": e.transaction,
         "reimbursement": e.reimbursement,
         "missing": e.missing(),
+        "notes": e.notes,
         "receipt_count": receipts.len(),
         "receipts": receipts,
     }))
@@ -574,6 +579,7 @@ fn expense_create(ctx: &Ctx<'_>, a: ExpenseArgs) -> CommandResult<Value> {
         transaction: None,
         reimbursement: None,
         created_at: now_rfc3339()?,
+        notes: Vec::new(),
     };
     e.refresh_status();
     if a.receipts.len() > MAX_RECEIPTS {
@@ -1389,7 +1395,25 @@ fn receipt_add(ctx: &Ctx<'_>, a: AddArgs) -> CommandResult<Value> {
             });
         }
     }
-    let p = mc_import::receipt::process(&bytes, &file_name).map_err(|e| {
+    let r = store_receipt(ctx, &bytes, sha, file_name, source, expense, transaction)?;
+    Ok(receipt_json(&r))
+}
+
+/// Check, normalise and store a receipt file (no duplicate check).
+fn store_receipt(
+    ctx: &Ctx<'_>,
+    bytes: &[u8],
+    sha: String,
+    file_name: String,
+    source: &str,
+    expense: Option<String>,
+    transaction: Option<TransactionId>,
+) -> CommandResult<ReceiptDoc> {
+    let refused = |m: String| CommandError::Coded {
+        code: "invalid_args",
+        message: m,
+    };
+    let p = mc_import::receipt::process(bytes, &file_name).map_err(|e| {
         let text = e.to_string();
         let msg = [
             mc_import::receipt::MSG_TOO_BIG,
@@ -1423,7 +1447,177 @@ fn receipt_add(ctx: &Ctx<'_>, a: AddArgs) -> CommandResult<Value> {
         transaction,
     };
     save_receipt(ctx, &r)?;
-    Ok(receipt_json(&r))
+    Ok(r)
+}
+
+/// A receipt collected from the phone: attached to `expense`, or to the inbox.
+/// Returns the receipt's id.
+pub(crate) fn add_phone_receipt(
+    ctx: &Ctx<'_>,
+    bytes: &[u8],
+    file_name: &str,
+    expense: Option<&str>,
+) -> CommandResult<String> {
+    let sha = hex(&Sha256::digest(bytes));
+    let r = store_receipt(
+        ctx,
+        bytes,
+        sha,
+        clean_file_name(file_name),
+        "phone",
+        expense.map(str::to_owned),
+        None,
+    )?;
+    Ok(r.id)
+}
+
+/// What a phone expense became.
+#[derive(Debug, Clone)]
+pub(crate) struct PhoneExpense {
+    pub id: String,
+    pub status: String,
+    pub notes: Vec<String>,
+}
+
+/// An expense from the phone (mobile-capture.md "Collect"): names are resolved
+/// against the book; a category, paid-with choice, tag or amount the book cannot use
+/// is left empty with a note, so the expense stays a draft for review.
+pub(crate) fn create_from_phone(
+    ctx: &Ctx<'_>,
+    f: &mc_capture_api::ExpenseFields,
+    today: Date,
+) -> CommandResult<PhoneExpense> {
+    let chart = Chart::load(ctx)?;
+    let mut notes = Vec::new();
+    let text = |v: &Option<String>, max: usize| {
+        v.as_deref()
+            .map(|t| mc_core::text::clean(t, max).text)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    };
+    let date = match f.date.as_deref().map(str::parse::<Date>) {
+        Some(Ok(d)) => d,
+        Some(Err(_)) => {
+            notes.push(format!(
+                "Date from phone not usable: {}",
+                f.date.as_deref().unwrap_or_default()
+            ));
+            today
+        }
+        None => today,
+    };
+    let amount = match f.amount.as_deref() {
+        None => None,
+        Some(a) => match a
+            .trim()
+            .parse::<Decimal>()
+            .map_err(|_| invalid("amount"))
+            .and_then(|x| check_amount(ctx, x))
+        {
+            Ok(x) => Some(x),
+            Err(_) => {
+                notes.push(format!("Amount from phone not usable: {a}"));
+                None
+            }
+        },
+    };
+    let category = match text(&f.category, 200) {
+        None => None,
+        Some(c) => match category_ref(&chart, &c) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                notes.push(format!("Category from phone not found: {c}"));
+                None
+            }
+        },
+    };
+    let paid_with = match text(&f.paid_with, 200) {
+        Some(p) => match paid_with_ref(ctx, &p) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                notes.push(format!("Paid with from phone not found: {p}"));
+                None
+            }
+        },
+        None => ms::get(ctx, "expenses.default_paid_with")?
+            .as_str()
+            .and_then(|v| paid_with_ref(ctx, v).ok()),
+    };
+    let one_tag = |dim: &str, v: &Option<String>, notes: &mut Vec<String>| {
+        let v = text(v, 100)?;
+        let r = match dim {
+            "class" => crate::dimensions::resolve_tags(ctx, Some(&v), None, None).map(|t| t.class),
+            "location" => {
+                crate::dimensions::resolve_tags(ctx, None, Some(&v), None).map(|t| t.location)
+            }
+            _ => crate::dimensions::resolve_tags(ctx, None, None, Some(&v)).map(|t| t.fund),
+        };
+        match r {
+            Ok(id) => id,
+            Err(_) => {
+                notes.push(format!("{} from phone not found: {v}", capitalised(dim)));
+                None
+            }
+        }
+    };
+    let tags = mc_core::SplitTags {
+        class: one_tag("class", &f.tags.class, &mut notes),
+        location: one_tag("location", &f.tags.location, &mut notes),
+        fund: one_tag("fund", &f.tags.fund, &mut notes),
+    };
+    let mut e = ExpenseDoc {
+        id: new_id(),
+        date,
+        merchant: text(&f.merchant, MAX_MERCHANT),
+        amount,
+        category,
+        paid_with,
+        purpose: text(&f.purpose, MAX_PURPOSE),
+        tags,
+        status: String::new(),
+        reported: false,
+        source: "phone".into(),
+        transaction: None,
+        reimbursement: None,
+        created_at: now_rfc3339()?,
+        notes,
+    };
+    e.refresh_status();
+    save_expense(ctx, &e)?;
+    Ok(PhoneExpense {
+        id: e.id,
+        status: e.status,
+        notes: e.notes,
+    })
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// Recent merchants of expenses, most recent first (for the phone's lists).
+pub(crate) fn recent_merchants(ctx: &Ctx<'_>, max: usize) -> CommandResult<Vec<String>> {
+    let mut all = all_expenses(ctx)?;
+    all.sort_by(|a, b| {
+        b.date
+            .cmp(&a.date)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    let mut out: Vec<String> = Vec::new();
+    for e in all {
+        if let Some(m) = e.merchant {
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
+                out.push(m);
+            }
+        }
+        if out.len() >= max {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

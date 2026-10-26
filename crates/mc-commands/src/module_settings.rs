@@ -505,6 +505,20 @@ pub(crate) const SCHEMA: &[Def] = &[
         Kind::PaidWith,
         "null",
     ),
+    d(
+        "capture.auto_collect",
+        "Collect automatically",
+        "Bring in expenses from your phone when the book opens and then regularly while it is open.",
+        Kind::Bool,
+        "true",
+    ),
+    d(
+        "capture.collect_minutes",
+        "Collect every (minutes)",
+        "How often expenses from your phone are collected while the book is open.",
+        Kind::Int { min: 5, max: 240 },
+        "15",
+    ),
 ];
 
 const OFX_VERSIONS: &[(&str, &str)] = &[
@@ -531,6 +545,8 @@ fn module_of(key: &str) -> &str {
         "processors" => "payment-processing",
         // connectivity-brokerage.md: SnapTrade belongs to investments.
         "brokerage" => "investments",
+        // mobile-capture.md: phone capture belongs to expenses.
+        "capture" => "expenses",
         m => m,
     }
 }

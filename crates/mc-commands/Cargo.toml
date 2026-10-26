@@ -9,6 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+mc-capture-api.workspace = true
 mc-core.workspace = true
 mc-import.workspace = true
 mc-ledger.workspace = true

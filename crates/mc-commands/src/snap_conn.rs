@@ -98,6 +98,7 @@ pub(crate) fn request(k: &Key, path: &str, extra: &str, now: i64) -> HttpRequest
             ("Signature".into(), sig),
         ],
         body: None,
+        allow_http: false,
     }
 }
 

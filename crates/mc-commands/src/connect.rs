@@ -36,6 +36,8 @@ pub enum HttpMethod {
     #[default]
     Get,
     Post,
+    Put,
+    Delete,
 }
 
 /// One HTTPS request. The URL never carries credentials; Basic credentials travel in
@@ -53,6 +55,9 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// A request body (POST), with its content type among `headers`.
     pub body: Option<Vec<u8>>,
+    /// Plain `http://` is allowed for this request (the phone capture server on the
+    /// loopback address or a trusted LAN, mobile-capture.md); never for providers.
+    pub allow_http: bool,
 }
 
 impl std::fmt::Debug for HttpRequest {
@@ -1111,11 +1116,11 @@ pub(crate) fn is_network(name: &str) -> bool {
     matches!(
         name,
         "connect.add" | "connect.resume" | "connect.sync" | "connect.answer_challenge"
-    )
+    ) || crate::capture::is_network(name)
 }
 
 #[derive(Debug, Clone)]
-enum NetOp {
+pub(crate) enum NetOp {
     /// Claim a setup token for a new connection.
     Claim {
         conn: String,
@@ -1146,10 +1151,12 @@ enum NetOp {
         label: Option<String>,
         key: crate::snap_conn::Key,
     },
+    /// Phone capture requests (mobile-capture.md).
+    Capture(crate::capture::Op),
 }
 
 #[derive(Debug, Clone)]
-struct SyncPlan {
+pub(crate) struct SyncPlan {
     conn: String,
     action: PlanAction,
 }
@@ -1217,6 +1224,22 @@ impl NetJob {
         NetJob {
             op,
             requests: vec![req],
+            processors: Vec::new(),
+            ofx: Vec::new(),
+            snap: Vec::new(),
+            fetcher,
+        }
+    }
+
+    /// A job of several requests sent in order.
+    pub(crate) fn many(
+        op: NetOp,
+        requests: Vec<HttpRequest>,
+        fetcher: std::sync::Arc<dyn Fetcher>,
+    ) -> Self {
+        NetJob {
+            op,
+            requests,
             processors: Vec::new(),
             ofx: Vec::new(),
             snap: Vec::new(),
@@ -1386,6 +1409,9 @@ impl Registry {
         name: &str,
         args: Value,
     ) -> CommandResult<NetStep> {
+        if crate::capture::is_network(name) {
+            return self.capture_start(store, actor, name, args);
+        }
         match name {
             "connect.add" => {
                 let a: AddArgs = crate::parse_args(args)?;
@@ -1554,6 +1580,9 @@ impl Registry {
             });
         }
         let c = self.connector.as_ref().ok_or_else(no_network)?;
+        if let NetOp::Capture(op) = f.op {
+            return self.capture_resume(store, actor, c, op, f.responses);
+        }
         let first = f
             .responses
             .first()
@@ -1825,6 +1854,8 @@ impl Registry {
                 })?;
                 Ok(NetStep::Done(v))
             }
+            // Handled above.
+            NetOp::Capture(_) => Err(rejected("unexpected phone capture step")),
         }
     }
 

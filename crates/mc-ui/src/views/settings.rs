@@ -40,13 +40,14 @@ pub(crate) fn set_watch_folder(app: &mut App, path: &str) {
 
 /// Settings sections, in order (Book first, revision 26; Display is shown when
 /// none was chosen yet).
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 10] = [
     "Book",
     "Display",
     "Operation",
     "Security",
     "Import",
     "Connections",
+    "Phone capture",
     "Definitions",
     "Templates",
     "Features",
@@ -57,10 +58,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     // Templates (revision 16) belong to invoicing.
     let invoicing = super::sales::module_on(app, "invoicing");
     let feeds = super::connections::module_on(app);
+    // Phone capture (revision 28) belongs to expenses.
+    let expenses = super::sales::module_on(app, super::expenses::MODULE);
     let sections: Vec<&str> = SECTIONS
         .iter()
         .copied()
-        .filter(|s| (*s != "Templates" || invoicing) && (*s != "Connections" || feeds))
+        .filter(|s| {
+            (*s != "Templates" || invoicing)
+                && (*s != "Connections" || feeds)
+                && (*s != "Phone capture" || expenses)
+        })
         .collect();
     let current = if sections.contains(&app.config.settings_section.as_str()) {
         app.config.settings_section.clone()
@@ -92,6 +99,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                     "Features" => features(app, ui),
                     "Templates" => super::templates::settings_section(app, ui),
                     "Connections" => super::connections::settings_section(app, ui),
+                    "Phone capture" => super::capture::settings_section(app, ui),
                     _ => display(app, ui),
                 });
         });

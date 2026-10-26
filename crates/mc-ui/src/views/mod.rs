@@ -5,6 +5,7 @@
 mod accounts;
 mod budget;
 mod calculator;
+mod capture;
 mod charts;
 mod connections;
 mod corporate;
@@ -284,6 +285,7 @@ pub struct App {
     templates: templates::TemplatesState,
     iif: iif::IifState,
     conn: connections::ConnState,
+    capture: capture::CaptureState,
     settings: settings::SettingsState,
     scheduled: scheduled::ScheduledState,
     budget: budget::BudgetState,
@@ -381,6 +383,7 @@ impl App {
             templates: templates::TemplatesState::default(),
             iif: iif::IifState::default(),
             conn: connections::ConnState::default(),
+            capture: capture::CaptureState::default(),
             settings: settings::SettingsState::default(),
             scheduled: scheduled::ScheduledState::default(),
             budget: budget::BudgetState::default(),
@@ -825,6 +828,8 @@ impl App {
         self.refresh_history_hints();
         // Bank feeds sync on open (revision 17), then hourly checks.
         self.conn.last_check = None;
+        // Phone capture collects on open, then on its interval (revision 28).
+        capture::reset(self);
     }
 
     /// Enter due occurrences of auto-enter schedules (recorded as actor `schedule`).
@@ -936,6 +941,8 @@ impl App {
             let now = ui.input(|i| i.time);
             connections::poll(self, ui.ctx());
             connections::scheduled(self, now);
+            capture::scheduled(self, now);
+            capture::dialogs(self, ui);
         }
         self.flush_config(ui.ctx());
     }

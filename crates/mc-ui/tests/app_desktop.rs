@@ -592,8 +592,10 @@ fn app_desktop_at16_no_direct_sqlite() {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    assert!(layering.contains("(\"mc-ui\", &[\"mc-core\"])"));
-    assert!(layering.contains("(\"rusqlite\", &[\"mc-store\"])"));
+    // mobile-capture.md: mc-ui may also use the pure capture API crate; the capture
+    // server's own inbox file is its only other SQLite user (never a book).
+    assert!(layering.contains("(\"mc-ui\", &[\"mc-capture-api\", \"mc-core\"])"));
+    assert!(layering.contains("(\"rusqlite\", &[\"mc-store\", \"moneykeep-server\"])"));
 }
 
 #[test]

@@ -49,6 +49,8 @@ pub(crate) struct Form {
     pub confirm_delete: bool,
     /// Expenses added in this pop-up (fast entry).
     pub added: usize,
+    /// Notes from collecting it off the phone (mobile-capture.md).
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -506,6 +508,11 @@ fn open_edit(app: &mut App, e: &Value) {
         tags: super::tags::Tags::from_names(e.at("tag_names")),
         tags_on,
         status: e.str("status").to_owned(),
+        notes: e
+            .list("notes")
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_owned))
+            .collect(),
         ..Form::default()
     });
 }
@@ -646,6 +653,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         ui.end_row();
                         super::tags::rows(ui, &f.tags_on, &mut f.tags, "Expense");
                     });
+                for n in &f.notes {
+                    ui.label(widgets::secondary(ui, n));
+                }
                 if let Some(c) = &f.candidates {
                     ui.separator();
                     ui.label(RichText::new("This expense may already be in your books").strong());

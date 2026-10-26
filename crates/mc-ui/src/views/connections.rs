@@ -358,11 +358,13 @@ pub(crate) fn syncing_row(app: &mut App, ui: &mut Ui, id: u64, label: &str) {
 
 /// Apply finished background syncs (every frame while any runs).
 pub(crate) fn poll(app: &mut App, ctx: &egui::Context) {
-    if app.conn.jobs.is_empty() {
+    if app.conn.jobs.is_empty() && !super::capture::has_jobs(app) {
         return;
     }
     for (id, out) in app.backend.net_poll() {
         let Some(pos) = app.conn.jobs.iter().position(|j| j.id == id) else {
+            // Phone capture jobs share the backend's network runner.
+            super::capture::claim(app, id, out);
             continue;
         };
         let job = app.conn.jobs.remove(pos);
@@ -384,7 +386,7 @@ pub(crate) fn poll(app: &mut App, ctx: &egui::Context) {
             Err(_) => {}
         }
     }
-    if !app.conn.jobs.is_empty() {
+    if !app.conn.jobs.is_empty() || super::capture::has_jobs(app) {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }

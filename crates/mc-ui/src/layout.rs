@@ -613,6 +613,28 @@ pub fn elapsed_at_least(now: f64, since: f64, secs: f64) -> bool {
     now - since >= secs
 }
 
+/// Whole seconds as an egui time span.
+pub(crate) fn secs_f64(secs: i64) -> f64 {
+    f64::from(i32::try_from(secs).unwrap_or(i32::MAX))
+}
+
+/// `now` plus `secs` seconds (egui input times).
+pub(crate) fn add_secs(now: f64, secs: i64) -> f64 {
+    now + secs_f64(secs)
+}
+
+/// Whole seconds left until `until` (0 once passed; at most a day).
+pub(crate) fn remaining_secs(now: f64, until: f64) -> u64 {
+    let left = (until - now).ceil();
+    if left.is_finite() && left > 0.0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = left.min(86_400.0) as u64;
+        n
+    } else {
+        0
+    }
+}
+
 /// Whether at least `secs` seconds passed between `then` and `now` (egui input times).
 pub(crate) fn elapsed(now: f64, then: f64, secs: f64) -> bool {
     now - then >= secs

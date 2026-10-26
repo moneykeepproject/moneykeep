@@ -2,7 +2,10 @@
 resolver = "3"
 members = [
     "apps/moneykeep-app",
+    "apps/moneykeep-capture",
     "apps/moneykeep-cli",
+    "apps/moneykeep-server",
+    "crates/mc-capture-api",
     "crates/mc-core",
     "crates/mc-store",
     "crates/mc-ui",
@@ -35,6 +38,7 @@ mc-mcp = { path = "crates/mc-mcp" }
 mc-watch = { path = "crates/mc-watch" }
 mc-ui = { path = "crates/mc-ui" }
 mc-connect = { path = "crates/mc-connect" }
+mc-capture-api = { path = "crates/mc-capture-api" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

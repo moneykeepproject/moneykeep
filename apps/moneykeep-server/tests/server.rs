@@ -1,0 +1,733 @@
+//! mobile-capture.md acceptance tests 1–10: an in-process server on 127.0.0.1 with
+//! test RSA keys (tests/fixtures, generated with `openssl genpkey` for these tests
+//! only) and a fake Access certificates endpoint on 127.0.0.1. No internet.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use mc_capture_api::{ExpenseFields, NewExpense};
+use moneykeep_server::testing::call;
+use moneykeep_server::{Clock, Config, HttpCerts, KeyHome, Options, Running};
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair, RsaPublicKeyComponents};
+use serde_json::{Value, json};
+
+const TEAM: &str = "test-team.cloudflareaccess.com";
+const AUD: &str = "test-aud-tag";
+
+fn key(name: &str) -> RsaKeyPair {
+    let der = std::fs::read(format!(
+        "{}/tests/fixtures/test-rsa-{name}.p8",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    RsaKeyPair::from_pkcs8(&der)
+        .map_err(|e| format!("{e:?}"))
+        .unwrap()
+}
+
+fn b64(b: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+fn jwk(kid: &str, k: &RsaKeyPair) -> Value {
+    let c: RsaPublicKeyComponents<Vec<u8>> = k.public().into();
+    json!({"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "e": b64(&c.e), "n": b64(&c.n)})
+}
+
+fn sign(k: &RsaKeyPair, kid: &str, claims: &Value) -> String {
+    let h = b64(json!({"alg": "RS256", "kid": kid, "typ": "JWT"})
+        .to_string()
+        .as_bytes());
+    let p = b64(claims.to_string().as_bytes());
+    let input = format!("{h}.{p}");
+    let mut sig = vec![0u8; k.public().modulus_len()];
+    k.sign(
+        &RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        input.as_bytes(),
+        &mut sig,
+    )
+    .unwrap();
+    format!("{input}.{}", b64(&sig))
+}
+
+/// A fake `https://<team>/cdn-cgi/access/certs` on 127.0.0.1, counting fetches.
+struct FakeCerts {
+    body: Arc<Mutex<String>>,
+    hits: Arc<AtomicUsize>,
+    url: String,
+    _server: Arc<tiny_http::Server>,
+}
+
+impl FakeCerts {
+    fn start(keys: Value) -> Self {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = format!(
+            "http://{}/cdn-cgi/access/certs",
+            server.server_addr().to_ip().unwrap()
+        );
+        let body = Arc::new(Mutex::new(json!({"keys": keys}).to_string()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (s, b, h) = (server.clone(), body.clone(), hits.clone());
+        std::thread::spawn(move || {
+            for req in s.incoming_requests() {
+                h.fetch_add(1, Ordering::SeqCst);
+                let text = b.lock().unwrap().clone();
+                let _ = req.respond(tiny_http::Response::from_string(text));
+            }
+        });
+        Self {
+            body,
+            hits,
+            url,
+            _server: server,
+        }
+    }
+    fn set(&self, keys: Value) {
+        *self.body.lock().unwrap() = json!({"keys": keys}).to_string();
+    }
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+struct T {
+    running: Running,
+    desktop: String,
+    clock: Arc<Clock>,
+    logs: Arc<Mutex<Vec<String>>>,
+    certs: FakeCerts,
+    a: RsaKeyPair,
+    dir: tempfile::TempDir,
+}
+
+fn start_with(cfg: impl FnOnce(&mut Config)) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let a = key("a");
+    let certs = FakeCerts::start(json!([jwk("kid-a", &a)]));
+    let clock = Arc::new(Clock::default());
+    let desktop = moneykeep_server::init(dir.path(), KeyHome::File, clock.now())
+        .unwrap()
+        .to_string();
+    let mut config = Config {
+        listen: "127.0.0.1:0".into(),
+        access_required: true,
+        access_team_domain: TEAM.into(),
+        access_aud: AUD.into(),
+        ..Config::default()
+    };
+    cfg(&mut config);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    let running = moneykeep_server::start(Options {
+        data_dir: dir.path().to_path_buf(),
+        config,
+        allow_lan: false,
+        key_home: KeyHome::File,
+        certs: Some(Arc::new(HttpCerts {
+            url: certs.url.clone(),
+        })),
+        log: Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned())),
+        clock: clock.clone(),
+        threads: 2,
+    })
+    .unwrap();
+    T {
+        running,
+        desktop,
+        clock,
+        logs,
+        certs,
+        a,
+        dir,
+    }
+}
+
+fn start() -> T {
+    start_with(|_| {})
+}
+
+impl T {
+    fn base(&self) -> String {
+        format!("http://{}", self.running.addr())
+    }
+    fn claims(&self) -> Value {
+        let now = self.clock.now();
+        json!({"iss": format!("https://{TEAM}"), "aud": [AUD], "exp": now + 300,
+               "nbf": now - 10, "iat": now - 10, "email": "owner@example.test"})
+    }
+    fn jwt(&self) -> String {
+        sign(&self.a, "kid-a", &self.claims())
+    }
+    fn phone(
+        &self,
+        method: &str,
+        path: &str,
+        jwt: Option<&str>,
+        token: Option<&str>,
+        ct: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> (u16, Vec<u8>) {
+        let bearer = token.map(|t| format!("Bearer {t}"));
+        let mut h: Vec<(&str, &str)> = Vec::new();
+        if let Some(j) = jwt {
+            h.push(("Cf-Access-Jwt-Assertion", j));
+        }
+        if let Some(b) = &bearer {
+            h.push(("Authorization", b));
+        }
+        if let Some(c) = ct {
+            h.push(("Content-Type", c));
+        }
+        call(&self.base(), method, &format!("/api/v1{path}"), &h, body).unwrap()
+    }
+    fn desktop(&self, method: &str, path: &str, body: Option<&[u8]>) -> (u16, Vec<u8>) {
+        let bearer = format!("Bearer {}", self.desktop);
+        call(
+            &self.base(),
+            method,
+            &format!("/api/v1/desktop{path}"),
+            &[
+                ("Authorization", &bearer),
+                ("Content-Type", "application/json"),
+            ],
+            body,
+        )
+        .unwrap()
+    }
+    fn code(&self) -> String {
+        let (s, b) = self.desktop("POST", "/pairing-codes", None);
+        assert_eq!(s, 201);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        v["code"].as_str().unwrap().to_owned()
+    }
+    fn pair_with(&self, code: &str) -> (u16, Value) {
+        let body = json!({"code": code, "device_name": "Test phone"}).to_string();
+        let (s, b) = self.phone(
+            "POST",
+            "/pair",
+            Some(&self.jwt()),
+            None,
+            Some("application/json"),
+            Some(body.as_bytes()),
+        );
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+    fn pair(&self) -> String {
+        let code = self.code();
+        let (s, v) = self.pair_with(&code);
+        assert_eq!(s, 201, "{v}");
+        v["device_token"].as_str().unwrap().to_owned()
+    }
+    fn get(&self, token: &str, path: &str) -> u16 {
+        self.phone("GET", path, Some(&self.jwt()), Some(token), None, None)
+            .0
+    }
+    fn post_json(&self, token: &str, path: &str, v: &Value) -> (u16, Value) {
+        let body = v.to_string();
+        let (s, b) = self.phone(
+            "POST",
+            path,
+            Some(&self.jwt()),
+            Some(token),
+            Some("application/json"),
+            Some(body.as_bytes()),
+        );
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+    fn upload(&self, token: &str, ct: &str, bytes: &[u8]) -> (u16, Value) {
+        let (s, b) = self.phone(
+            "POST",
+            "/receipts",
+            Some(&self.jwt()),
+            Some(token),
+            Some(ct),
+            Some(bytes),
+        );
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+    fn db(&self) -> Vec<u8> {
+        std::fs::read(self.dir.path().join("inbox.sqlite")).unwrap()
+    }
+    fn log_text(&self) -> String {
+        self.logs.lock().unwrap().join("\n")
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// A noisy test photo with an EXIF block (orientation 6 and a GPS IFD).
+fn photo(w: u32, h: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity((w * h * 3) as usize);
+    let mut x: u32 = 12345;
+    for _ in 0..w * h * 3 {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        data.push((x >> 16) as u8);
+    }
+    let img = mc_import::image::Rgb {
+        width: w,
+        height: h,
+        data,
+    };
+    let jpeg = mc_import::jpeg::encode_jpeg(&img, 85).unwrap();
+    mc_import::receipt::with_test_exif(&jpeg, 6)
+}
+
+fn expense(client: &str, amount: &str, receipts: &[String]) -> Value {
+    json!({"client_id": client, "date": mc_capture_api::format_date(
+        mc_capture_api::today_from_unix(Clock::default().now(), 0)),
+        "merchant": "Zebra Stationers Unique", "amount": amount, "receipt_ids": receipts})
+}
+
+/// AT1: Access token checks; a valid token plus a valid device token is accepted.
+#[test]
+fn at01_access_tokens_are_checked() {
+    let t = start();
+    let token = t.pair();
+    let now = t.clock.now();
+    assert_eq!(t.get(&token, "/lists"), 200);
+    let no_jwt = t.phone("GET", "/lists", None, Some(&token), None, None).0;
+    assert_eq!(no_jwt, 401);
+    // Change one character in the middle of the signature.
+    let good = t.jwt();
+    let at = good.rfind('.').unwrap() + 20;
+    let mut bad_sig = good.clone();
+    let c = if &good[at..=at] == "A" { "B" } else { "A" };
+    bad_sig.replace_range(at..=at, c);
+    let b = key("b");
+    let other_key = sign(&b, "kid-a", &t.claims());
+    let mut wrong_aud = t.claims();
+    wrong_aud["aud"] = json!(["someone-else"]);
+    let mut wrong_iss = t.claims();
+    wrong_iss["iss"] = json!("https://other.cloudflareaccess.com");
+    let mut expired = t.claims();
+    expired["exp"] = json!(now - 120);
+    let mut future = t.claims();
+    future["nbf"] = json!(now + 600);
+    for (what, jwt) in [
+        ("bad signature", bad_sig),
+        ("other key", other_key),
+        ("wrong aud", sign(&t.a, "kid-a", &wrong_aud)),
+        ("wrong iss", sign(&t.a, "kid-a", &wrong_iss)),
+        ("expired", sign(&t.a, "kid-a", &expired)),
+        ("not yet valid", sign(&t.a, "kid-a", &future)),
+        ("garbage", "a.b.c".into()),
+    ] {
+        let (s, body) = t.phone("GET", "/lists", Some(&jwt), Some(&token), None, None);
+        assert_eq!(s, 401, "{what}");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["message"], "Not signed in", "{what}");
+    }
+    // Leeway: expired 30 s ago is still accepted.
+    let mut leeway = t.claims();
+    leeway["exp"] = json!(now - 30);
+    let ok = t
+        .phone(
+            "GET",
+            "/lists",
+            Some(&sign(&t.a, "kid-a", &leeway)),
+            Some(&token),
+            None,
+            None,
+        )
+        .0;
+    assert_eq!(ok, 200);
+    // Clock skew is logged as such.
+    assert!(t.log_text().contains("check this computer's clock"));
+    // A valid JWT without a device token is refused too.
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&t.jwt()), None, None, None).0,
+        401
+    );
+}
+
+/// AT2: an unknown `kid` triggers one certificates refresh; a rotated key works after.
+#[test]
+fn at02_unknown_kid_refreshes_once() {
+    let t = start();
+    let token = t.pair();
+    let base_hits = t.certs.hits();
+    assert_eq!(base_hits, 1, "fetched once on first use");
+    let b = key("b");
+    let jwt_b = sign(&b, "kid-b", &t.claims());
+    // Unknown key, refresh within a minute is not repeated.
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&jwt_b), Some(&token), None, None)
+            .0,
+        401
+    );
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&jwt_b), Some(&token), None, None)
+            .0,
+        401
+    );
+    assert_eq!(t.certs.hits(), base_hits, "no refetch within a minute");
+    // Keys rotate: the new key is published, a minute later the token is accepted
+    // after exactly one refresh.
+    t.certs.set(json!([jwk("kid-a", &t.a), jwk("kid-b", &b)]));
+    t.clock.advance(61);
+    let jwt_b = sign(&b, "kid-b", &t.claims());
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&jwt_b), Some(&token), None, None)
+            .0,
+        200
+    );
+    assert_eq!(t.certs.hits(), base_hits + 1);
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&jwt_b), Some(&token), None, None)
+            .0,
+        200
+    );
+    assert_eq!(t.certs.hits(), base_hits + 1, "cached afterwards");
+}
+
+/// AT3: pairing codes are single use, expire after 10 minutes, and die after five
+/// wrong tries; tokens are stored only as hashes.
+#[test]
+fn at03_pairing() {
+    let t = start();
+    let code = t.code();
+    assert_eq!(code.len(), 8);
+    let (s, v) = t.pair_with(&code.to_lowercase());
+    assert_eq!(s, 201);
+    let token = v["device_token"].as_str().unwrap().to_owned();
+    assert_eq!(token.len(), 43);
+    // Reuse.
+    assert_eq!(t.pair_with(&code).0, 401);
+    // Expiry.
+    let code = t.code();
+    t.clock.advance(601);
+    assert_eq!(t.pair_with(&code).0, 401);
+    // Five wrong tries end the code: the sixth try, with the right code, fails.
+    let code = t.code();
+    for _ in 0..5 {
+        let (s, v) = t.pair_with("ZZZZZZZZ");
+        assert_eq!(s, 401);
+        assert_eq!(v["error"]["code"], "pair_failed");
+    }
+    assert_eq!(t.pair_with(&code).0, 401);
+    // A fresh code still works (the failure pause is per minute and source; wait it
+    // out on the test clock).
+    t.clock.advance(901);
+    let code = t.code();
+    assert_eq!(t.pair_with(&code).0, 201);
+    let db = t.db();
+    assert!(!contains(&db, token.as_bytes()), "device token in the file");
+    assert!(
+        !contains(&db, t.desktop.as_bytes()),
+        "desktop token in the file"
+    );
+    assert!(!contains(&db, code.as_bytes()), "pairing code in the file");
+}
+
+/// AT4: a revoked phone's next request is refused.
+#[test]
+fn at04_revoked_device() {
+    let t = start();
+    let token = t.pair();
+    assert_eq!(t.get(&token, "/expenses"), 200);
+    let (_, b) = t.desktop("GET", "/devices", None);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    let id = v["devices"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["devices"][0]["name"], "Test phone");
+    assert!(v["devices"][0]["last_seen"].is_i64());
+    assert_eq!(t.desktop("DELETE", &format!("/devices/{id}"), None).0, 200);
+    let (s, b) = t.phone("GET", "/expenses", Some(&t.jwt()), Some(&token), None, None);
+    assert_eq!(s, 401);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["error"]["code"], "not_paired");
+    assert_eq!(v["error"]["message"], mc_capture_api::msg::DISCONNECTED);
+    let (_, b) = t.desktop("GET", "/devices", None);
+    assert!(b.windows(2).any(|w| w == b"[]"));
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend((data.len() as u32).to_be_bytes());
+    let mut c = kind.to_vec();
+    c.extend_from_slice(data);
+    out.extend_from_slice(&c);
+    out.extend(crc32(&c).to_be_bytes());
+}
+
+/// A PNG declaring 60,000 × 60,000 pixels whose compressed data is tiny.
+fn png_bomb() -> Vec<u8> {
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend(60_000u32.to_be_bytes());
+    ihdr.extend(60_000u32.to_be_bytes());
+    ihdr.extend([8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    let zeros = vec![0u8; 4 * 1024 * 1024];
+    let mut z = vec![0x78, 0x9C];
+    z.extend(mc_import::image::deflate(&zeros));
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// AT5: uploads are stripped of EXIF; 12 MB → 413; a PNG bomb → 422.
+#[test]
+fn at05_uploads() {
+    let t = start();
+    let token = t.pair();
+    let jpeg = photo(1200, 900);
+    assert!(contains(&jpeg, b"GPSTESTMARK") && contains(&jpeg, b"Exif"));
+    let (s, v) = t.upload(&token, "image/jpeg", &jpeg);
+    assert_eq!(s, 201, "{v}");
+    // Turned upright by the EXIF orientation (6: rotate 90°).
+    assert_eq!(
+        (v["width"].as_u64(), v["height"].as_u64()),
+        (Some(900), Some(1200))
+    );
+    let id = v["receipt_id"].as_str().unwrap().to_owned();
+    let (s, stored) = t.desktop("GET", &format!("/receipts/{id}"), None);
+    assert_eq!(s, 200);
+    assert!(stored.starts_with(&[0xFF, 0xD8]));
+    assert!(!contains(&stored, b"GPSTESTMARK"));
+    assert!(!contains(&stored, b"Exif"));
+    // 12 MB body.
+    let big = vec![0xFFu8; 12 * 1024 * 1024];
+    assert_eq!(t.upload(&token, "image/jpeg", &big).0, 413);
+    // Decompression bomb.
+    let (s, v) = t.upload(&token, "image/png", &png_bomb());
+    assert_eq!(s, 422);
+    assert_eq!(v["error"]["message"], "This picture can't be read.");
+    // Not a picture, and HEIC.
+    assert_eq!(t.upload(&token, "application/pdf", b"%PDF-1.4").0, 415);
+    let (s, v) = t.upload(&token, "image/heic", b"\0\0\0\x18ftypheic");
+    assert_eq!(s, 415);
+    assert_eq!(v["error"]["message"], mc_capture_api::msg::PHOTO_TYPE);
+}
+
+/// AT6: the same `client_id` twice creates one submission.
+#[test]
+fn at06_idempotent_submissions() {
+    let t = start();
+    let token = t.pair();
+    let client = "0b0e9c3a-1111-4222-8333-944455556666";
+    let (s1, v1) = t.post_json(&token, "/expenses", &expense(client, "45.20", &[]));
+    assert_eq!(s1, 201, "{v1}");
+    let (s2, v2) = t.post_json(&token, "/expenses", &expense(client, "45.20", &[]));
+    assert_eq!(s2, 200);
+    assert_eq!(v1["id"], v2["id"]);
+    let (_, b) = t.phone("GET", "/expenses", Some(&t.jwt()), Some(&token), None, None);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
+    let (_, b) = t.desktop("GET", "/inbox", None);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+}
+
+/// AT7: refused fields come back with messages.
+#[test]
+fn at07_field_validation() {
+    let t = start();
+    let token = t.pair();
+    let today = mc_capture_api::today_from_unix(t.clock.now(), 0);
+    let cases = [
+        (json!({"amount": "0"}), "The amount must be more than zero."),
+        (
+            json!({"amount": "1.005"}),
+            "The amount can have at most 2 decimal places.",
+        ),
+        (
+            json!({"purpose": "p".repeat(501)}),
+            "Purpose can be at most 500 characters.",
+        ),
+        (
+            json!({"date": mc_capture_api::format_date(today + 730)}),
+            "The date must be within 400 days of today.",
+        ),
+    ];
+    for (i, (change, message)) in cases.into_iter().enumerate() {
+        let mut e = expense(
+            &format!("0b0e9c3a-1111-4222-8333-94445555000{i}"),
+            "1.00",
+            &[],
+        );
+        for (k, v) in change.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        let (s, v) = t.post_json(&token, "/expenses", &e);
+        assert_eq!(s, 422, "{message}");
+        assert_eq!(v["error"]["message"], message);
+        assert_eq!(v["error"]["fields"][0]["message"], message);
+    }
+}
+
+/// AT8: the inbox file holds neither the merchant nor the picture in clear.
+#[test]
+fn at08_encrypted_at_rest() {
+    let t = start();
+    let token = t.pair();
+    let jpeg = photo(800, 600);
+    let (_, v) = t.upload(&token, "image/jpeg", &jpeg);
+    let id = v["receipt_id"].as_str().unwrap().to_owned();
+    let (s, _) = t.post_json(
+        &token,
+        "/expenses",
+        &expense(
+            "0b0e9c3a-1111-4222-8333-944455550008",
+            "45.20",
+            std::slice::from_ref(&id),
+        ),
+    );
+    assert_eq!(s, 201);
+    let (_, stored) = t.desktop("GET", &format!("/receipts/{id}"), None);
+    let db = t.db();
+    assert!(!contains(&db, b"Zebra Stationers Unique"));
+    assert!(!contains(&db, b"45.20"));
+    for window in [&jpeg[..], &stored[..]] {
+        let mid = window.len() / 2;
+        assert!(!contains(&db, &window[mid..mid + 64]));
+    }
+}
+
+/// AT9: unsafe listen settings refuse to start.
+#[test]
+fn at09_unsafe_listen_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |config: Config, allow_lan: bool| Options {
+        data_dir: dir.path().to_path_buf(),
+        config,
+        allow_lan,
+        key_home: KeyHome::File,
+        certs: None,
+        log: Arc::new(|_: &str| {}),
+        clock: Arc::new(Clock::default()),
+        threads: 1,
+    };
+    let lan = Config {
+        listen: "0.0.0.0:0".into(),
+        access_team_domain: TEAM.into(),
+        access_aud: AUD.into(),
+        ..Config::default()
+    };
+    let e = moneykeep_server::start(base(lan.clone(), false)).unwrap_err();
+    assert!(e.contains("--allow-lan"), "{e}");
+    let open = Config {
+        access_required: false,
+        ..lan
+    };
+    let e = moneykeep_server::start(base(open, true)).unwrap_err();
+    assert!(e.contains("access_required"), "{e}");
+}
+
+/// AT10: logs of a full submission hold no token, merchant or amount.
+#[test]
+fn at10_logs_hold_no_secrets() {
+    let t = start();
+    let token = t.pair();
+    let (_, v) = t.upload(&token, "image/jpeg", &photo(640, 480));
+    let id = v["receipt_id"].as_str().unwrap().to_owned();
+    let (s, v) = t.post_json(
+        &token,
+        "/expenses",
+        &expense("0b0e9c3a-1111-4222-8333-944455550010", "45.20", &[id]),
+    );
+    assert_eq!(s, 201);
+    let sub = v["id"].as_str().unwrap().to_owned();
+    t.desktop("GET", "/inbox", None);
+    assert_eq!(t.desktop("POST", &format!("/inbox/{sub}/ack"), None).0, 200);
+    let logs = t.log_text();
+    assert!(logs.contains("POST /api/v1/expenses 201"), "{logs}");
+    assert!(
+        logs.contains("POST /api/v1/desktop/inbox/{id}/ack 200"),
+        "{logs}"
+    );
+    for secret in [
+        token.as_str(),
+        t.desktop.as_str(),
+        "Zebra",
+        "45.20",
+        sub.as_str(),
+    ] {
+        assert!(!logs.contains(secret), "log contains {secret}");
+    }
+}
+
+/// The inbox limit answers 507 with the storage message.
+#[test]
+fn inbox_full() {
+    let t = start_with(|c| c.inbox_limit_mb = 1);
+    let token = t.pair();
+    let mut last = 0;
+    for _ in 0..8 {
+        let (s, v) = t.upload(&token, "image/jpeg", &photo(1600, 1200));
+        last = s;
+        if s == 507 {
+            assert_eq!(v["error"]["message"], mc_capture_api::msg::STORAGE_FULL);
+            break;
+        }
+    }
+    assert_eq!(last, 507);
+}
+
+/// Waiting submissions can be changed or deleted; collected ones cannot.
+#[test]
+fn edits_only_while_waiting() {
+    let t = start();
+    let token = t.pair();
+    let (_, v) = t.post_json(
+        &token,
+        "/expenses",
+        &expense("0b0e9c3a-1111-4222-8333-944455550011", "3.00", &[]),
+    );
+    let id = v["id"].as_str().unwrap().to_owned();
+    let patch = json!({"date": v["date"], "merchant": "Cafe", "amount": "4.00"}).to_string();
+    let (s, b) = t.phone(
+        "PATCH",
+        &format!("/expenses/{id}"),
+        Some(&t.jwt()),
+        Some(&token),
+        Some("application/json"),
+        Some(patch.as_bytes()),
+    );
+    assert_eq!(s, 200);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["amount"], "4.00");
+    assert_eq!(t.desktop("POST", &format!("/inbox/{id}/ack"), None).0, 200);
+    let (s, _) = t.phone(
+        "PATCH",
+        &format!("/expenses/{id}"),
+        Some(&t.jwt()),
+        Some(&token),
+        Some("application/json"),
+        Some(patch.as_bytes()),
+    );
+    assert_eq!(s, 409);
+    let (s, _) = t.phone(
+        "DELETE",
+        &format!("/expenses/{id}"),
+        Some(&t.jwt()),
+        Some(&token),
+        None,
+        None,
+    );
+    assert_eq!(s, 409);
+    let (_, b) = t.phone("GET", "/expenses", Some(&t.jwt()), Some(&token), None, None);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["collected"][0]["status"], "collected");
+    assert!(v["waiting"].as_array().unwrap().is_empty());
+    let _ = ExpenseFields::default();
+    let _ = NewExpense::default();
+}

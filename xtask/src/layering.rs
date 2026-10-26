@@ -11,6 +11,8 @@ use serde_json::Value;
 /// (crate, workspace crates it may depend on)
 const RULES: &[(&str, &[&str])] = &[
     ("mc-core", &[]),
+    // Phone capture API types, limits and validation: pure, no IO, builds for wasm32.
+    ("mc-capture-api", &[]),
     // Pure ledger rules (validation, balance arithmetic): no storage.
     ("mc-ledger", &["mc-core"]),
     // Pure import logic: parsers take bytes, no file system or storage.
@@ -18,7 +20,13 @@ const RULES: &[(&str, &[&str])] = &[
     ("mc-store", &["mc-core"]),
     (
         "mc-commands",
-        &["mc-core", "mc-import", "mc-ledger", "mc-store"],
+        &[
+            "mc-capture-api",
+            "mc-core",
+            "mc-import",
+            "mc-ledger",
+            "mc-store",
+        ],
     ),
     // Connectivity: the only network-capable crate (connectivity.md); implements the
     // registry's fetcher and credential-store interfaces.
@@ -28,7 +36,7 @@ const RULES: &[(&str, &[&str])] = &[
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mc-watch", &["mc-commands", "mc-store"]),
     // Desktop UI: views and widgets over registry commands; no storage, no file IO.
-    ("mc-ui", &["mc-core"]),
+    ("mc-ui", &["mc-capture-api", "mc-core"]),
     // Desktop app: window, dialogs, config, worker thread.
     (
         "moneykeep-app",
@@ -45,18 +53,34 @@ const RULES: &[(&str, &[&str])] = &[
             "mc-watch",
         ],
     ),
+    // Phone capture server (mobile-capture.md): network IO allowed; never opens a
+    // book (no mc-store, no mc-commands); reuses mc-import's receipt picture code.
+    ("moneykeep-server", &["mc-capture-api", "mc-import"]),
+    // Phone capture web client (wasm32): the shared API crate only.
+    ("moneykeep-capture", &["mc-capture-api"]),
     ("xtask", &[]),
 ];
 
+/// Crates whose normal dependencies are limited to this list (pure crates that must
+/// build for wasm32 and do no IO).
+const PURE: &[(&str, &[&str])] = &[("mc-capture-api", &["serde"])];
+
 /// External crates restricted to specific workspace crates.
 const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
-    // Only the storage layer talks to SQLite.
-    ("rusqlite", &["mc-store"]),
-    // Network and credential-store crates live in mc-connect only.
-    ("ureq", &["mc-connect"]),
-    ("rustls", &["mc-connect"]),
-    ("rustls-native-certs", &["mc-connect"]),
-    ("keyring", &["mc-connect"]),
+    // Only the storage layer talks to SQLite (the capture server's inbox is its own
+    // file, never a book).
+    ("rusqlite", &["mc-store", "moneykeep-server"]),
+    // Network and credential-store crates live in mc-connect and the capture server.
+    ("ureq", &["mc-connect", "moneykeep-server"]),
+    ("rustls", &["mc-connect", "moneykeep-server"]),
+    ("rustls-native-certs", &["mc-connect", "moneykeep-server"]),
+    ("keyring", &["mc-connect", "moneykeep-server"]),
+    // The HTTP server crate: the capture server only.
+    ("tiny_http", &["moneykeep-server"]),
+    // Browser bindings: the phone client only.
+    ("web-sys", &["moneykeep-capture"]),
+    ("wasm-bindgen", &["moneykeep-capture"]),
+    ("eframe", &["moneykeep-app", "moneykeep-capture"]),
 ];
 
 /// Crates the import and definition code may not reach, directly or transitively
@@ -124,11 +148,14 @@ const DENIED: &[&str] = &[
     "tungstenite",
     "native-tls",
     "rustls",
+    // HTTP servers (mobile-capture.md: only the capture server listens).
+    "tiny_http",
 ];
 
 /// Workspace crates that must stay network-free (input-safety.md R1, connectivity.md):
 /// only `mc-connect` and the apps may reach an HTTP client.
 const GUARDED: &[&str] = &[
+    "mc-capture-api",
     "mc-core",
     "mc-ledger",
     "mc-store",
@@ -142,6 +169,7 @@ const GUARDED: &[&str] = &[
 /// Source files that must not use the standard library's file, process or network
 /// APIs (the parsers and the definitions module).
 const GUARDED_SOURCES: &[&str] = &[
+    "crates/mc-capture-api/src",
     "crates/mc-import/src",
     "crates/mc-commands/src/definitions.rs",
 ];
@@ -308,9 +336,18 @@ pub fn check() -> Result<(), String> {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let pure = PURE.iter().find(|(n, _)| *n == name).map(|(_, a)| *a);
         for dep in deps {
             let dep_name = field(dep, "name").as_str().unwrap_or("?");
             let is_dev = field(dep, "kind").as_str() == Some("dev");
+            if let Some(allowed) = pure {
+                if !is_dev && !allowed.contains(&dep_name) {
+                    errors.push(format!(
+                        "{name} must stay pure: it may depend only on {} (not {dep_name})",
+                        allowed.join(", ")
+                    ));
+                }
+            }
             if workspace.contains(&dep_name) && !is_dev && !allowed.contains(&dep_name) {
                 errors.push(format!("{name} must not depend on {dep_name}"));
             }
@@ -388,6 +425,25 @@ mod tests {
         let ok = graph(&[("mc-connect", &["ureq"])]);
         assert!(GUARDED.iter().all(|g| denied_reachable(&ok, g).is_empty()));
         assert!(!GUARDED.contains(&"mc-connect"));
+    }
+
+    /// mobile-capture.md: the capture server may listen and fetch; the pure API crate
+    /// and the network-free crates may not reach an HTTP server or client.
+    #[test]
+    fn capture_crates_layering() {
+        assert!(GUARDED.contains(&"mc-capture-api"));
+        assert!(!GUARDED.contains(&"moneykeep-server"));
+        let bad = graph(&[("mc-capture-api", &["tiny_http"])]);
+        assert!(!denied_reachable(&bad, "mc-capture-api").is_empty());
+        let via = graph(&[("mc-commands", &["helper"]), ("helper", &["tiny_http"])]);
+        assert!(!denied_reachable(&via, "mc-commands").is_empty());
+        assert!(
+            RESTRICTED_EXTERNAL
+                .iter()
+                .any(|(c, owners)| *c == "tiny_http" && owners == &["moneykeep-server"])
+        );
+        assert_eq!(PURE, &[("mc-capture-api", &["serde"][..])]);
+        assert!(GUARDED_SOURCES.contains(&"crates/mc-capture-api/src"));
     }
 
     #[test]

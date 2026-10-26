@@ -287,6 +287,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
+name = "ascii"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -766,6 +772,12 @@ dependencies = [
  "poly1305",
  "zeroize",
 ]
+
+[[package]]
+name = "chunked_transfer"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
 name = "cipher"
@@ -1896,6 +1908,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2221,11 +2239,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "mc-capture-api"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mc-commands"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
+ "mc-capture-api",
  "mc-core",
  "mc-import",
  "mc-ledger",
@@ -2245,10 +2272,14 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "keyring",
+ "mc-capture-api",
  "mc-commands",
+ "mc-import",
+ "moneykeep-server",
  "rustls",
  "rustls-native-certs",
  "serde_json",
+ "tempfile",
  "time",
  "ureq",
 ]
@@ -2337,10 +2368,13 @@ dependencies = [
  "base64 0.22.1",
  "egui",
  "egui_kittest",
+ "mc-capture-api",
  "mc-commands",
+ "mc-connect",
  "mc-core",
  "mc-import",
  "mc-store",
+ "moneykeep-server",
  "png",
  "serde",
  "serde_json",
@@ -2427,6 +2461,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "moneykeep-capture"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "eframe",
+ "egui",
+ "js-sys",
+ "mc-capture-api",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "moneykeep-cli"
 version = "0.0.1"
 dependencies = [
@@ -2440,6 +2490,31 @@ dependencies = [
  "rpassword",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "moneykeep-server"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "clap",
+ "getrandom 0.3.4",
+ "keyring",
+ "mc-capture-api",
+ "mc-import",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tiny_http",
+ "toml",
+ "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -4254,6 +4329,18 @@ checksum = "71e552d1249bf61ac2a52db88179fd0673def1e1ad8243a00d9ec9ed71fee3dd"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny_http"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
+dependencies = [
+ "ascii",
+ "chunked_transfer",
+ "httpdate",
+ "log",
 ]
 
 [[package]]

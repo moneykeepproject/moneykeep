@@ -1,0 +1,186 @@
+//! Phone capture API (mobile-capture.md): the request and response types, the limits
+//! and the field validation shared by the capture server (`moneykeep-server`), the
+//! desktop's `capture.*` commands and the phone client (`moneykeep-capture`).
+//!
+//! This crate does no IO of any kind and depends only on `serde`, so it compiles for
+//! `wasm32-unknown-unknown`. Callers pass in the current day and any random bytes.
+//!
+//! JSON follows RFC 8259; amounts travel as decimal strings ("45.20") and dates as
+//! ISO 8601 calendar dates ("2026-10-23"), so no floating-point number is ever used.
+
+mod dates;
+mod text;
+mod types;
+mod validate;
+
+pub use dates::{civil_from_days, days_from_civil, format_date, parse_date, today_from_unix};
+pub use text::clean_text;
+pub use types::*;
+pub use validate::{
+    FieldError, ValidExpense, is_receipt_id, is_token_shape, is_uuid, parse_amount,
+    validate_device_name, validate_expense, validate_lists,
+};
+
+/// Path prefix of every API route.
+pub const API_PREFIX: &str = "/api/v1";
+/// Path prefix of the desktop API.
+pub const DESKTOP_PREFIX: &str = "/api/v1/desktop";
+
+/// Largest receipt upload by default (megabytes); `max_receipt_mb` in `server.toml`.
+pub const DEFAULT_MAX_RECEIPT_MB: u32 = 10;
+/// Receipts one expense may carry by default; `max_receipts_per_expense`.
+pub const DEFAULT_MAX_RECEIPTS_PER_EXPENSE: usize = 10;
+/// Inbox size by default (megabytes); `inbox_limit_mb`.
+pub const DEFAULT_INBOX_LIMIT_MB: u64 = 1000;
+/// Default listen address of the capture server.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
+
+/// Merchant (payee) text limit, as `expenses.md`.
+pub const MAX_MERCHANT: usize = 100;
+/// Purpose text limit, as `expenses.md`.
+pub const MAX_PURPOSE: usize = 500;
+/// Category and paid-with names sent by the phone.
+pub const MAX_NAME: usize = 200;
+/// A tag value (class, location, fund).
+pub const MAX_TAG: usize = 100;
+/// A phone's name.
+pub const MAX_DEVICE_NAME: usize = 60;
+/// Recent merchants in the lists document.
+pub const MAX_RECENT_MERCHANTS: usize = 200;
+/// Entries of any other list in the lists document.
+pub const MAX_LIST_ITEMS: usize = 2000;
+/// The lists document's largest size in bytes.
+pub const MAX_LISTS_BYTES: usize = 1024 * 1024;
+/// Largest JSON body of any request other than a receipt upload.
+pub const MAX_JSON_BYTES: usize = 256 * 1024;
+/// Dates are accepted within this many days of today, either side.
+pub const DATE_WINDOW_DAYS: i64 = 400;
+/// Integer digits an amount may have (`input-safety.md` R4).
+pub const MAX_AMOUNT_DIGITS: usize = 15;
+/// Decimal places an amount may have.
+pub const MAX_AMOUNT_DECIMALS: usize = 2;
+
+/// Pairing codes: length, alphabet (no I, O, 0 or 1), lifetime and wrong tries.
+pub const PAIRING_CODE_LEN: usize = 8;
+pub const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+pub const PAIRING_TTL_SECS: i64 = 600;
+pub const PAIRING_MAX_WRONG: u32 = 5;
+
+/// Bearer tokens are this many random bytes, Base64URL without padding (43 chars).
+pub const TOKEN_BYTES: usize = 32;
+pub const TOKEN_CHARS: usize = 43;
+
+/// Rate limits per token and for failed authentication per source address.
+pub const REQUESTS_PER_MINUTE: u32 = 60;
+pub const UPLOAD_BYTES_PER_DAY: u64 = 200 * 1024 * 1024;
+pub const AUTH_FAILURES_PER_MINUTE: u32 = 10;
+pub const AUTH_BACKOFF_SECS: i64 = 15 * 60;
+
+/// JWT time checks allow this much clock difference.
+pub const JWT_LEEWAY_SECS: i64 = 60;
+/// Certificates are fetched again for an unknown key at most this often.
+pub const CERTS_REFRESH_SECS: i64 = 60;
+
+/// Photos are scaled so the longer side is at most this many pixels.
+pub const MAX_PHOTO_SIDE: u32 = 2400;
+/// Collected submissions listed for a phone.
+pub const COLLECTED_SHOWN: usize = 50;
+/// Bytes of acknowledged submissions are kept this long (a failed desktop commit can
+/// collect again).
+pub const ACK_RETENTION_SECS: i64 = 24 * 3600;
+/// The Pages Function refuses bodies larger than this.
+pub const PROXY_MAX_BODY: usize = 12 * 1024 * 1024;
+
+/// Messages shown to people (shared so every front end words them the same way).
+pub mod msg {
+    pub const NOT_SIGNED_IN: &str = "Not signed in";
+    pub const STORAGE_FULL: &str = "Storage full — open MoneyKeep on your computer to collect";
+    pub const PICTURE: &str = "This picture can't be read.";
+    pub const PHOTO_TYPE: &str =
+        "This photo type isn't supported — set your camera to save JPEG (Most Compatible)";
+    pub const DISCONNECTED: &str = "This phone was disconnected — pair again to send";
+    pub const TOO_MANY_REQUESTS: &str = "Too many requests — try again in a minute";
+    pub const PAIR_FAILED: &str =
+        "That code didn't work. Check it, or create a new one in MoneyKeep";
+    pub const ENTER_SOMETHING: &str = "Enter an expense or add a photo.";
+}
+
+/// A pairing code from eight random bytes (each byte picks one of 32 characters, so
+/// every character is equally likely).
+pub fn pairing_code(random: &[u8; PAIRING_CODE_LEN]) -> String {
+    random
+        .iter()
+        .map(|b| {
+            PAIRING_ALPHABET
+                .get(usize::from(b & 31))
+                .copied()
+                .map_or('A', char::from)
+        })
+        .collect()
+}
+
+/// A typed pairing code made comparable: upper case, without spaces or dashes.
+pub fn normalize_code(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// The size that fits `w` × `h` within `side` pixels on the longer side, keeping the
+/// aspect ratio (rounded to the nearest pixel, at least 1) and never enlarging.
+pub fn fit_within(w: u32, h: u32, side: u32) -> (u32, u32) {
+    if w == 0 || h == 0 || side == 0 {
+        return (w.min(side), h.min(side));
+    }
+    let long = w.max(h);
+    if long <= side {
+        return (w, h);
+    }
+    let scale = |x: u32| -> u32 {
+        let v = (u64::from(x) * u64::from(side) + u64::from(long) / 2) / u64::from(long);
+        u32::try_from(v.max(1)).unwrap_or(side)
+    };
+    if w >= h {
+        (side, scale(h))
+    } else {
+        (scale(w), side)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// mobile-capture.md AT16: photo scaling keeps ≤ 2,400 px and the aspect ratio.
+    #[test]
+    fn photo_scaling_fits_and_keeps_aspect() {
+        assert_eq!(fit_within(4000, 3000, MAX_PHOTO_SIDE), (2400, 1800));
+        assert_eq!(fit_within(3000, 4000, MAX_PHOTO_SIDE), (1800, 2400));
+        assert_eq!(fit_within(1200, 900, MAX_PHOTO_SIDE), (1200, 900));
+        assert_eq!(fit_within(4032, 3024, MAX_PHOTO_SIDE), (2400, 1800));
+        assert_eq!(fit_within(10000, 10, MAX_PHOTO_SIDE), (2400, 2));
+        assert_eq!(fit_within(100_000, 1, MAX_PHOTO_SIDE), (2400, 1));
+        for (w, h) in [(4001, 2999), (2401, 2401), (5000, 3333), (999, 7000)] {
+            let (a, b) = fit_within(w, h, MAX_PHOTO_SIDE);
+            assert!(a.max(b) <= MAX_PHOTO_SIDE);
+            // Aspect kept within one pixel of rounding.
+            let lhs = u64::from(a) * u64::from(h);
+            let rhs = u64::from(b) * u64::from(w);
+            assert!(
+                lhs.abs_diff(rhs) <= u64::from(w.max(h)),
+                "{w}x{h} -> {a}x{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn pairing_codes_use_the_alphabet() {
+        let c = pairing_code(&[0, 1, 31, 32, 255, 8, 9, 200]);
+        assert_eq!(c.len(), PAIRING_CODE_LEN);
+        assert!(c.bytes().all(|b| PAIRING_ALPHABET.contains(&b)));
+        assert!(!c.contains(['I', 'O', '0', '1']));
+        assert_eq!(normalize_code(" abcd-efgh "), "ABCDEFGH");
+    }
+}

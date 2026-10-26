@@ -1,0 +1,1000 @@
+//! The inbox: one SQLite file in the data folder. Expense fields, receipt bytes and
+//! the lists document are encrypted at rest with XChaCha20-Poly1305 (the primitive of
+//! `book-encryption.md`) under a 256-bit key kept in the operating system's credential
+//! store, or in `inbox.key` (owner-only) where there is none. Tokens are stored only
+//! as SHA-256 hashes.
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use mc_capture_api::{
+    ACK_RETENTION_SECS, COLLECTED_SHOWN, Device, ExpenseFields, InboxItem, ReceiptMeta, Submission,
+    SubmissionStatus,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+pub const DB_FILE: &str = "inbox.sqlite";
+pub const KEY_FILE: &str = "inbox.key";
+const KEYRING_SERVICE: &str = "MoneyKeep";
+/// Receipts never attached to a submission are removed after this long.
+const ORPHAN_SECS: i64 = 7 * 24 * 3600;
+
+pub type StoreResult<T> = Result<T, String>;
+
+fn db_err(e: rusqlite::Error) -> String {
+    format!("inbox database error: {e}")
+}
+
+/// Where the inbox key lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyHome {
+    /// The OS credential store when it works, else `inbox.key`.
+    Auto,
+    /// Always `inbox.key` (tests, or by choice).
+    File,
+}
+
+/// Random bytes from the operating system.
+pub fn random<const N: usize>() -> StoreResult<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).map_err(|e| format!("no random source: {e}"))?;
+    Ok(b)
+}
+
+/// A new id: 16 random bytes as 32 lower-case hex digits.
+pub fn new_id() -> StoreResult<String> {
+    Ok(hex(&random::<16>()?))
+}
+
+pub fn hex(b: &[u8]) -> String {
+    use std::fmt::Write;
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+}
+
+/// SHA-256 of a token (only hashes are stored).
+pub fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+/// A new bearer token: 32 random bytes, Base64URL without padding.
+pub fn new_token() -> StoreResult<Zeroizing<String>> {
+    let b = Zeroizing::new(random::<32>()?);
+    Ok(Zeroizing::new(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(*b),
+    ))
+}
+
+/// Equal byte strings, compared without stopping at the first difference.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a
+        .iter()
+        .zip(b)
+        .fold(0u8, |acc, (x, y)| acc | std::hint::black_box(x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
+/// Write `bytes` to `path` readable by the owner only (on Unix).
+pub fn write_private(path: &Path, bytes: &[u8]) -> StoreResult<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn keyring_id(dir: &Path) -> String {
+    let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let h = Sha256::digest(canon.to_string_lossy().as_bytes());
+    format!("capture-inbox:{}", hex(h.get(..8).unwrap_or(&[])))
+}
+
+fn decode_key(text: &str) -> StoreResult<Zeroizing<[u8; 32]>> {
+    let raw = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(text.trim())
+            .map_err(|_| "the inbox key is damaged".to_owned())?,
+    );
+    let arr: [u8; 32] = raw
+        .as_slice()
+        .try_into()
+        .map_err(|_| "the inbox key is damaged".to_owned())?;
+    Ok(Zeroizing::new(arr))
+}
+
+/// Load the inbox key, creating it on first use.
+pub fn load_key(dir: &Path, home: KeyHome) -> StoreResult<Zeroizing<[u8; 32]>> {
+    let file = dir.join(KEY_FILE);
+    if file.exists() {
+        let text = Zeroizing::new(
+            std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read {}: {e}", file.display()))?,
+        );
+        return decode_key(&text);
+    }
+    let entry = match home {
+        KeyHome::Auto => keyring::Entry::new(KEYRING_SERVICE, &keyring_id(dir)).ok(),
+        KeyHome::File => None,
+    };
+    if let Some(e) = &entry {
+        match e.get_password() {
+            Ok(text) => return decode_key(&Zeroizing::new(text)),
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => {}
+        }
+    }
+    let key = Zeroizing::new(random::<32>()?);
+    let text = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*key));
+    let in_store = entry.is_some_and(|e| {
+        e.set_password(&text).is_ok() && e.get_password().ok().as_deref() == Some(text.as_str())
+    });
+    if !in_store {
+        write_private(&file, text.as_bytes())?;
+    }
+    Ok(key)
+}
+
+/// Where the inbox key is kept, in words.
+pub fn key_location(dir: &Path) -> &'static str {
+    if dir.join(KEY_FILE).exists() {
+        "inbox.key file"
+    } else {
+        "credential store"
+    }
+}
+
+/// What a bearer token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRow {
+    pub id: String,
+    /// `desktop` or `device`.
+    pub kind: String,
+    pub name: String,
+    pub revoked: bool,
+}
+
+/// The result of a pairing attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairOutcome {
+    Paired,
+    Wrong,
+}
+
+/// A stored receipt's owner and state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptRow {
+    pub device_id: String,
+    pub submission_id: Option<String>,
+    pub collected: bool,
+    pub kind: String,
+}
+
+pub struct Store {
+    conn: Connection,
+    key: Zeroizing<[u8; 32]>,
+    path: PathBuf,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS token (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    hash BLOB NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    paired_at INTEGER NOT NULL,
+    last_seen INTEGER,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pairing (
+    id INTEGER PRIMARY KEY,
+    hash BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    wrong INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS receipt (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    data BLOB,
+    submission_id TEXT
+);
+CREATE TABLE IF NOT EXISTS submission (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    collected_at INTEGER,
+    delete_after INTEGER,
+    fields BLOB,
+    receipt_ids TEXT NOT NULL,
+    UNIQUE (device_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS lists (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    book_id TEXT NOT NULL,
+    data BLOB NOT NULL,
+    published_at INTEGER NOT NULL
+);
+";
+
+impl Store {
+    /// Open (creating if needed) the inbox in `dir`.
+    pub fn open(dir: &Path, home: KeyHome) -> StoreResult<Self> {
+        let key = load_key(dir, home)?;
+        let path = dir.join(DB_FILE);
+        let fresh = !path.exists();
+        if fresh {
+            write_private(&path, &[])?;
+        }
+        let conn = Connection::open(&path).map_err(db_err)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA secure_delete = ON; PRAGMA foreign_keys = ON;",
+        )
+        .map_err(db_err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(db_err)?;
+        conn.execute_batch(SCHEMA).map_err(db_err)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '1')",
+            [],
+        )
+        .map_err(db_err)?;
+        Ok(Self { conn, key, path })
+    }
+
+    fn cipher(&self) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305::new(self.key.as_ref().into())
+    }
+
+    /// Encrypt with a fresh random nonce; the result is nonce ‖ ciphertext.
+    fn seal(&self, aad: &str, plain: &[u8]) -> StoreResult<Vec<u8>> {
+        let nonce = random::<24>()?;
+        let ct = self
+            .cipher()
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plain,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| "encryption failed".to_owned())?;
+        let mut out = nonce.to_vec();
+        out.extend(ct);
+        Ok(out)
+    }
+
+    fn open_blob(&self, aad: &str, blob: &[u8]) -> StoreResult<Vec<u8>> {
+        let (nonce, ct) = blob
+            .split_at_checked(24)
+            .ok_or_else(|| "stored data is damaged".to_owned())?;
+        self.cipher()
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: ct,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| "stored data is damaged or the inbox key is wrong".to_owned())
+    }
+
+    // ----- tokens --------------------------------------------------------------------
+
+    /// Replace the desktop token's hash.
+    pub fn set_desktop_token(&self, hash: &[u8], now: i64) -> StoreResult<()> {
+        self.conn
+            .execute("DELETE FROM token WHERE kind = 'desktop'", [])
+            .map_err(db_err)?;
+        self.conn
+            .execute(
+                "INSERT INTO token (id, kind, hash, name, paired_at) VALUES (?1, 'desktop', ?2, 'desktop', ?3)",
+                params![new_id()?, hash, now],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn has_desktop_token(&self) -> StoreResult<bool> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM token WHERE kind = 'desktop'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .map_err(db_err)
+    }
+
+    /// Find a token by hash. Hashes are compared by the database's index lookup over
+    /// fixed-length SHA-256 values of 256-bit random tokens; a final constant-time
+    /// comparison guards the match itself.
+    pub fn find_token(&self, hash: &[u8]) -> StoreResult<Option<TokenRow>> {
+        let row: Option<(String, String, Vec<u8>, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, kind, hash, name, revoked FROM token WHERE hash = ?1",
+                params![hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(row.and_then(|(id, kind, stored, name, revoked)| {
+            ct_eq(&stored, hash).then_some(TokenRow {
+                id,
+                kind,
+                name,
+                revoked: revoked != 0,
+            })
+        }))
+    }
+
+    pub fn touch(&self, id: &str, now: i64) -> StoreResult<()> {
+        self.conn
+            .execute(
+                "UPDATE token SET last_seen = ?2 WHERE id = ?1",
+                params![id, now],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn add_device(&self, name: &str, hash: &[u8], now: i64) -> StoreResult<String> {
+        let id = new_id()?;
+        self.conn
+            .execute(
+                "INSERT INTO token (id, kind, hash, name, paired_at) VALUES (?1, 'device', ?2, ?3, ?4)",
+                params![id, hash, name, now],
+            )
+            .map_err(db_err)?;
+        Ok(id)
+    }
+
+    pub fn devices(&self) -> StoreResult<Vec<Device>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, name, paired_at, last_seen FROM token
+                 WHERE kind = 'device' AND revoked = 0 ORDER BY paired_at",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Device {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    paired_at: r.get(2)?,
+                    last_seen: r.get(3)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// Revoke a phone; false when there is no such phone.
+    pub fn revoke(&self, id: &str) -> StoreResult<bool> {
+        self.conn
+            .execute(
+                "UPDATE token SET revoked = 1 WHERE id = ?1 AND kind = 'device' AND revoked = 0",
+                params![id],
+            )
+            .map(|n| n > 0)
+            .map_err(db_err)
+    }
+
+    // ----- pairing -------------------------------------------------------------------
+
+    /// A new pairing code (earlier unused codes stop working).
+    pub fn new_pairing(&self, hash: &[u8], expires_at: i64) -> StoreResult<()> {
+        self.conn
+            .execute("UPDATE pairing SET done = 1 WHERE done = 0", [])
+            .map_err(db_err)?;
+        self.conn
+            .execute(
+                "INSERT INTO pairing (hash, expires_at) VALUES (?1, ?2)",
+                params![hash, expires_at],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Try a code against the active one: right → used up; wrong → counted, and the
+    /// fifth wrong try ends the code.
+    pub fn try_pair(&self, hash: &[u8], now: i64, max_wrong: u32) -> StoreResult<PairOutcome> {
+        let active: Option<(i64, Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, hash, wrong FROM pairing WHERE done = 0 AND expires_at > ?1
+                 ORDER BY id DESC LIMIT 1",
+                params![now],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((id, stored, wrong)) = active else {
+            return Ok(PairOutcome::Wrong);
+        };
+        if ct_eq(&stored, hash) {
+            self.conn
+                .execute("UPDATE pairing SET done = 1 WHERE id = ?1", params![id])
+                .map_err(db_err)?;
+            return Ok(PairOutcome::Paired);
+        }
+        let wrong = wrong + 1;
+        let done = i64::from(wrong >= i64::from(max_wrong));
+        self.conn
+            .execute(
+                "UPDATE pairing SET wrong = ?2, done = ?3 WHERE id = ?1",
+                params![id, wrong, done],
+            )
+            .map_err(db_err)?;
+        Ok(PairOutcome::Wrong)
+    }
+
+    // ----- receipts ------------------------------------------------------------------
+
+    /// Bytes held: receipts not yet purged.
+    pub fn inbox_bytes(&self) -> StoreResult<u64> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(bytes), 0) FROM receipt WHERE data IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| u64::try_from(n).unwrap_or(0))
+            .map_err(db_err)
+    }
+
+    pub fn add_receipt(
+        &self,
+        device: &str,
+        kind: &str,
+        content: &[u8],
+        width: u32,
+        height: u32,
+        now: i64,
+    ) -> StoreResult<ReceiptMeta> {
+        let id = new_id()?;
+        let sha = hex(&Sha256::digest(content));
+        let data = self.seal(&format!("receipt:{id}"), content)?;
+        self.conn
+            .execute(
+                "INSERT INTO receipt (id, device_id, created_at, kind, bytes, width, height, sha256, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    device,
+                    now,
+                    kind,
+                    i64::try_from(content.len()).unwrap_or(i64::MAX),
+                    width,
+                    height,
+                    sha,
+                    data
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(ReceiptMeta {
+            id,
+            kind: kind.to_owned(),
+            bytes: u64::try_from(content.len()).unwrap_or(0),
+            width,
+            height,
+            sha256: sha,
+        })
+    }
+
+    pub fn receipt(&self, id: &str) -> StoreResult<Option<ReceiptRow>> {
+        let row: Option<(String, Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT device_id, submission_id, kind FROM receipt WHERE id = ?1 AND data IS NOT NULL",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((device_id, submission_id, kind)) = row else {
+            return Ok(None);
+        };
+        let collected = match &submission_id {
+            Some(s) => self.status_of(s)? == Some(SubmissionStatus::Collected),
+            None => false,
+        };
+        Ok(Some(ReceiptRow {
+            device_id,
+            submission_id,
+            collected,
+            kind,
+        }))
+    }
+
+    pub fn receipt_bytes(&self, id: &str) -> StoreResult<Option<(String, Vec<u8>)>> {
+        let row: Option<(String, Option<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT kind, data FROM receipt WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((kind, Some(blob))) => Ok(Some((
+                kind,
+                self.open_blob(&format!("receipt:{id}"), &blob)?,
+            ))),
+            _ => Ok(None),
+        }
+    }
+
+    fn receipt_meta(&self, id: &str) -> StoreResult<Option<ReceiptMeta>> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, bytes, width, height, sha256 FROM receipt WHERE id = ?1 AND data IS NOT NULL",
+                params![id],
+                |r| {
+                    Ok(ReceiptMeta {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        bytes: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                        width: r.get(3)?,
+                        height: r.get(4)?,
+                        sha256: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    pub fn delete_receipt(&self, id: &str) -> StoreResult<()> {
+        self.conn
+            .execute("DELETE FROM receipt WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    // ----- submissions ---------------------------------------------------------------
+
+    fn status_of(&self, id: &str) -> StoreResult<Option<SubmissionStatus>> {
+        let s: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT status FROM submission WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(s.map(|s| {
+            if s == "collected" {
+                SubmissionStatus::Collected
+            } else {
+                SubmissionStatus::Waiting
+            }
+        }))
+    }
+
+    fn row_to_submission(
+        &self,
+        r: (
+            String,
+            String,
+            i64,
+            String,
+            Option<i64>,
+            Option<Vec<u8>>,
+            String,
+        ),
+    ) -> StoreResult<Submission> {
+        let (id, client_id, created_at, status, collected_at, fields, receipts) = r;
+        let fields = match fields {
+            Some(b) => serde_json::from_slice(&self.open_blob(&format!("submission:{id}"), &b)?)
+                .map_err(|e| e.to_string())?,
+            None => ExpenseFields::default(),
+        };
+        Ok(Submission {
+            id,
+            client_id,
+            status: if status == "collected" {
+                SubmissionStatus::Collected
+            } else {
+                SubmissionStatus::Waiting
+            },
+            created_at,
+            collected_at,
+            fields,
+            receipt_ids: serde_json::from_str(&receipts).unwrap_or_default(),
+        })
+    }
+
+    fn query_submissions(
+        &self,
+        sql: &str,
+        p: impl rusqlite::Params,
+    ) -> StoreResult<Vec<Submission>> {
+        let mut st = self.conn.prepare(sql).map_err(db_err)?;
+        let rows = st
+            .query_map(p, |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        rows.into_iter()
+            .map(|r| self.row_to_submission(r))
+            .collect()
+    }
+
+    const COLS: &'static str =
+        "id, client_id, created_at, status, collected_at, fields, receipt_ids";
+
+    pub fn submission(&self, device: &str, id: &str) -> StoreResult<Option<Submission>> {
+        Ok(self
+            .query_submissions(
+                &format!(
+                    "SELECT {} FROM submission WHERE id = ?1 AND device_id = ?2",
+                    Self::COLS
+                ),
+                params![id, device],
+            )?
+            .pop())
+    }
+
+    pub fn by_client_id(&self, device: &str, client_id: &str) -> StoreResult<Option<Submission>> {
+        Ok(self
+            .query_submissions(
+                &format!(
+                    "SELECT {} FROM submission WHERE client_id = ?1 AND device_id = ?2",
+                    Self::COLS
+                ),
+                params![client_id, device],
+            )?
+            .pop())
+    }
+
+    fn link_receipts(&self, sub: &str, ids: &[String]) -> StoreResult<()> {
+        self.conn
+            .execute(
+                "UPDATE receipt SET submission_id = NULL WHERE submission_id = ?1",
+                params![sub],
+            )
+            .map_err(db_err)?;
+        for r in ids {
+            self.conn
+                .execute(
+                    "UPDATE receipt SET submission_id = ?1 WHERE id = ?2",
+                    params![sub, r],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    pub fn add_submission(
+        &self,
+        device: &str,
+        client_id: &str,
+        fields: &ExpenseFields,
+        receipt_ids: &[String],
+        now: i64,
+    ) -> StoreResult<Submission> {
+        let id = new_id()?;
+        let plain = serde_json::to_vec(fields).map_err(|e| e.to_string())?;
+        let blob = self.seal(&format!("submission:{id}"), &plain)?;
+        let ids = serde_json::to_string(receipt_ids).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO submission (id, device_id, client_id, created_at, status, fields, receipt_ids)
+                 VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?6)",
+                params![id, device, client_id, now, blob, ids],
+            )
+            .map_err(db_err)?;
+        self.link_receipts(&id, receipt_ids)?;
+        Ok(Submission {
+            id,
+            client_id: client_id.to_owned(),
+            status: SubmissionStatus::Waiting,
+            created_at: now,
+            collected_at: None,
+            fields: fields.clone(),
+            receipt_ids: receipt_ids.to_vec(),
+        })
+    }
+
+    pub fn update_submission(
+        &self,
+        id: &str,
+        fields: &ExpenseFields,
+        receipt_ids: &[String],
+    ) -> StoreResult<()> {
+        let plain = serde_json::to_vec(fields).map_err(|e| e.to_string())?;
+        let blob = self.seal(&format!("submission:{id}"), &plain)?;
+        let ids = serde_json::to_string(receipt_ids).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE submission SET fields = ?2, receipt_ids = ?3 WHERE id = ?1 AND status = 'waiting'",
+                params![id, blob, ids],
+            )
+            .map_err(db_err)?;
+        self.link_receipts(id, receipt_ids)
+    }
+
+    /// Delete a waiting submission and its receipts.
+    pub fn delete_submission(&self, id: &str) -> StoreResult<()> {
+        self.conn
+            .execute("DELETE FROM receipt WHERE submission_id = ?1", params![id])
+            .map_err(db_err)?;
+        self.conn
+            .execute(
+                "DELETE FROM submission WHERE id = ?1 AND status = 'waiting'",
+                params![id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Take a receipt out of its waiting submission's list.
+    pub fn detach_receipt(&self, sub: &str, receipt: &str) -> StoreResult<()> {
+        let ids: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT receipt_ids FROM submission WHERE id = ?1",
+                params![sub],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some(ids) = ids {
+            let mut v: Vec<String> = serde_json::from_str(&ids).unwrap_or_default();
+            v.retain(|x| x != receipt);
+            self.conn
+                .execute(
+                    "UPDATE submission SET receipt_ids = ?2 WHERE id = ?1",
+                    params![sub, serde_json::to_string(&v).map_err(|e| e.to_string())?],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// A phone's waiting submissions and its last collected ones.
+    pub fn for_device(&self, device: &str) -> StoreResult<(Vec<Submission>, Vec<Submission>)> {
+        let waiting = self.query_submissions(
+            &format!(
+                "SELECT {} FROM submission WHERE device_id = ?1 AND status = 'waiting' ORDER BY created_at",
+                Self::COLS
+            ),
+            params![device],
+        )?;
+        let collected = self.query_submissions(
+            &format!(
+                "SELECT {} FROM submission WHERE device_id = ?1 AND status = 'collected'
+                 ORDER BY collected_at DESC LIMIT {COLLECTED_SHOWN}",
+                Self::COLS
+            ),
+            params![device],
+        )?;
+        Ok((waiting, collected))
+    }
+
+    /// Every waiting submission with its receipts, for the desktop.
+    pub fn inbox(&self) -> StoreResult<Vec<InboxItem>> {
+        let mut st = self
+            .conn
+            .prepare(&format!(
+                "SELECT {}, s.device_id, COALESCE(t.name, '') FROM submission s
+                 LEFT JOIN token t ON t.id = s.device_id
+                 WHERE s.status = 'waiting' ORDER BY s.created_at",
+                Self::COLS
+                    .split(", ")
+                    .map(|c| format!("s.{c}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+            .map_err(db_err)?;
+        type Row = (
+            (
+                String,
+                String,
+                i64,
+                String,
+                Option<i64>,
+                Option<Vec<u8>>,
+                String,
+            ),
+            String,
+            String,
+        );
+        let rows: Vec<Row> = st
+            .query_map([], |r| {
+                Ok((
+                    (
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ),
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for (row, device_id, device_name) in rows {
+            let s = self.row_to_submission(row)?;
+            let mut receipts = Vec::new();
+            for r in &s.receipt_ids {
+                if let Some(m) = self.receipt_meta(r)? {
+                    receipts.push(m);
+                }
+            }
+            out.push(InboxItem {
+                id: s.id,
+                client_id: s.client_id,
+                device_id,
+                device_name,
+                submitted_at: s.created_at,
+                fields: s.fields,
+                receipts,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Mark a submission collected; false when there is no such submission.
+    pub fn ack(&self, id: &str, now: i64) -> StoreResult<bool> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE submission SET status = 'collected', collected_at = ?2, delete_after = ?3
+                 WHERE id = ?1 AND status = 'waiting'",
+                params![id, now, now + ACK_RETENTION_SECS],
+            )
+            .map_err(db_err)?;
+        if n > 0 {
+            return Ok(true);
+        }
+        Ok(self.status_of(id)?.is_some())
+    }
+
+    // ----- lists ---------------------------------------------------------------------
+
+    pub fn put_lists(&self, book_id: &str, json: &[u8], now: i64) -> StoreResult<()> {
+        let blob = self.seal("lists", json)?;
+        self.conn
+            .execute(
+                "INSERT INTO lists (id, book_id, data, published_at) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET book_id = excluded.book_id, data = excluded.data,
+                 published_at = excluded.published_at",
+                params![book_id, blob, now],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn lists(&self) -> StoreResult<Option<(String, Vec<u8>, i64)>> {
+        let row: Option<(String, Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT book_id, data, published_at FROM lists WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((b, blob, at)) => Ok(Some((b, self.open_blob("lists", &blob)?, at))),
+            None => Ok(None),
+        }
+    }
+
+    // ----- housekeeping --------------------------------------------------------------
+
+    /// Remove the bytes and fields of submissions acknowledged over 24 hours ago,
+    /// orphaned receipts, old pairing codes, and collected entries beyond the last 50
+    /// per phone.
+    pub fn purge(&self, now: i64) -> StoreResult<()> {
+        let c = &self.conn;
+        c.execute(
+            "DELETE FROM receipt WHERE submission_id IN
+               (SELECT id FROM submission WHERE status = 'collected' AND delete_after <= ?1)",
+            params![now],
+        )
+        .map_err(db_err)?;
+        c.execute(
+            "UPDATE submission SET fields = NULL, receipt_ids = '[]'
+             WHERE status = 'collected' AND delete_after <= ?1 AND fields IS NOT NULL",
+            params![now],
+        )
+        .map_err(db_err)?;
+        c.execute(
+            "DELETE FROM receipt WHERE submission_id IS NULL AND created_at <= ?1",
+            params![now - ORPHAN_SECS],
+        )
+        .map_err(db_err)?;
+        c.execute(
+            "DELETE FROM pairing WHERE expires_at <= ?1",
+            params![now - 3600],
+        )
+        .map_err(db_err)?;
+        c.execute(
+            &format!(
+                "DELETE FROM submission WHERE status = 'collected' AND fields IS NULL AND id NOT IN
+                   (SELECT id FROM (SELECT id, ROW_NUMBER() OVER
+                      (PARTITION BY device_id ORDER BY collected_at DESC) AS n
+                    FROM submission WHERE status = 'collected') WHERE n <= {COLLECTED_SHOWN})"
+            ),
+            [],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Counts for `moneykeep-server status`: (phones, waiting, inbox bytes).
+    pub fn counts(&self) -> StoreResult<(usize, usize, u64)> {
+        let devices = self.devices()?.len();
+        let waiting: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM submission WHERE status = 'waiting'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok((
+            devices,
+            usize::try_from(waiting).unwrap_or(0),
+            self.inbox_bytes()?,
+        ))
+    }
+}

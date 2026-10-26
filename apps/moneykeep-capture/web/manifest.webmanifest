@@ -1,0 +1,8 @@
+{
+  "name": "MoneyKeep capture",
+  "short_name": "Capture",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f6f2",
+  "theme_color": "#1f6f5c"
+}

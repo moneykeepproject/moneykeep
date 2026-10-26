@@ -1,0 +1,10 @@
+# Trunk (https://trunkrs.dev) builds the phone client into dist/:
+#   trunk build --release
+# Then deploy dist/ with the Pages Function in web/functions (see
+# docs/deploy/phone-capture.md).
+[build]
+target = "index.html"
+dist = "dist"
+# Stable file names: web/start.js imports moneykeep-capture.js (no inline loader
+# script is needed, so the Content-Security-Policy can forbid inline scripts).
+filehash = false

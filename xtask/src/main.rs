@@ -1,6 +1,7 @@
 //! `cargo xtask <task>`
 //!
-//! - `ci`        fmt check, clippy (warnings denied), tests, layering, licence policy
+//! - `ci`        fmt check, clippy (warnings denied), tests, layering, wasm build of the
+//!   phone client, Pages Function test, licence policy
 //! - `layering`  layering check only
 
 #![allow(clippy::print_stdout)]
@@ -41,11 +42,93 @@ fn ci() -> Result<(), String> {
             "warnings",
         ],
     )?;
+    // The phone client's browser layer, type-checked natively (mobile-capture.md).
+    cargo(
+        "clippy (capture web layer)",
+        &[
+            "clippy",
+            "-p",
+            "moneykeep-capture",
+            "--features",
+            "web-check",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     cargo("test", &["test", "--workspace"])?;
     step("layering", layering::check)?;
+    wasm_build()?;
+    pages_function_test()?;
     licence_policy()?;
     println!("\nxtask ci: all checks passed");
     Ok(())
+}
+
+const WASM: &str = "wasm32-unknown-unknown";
+
+/// Whether the standard library for `target` is installed in the active toolchain.
+fn target_installed(target: &str) -> bool {
+    Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .is_some_and(|root| {
+            std::path::Path::new(&root)
+                .join("lib/rustlib")
+                .join(target)
+                .join("lib")
+                .is_dir()
+        })
+}
+
+/// mobile-capture.md AT17: build the phone client for wasm32, installing the target
+/// when it is missing; skipped with a clear message only when it cannot be installed.
+fn wasm_build() -> Result<(), String> {
+    if !target_installed(WASM) {
+        let added = Command::new("rustup")
+            .args(["target", "add", WASM])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !added || !target_installed(WASM) {
+            println!(
+                "==> wasm build: SKIPPED (the {WASM} target is not installed and `rustup target add {WASM}` failed in this environment; the browser layer was type-checked natively with --features web-check)"
+            );
+            return Ok(());
+        }
+    }
+    cargo(
+        "wasm build",
+        &["build", "-p", "moneykeep-capture", "--target", WASM],
+    )
+}
+
+/// mobile-capture.md AT18: the Pages Function's tests, with Node when available.
+fn pages_function_test() -> Result<(), String> {
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_node {
+        println!(
+            "==> pages function test: SKIPPED (Node.js is not installed; apps/moneykeep-capture/web/functions/api/[[path]].js is untested here)"
+        );
+        return Ok(());
+    }
+    println!("==> pages function test");
+    let status = Command::new("node")
+        .args(["--test", "apps/moneykeep-capture/tests-js/proxy.test.mjs"])
+        .status()
+        .map_err(|e| format!("pages function test: failed to start node: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("pages function test failed".into())
+    }
 }
 
 fn licence_policy() -> Result<(), String> {

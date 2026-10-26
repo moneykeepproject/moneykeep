@@ -8,3 +8,6 @@
 # Reference documents (third-party copyright; never commit)
 /OFX-*.pdf
 /references/
+
+# Trunk output of the phone client
+/apps/moneykeep-capture/dist/

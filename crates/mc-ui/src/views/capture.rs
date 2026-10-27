@@ -12,14 +12,25 @@ use super::widgets::{self, Json};
 
 /// What a background job is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Test,
     Pair,
     Devices,
     Revoke,
     Collect { report: bool },
     Publish,
+    // Guided setup and the status light (revision 29).
+    Check,
+    Plan,
+    Apply,
+    Status { dialog: bool },
+    QrCode,
+    Remove,
+    Start,
 }
+
+/// How often the status light checks while the app is open (seconds).
+const STATUS_EVERY: f64 = 60.0;
 
 /// The pairing code on show.
 #[derive(Debug, Clone)]
@@ -51,6 +62,17 @@ pub(crate) struct CaptureState {
     lists_hash: Option<String>,
     /// Revoke confirmation: (device id, name).
     confirm_revoke: Option<(String, String)>,
+    /// The setup dialog (revision 29).
+    pub(crate) setup: super::capture_setup::SetupDialog,
+    /// The last `capture.status` answer (the light).
+    pub(crate) light: Option<Value>,
+    /// Generation at which "set up" was last read, and the answer.
+    pub(crate) status_gen: u64,
+    set_up: bool,
+    last_status: Option<f64>,
+    /// Remove phone capture: what will go, and a token typed when none is stored.
+    confirm_remove: Option<(Vec<String>, bool)>,
+    remove_token: String,
 }
 
 /// Forget per-book state (a new book was opened).
@@ -62,19 +84,19 @@ fn module_on(app: &mut App) -> bool {
     super::sales::module_on(app, super::expenses::MODULE)
 }
 
-fn settings_json(app: &mut App) -> Value {
+pub(crate) fn settings_json(app: &mut App) -> Value {
     app.backend
         .invoke("capture.settings", json!({}))
         .unwrap_or(Value::Null)
 }
 
-fn busy(app: &App, kind: Kind) -> bool {
+pub(crate) fn busy(app: &App, kind: Kind) -> bool {
     app.capture.jobs.iter().any(|(_, k)| *k == kind)
 }
 
 /// Start a capture command in the background (or at once on backends without
 /// background jobs).
-fn start(app: &mut App, cmd: &str, args: Value, kind: Kind) {
+pub(crate) fn start(app: &mut App, cmd: &str, args: Value, kind: Kind) {
     match app.backend.net_start(cmd, args.clone()) {
         Ok(id) => app.capture.jobs.push((id, kind)),
         Err(e) if e.code == "unsupported" => {
@@ -102,6 +124,27 @@ pub(crate) fn has_jobs(app: &App) -> bool {
 
 fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
     match (kind, out) {
+        (
+            Kind::Check | Kind::Plan | Kind::Apply | Kind::QrCode | Kind::Status { dialog: true },
+            out,
+        ) => {
+            super::capture_setup::finished(app, kind, out);
+        }
+        (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
+        (Kind::Status { dialog: false }, Err(_)) => {}
+        (Kind::Start, Ok(_)) => {
+            app.notify("The capture server was started.");
+            app.capture.last_status = None;
+        }
+        (Kind::Remove, Ok(_)) => {
+            app.notify("Phone capture was removed.");
+            app.generation += 1;
+            app.capture.setup = super::capture_setup::SetupDialog::default();
+            app.capture.light = None;
+            app.capture.status_gen = 0;
+            app.capture.url = None;
+            app.capture.devices = None;
+        }
         (Kind::Test, Ok(v)) => {
             let n = v.at("devices").as_u64().unwrap_or(0);
             let s = if n == 1 { "" } else { "s" };
@@ -182,7 +225,35 @@ fn plural(n: u64) -> &'static str {
 /// automatic collection is on; and publish the lists a minute after the book changes.
 pub(crate) fn scheduled(app: &mut App, now: f64) {
     if !module_on(app) {
+        // Phone capture is off with its module: no light.
+        app.capture.set_up = false;
+        app.capture.status_gen = 0;
         return;
+    }
+    // The status light: whether phone capture is set up, then a check every minute.
+    if app.capture.status_gen != app.generation {
+        app.capture.status_gen = app.generation;
+        let s = settings_json(app);
+        app.capture.set_up = s.at("configured").as_bool() == Some(true)
+            || s.at("setup").at("complete").as_bool() == Some(true);
+        if !app.capture.set_up {
+            app.capture.light = None;
+        }
+    }
+    if app.capture.set_up
+        && app
+            .capture
+            .last_status
+            .is_none_or(|t| crate::layout::elapsed(now, t, STATUS_EVERY))
+        && !busy(app, Kind::Status { dialog: false })
+    {
+        app.capture.last_status = Some(now);
+        start(
+            app,
+            "capture.status",
+            json!({}),
+            Kind::Status { dialog: false },
+        );
     }
     let minutes = app
         .backend
@@ -241,6 +312,13 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     ));
     ui.add_space(8.0);
     let s = settings_json(app);
+    status_and_setup(app, ui, &s);
+    ui.separator();
+    ui.label(RichText::new("Connection").strong());
+    ui.label(widgets::secondary(
+        ui,
+        "Filled in by the setup; you can also enter a server you set up yourself (see the deployment guide).",
+    ));
     if app.capture.url.is_none() {
         app.capture.url = Some(s.str("url").to_owned());
     }
@@ -433,6 +511,168 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// The big status light, Check now / Start server, and the setup buttons.
+fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
+    let setup = s.at("setup");
+    let off = json!({"state": "grey", "text": "Phone capture is off",
+                     "accessible_name": "Phone capture status: Phone capture is off"});
+    let status = if app.capture.set_up {
+        app.capture.light.clone().unwrap_or_else(|| {
+            json!({"state": "grey", "text": "Checking…", "accessible_name": "Phone capture status: Checking…"})
+        })
+    } else {
+        off
+    };
+    ui.horizontal(|ui| {
+        let resp = super::capture_setup::light(
+            ui,
+            status.str("state"),
+            32.0,
+            status.str("accessible_name"),
+        );
+        resp.on_hover_text(super::capture_setup::tooltip(&status));
+        ui.label(RichText::new(status.str("text")).strong().size(18.0));
+    });
+    for p in status.list("problems").iter().skip(1) {
+        ui.label(p.as_str().unwrap_or(""));
+    }
+    ui.horizontal(|ui| {
+        if app.capture.set_up {
+            let checking = busy(app, Kind::Status { dialog: false });
+            if ui
+                .add_enabled(!checking, egui::Button::new("Check now"))
+                .clicked()
+            {
+                app.capture.last_status = Some(ui.input(|i| i.time));
+                start(
+                    app,
+                    "capture.status",
+                    json!({}),
+                    Kind::Status { dialog: false },
+                );
+            }
+            if checking {
+                ui.add(egui::Spinner::new());
+            }
+        }
+        if status.at("can_start").as_bool() == Some(true)
+            && ui
+                .add_enabled(
+                    !busy(app, Kind::Start),
+                    crate::theme::primary("Start server"),
+                )
+                .clicked()
+        {
+            start(app, "capture.start_server", json!({}), Kind::Start);
+        }
+    });
+    if app.capture.set_up {
+        ui.label(widgets::secondary(
+            ui,
+            super::capture_setup::tooltip(&status),
+        ));
+    }
+    ui.add_space(6.0);
+    let complete = setup.at("complete").as_bool() == Some(true);
+    ui.horizontal(|ui| {
+        if !complete {
+            let label = if setup.at("started").as_bool() == Some(true) {
+                "Continue setting up phone capture…"
+            } else {
+                "Set up phone capture…"
+            };
+            if ui.add(crate::theme::primary(label)).clicked() {
+                super::capture_setup::open(app, None);
+            }
+        } else {
+            if ui.button("Change address or emails…").clicked() {
+                super::capture_setup::open(app, Some(2));
+            }
+            if ui.button("Pair a phone with a QR code…").clicked() {
+                super::capture_setup::open_pairing(app);
+            }
+        }
+        if setup.at("started").as_bool() == Some(true)
+            && ui.button("Remove phone capture…").clicked()
+        {
+            let list: Vec<String> = setup
+                .list("resources")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let needs_token = setup.at("has_cloudflare_token").as_bool() != Some(true);
+            app.capture.confirm_remove = Some((list, needs_token));
+        }
+    });
+    if complete {
+        ui.label(widgets::secondary(
+            ui,
+            format!("Phone address: https://{}", setup.str("address")),
+        ));
+    }
+}
+
+/// The status light for the top bar, while phone capture is set up.
+pub(crate) fn top_light(app: &App) -> Option<Value> {
+    if !app.capture.set_up {
+        return None;
+    }
+    Some(app.capture.light.clone().unwrap_or_else(|| {
+        json!({"state": "grey", "text": "Checking phone capture…",
+               "accessible_name": "Phone capture status: Checking phone capture…"})
+    }))
+}
+
+/// The removal confirmation.
+fn remove_dialog(app: &mut App, ui: &mut Ui) {
+    let Some((list, needs_token)) = app.capture.confirm_remove.clone() else {
+        return;
+    };
+    let (mut go, mut cancel) = (false, false);
+    anchored(ui, "capture-remove").show(ui.ctx(), |ui| {
+        ui.heading("Remove phone capture?");
+        ui.label("MoneyKeep will delete these, then forget the server address:");
+        for item in &list {
+            ui.label(format!("• {item}"));
+        }
+        if needs_token {
+            ui.add_space(6.0);
+            ui.label("A Cloudflare API token is needed (the one used for setup was deleted):");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.capture.remove_token)
+                    .password(true)
+                    .desired_width(320.0),
+            )
+            .accessible_name("Cloudflare API token");
+        }
+        ui.horizontal(|ui| {
+            let working = busy(app, Kind::Remove);
+            let ready = !needs_token || !app.capture.remove_token.trim().is_empty();
+            go = ui
+                .add_enabled(ready && !working, crate::theme::primary("Remove"))
+                .clicked();
+            cancel = ui.button("Cancel").clicked();
+            if working {
+                ui.add(egui::Spinner::new());
+            }
+        });
+    });
+    if go {
+        let token = std::mem::take(&mut app.capture.remove_token);
+        let args = if token.trim().is_empty() {
+            json!({})
+        } else {
+            json!({"token": token.trim()})
+        };
+        start(app, "capture.setup_remove", args, Kind::Remove);
+        app.capture.confirm_remove = None;
+    } else if cancel {
+        app.capture.confirm_remove = None;
+        app.capture.remove_token.clear();
+    }
+}
+
 /// "2026-10-23" of Unix seconds ("—" when unknown).
 fn epoch_date(secs: Option<i64>) -> String {
     match secs {
@@ -441,8 +681,11 @@ fn epoch_date(secs: Option<i64>) -> String {
     }
 }
 
-/// The pairing code pop-up and the revoke confirmation.
+/// The pairing code pop-up, the revoke confirmation, the setup dialog and the
+/// removal confirmation.
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    super::capture_setup::dialog(app, ui);
+    remove_dialog(app, ui);
     let now = ui.input(|i| i.time);
     if let Some((code, secs, url)) = app.capture.pair_new.take() {
         app.capture.pair = Some(PairShown {

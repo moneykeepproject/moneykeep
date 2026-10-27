@@ -2250,6 +2250,7 @@ impl Registry {
             "waiting": desktop.as_ref().map(|d| d.waiting),
             "last_activity": desktop.as_ref().and_then(|d| d.last_activity),
             "checked_at": c.now(),
+            "utc_offset_secs": c.utc_offset_secs,
             "can_start": false,
         });
         let Some(local) = local else {
@@ -2411,7 +2412,7 @@ fn plan_of(
                 let config = cfg.result.get("config").cloned().filter(Value::is_object);
                 if !remote && config.is_none() {
                     problems.push(format!(
-                        "The tunnel \"{}\" is managed by a configuration file on its device, so MoneyKeep can't add the address to it: add {hostname} → {origin} there (see the guide), or create a new tunnel.",
+                        "The tunnel \"{}\" is managed by a configuration file on its device, so MoneyKeep can't add the address to it: add a rule for {hostname} with the service {origin} there (see the guide), or create a new tunnel.",
                         str_of(&t.result, "name")
                     ));
                 }
@@ -2482,14 +2483,14 @@ fn plan_of(
                 ));
             }
             actions.push(format!(
-                "Add {hostname} → {origin} to the tunnel \"{}\", keeping its rules (before the catch-all)",
+                "Send {hostname} to {origin} through the tunnel \"{}\", keeping its rules (before the catch-all)",
                 t.name
             ));
         }
     }
     if tunnel.is_none() {
         actions.push(format!(
-            "Route {hostname} → {origin} in the tunnel's settings"
+            "Route {hostname} to {origin} in the tunnel's settings"
         ));
     }
     if mem.dns_ours.is_none() {
@@ -2628,7 +2629,7 @@ pub mod testing {
         pub accounts: Vec<(String, String)>,
         /// (id, name, account id)
         pub zones: Vec<(String, String, String)>,
-        /// id → (name, config, remote_config)
+        /// id to (name, config, remote_config)
         pub tunnels: BTreeMap<String, (String, Value, bool)>,
         pub dns: BTreeMap<String, Value>,
         pub apps: BTreeMap<String, Value>,

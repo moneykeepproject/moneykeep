@@ -284,6 +284,12 @@ impl DesktopApp {
                 }
             }
             AppEvent::BookClosed => self.pdf_copies.clear(),
+            AppEvent::OpenLink { url } => {
+                if let Err(e) = open_link(&url) {
+                    self.app
+                        .watch_reported(&format!("Couldn't open {url}: {e}"));
+                }
+            }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {
@@ -484,6 +490,28 @@ fn main() -> eframe::Result {
     event_loop
         .run_app(&mut app)
         .map_err(eframe::Error::WinitEventLoop)
+}
+
+/// Open a Cloudflare page in the default browser (phone capture setup,
+/// app-desktop.md revision 29). Only Cloudflare's dashboard and documentation
+/// addresses are opened.
+fn open_link(url: &str) -> Result<(), String> {
+    let allowed = [
+        "https://dash.cloudflare.com/",
+        "https://developers.cloudflare.com/",
+    ];
+    if !allowed.iter().any(|a| url.starts_with(a)) || url.contains(['"', '\'', ' ', '&', '|', '^'])
+    {
+        return Err("this address is not opened by MoneyKeep".into());
+    }
+    let mut cmd = if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer")
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

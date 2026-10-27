@@ -17,7 +17,12 @@ png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# QR codes for pairing a phone (mobile-capture.md revision 2 B7; ISO/IEC 18004).
+qrcodegen = "1.8"
+
 [dev-dependencies]
+# Decodes the pairing QR code in tests (mobile-capture.md AT26).
+rqrr = "0.10"
 egui_kittest.workspace = true
 # Phone capture (revision 28, AT179): the real capture server on 127.0.0.1 and the
 # desktop's fetcher.

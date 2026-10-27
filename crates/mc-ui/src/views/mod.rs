@@ -6,6 +6,7 @@ mod accounts;
 mod budget;
 mod calculator;
 mod capture;
+mod capture_setup;
 mod charts;
 mod connections;
 mod corporate;
@@ -152,6 +153,10 @@ pub enum AppEvent {
     /// The open book was closed: the app deletes this session's temporary copies of
     /// PDF receipts (expenses.md revision 2).
     BookClosed,
+    /// Open a Cloudflare page in the browser (phone capture setup, revision 29); the
+    /// app opens only `https://dash.cloudflare.com/` and
+    /// `https://developers.cloudflare.com/` addresses.
+    OpenLink { url: String },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -1279,8 +1284,19 @@ impl App {
             }
             items.extend([("Accounts", View::Accounts), ("History", View::History)]);
             self.nav_items(ui, &current, &items);
-            // Calculator, Settings and Close book at the far right.
-            icons::push_right(ui, 3);
+            // The phone capture light (revision 29), Calculator, Settings and Close
+            // book at the far right.
+            let light = capture::top_light(self);
+            icons::push_right(ui, if light.is_some() { 4 } else { 3 });
+            if let Some(v) = light {
+                let resp = capture_setup::light(ui, v.str("state"), 18.0, v.str("accessible_name"))
+                    .on_hover_text(capture_setup::tooltip(&v));
+                if resp.clicked() {
+                    self.config.settings_section = "Phone capture".to_owned();
+                    self.emit(AppEvent::ConfigChanged);
+                    self.navigate(View::Settings);
+                }
+            }
             if icons::icon_button(
                 ui,
                 icons::Icon::Calculator,

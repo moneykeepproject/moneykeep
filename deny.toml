@@ -14,6 +14,9 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    # Owner decision 2026-10-27: Boost Software License allowed in general
+    # (needed by the system clipboard support, app-desktop.md revision 30).
+    "BSL-1.0",
 ]
 confidence-threshold = 0.9
 # The allowlist is policy, not inventory: entries need not be in use yet.

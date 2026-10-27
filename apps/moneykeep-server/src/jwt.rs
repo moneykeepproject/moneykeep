@@ -32,6 +32,8 @@ pub enum JwtError {
     Audience,
     /// Expired or not yet valid beyond the leeway (often a wrong clock).
     Time,
+    /// Neither a person's email nor a service token's Client ID.
+    Identity,
     Certs(String),
 }
 
@@ -48,6 +50,7 @@ impl JwtError {
             Self::Time => format!(
                 "access token outside its validity time (beyond {JWT_LEEWAY_SECS} s leeway) - check this computer's clock"
             ),
+            Self::Identity => "access token names neither a person nor a service token".into(),
             Self::Certs(e) => format!("access certificates could not be fetched: {e}"),
         }
     }
@@ -77,6 +80,23 @@ struct Claims {
     exp: Option<i64>,
     #[serde(default)]
     nbf: Option<i64>,
+    #[serde(default)]
+    email: Option<String>,
+    /// A service token's Client ID (absent for people).
+    #[serde(default)]
+    common_name: Option<String>,
+}
+
+/// Who an Access token stands for. Cloudflare's "Application token" documentation
+/// (https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+/// says a person's token carries `email`, while a service token's carries
+/// `common_name` (its Client ID) and no `email`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Identity {
+    /// A person who signed in (the phone).
+    User,
+    /// A service token, with its Client ID (the desktop's status check).
+    Service(String),
 }
 
 #[derive(Deserialize)]
@@ -165,8 +185,8 @@ impl Verifier {
         self.cache.lock().ok()?.keys.get(kid).cloned()
     }
 
-    /// Check a token at time `now` (Unix seconds).
-    pub fn verify(&self, token: &str, now: i64) -> Result<(), JwtError> {
+    /// Check a token at time `now` (Unix seconds); returns who it stands for.
+    pub fn verify(&self, token: &str, now: i64) -> Result<Identity, JwtError> {
         let mut parts = token.trim().split('.');
         let (Some(h), Some(p), Some(s), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -228,7 +248,12 @@ impl Verifier {
         if claims.nbf.is_some_and(|nbf| now + JWT_LEEWAY_SECS < nbf) {
             return Err(JwtError::Time);
         }
-        Ok(())
+        let email = claims.email.as_deref().map(str::trim).unwrap_or("");
+        match claims.common_name.as_deref().map(str::trim) {
+            Some(cn) if email.is_empty() && !cn.is_empty() => Ok(Identity::Service(cn.to_owned())),
+            _ if !email.is_empty() => Ok(Identity::User),
+            _ => Err(JwtError::Identity),
+        }
     }
 }
 

@@ -10,6 +10,7 @@
 pub mod config;
 pub mod jwt;
 pub mod limits;
+pub mod phone_app;
 pub mod store;
 pub mod testing;
 
@@ -23,7 +24,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub use config::Config;
-pub use jwt::{CertsSource, HttpCerts, Verifier};
+pub use jwt::{CertsSource, HttpCerts, Identity, Verifier};
+pub use phone_app::PhoneApp;
+
+/// This program's version (reported by `/api/v1/health`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use store::{KeyHome, Store};
 
 /// Where log lines go (standard error by default).
@@ -67,6 +72,8 @@ pub struct Options {
     pub clock: Arc<Clock>,
     /// Worker threads.
     pub threads: usize,
+    /// The phone app served at `/`; `None` serves the "not built in" page.
+    pub phone_app: Option<PhoneApp>,
 }
 
 impl std::fmt::Debug for Options {
@@ -97,6 +104,7 @@ impl Options {
             log: stderr_log(),
             clock: Arc::new(Clock::default()),
             threads: 4,
+            phone_app: PhoneApp::embedded(),
         })
     }
 }
@@ -109,6 +117,7 @@ pub(crate) struct State {
     pub log: Log,
     pub clock: Arc<Clock>,
     pub last_purge: AtomicI64,
+    pub phone_app: Option<PhoneApp>,
 }
 
 /// A running server; stops when dropped.
@@ -195,6 +204,7 @@ pub fn start(opts: Options) -> Result<Running, String> {
         log: opts.log,
         clock: opts.clock,
         last_purge: AtomicI64::new(0),
+        phone_app: opts.phone_app,
     });
     let stopping = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();

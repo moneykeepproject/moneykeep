@@ -12,6 +12,7 @@ use mc_capture_api::{
 use serde::Serialize;
 
 use crate::State;
+use crate::jwt::Identity;
 use crate::limits::Verdict;
 use crate::store::{self, PairOutcome};
 
@@ -71,6 +72,10 @@ enum Route {
     DesktopPairingCode,
     DesktopDevices,
     DesktopRevoke(String),
+    DesktopStatus,
+    Health,
+    /// A file of the phone app (any path outside `/api/`).
+    Page(String),
     NotFound,
 }
 
@@ -90,6 +95,9 @@ impl Route {
             Route::DesktopPairingCode => "/api/v1/desktop/pairing-codes",
             Route::DesktopDevices => "/api/v1/desktop/devices",
             Route::DesktopRevoke(_) => "/api/v1/desktop/devices/{id}",
+            Route::DesktopStatus => "/api/v1/desktop/status",
+            Route::Health => "/api/v1/health",
+            Route::Page(_) => "(page)",
             Route::NotFound => "(other)",
         }
     }
@@ -104,7 +112,14 @@ impl Route {
                 | Route::DesktopPairingCode
                 | Route::DesktopDevices
                 | Route::DesktopRevoke(_)
+                | Route::DesktopStatus
         )
+    }
+
+    /// Routes a service-token identity may use (revision 2: the status check and the
+    /// desktop API, which still needs the desktop token).
+    fn service_allowed(&self) -> bool {
+        self.desktop() || *self == Route::Health
     }
 }
 
@@ -113,6 +128,9 @@ fn id_ok(s: &str) -> Option<String> {
 }
 
 fn route(method: &str, path: &str) -> Route {
+    if method == "GET" && !path.starts_with("/api/") && path != "/api" {
+        return Route::Page(path.to_owned());
+    }
     let segs: Vec<&str> = path
         .strip_prefix(api::API_PREFIX)
         .unwrap_or("\u{0}")
@@ -135,6 +153,8 @@ fn route(method: &str, path: &str) -> Route {
         ("POST", ["desktop", "pairing-codes"]) => Some(Route::DesktopPairingCode),
         ("GET", ["desktop", "devices"]) => Some(Route::DesktopDevices),
         ("DELETE", ["desktop", "devices", id]) => id_ok(id).map(Route::DesktopRevoke),
+        ("GET", ["desktop", "status"]) => Some(Route::DesktopStatus),
+        ("GET", ["health"]) => Some(Route::Health),
         _ => None,
     };
     r.unwrap_or(Route::NotFound)
@@ -202,11 +222,19 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request) {
     ));
     let mut resp = tiny_http::Response::from_data(reply.body)
         .with_status_code(tiny_http::StatusCode(reply.status));
+    let cache = if matches!(r, Route::Page(_)) {
+        "no-cache"
+    } else {
+        "no-store"
+    };
+    // The security headers go with every answer (pages and API alike).
     for (k, v) in [
         ("Content-Type", reply.content_type),
-        ("Cache-Control", "no-store"),
-        ("X-Content-Type-Options", "nosniff"),
-    ] {
+        ("Cache-Control", cache),
+    ]
+    .into_iter()
+    .chain(api::SECURITY_HEADERS)
+    {
         if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
             resp.add_header(h);
         }
@@ -223,7 +251,35 @@ fn source(req: &tiny_http::Request) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// A file of the phone app, or the page saying it was not built in. The files are
+/// the same for everyone (no data), so no token is needed; Cloudflare Access still
+/// stands in front of the public address.
+fn page(state: &State, path: &str) -> Reply {
+    match &state.phone_app {
+        Some(app) => match app.get(path) {
+            Some((ct, bytes)) => Reply {
+                status: 200,
+                body: bytes.to_vec(),
+                content_type: ct,
+            },
+            None => Reply {
+                status: 404,
+                body: b"Not found".to_vec(),
+                content_type: "text/plain; charset=utf-8",
+            },
+        },
+        None => Reply {
+            status: 200,
+            body: crate::phone_app::NOT_BUILT.as_bytes().to_vec(),
+            content_type: "text/html; charset=utf-8",
+        },
+    }
+}
+
 fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
+    if let Route::Page(path) = r {
+        return page(state, path);
+    }
     let now = state.clock.now();
     if now - state.last_purge.load(Ordering::SeqCst) >= 60 {
         state.last_purge.store(now, Ordering::SeqCst);
@@ -247,22 +303,43 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
     }
 
     // 1. Cloudflare Access. The desktop usually connects on the loopback address or
-    //    the LAN without Access; a token it does send is still checked.
+    //    the LAN without Access; a token it does send is still checked. A service
+    //    token's identity (the desktop's status check through the public address) may
+    //    use only the health route and the desktop API.
     if let Some(v) = &state.verifier {
-        match header(req, "Cf-Access-Jwt-Assertion") {
-            Some(t) => {
-                if let Err(e) = v.verify(&t, now) {
+        let identity = match header(req, "Cf-Access-Jwt-Assertion") {
+            Some(t) => match v.verify(&t, now) {
+                Ok(id) => Some(id),
+                Err(e) => {
                     (state.log)(&e.describe());
                     fail(state);
                     return not_signed_in();
                 }
-            }
-            None if r.desktop() => {}
+            },
+            None if r.service_allowed() => None,
             None => {
                 fail(state);
                 return not_signed_in();
             }
+        };
+        if let Some(Identity::Service(client_id)) = &identity {
+            let expected = state.config.access_service_client_id.trim();
+            let known = expected.is_empty() || expected == client_id;
+            if !r.service_allowed() || !known {
+                (state.log)("a service token identity was refused for this address");
+                fail(state);
+                return not_signed_in();
+            }
         }
+    }
+    if *r == Route::Health {
+        return json(
+            200,
+            &api::Health {
+                ok: true,
+                version: crate::VERSION.to_owned(),
+            },
+        );
     }
 
     // 2. Bearer token.
@@ -339,7 +416,10 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
         Route::DesktopPairingCode => pairing_code(state, now),
         Route::DesktopDevices => devices(state),
         Route::DesktopRevoke(id) => revoke(state, id),
-        Route::NotFound => error(404, "not_found", "No such address."),
+        Route::DesktopStatus => desktop_status(state),
+        Route::Health | Route::Page(_) | Route::NotFound => {
+            error(404, "not_found", "No such address.")
+        }
     }
 }
 
@@ -755,6 +835,19 @@ fn devices(state: &State) -> Reply {
     )
 }
 
+fn desktop_status(state: &State) -> Reply {
+    let s = store!(state);
+    let (_, waiting, _) = tryr!(state, s.counts());
+    json(
+        200,
+        &api::DesktopStatus {
+            waiting,
+            last_activity: tryr!(state, s.last_activity()),
+            version: crate::VERSION.to_owned(),
+        },
+    )
+}
+
 fn revoke(state: &State, id: &str) -> Reply {
     let s = store!(state);
     if tryr!(state, s.revoke(id)) {
@@ -781,7 +874,11 @@ mod tests {
             route("POST", &format!("/api/v1/desktop/inbox/{id}/ack")),
             Route::DesktopAck(id.into())
         );
-        assert_eq!(route("GET", "/other"), Route::NotFound);
+        assert_eq!(route("GET", "/other"), Route::Page("/other".into()));
+        assert_eq!(route("POST", "/other"), Route::NotFound);
+        assert_eq!(route("GET", "/api/v1/health"), Route::Health);
+        assert!(route("GET", "/api/v1/desktop/status").desktop());
+        assert!(!route("GET", "/api/v1/lists").service_allowed());
         assert!(route("GET", "/api/v1/desktop/inbox").desktop());
         assert!(api::DESKTOP_PREFIX.starts_with(api::API_PREFIX));
     }

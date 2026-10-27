@@ -43,6 +43,7 @@ impl LocalServer {
             }),
             clock: clock.clone(),
             threads: 2,
+            phone_app: None,
         })?;
         Ok(Self {
             running,

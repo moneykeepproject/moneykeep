@@ -254,6 +254,25 @@ pub struct Devices {
     pub devices: Vec<Device>,
 }
 
+/// `GET /api/v1/health`: only whether the server runs and its version.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Health {
+    pub ok: bool,
+    pub version: String,
+}
+
+/// `GET /api/v1/desktop/status` (desktop token): what the status light's tooltip
+/// shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DesktopStatus {
+    /// Submissions waiting to be collected.
+    pub waiting: usize,
+    /// Unix seconds of the newest submission received, if any.
+    #[serde(default)]
+    pub last_activity: Option<i64>,
+    pub version: String,
+}
+
 /// Every error answer: `{"error": {"code", "message"}}` plus field details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {

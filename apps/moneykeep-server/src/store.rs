@@ -735,6 +735,12 @@ impl Store {
             )
             .map_err(db_err)?;
         self.link_receipts(&id, receipt_ids)?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_activity', ?1)",
+                params![now.to_string()],
+            )
+            .map_err(db_err)?;
         Ok(Submission {
             id,
             client_id: client_id.to_owned(),
@@ -978,6 +984,20 @@ impl Store {
         )
         .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Unix seconds of the newest submission received (kept after it is collected).
+    pub fn last_activity(&self) -> StoreResult<Option<i64>> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'last_activity'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(v.and_then(|t| t.parse().ok()))
     }
 
     /// Counts for `moneykeep-server status`: (phones, waiting, inbox bytes).

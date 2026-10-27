@@ -36,6 +36,10 @@ pub struct Config {
     /// The phone page's address, shown with pairing codes (optional).
     #[serde(default)]
     pub client_url: Option<String>,
+    /// The Client ID of the Access service token "MoneyKeep desktop status"; when
+    /// set, a service-token identity must carry this ID (optional, not a secret).
+    #[serde(default)]
+    pub access_service_client_id: String,
 }
 
 fn default_listen() -> String {
@@ -65,6 +69,7 @@ impl Default for Config {
             max_receipts_per_expense: DEFAULT_MAX_RECEIPTS_PER_EXPENSE,
             inbox_limit_mb: DEFAULT_INBOX_LIMIT_MB,
             client_url: None,
+            access_service_client_id: String::new(),
         }
     }
 }

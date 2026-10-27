@@ -1,8 +1,10 @@
 //! `cargo xtask <task>`
 //!
-//! - `ci`        fmt check, clippy (warnings denied), tests, layering, wasm build of the
-//!   phone client, Pages Function test, licence policy
-//! - `layering`  layering check only
+//! - `ci`           fmt check, clippy (warnings denied), tests, layering, wasm build of
+//!   the phone client, licence policy
+//! - `layering`     layering check only
+//! - `dist-capture` build the phone app with Trunk and the capture server with it
+//!   embedded (mobile-capture.md revision 2, section D)
 
 #![allow(clippy::print_stdout)]
 
@@ -15,8 +17,9 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "ci" => ci(),
         "layering" => step("layering", layering::check),
+        "dist-capture" => dist_capture(),
         _ => {
-            eprintln!("usage: cargo xtask <ci|layering>");
+            eprintln!("usage: cargo xtask <ci|layering|dist-capture>");
             return ExitCode::FAILURE;
         }
     };
@@ -59,7 +62,6 @@ fn ci() -> Result<(), String> {
     cargo("test", &["test", "--workspace"])?;
     step("layering", layering::check)?;
     wasm_build()?;
-    pages_function_test()?;
     licence_policy()?;
     println!("\nxtask ci: all checks passed");
     Ok(())
@@ -106,29 +108,85 @@ fn wasm_build() -> Result<(), String> {
     )
 }
 
-/// mobile-capture.md AT18: the Pages Function's tests, with Node when available.
-fn pages_function_test() -> Result<(), String> {
-    let has_node = Command::new("node")
-        .arg("--version")
+fn tool_runs(program: &str, arg: &str) -> bool {
+    Command::new(program)
+        .arg(arg)
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !has_node {
-        println!(
-            "==> pages function test: SKIPPED (Node.js is not installed; apps/moneykeep-capture/web/functions/api/[[path]].js is untested here)"
-        );
-        return Ok(());
+        .unwrap_or(false)
+}
+
+/// mobile-capture.md revision 2, section D: install the wasm32 target and Trunk when
+/// missing, build the phone app into `apps/moneykeep-capture/dist`, then build
+/// `moneykeep-server` (release) with `MC_CAPTURE_DIST` pointing at it so the app is
+/// embedded. Each step that cannot run says why and what to do.
+fn dist_capture() -> Result<(), String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("xtask has no parent folder")?
+        .to_path_buf();
+    let app_dir = root.join("apps/moneykeep-capture");
+    let dist = app_dir.join("dist");
+    println!("==> wasm32 target");
+    if !target_installed(WASM) {
+        let added = Command::new("rustup")
+            .args(["target", "add", WASM])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !added || !target_installed(WASM) {
+            return Err(format!(
+                "the {WASM} target is not installed and `rustup target add {WASM}` failed. \
+                 Install it (rustup target add {WASM}) on a computer with internet access and run \
+                 `cargo xtask dist-capture` again. The server built without the phone app serves a \
+                 page that says so."
+            ));
+        }
     }
-    println!("==> pages function test");
-    let status = Command::new("node")
-        .args(["--test", "apps/moneykeep-capture/tests-js/proxy.test.mjs"])
+    println!("==> trunk");
+    if !tool_runs("trunk", "--version") {
+        println!("trunk is missing; installing it with `cargo install trunk --locked`");
+        let ok = Command::new(env!("CARGO"))
+            .args(["install", "trunk", "--locked"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok || !tool_runs("trunk", "--version") {
+            return Err(
+                "Trunk could not be installed (`cargo install trunk --locked` failed). Install it \
+                 from https://trunkrs.dev and run `cargo xtask dist-capture` again."
+                    .into(),
+            );
+        }
+    }
+    println!("==> phone app (trunk build --release)");
+    let ok = Command::new("trunk")
+        .args(["build", "--release"])
+        .current_dir(&app_dir)
         .status()
-        .map_err(|e| format!("pages function test: failed to start node: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("pages function test failed".into())
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok || !dist.join("index.html").is_file() {
+        return Err(format!(
+            "`trunk build --release` in {} did not produce dist/index.html",
+            app_dir.display()
+        ));
     }
+    println!("==> moneykeep-server with the phone app embedded");
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--release", "-p", "moneykeep-server"])
+        .env("MC_CAPTURE_DIST", &dist)
+        .current_dir(&root)
+        .status()
+        .map_err(|e| format!("failed to start cargo: {e}"))?;
+    if !status.success() {
+        return Err("building moneykeep-server failed".into());
+    }
+    println!(
+        "\nxtask dist-capture: target/release/moneykeep-server now serves the phone app (built from {})",
+        dist.display()
+    );
+    Ok(())
 }
 
 fn licence_policy() -> Result<(), String> {

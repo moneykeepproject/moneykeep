@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use mc_capture_api::{ExpenseFields, NewExpense};
 use moneykeep_server::testing::call;
-use moneykeep_server::{Clock, Config, HttpCerts, KeyHome, Options, Running};
+use moneykeep_server::{Clock, Config, HttpCerts, KeyHome, Options, PhoneApp, Running};
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair, RsaPublicKeyComponents};
 use serde_json::{Value, json};
 
@@ -104,6 +104,10 @@ struct T {
 }
 
 fn start_with(cfg: impl FnOnce(&mut Config)) -> T {
+    start_full(cfg, None)
+}
+
+fn start_full(cfg: impl FnOnce(&mut Config), phone_app: Option<PhoneApp>) -> T {
     let dir = tempfile::tempdir().unwrap();
     let a = key("a");
     let certs = FakeCerts::start(json!([jwk("kid-a", &a)]));
@@ -132,6 +136,7 @@ fn start_with(cfg: impl FnOnce(&mut Config)) -> T {
         log: Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned())),
         clock: clock.clone(),
         threads: 2,
+        phone_app,
     })
     .unwrap();
     T {
@@ -615,6 +620,7 @@ fn at09_unsafe_listen_refused() {
         log: Arc::new(|_: &str| {}),
         clock: Arc::new(Clock::default()),
         threads: 1,
+        phone_app: None,
     };
     let lan = Config {
         listen: "0.0.0.0:0".into(),
@@ -730,4 +736,263 @@ fn edits_only_while_waiting() {
     assert!(v["waiting"].as_array().unwrap().is_empty());
     let _ = ExpenseFields::default();
     let _ = NewExpense::default();
+}
+
+/// A GET returning status, headers and body (no proxy).
+fn get_full(
+    base: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    use std::io::Read;
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut r = agent.get(&format!("{base}{path}"));
+    for (k, v) in headers {
+        r = r.header(*k, *v);
+    }
+    let mut resp = r.call().unwrap();
+    let status = resp.status().as_u16();
+    let hs = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+        .collect();
+    let mut body = Vec::new();
+    resp.body_mut().as_reader().read_to_end(&mut body).unwrap();
+    (status, hs, body)
+}
+
+fn header_of<'a>(hs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    hs.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// The security headers exactly as listed in mobile-capture.md.
+fn assert_security_headers(hs: &[(String, String)], what: &str) {
+    for (k, v) in [
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("Permissions-Policy", "camera=(self), geolocation=()"),
+    ] {
+        assert_eq!(header_of(hs, k), Some(v), "{what}: {k}");
+    }
+}
+
+/// AT19 (revision 2) and AT29: the server serves the phone app at `/` with the
+/// security headers; API answers carry them too.
+#[test]
+fn at19_at29_phone_app_with_security_headers() {
+    let app = PhoneApp::from_files([
+        (
+            "/index.html".to_owned(),
+            b"<!DOCTYPE html><canvas id=\"capture_canvas\"></canvas>".to_vec(),
+        ),
+        (
+            "/moneykeep-capture_bg.wasm".to_owned(),
+            vec![0, 97, 115, 109, 1],
+        ),
+        (
+            "/start.js".to_owned(),
+            b"import init from './moneykeep-capture.js';".to_vec(),
+        ),
+    ]);
+    let t = start_full(|_| {}, Some(app));
+    let (s, hs, body) = get_full(&t.base(), "/", &[]);
+    assert_eq!(s, 200);
+    assert!(String::from_utf8_lossy(&body).contains("capture_canvas"));
+    assert_eq!(
+        header_of(&hs, "Content-Type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_security_headers(&hs, "/");
+    let (s, hs, body) = get_full(&t.base(), "/moneykeep-capture_bg.wasm", &[]);
+    assert_eq!((s, body.len()), (200, 5));
+    assert_eq!(header_of(&hs, "Content-Type"), Some("application/wasm"));
+    assert_security_headers(&hs, "wasm");
+    let (s, hs, _) = get_full(&t.base(), "/start.js", &[]);
+    assert_eq!(s, 200);
+    assert_eq!(
+        header_of(&hs, "Content-Type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(get_full(&t.base(), "/missing.js", &[]).0, 404);
+    // API answers carry the same headers.
+    let (s, hs, _) = get_full(&t.base(), "/api/v1/lists", &[]);
+    assert_eq!(s, 401);
+    assert_security_headers(&hs, "api");
+}
+
+/// AT29: a server built without the phone app explains how to build it.
+#[test]
+fn at29_without_embedded_app_explains() {
+    let t = start();
+    for path in ["/", "/index.html"] {
+        let (s, hs, body) = get_full(&t.base(), path, &[]);
+        assert_eq!(s, 200);
+        let text = String::from_utf8_lossy(&body).to_string();
+        assert!(
+            text.contains(
+                "The phone app wasn't built into this server — run cargo xtask dist-capture"
+            ),
+            "{text}"
+        );
+        assert_security_headers(&hs, path);
+    }
+}
+
+/// AT28: a service-token identity may call the health route and the desktop API
+/// (with the desktop token) but not the phone API; health shows no counts or names.
+#[test]
+fn at28_service_token_identity() {
+    let t = start_with(|c| c.access_service_client_id = "status-id.access".into());
+    let phone_token = t.pair();
+    let now = t.clock.now();
+    let service = |cn: &str| {
+        sign(
+            &t.a,
+            "kid-a",
+            &json!({"iss": format!("https://{TEAM}"), "aud": [AUD], "exp": now + 300,
+                    "iat": now - 10, "common_name": cn, "sub": "", "type": "app"}),
+        )
+    };
+    let svc = service("status-id.access");
+    // Health: only ok and version.
+    let (s, _, body) = get_full(
+        &t.base(),
+        "/api/v1/health",
+        &[("Cf-Access-Jwt-Assertion", &svc)],
+    );
+    assert_eq!(s, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v,
+        json!({"ok": true, "version": moneykeep_server::VERSION})
+    );
+    // Health on the local address needs nothing.
+    assert_eq!(get_full(&t.base(), "/api/v1/health", &[]).0, 200);
+    // The desktop API with the desktop token.
+    let bearer = format!("Bearer {}", t.desktop);
+    let (s, _, body) = get_full(
+        &t.base(),
+        "/api/v1/desktop/status",
+        &[
+            ("Cf-Access-Jwt-Assertion", &svc),
+            ("Authorization", &bearer),
+        ],
+    );
+    assert_eq!(s, 200);
+    let st: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(st["waiting"], 0);
+    assert_eq!(st["version"], moneykeep_server::VERSION);
+    // ... but not without it.
+    assert_eq!(
+        get_full(
+            &t.base(),
+            "/api/v1/desktop/status",
+            &[("Cf-Access-Jwt-Assertion", &svc)]
+        )
+        .0,
+        401
+    );
+    // Not the phone API, even with a valid device token.
+    assert_eq!(
+        t.phone("GET", "/lists", Some(&svc), Some(&phone_token), None, None)
+            .0,
+        401
+    );
+    let pair = json!({"code": t.code(), "device_name": "x"}).to_string();
+    assert_eq!(
+        t.phone(
+            "POST",
+            "/pair",
+            Some(&svc),
+            None,
+            Some("application/json"),
+            Some(pair.as_bytes())
+        )
+        .0,
+        401
+    );
+    // Another service token's identity is refused everywhere.
+    let other = service("someone-else.access");
+    assert_eq!(
+        get_full(
+            &t.base(),
+            "/api/v1/health",
+            &[("Cf-Access-Jwt-Assertion", &other)]
+        )
+        .0,
+        401
+    );
+    // A person's identity still works for the phone API.
+    assert_eq!(t.get(&phone_token, "/lists"), 200);
+    // A token naming nobody is refused.
+    let nobody = sign(
+        &t.a,
+        "kid-a",
+        &json!({"iss": format!("https://{TEAM}"), "aud": [AUD], "exp": now + 300}),
+    );
+    assert_eq!(
+        t.phone(
+            "GET",
+            "/lists",
+            Some(&nobody),
+            Some(&phone_token),
+            None,
+            None
+        )
+        .0,
+        401
+    );
+}
+
+/// Revision 2 section C: the desktop status shows waiting items and the newest
+/// submission's time.
+#[test]
+fn desktop_status_counts_and_activity() {
+    let t = start();
+    let token = t.pair();
+    let (s, b) = t.desktop("GET", "/status", None);
+    assert_eq!(s, 200);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["waiting"], 0);
+    assert!(v["last_activity"].is_null());
+    let (s, _) = t.post_json(
+        &token,
+        "/expenses",
+        &expense("0b0e9c3a-1111-4222-8333-944455550028", "3.00", &[]),
+    );
+    assert_eq!(s, 201);
+    let (_, b) = t.desktop("GET", "/status", None);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["waiting"], 1);
+    assert!(v["last_activity"].as_i64().unwrap() >= t.clock.now() - 5);
+    let logs = t.log_text();
+    assert!(logs.contains("GET /api/v1/desktop/status 200"), "{logs}");
+}
+
+/// AT26 (server part): even a request target carrying a pairing fragment is logged
+/// by its template only, so a code could never reach the logs.
+#[test]
+fn at26_fragment_never_logged() {
+    use std::io::{Read, Write};
+    let t = start();
+    let mut s = std::net::TcpStream::connect(t.running.addr()).unwrap();
+    s.write_all(b"GET /#pair=ABCD2345 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 200"));
+    let logs = t.log_text();
+    assert!(!logs.contains("ABCD2345"), "{logs}");
+    assert!(logs.contains("GET (page) 200"), "{logs}");
 }

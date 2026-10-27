@@ -88,8 +88,26 @@ pub const COLLECTED_SHOWN: usize = 50;
 /// Bytes of acknowledged submissions are kept this long (a failed desktop commit can
 /// collect again).
 pub const ACK_RETENTION_SECS: i64 = 24 * 3600;
-/// The Pages Function refuses bodies larger than this.
-pub const PROXY_MAX_BODY: usize = 12 * 1024 * 1024;
+/// The health route (mobile-capture.md revision 2, section C): `{"ok", "version"}`
+/// only, no names or counts.
+pub const HEALTH_PATH: &str = "/api/v1/health";
+/// The desktop's status route (waiting count and last phone activity).
+pub const DESKTOP_STATUS_PATH: &str = "/api/v1/desktop/status";
+/// The fragment that carries a pairing code in the QR code's address
+/// (`https://<address>/#pair=<code>`); browsers never send fragments to the server.
+pub const PAIR_FRAGMENT: &str = "pair=";
+
+/// The security headers the capture server sends with every response
+/// (mobile-capture.md "WASM client" and revision 2, section A), in this order.
+pub const SECURITY_HEADERS: [(&str, &str); 4] = [
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    ),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(self), geolocation=()"),
+];
 
 /// Messages shown to people (shared so every front end words them the same way).
 pub mod msg {
@@ -126,6 +144,26 @@ pub fn normalize_code(input: &str) -> String {
         .filter(|c| !c.is_whitespace() && *c != '-')
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// The phone page's address with a pairing code in its fragment, for the QR code:
+/// `https://<host>/#pair=<code>`.
+pub fn pair_url(host: &str, code: &str) -> String {
+    let h = host.trim().trim_end_matches('/');
+    let h = h.strip_prefix("https://").unwrap_or(h);
+    format!("https://{h}/#{PAIR_FRAGMENT}{}", normalize_code(code))
+}
+
+/// The pairing code in a page fragment (`#pair=ABCD2345`, with or without the `#`),
+/// when it has the right length and alphabet.
+pub fn code_from_fragment(fragment: &str) -> Option<String> {
+    let f = fragment.trim().trim_start_matches('#');
+    let code = f
+        .split('&')
+        .find_map(|part| part.strip_prefix(PAIR_FRAGMENT))
+        .map(normalize_code)?;
+    (code.len() == PAIRING_CODE_LEN && code.bytes().all(|b| PAIRING_ALPHABET.contains(&b)))
+        .then_some(code)
 }
 
 /// The size that fits `w` × `h` within `side` pixels on the longer side, keeping the
@@ -182,5 +220,26 @@ mod tests {
         assert!(c.bytes().all(|b| PAIRING_ALPHABET.contains(&b)));
         assert!(!c.contains(['I', 'O', '0', '1']));
         assert_eq!(normalize_code(" abcd-efgh "), "ABCDEFGH");
+    }
+
+    /// mobile-capture.md AT26 (address part): the QR address carries the code in its
+    /// fragment, and the phone reads it back.
+    #[test]
+    fn pairing_fragment_round_trip() {
+        let url = pair_url("capture.example.com", "abcd2345");
+        assert_eq!(url, "https://capture.example.com/#pair=ABCD2345");
+        let frag = url.split_once('#').map(|(_, f)| f).unwrap_or("");
+        assert_eq!(code_from_fragment(frag).as_deref(), Some("ABCD2345"));
+        assert_eq!(
+            code_from_fragment("#pair=ABCD2345").as_deref(),
+            Some("ABCD2345")
+        );
+        assert_eq!(code_from_fragment("#pair=ABC"), None);
+        assert_eq!(code_from_fragment("#pair=ABCD0O1I"), None);
+        assert_eq!(code_from_fragment("#other=1"), None);
+        assert_eq!(
+            pair_url("https://capture.example.com/", "X"),
+            "https://capture.example.com/#pair=X"
+        );
     }
 }

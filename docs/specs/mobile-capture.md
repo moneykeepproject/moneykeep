@@ -441,3 +441,81 @@ will be created), `capture.setup_apply` (MCP no), `capture.setup_remove` (MCP no
     embedded app it serves the explanatory page.
 30. Remove phone capture deletes exactly what setup created and uninstalls the
     services.
+
+## Revision 3 (2026-10-27) — installable app (PWA) and lasting pairing (owner report)
+
+Owner report: after closing the phone's browser window, the phone app asks to pair
+again. Owner request: make it an installable app (PWA) whose pairing lasts.
+
+Sources: W3C Web Application Manifest; W3C Service Workers; WHATWG Storage Standard
+(`navigator.storage.persist()`, persistent vs best-effort storage); browser vendors'
+install requirements (manifest with name, icons of 192 and 512 px, `start_url`,
+`display`, served over HTTPS); Cloudflare Access application `session_duration`.
+
+### Installable app
+
+- `manifest.webmanifest`: `name` "MoneyKeep capture", `short_name` "Capture",
+  `id` "/", `start_url` "/", `scope` "/", `display` "standalone", `orientation`
+  "portrait", theme and background colours, and **icons** 192 × 192 and 512 × 512 PNG
+  (`purpose` "any" and a "maskable" 512 version) plus a 180 × 180 `apple-touch-icon`
+  linked from `index.html` (with `apple-mobile-web-app-capable` and title metas). The
+  icons are the MoneyKeep calculator drawing (`app-desktop.md` revision 25), generated
+  at build time by the server build (or committed as generated files with their
+  generator) — no third-party artwork.
+- A **service worker** `sw.js` (scope `/`): caches the app shell (index.html, start.js,
+  the wasm module and its JS glue, manifest, icons) on install under a versioned cache
+  name; serves the shell cache-first so the app opens offline and the outbox works;
+  never caches `/api/*` requests or responses; deletes old caches on activate.
+  Registered from `start.js` after load.
+- The server serves `manifest.webmanifest` as `application/manifest+json` and
+  `sw.js` with `Cache-Control: no-cache`; the CSP gains `worker-src 'self';
+  manifest-src 'self'`.
+- The app shows an **Install** hint once on the home screen when the browser offers
+  installation (`beforeinstallprompt`: an **Install app** button); on iPhone/iPad
+  (no such event) it shows "To install: tap Share, then Add to Home Screen". Dismissible;
+  not shown when already running installed (`display-mode: standalone`).
+
+### Lasting pairing
+
+- After pairing (and at each start when paired), the app calls
+  `navigator.storage.persist()` so the browser keeps its storage; the result is
+  remembered and shown in the menu's **About this phone** ("Storage: kept" / "Storage:
+  may be cleared by the browser").
+- The device token is written to IndexedDB **and the app waits for the write
+  transaction to complete** before showing the paired home screen; a failed write
+  shows "This browser didn't save the pairing (private browsing?)".
+- The app must never forget the token except on **Sign out** or when the server
+  answers `not_paired` for it. Every other failure (offline, Cloudflare Access login
+  page instead of JSON, 5xx, timeouts) keeps the token and shows the matching message.
+  When Access's session has ended, API calls get Access's login redirect instead of
+  JSON: the app shows "Sign in to Cloudflare again" with a **Sign in** button that
+  reloads the page (so Access shows its login) — the pairing is kept.
+- When the app opens without a token, the Pair screen explains why when known:
+  "This phone was disconnected from your computer" (server said not_paired earlier,
+  remembered as a flag), or "This browser cleared the app's storage" (a marker in
+  `localStorage` shows it had been paired before but IndexedDB is empty).
+- **iPhone/iPad note** shown on the Pair screen when running in Safari (not
+  installed): "Install the app first (Share → Add to Home Screen), then pair inside
+  it — the installed app keeps its own pairing."
+- **Access session length:** guided setup (revision 2) sets the Access application's
+  `session_duration` to **30 days** (`720h`) so the phone rarely needs to sign in
+  again; existing setups are updated by the dialog's **Repair** action (new, uses a
+  token like other changes). The deploy guide's manual steps say the same.
+
+### Acceptance tests
+
+31. The manifest has the fields above and both icon sizes; `/manifest.webmanifest` is
+    served as `application/manifest+json`; `/sw.js` with `Cache-Control: no-cache`;
+    the icons decode as PNG at the stated sizes.
+32. The service worker script caches only shell files and contains a rule that
+    `/api/` requests go to the network (checked by a JS test with Node 22 using a
+    minimal fake of the service-worker globals).
+33. A Cloudflare Access login redirect (HTTP 302 to the team domain, or an HTML 200)
+    in answer to `/api/v1/lists` keeps the token and shows "Sign in to Cloudflare
+    again"; a 401 `not_paired` clears it and shows the disconnected message; a network
+    failure keeps it.
+34. Pairing waits for the storage write; a storage failure shows the private-browsing
+    message; the token survives a simulated restart (fake storage reloaded).
+35. The CSP header includes `worker-src 'self'` and `manifest-src 'self'`.
+36. Guided setup creates the Access application with `session_duration` "720h";
+    Repair updates an existing application's session duration.

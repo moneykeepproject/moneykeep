@@ -77,6 +77,8 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     ("keyring", &["mc-connect", "moneykeep-server"]),
     // The HTTP server crate: the capture server only.
     ("tiny_http", &["moneykeep-server"]),
+    // Windows service control (mobile-capture.md revision 2): the capture server only.
+    ("windows-service", &["moneykeep-server"]),
     // Browser bindings: the phone client only.
     ("web-sys", &["moneykeep-capture"]),
     ("wasm-bindgen", &["moneykeep-capture"]),

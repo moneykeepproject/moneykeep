@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 mc-commands.workspace = true
+# Phone capture setup: the capture server's data folder and the helper's JSON.
+directories.workspace = true
+serde_json.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 # HTTPS: ureq over rustls with the ring provider; roots from the operating system's
 # trust store via rustls-native-certs (no bundled root store).
@@ -21,7 +24,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 # Phone capture tests run the real capture server on 127.0.0.1.
 moneykeep-server = { path = "../../apps/moneykeep-server" }
 mc-capture-api.workspace = true

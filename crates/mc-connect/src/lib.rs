@@ -1,7 +1,13 @@
 //! MoneyKeep connectivity (connectivity.md): the only workspace crate that talks to
 //! the network. It supplies the registry's injected [`Fetcher`] (HTTPS with the
 //! allowed-host, redirect and size rules) and [`SecretStore`] (the operating system's
-//! credential store); the providers' logic stays in the network-free crates.
+//! credential store); the providers' logic stays in the network-free crates. It also
+//! supplies the phone capture setup's [`SystemHost`] (the capture server and
+//! `cloudflared` services on this computer, mobile-capture.md revision 2).
+
+mod host;
+
+pub use host::SystemHost;
 
 use std::io::Read;
 use std::sync::Arc;
@@ -329,7 +335,7 @@ pub fn connector() -> Connector {
         secrets: Box::new(OsSecrets),
         utc_offset_secs: local_offset_secs(),
         now: None,
-        host: None,
+        host: Some(std::sync::Arc::new(SystemHost::new())),
     }
 }
 
@@ -358,5 +364,20 @@ mod tests {
             Some("127.0.0.1:8787")
         );
         assert!(same_authority("a.test:443", "a.test"));
+    }
+
+    /// Phone capture setup requests go to api.cloudflare.com only.
+    #[test]
+    fn cloudflare_requests_stay_on_cloudflare() {
+        let req = HttpRequest {
+            url: "https://api.cloudflare.example/client/v4/accounts".into(),
+            authority: mc_commands::capture_setup::CLOUDFLARE_HOST.into(),
+            max_bytes: 1024,
+            ..HttpRequest::default()
+        };
+        assert!(matches!(
+            HttpsFetcher::trusting(Vec::new()).send(&req),
+            Err(FetchError::Refused(m)) if m.contains("only api.cloudflare.com")
+        ));
     }
 }

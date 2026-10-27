@@ -41,6 +41,10 @@ rustls-native-certs = "0.8"
 # The inbox key in the operating system's credential store when there is one.
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
+# Running as a Windows service and installing it (mobile-capture.md revision 2 B5).
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
 [dev-dependencies]
 tempfile.workspace = true
 mc-import.workspace = true

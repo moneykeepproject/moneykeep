@@ -99,6 +99,49 @@ pub fn template() -> String {
     )
 }
 
+fn quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `server.toml` text for these settings (the guided setup's `configure`).
+pub fn render(c: &Config) -> String {
+    let mut text = format!(
+        "# MoneyKeep capture server settings, written by MoneyKeep's phone capture setup\n\
+         # (see docs/deploy/phone-capture.md).\n\
+         \n\
+         listen = {}\n\
+         access_required = {}\n\
+         access_team_domain = {}\n\
+         access_aud = {}\n\
+         access_service_client_id = {}\n\
+         max_receipt_mb = {}\n\
+         max_receipts_per_expense = {}\n\
+         inbox_limit_mb = {}\n",
+        quoted(&c.listen),
+        c.access_required,
+        quoted(&c.access_team_domain),
+        quoted(&c.access_aud),
+        quoted(&c.access_service_client_id),
+        c.max_receipt_mb,
+        c.max_receipts_per_expense,
+        c.inbox_limit_mb,
+    );
+    if let Some(u) = &c.client_url {
+        text.push_str(&format!("client_url = {}\n", quoted(u)));
+    }
+    text
+}
+
 impl Config {
     /// Parse `server.toml` text.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -202,6 +245,15 @@ mod tests {
         let parsed = Config::parse(&template()).unwrap();
         assert_eq!(parsed.listen, "127.0.0.1:8787");
         assert!(Config::parse("nonsense = 1").is_err());
+        let c = Config {
+            listen: "192.168.1.20:8787".into(),
+            access_team_domain: "team.cloudflareaccess.com".into(),
+            access_aud: "aud\"tag".into(),
+            access_service_client_id: "abc.access".into(),
+            client_url: Some("https://capture.example.com".into()),
+            ..Config::default()
+        };
+        assert_eq!(Config::parse(&render(&c)).unwrap(), c);
         assert_eq!(
             Config {
                 access_team_domain: "https://Team.cloudflareaccess.com/".into(),

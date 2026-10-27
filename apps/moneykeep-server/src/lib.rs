@@ -11,6 +11,7 @@ pub mod config;
 pub mod jwt;
 pub mod limits;
 pub mod phone_app;
+pub mod services;
 pub mod store;
 pub mod testing;
 
@@ -37,6 +38,25 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// Log lines to standard error.
 pub fn stderr_log() -> Log {
     Arc::new(|line: &str| eprintln!("{line}"))
+}
+
+/// Log lines appended to a file (the Windows service has no console). Lines hold no
+/// tokens, bodies, amounts or merchants.
+pub fn file_log(path: &Path) -> Log {
+    let path = path.to_path_buf();
+    let lock = Arc::new(Mutex::new(()));
+    Arc::new(move |line: &str| {
+        use std::io::Write;
+        let _guard = lock.lock();
+        let secs = Clock::default().now();
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{secs} {line}");
+        }
+    })
 }
 
 /// The server's clock (Unix seconds), adjustable in tests.

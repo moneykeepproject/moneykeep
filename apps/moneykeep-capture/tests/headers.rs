@@ -29,6 +29,53 @@ fn page_has_no_inline_script_or_other_hosts() {
 fn no_pages_files() {
     let dir = env!("CARGO_MANIFEST_DIR");
     assert!(!std::path::Path::new(&format!("{dir}/web/functions")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/tests-js/proxy.test.mjs")).exists());
     assert!(!std::path::Path::new(&format!("{dir}/web/_headers")).exists());
     assert!(!read("index.html").contains("_headers"));
+}
+
+/// mobile-capture.md AT31 (manifest): the fields browsers need to install the app,
+/// both icon sizes and a maskable icon; index.html links the manifest, the
+/// apple-touch-icon and the iPhone metas; Trunk copies the service worker and icons.
+#[test]
+fn at31_manifest_and_page_links() {
+    let m: serde_json::Value = serde_json::from_str(&read("web/manifest.webmanifest")).unwrap();
+    assert_eq!(m["name"], "MoneyKeep capture");
+    assert_eq!(m["short_name"], "Capture");
+    for (k, v) in [
+        ("id", "/"),
+        ("start_url", "/"),
+        ("scope", "/"),
+        ("display", "standalone"),
+        ("orientation", "portrait"),
+    ] {
+        assert_eq!(m[k], v, "{k}");
+    }
+    assert!(m["theme_color"].is_string() && m["background_color"].is_string());
+    let icons = m["icons"].as_array().unwrap();
+    let has = |size: &str, purpose: &str| {
+        icons
+            .iter()
+            .any(|i| i["sizes"] == size && i["type"] == "image/png" && i["purpose"] == purpose)
+    };
+    assert!(has("192x192", "any") && has("512x512", "any") && has("512x512", "maskable"));
+    for i in icons {
+        let file = i["src"].as_str().unwrap().trim_start_matches('/');
+        assert!(
+            std::path::Path::new(&format!("{}/web/{file}", env!("CARGO_MANIFEST_DIR"))).is_file(),
+            "{file}"
+        );
+    }
+    let html = read("index.html");
+    for needle in [
+        r#"<link rel="manifest" href="manifest.webmanifest">"#,
+        r#"<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">"#,
+        r#"<meta name="apple-mobile-web-app-capable" content="yes">"#,
+        r#"<meta name="apple-mobile-web-app-title" content="Capture">"#,
+        r#"<link data-trunk rel="copy-file" href="web/sw.js">"#,
+        r#"<link data-trunk rel="copy-dir" href="web/icons">"#,
+    ] {
+        assert!(html.contains(needle), "{needle}");
+    }
+    assert!(read("web/start.js").contains(r#"navigator.serviceWorker.register("/sw.js""#));
 }

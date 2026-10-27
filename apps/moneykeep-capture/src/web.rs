@@ -29,6 +29,13 @@ struct Shared {
     db: Option<web_sys::IdbDatabase>,
     /// Writes made before the database opened.
     queued: Vec<(String, Option<String>)>,
+    /// Confirmed writes made before the database opened: (id, key, value).
+    queued_confirmed: Vec<(u64, String, String)>,
+    /// Finished confirmed writes.
+    saved: Vec<(u64, Result<(), String>)>,
+    /// IndexedDB could not be opened (private browsing on some browsers).
+    no_db: bool,
+    persisted: Option<bool>,
 }
 
 /// IndexedDB key/value storage (writes are fire-and-forget).
@@ -55,6 +62,52 @@ fn write(db: &web_sys::IdbDatabase, key: &str, value: Option<&str>) {
         Some(v) => store.put_with_key(&JsValue::from_str(v), &k),
         None => store.delete(&k),
     };
+}
+
+/// A write whose completion is reported: the transaction's `complete` event (the
+/// data is committed), or `error`/`abort`.
+fn write_confirmed(
+    shared: &Rc<RefCell<Shared>>,
+    db: &web_sys::IdbDatabase,
+    id: u64,
+    key: &str,
+    value: &str,
+) {
+    let fail = |shared: &Rc<RefCell<Shared>>, m: &str| {
+        shared.borrow_mut().saved.push((id, Err(m.to_owned())));
+    };
+    let Ok(tx) = db.transaction_with_str_and_mode(STORE, web_sys::IdbTransactionMode::Readwrite)
+    else {
+        fail(shared, "no transaction");
+        return;
+    };
+    let Ok(store) = tx.object_store(STORE) else {
+        fail(shared, "no store");
+        return;
+    };
+    let done = shared.clone();
+    tx.set_oncomplete(Some(&on(move || {
+        done.borrow_mut().saved.push((id, Ok(())));
+    })));
+    let err = shared.clone();
+    tx.set_onerror(Some(&on(move || {
+        err.borrow_mut()
+            .saved
+            .push((id, Err("write failed".into())));
+    })));
+    let abort = shared.clone();
+    tx.set_onabort(Some(&on(move || {
+        abort
+            .borrow_mut()
+            .saved
+            .push((id, Err("write aborted".into())));
+    })));
+    if store
+        .put_with_key(&JsValue::from_str(value), &JsValue::from_str(key))
+        .is_err()
+    {
+        fail(shared, "put refused");
+    }
 }
 
 impl Storage for WebStore {
@@ -115,8 +168,14 @@ fn open_db(shared: Rc<RefCell<Shared>>) {
     let fail = {
         let shared = shared.clone();
         move || {
-            // No IndexedDB (private mode on some browsers): work in memory.
-            shared.borrow_mut().loaded = Some(Vec::new());
+            // No IndexedDB (private mode on some browsers): work in memory, and
+            // say so when the pairing is saved.
+            let mut s = shared.borrow_mut();
+            s.no_db = true;
+            s.loaded = Some(Vec::new());
+            for (id, _, _) in std::mem::take(&mut s.queued_confirmed) {
+                s.saved.push((id, Err("no IndexedDB".into())));
+            }
         }
     };
     let Some(factory) = web_sys::window().and_then(|w| w.indexed_db().ok().flatten()) else {
@@ -152,12 +211,18 @@ fn read_all(shared: Rc<RefCell<Shared>>, db: web_sys::IdbDatabase) {
         let shared = shared.clone();
         let db = db.clone();
         move |pairs: Vec<(String, String)>| {
-            let mut s = shared.borrow_mut();
-            for (k, v) in std::mem::take(&mut s.queued) {
-                write(&db, &k, v.as_deref());
+            let confirmed = {
+                let mut s = shared.borrow_mut();
+                for (k, v) in std::mem::take(&mut s.queued) {
+                    write(&db, &k, v.as_deref());
+                }
+                s.db = Some(db.clone());
+                s.loaded = Some(pairs);
+                std::mem::take(&mut s.queued_confirmed)
+            };
+            for (id, k, v) in confirmed {
+                write_confirmed(&shared, &db, id, &k, &v);
             }
-            s.db = Some(db);
-            s.loaded = Some(pairs);
         }
     };
     let store = db
@@ -204,6 +269,10 @@ async fn fetch(req: Request) -> Response {
     };
     let init = web_sys::RequestInit::new();
     init.set_method(req.method);
+    // Cloudflare Access answers an ended session with a redirect to its sign-in
+    // page; seeing it (instead of following it across origins) lets the app ask
+    // the user to sign in again while keeping the pairing.
+    init.set_redirect(web_sys::RequestRedirect::Manual);
     let Ok(headers) = web_sys::Headers::new() else {
         return fail;
     };
@@ -225,6 +294,12 @@ async fn fetch(req: Request) -> Response {
         return fail;
     };
     let resp: web_sys::Response = resp.unchecked_into();
+    if resp.type_() == web_sys::ResponseType::Opaqueredirect {
+        return Response {
+            status: 302,
+            body: Vec::new(),
+        };
+    }
     let status = resp.status();
     let body = match resp.array_buffer() {
         Ok(p) => match JsFuture::from(p).await {
@@ -347,6 +422,101 @@ impl Platform for WebPlatform {
             d.get_month().saturating_add(1),
             d.get_date()
         )
+    }
+
+    fn put_confirmed(&mut self, key: &str, value: &str) -> u64 {
+        let (id, db, no_db) = {
+            let mut s = self.shared.borrow_mut();
+            s.next += 1;
+            (s.next, s.db.clone(), s.no_db)
+        };
+        match db {
+            Some(db) => write_confirmed(&self.shared, &db, id, key, value),
+            None if no_db => self
+                .shared
+                .borrow_mut()
+                .saved
+                .push((id, Err("no IndexedDB".into()))),
+            None => self.shared.borrow_mut().queued_confirmed.push((
+                id,
+                key.to_owned(),
+                value.to_owned(),
+            )),
+        }
+        id
+    }
+
+    fn poll_saved(&mut self) -> Vec<(u64, Result<(), String>)> {
+        std::mem::take(&mut self.shared.borrow_mut().saved)
+    }
+
+    fn request_persistence(&mut self) {
+        let Some(storage) = web_sys::window().map(|w| w.navigator().storage()) else {
+            return;
+        };
+        let Ok(promise) = storage.persist() else {
+            return;
+        };
+        let shared = self.shared.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let kept = JsFuture::from(promise).await.ok().and_then(|v| v.as_bool());
+            shared.borrow_mut().persisted = Some(kept.unwrap_or(false));
+        });
+    }
+
+    fn persisted(&self) -> Option<bool> {
+        self.shared.borrow().persisted
+    }
+
+    fn install(&self) -> crate::ui::Install {
+        let Some(window) = web_sys::window() else {
+            return crate::ui::Install::default();
+        };
+        // start.js keeps the browser's install offer in `window.mcCapture`.
+        let state = js_sys::Reflect::get(&window, &JsValue::from_str("mcCapture")).ok();
+        let flag = |name: &str| {
+            state
+                .as_ref()
+                .and_then(|s| js_sys::Reflect::get(s, &JsValue::from_str(name)).ok())
+                .is_some_and(|v| v.is_truthy())
+        };
+        let ua = window.navigator().user_agent().unwrap_or_default();
+        let touch_mac = ua.contains("Macintosh") && window.navigator().max_touch_points() > 1;
+        crate::ui::Install {
+            installed: flag("standalone"),
+            can_prompt: flag("installEvent"),
+            ios: ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") || touch_mac,
+        }
+    }
+
+    fn prompt_install(&mut self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let install = js_sys::Reflect::get(&window, &JsValue::from_str("mcCapture"))
+            .and_then(|s| js_sys::Reflect::get(&s, &JsValue::from_str("install")));
+        if let Ok(f) = install.and_then(|f| f.dyn_into::<js_sys::Function>()) {
+            let _ = f.call0(&JsValue::NULL);
+        }
+    }
+
+    fn paired_before(&self) -> bool {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("mc-paired").ok().flatten())
+            .is_some()
+    }
+
+    fn set_paired_before(&mut self) {
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item("mc-paired", "1");
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().reload();
+        }
     }
 
     fn take_fragment(&mut self) -> Option<String> {

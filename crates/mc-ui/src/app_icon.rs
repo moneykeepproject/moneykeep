@@ -123,6 +123,42 @@ pub fn app_icon_rgba(side: u32) -> Vec<u8> {
     out
 }
 
+/// The icon drawn `inner` × `inner` in the middle of an opaque `side` × `side`
+/// square of `background` (phone home screens that show no transparency, and
+/// "maskable" icons whose edges may be cut, mobile-capture.md revision 3).
+pub fn app_icon_on(side: u32, inner: u32, background: [u8; 3]) -> Vec<u8> {
+    let inner = inner.min(side);
+    let src = app_icon_rgba(inner);
+    let off = (side - inner) / 2;
+    let mut out = Vec::with_capacity((side as usize) * (side as usize) * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let inside = x >= off && y >= off && x < off + inner && y < off + inner;
+            let px = if inside {
+                let i = (((y - off) * inner + (x - off)) * 4) as usize;
+                src.get(i..i + 4)
+            } else {
+                None
+            };
+            let [r, g, b, a] = match px {
+                Some(&[r, g, b, a]) => [r, g, b, a],
+                _ => [0, 0, 0, 0],
+            };
+            let mix = |fg: u8, bg: u8| -> u8 {
+                let v = (u32::from(fg) * u32::from(a) + u32::from(bg) * (255 - u32::from(a))) / 255;
+                u8::try_from(v).unwrap_or(u8::MAX)
+            };
+            out.extend_from_slice(&[
+                mix(r, background[0]),
+                mix(g, background[1]),
+                mix(b, background[2]),
+                255,
+            ]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {

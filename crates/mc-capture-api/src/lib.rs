@@ -98,11 +98,13 @@ pub const DESKTOP_STATUS_PATH: &str = "/api/v1/desktop/status";
 pub const PAIR_FRAGMENT: &str = "pair=";
 
 /// The security headers the capture server sends with every response
-/// (mobile-capture.md "WASM client" and revision 2, section A), in this order.
+/// (mobile-capture.md "WASM client", revision 2 section A; revision 3 adds
+/// `worker-src` and `manifest-src` for the service worker and the manifest), in
+/// this order.
 pub const SECURITY_HEADERS: [(&str, &str); 4] = [
     (
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     ),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
@@ -121,6 +123,17 @@ pub mod msg {
     pub const PAIR_FAILED: &str =
         "That code didn't work. Check it, or create a new one in MoneyKeep";
     pub const ENTER_SOMETHING: &str = "Enter an expense or add a photo.";
+    // Revision 3: installable app and lasting pairing.
+    pub const SIGN_IN_AGAIN: &str = "Sign in to Cloudflare again";
+    pub const PAIRING_NOT_SAVED: &str = "This browser didn't save the pairing (private browsing?)";
+    pub const WAS_DISCONNECTED: &str = "This phone was disconnected from your computer";
+    pub const STORAGE_CLEARED: &str = "This browser cleared the app's storage";
+    pub const IOS_INSTALL_FIRST: &str = "Install the app first (Share → Add to Home Screen), then pair inside it — the installed app keeps its own pairing.";
+    pub const IOS_INSTALL: &str = "To install: tap Share, then Add to Home Screen";
+    pub const ALREADY_PAIRED: &str =
+        "This phone is already paired. To pair it again, choose Sign out first.";
+    pub const STORAGE_KEPT: &str = "Storage: kept";
+    pub const STORAGE_MAY_CLEAR: &str = "Storage: may be cleared by the browser";
 }
 
 /// A pairing code from eight random bytes (each byte picks one of 32 characters, so

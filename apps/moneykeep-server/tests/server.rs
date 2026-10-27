@@ -777,7 +777,7 @@ fn assert_security_headers(hs: &[(String, String)], what: &str) {
     for (k, v) in [
         (
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
@@ -995,4 +995,75 @@ fn at26_fragment_never_logged() {
     let logs = t.log_text();
     assert!(!logs.contains("ABCD2345"), "{logs}");
     assert!(logs.contains("GET (page) 200"), "{logs}");
+}
+
+/// The phone app's real web files (manifest, service worker, icons) as the server
+/// would embed them.
+fn web_files() -> PhoneApp {
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/web");
+    let mut files = vec![("/index.html".to_owned(), b"<!DOCTYPE html>".to_vec())];
+    for name in ["manifest.webmanifest", "sw.js", "start.js"] {
+        files.push((format!("/{name}"), std::fs::read(web.join(name)).unwrap()));
+    }
+    for name in [
+        "icon-192.png",
+        "icon-512.png",
+        "icon-512-maskable.png",
+        "apple-touch-icon.png",
+    ] {
+        files.push((
+            format!("/icons/{name}"),
+            std::fs::read(web.join("icons").join(name)).unwrap(),
+        ));
+    }
+    PhoneApp::from_files(files)
+}
+
+/// mobile-capture.md AT31 (serving) and AT35: the manifest as
+/// application/manifest+json, the service worker with Cache-Control: no-cache, the
+/// icons as PNG, and the CSP allowing the worker and the manifest.
+#[test]
+fn at31_at35_installable_app_is_served() {
+    let t = start_full(|_| {}, Some(web_files()));
+    let (s, hs, body) = get_full(&t.base(), "/manifest.webmanifest", &[]);
+    assert_eq!(s, 200);
+    assert_eq!(
+        header_of(&hs, "Content-Type"),
+        Some("application/manifest+json")
+    );
+    let m: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(m["start_url"], "/");
+    let (s, hs, body) = get_full(&t.base(), "/sw.js", &[]);
+    assert_eq!(s, 200);
+    assert_eq!(header_of(&hs, "Cache-Control"), Some("no-cache"));
+    assert!(
+        header_of(&hs, "Content-Type")
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    assert!(String::from_utf8_lossy(&body).contains("/api/"));
+    for (name, side) in [
+        ("icon-192.png", 192),
+        ("icon-512.png", 512),
+        ("apple-touch-icon.png", 180),
+    ] {
+        let (s, hs, body) = get_full(&t.base(), &format!("/icons/{name}"), &[]);
+        assert_eq!(s, 200, "{name}");
+        assert_eq!(header_of(&hs, "Content-Type"), Some("image/png"));
+        // The width and height in the PNG header (IHDR).
+        let w = u32::from_be_bytes(body[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(body[20..24].try_into().unwrap());
+        assert_eq!((w, h), (side, side), "{name}");
+    }
+    let csp = header_of(&hs_of(&t, "/"), "Content-Security-Policy")
+        .unwrap()
+        .to_owned();
+    assert!(
+        csp.contains("worker-src 'self'") && csp.contains("manifest-src 'self'"),
+        "{csp}"
+    );
+}
+
+fn hs_of(t: &T, path: &str) -> Vec<(String, String)> {
+    get_full(&t.base(), path, &[]).1
 }

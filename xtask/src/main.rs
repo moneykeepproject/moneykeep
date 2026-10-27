@@ -1,8 +1,9 @@
 //! `cargo xtask <task>`
 //!
 //! - `ci`           fmt check, clippy (warnings denied), tests, layering, wasm build of
-//!   the phone client, licence policy
+//!   the phone client, the service worker's Node test, licence policy
 //! - `layering`     layering check only
+//! - `capture-icons` regenerate the phone app's icons from the calculator drawing
 //! - `dist-capture` build the phone app with Trunk and the capture server with it
 //!   embedded (mobile-capture.md revision 2, section D)
 
@@ -18,8 +19,9 @@ fn main() -> ExitCode {
         "ci" => ci(),
         "layering" => step("layering", layering::check),
         "dist-capture" => dist_capture(),
+        "capture-icons" => capture_icons(),
         _ => {
-            eprintln!("usage: cargo xtask <ci|layering|dist-capture>");
+            eprintln!("usage: cargo xtask <ci|layering|dist-capture|capture-icons>");
             return ExitCode::FAILURE;
         }
     };
@@ -62,6 +64,7 @@ fn ci() -> Result<(), String> {
     cargo("test", &["test", "--workspace"])?;
     step("layering", layering::check)?;
     wasm_build()?;
+    service_worker_test()?;
     licence_policy()?;
     println!("\nxtask ci: all checks passed");
     Ok(())
@@ -106,6 +109,23 @@ fn wasm_build() -> Result<(), String> {
         "wasm build",
         &["build", "-p", "moneykeep-capture", "--target", WASM],
     )
+}
+
+/// mobile-capture.md revision 3: write the phone app's icons (the calculator
+/// drawing, crates/mc-ui) into apps/moneykeep-capture/web/icons.
+fn capture_icons() -> Result<(), String> {
+    println!("==> capture icons");
+    let status = Command::new(env!("CARGO"))
+        .args(["test", "-p", "mc-ui", "--test", "capture_icons"])
+        .env("MC_UPDATE_ICONS", "1")
+        .status()
+        .map_err(|e| format!("failed to start cargo: {e}"))?;
+    if status.success() {
+        println!("icons written to apps/moneykeep-capture/web/icons");
+        Ok(())
+    } else {
+        Err("generating the icons failed".into())
+    }
 }
 
 fn tool_runs(program: &str, arg: &str) -> bool {
@@ -187,6 +207,27 @@ fn dist_capture() -> Result<(), String> {
         dist.display()
     );
     Ok(())
+}
+
+/// mobile-capture.md AT32: the phone app's service worker, tested with Node when
+/// available.
+fn service_worker_test() -> Result<(), String> {
+    if !tool_runs("node", "--version") {
+        println!(
+            "==> service worker test: SKIPPED (Node.js is not installed; apps/moneykeep-capture/web/sw.js is untested here)"
+        );
+        return Ok(());
+    }
+    println!("==> service worker test");
+    let status = Command::new("node")
+        .args(["--test", "apps/moneykeep-capture/tests-js/sw.test.mjs"])
+        .status()
+        .map_err(|e| format!("service worker test: failed to start node: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("service worker test failed".into())
+    }
 }
 
 fn licence_policy() -> Result<(), String> {

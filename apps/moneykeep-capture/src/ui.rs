@@ -64,9 +64,48 @@ pub trait Platform {
     fn take_fragment(&mut self) -> Option<String> {
         None
     }
+    /// Save `value` under `key` and report, through [`Platform::poll_saved`] with the
+    /// returned id, once the write has completed (or failed). Used for the device
+    /// token, so the paired screen is shown only once the pairing is stored.
+    fn put_confirmed(&mut self, key: &str, value: &str) -> u64;
+    fn poll_saved(&mut self) -> Vec<(u64, Result<(), String>)>;
+    /// Ask the browser to keep this site's storage (`navigator.storage.persist()`).
+    fn request_persistence(&mut self) {}
+    /// Whether the browser promised to keep the storage, once known.
+    fn persisted(&self) -> Option<bool> {
+        None
+    }
+    /// Installation: running installed, the browser offers installing, iPhone/iPad.
+    fn install(&self) -> Install {
+        Install::default()
+    }
+    /// Show the browser's install prompt.
+    fn prompt_install(&mut self) {}
+    /// A small marker outside IndexedDB (`localStorage`) saying the app was paired on
+    /// this browser before.
+    fn paired_before(&self) -> bool {
+        false
+    }
+    fn set_paired_before(&mut self) {}
+    /// Reload the page (so Cloudflare Access shows its sign-in).
+    fn reload(&mut self) {}
+}
+
+/// What the browser says about installing the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Install {
+    /// Running as the installed app (`display-mode: standalone`).
+    pub installed: bool,
+    /// The browser offered installing (`beforeinstallprompt`).
+    pub can_prompt: bool,
+    /// iPhone or iPad (no install prompt; Share → Add to Home Screen).
+    pub ios: bool,
 }
 
 const TOKEN_KEY: &str = "token";
+/// Set when the server said this phone is no longer paired (revision 3).
+const DISCONNECTED_KEY: &str = "disconnected";
+const HINT_KEY: &str = "install_hint_dismissed";
 const LISTS_KEY: &str = "lists";
 const REFRESH_MS: i64 = 60_000;
 const MAX_PHOTOS: usize = api::DEFAULT_MAX_RECEIPTS_PER_EXPENSE;
@@ -124,6 +163,14 @@ pub struct CaptureApp<P: Platform> {
     last_refresh_ms: i64,
     was_online: bool,
     thumbs: HashMap<String, egui::TextureHandle>,
+    /// The device token being saved (write id, token).
+    saving: Option<(u64, String)>,
+    /// Cloudflare Access's session ended: show Sign in.
+    signin: bool,
+    /// Why the Pair screen shows, when known.
+    pair_reason: Option<&'static str>,
+    hint_dismissed: bool,
+    about: bool,
 }
 
 impl<P: Platform> std::fmt::Debug for CaptureApp<P> {
@@ -152,8 +199,26 @@ fn error_code(r: &Response) -> String {
         .unwrap_or_default()
 }
 
-/// How an answer to an outbox request is treated.
+/// Whether an answer is Cloudflare Access's sign-in instead of the API: a redirect
+/// (the browser layer reports an opaque redirect as 302) or an HTML page.
+pub fn is_access_login(r: &Response) -> bool {
+    matches!(r.status, 301 | 302 | 303 | 307 | 308)
+        || (r.status == 200
+            && r.body
+                .iter()
+                .find(|b| !b.is_ascii_whitespace())
+                .is_some_and(|b| *b == b'<'))
+        || (r.status == 401 && error_code(r) == "not_signed_in")
+}
+
+/// How an answer to an outbox request is treated. Only `not_paired` ends the
+/// pairing; everything else keeps the token.
 pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
+    if is_access_login(r) {
+        return Err(Outcome::Retry {
+            message: msg::SIGN_IN_AGAIN.into(),
+        });
+    }
     match r.status {
         200 | 201 => Ok(r.body.clone()),
         0 => Err(Outcome::Retry {
@@ -191,6 +256,11 @@ impl<P: Platform> CaptureApp<P> {
             last_refresh_ms: 0,
             was_online: true,
             thumbs: HashMap::new(),
+            saving: None,
+            signin: false,
+            pair_reason: None,
+            hint_dismissed: false,
+            about: false,
         }
     }
 
@@ -231,24 +301,45 @@ impl<P: Platform> CaptureApp<P> {
         if self.screen == Screen::Loading {
             if let Some(entries) = self.p.loaded() {
                 self.outbox = Outbox::load(&entries);
+                let mut disconnected = false;
                 for (k, v) in &entries {
                     if k == TOKEN_KEY {
                         self.token = Some(v.clone());
                     } else if k == LISTS_KEY {
                         self.lists = serde_json::from_str(v).unwrap_or_default();
+                    } else if k == DISCONNECTED_KEY {
+                        disconnected = true;
+                    } else if k == HINT_KEY {
+                        self.hint_dismissed = true;
                     }
+                }
+                if self.token.is_none() {
+                    self.pair_reason = if disconnected {
+                        Some(msg::WAS_DISCONNECTED)
+                    } else if self.p.paired_before() {
+                        Some(msg::STORAGE_CLEARED)
+                    } else {
+                        None
+                    };
+                } else {
+                    self.p.request_persistence();
                 }
                 self.device_name = self.p.default_device_name();
                 // A pairing code from the QR code (mobile-capture.md revision 2 B7):
-                // fill it in and pair at once.
+                // fill it in and pair at once — but only when not paired. A paired
+                // phone that opens the QR address again (from the browser's history
+                // or a shortcut) keeps its pairing (revision 3).
                 let scanned = self
                     .p
                     .take_fragment()
                     .and_then(|f| api::code_from_fragment(&f));
                 if let Some(code) = scanned {
-                    self.pair_code = code;
-                    self.token = None;
-                    self.send_pair();
+                    if self.token.is_some() {
+                        self.banner = Some((false, msg::ALREADY_PAIRED.into()));
+                    } else {
+                        self.pair_code = code;
+                        self.send_pair();
+                    }
                 }
                 self.screen = if self.token.is_some() {
                     Screen::Home
@@ -267,6 +358,13 @@ impl<P: Platform> CaptureApp<P> {
             };
             let (_, what) = self.pending.remove(pos);
             self.answer(what, resp);
+        }
+        for (id, result) in self.p.poll_saved() {
+            if self.saving.as_ref().is_some_and(|(w, _)| *w == id) {
+                if let Some((_, token)) = self.saving.take() {
+                    self.saved(token, result);
+                }
+            }
         }
         let online = self.p.online();
         if online && !self.was_online {
@@ -335,17 +433,17 @@ impl<P: Platform> CaptureApp<P> {
                 if r.status == 201 {
                     match serde_json::from_slice::<PairResponse>(&r.body) {
                         Ok(p) => {
-                            self.p.storage().put(TOKEN_KEY, &p.device_token);
-                            self.token = Some(p.device_token);
+                            // The paired screen shows once the token is stored.
+                            let id = self.p.put_confirmed(TOKEN_KEY, &p.device_token);
+                            self.saving = Some((id, p.device_token));
                             self.pair_code.clear();
                             self.pair_error = None;
-                            self.outbox.paired();
-                            self.banner = None;
-                            self.screen = Screen::Home;
-                            self.refresh();
                         }
                         Err(_) => self.pair_error = Some("The answer was not understood.".into()),
                     }
+                } else if is_access_login(&r) {
+                    self.signin = true;
+                    self.pair_error = Some(msg::SIGN_IN_AGAIN.into());
                 } else if r.status == 0 {
                     self.pair_error = Some("No connection. Try again when online.".into());
                 } else {
@@ -353,7 +451,7 @@ impl<P: Platform> CaptureApp<P> {
                 }
             }
             Pending::Lists => {
-                if r.status == 200 {
+                if r.status == 200 && !is_access_login(&r) {
                     if let Ok(l) = serde_json::from_slice::<Lists>(&r.body) {
                         if let Ok(json) = serde_json::to_string(&l) {
                             self.p.storage().put(LISTS_KEY, &json);
@@ -365,7 +463,7 @@ impl<P: Platform> CaptureApp<P> {
                 }
             }
             Pending::Expenses => {
-                if r.status == 200 {
+                if r.status == 200 && !is_access_login(&r) {
                     if let Ok(l) = serde_json::from_slice::<ExpenseList>(&r.body) {
                         self.server = l;
                     }
@@ -404,11 +502,15 @@ impl<P: Platform> CaptureApp<P> {
                     Err(o) => o,
                 };
                 let sent = matches!(outcome, Outcome::Submitted { .. });
-                if outcome == Outcome::Unpaired {
-                    self.banner = Some((true, msg::DISCONNECTED.into()));
+                let unpaired = outcome == Outcome::Unpaired;
+                if matches!(&outcome, Outcome::Retry { message } if message == msg::SIGN_IN_AGAIN) {
+                    self.signin = true;
                 }
                 let store = self.p.storage();
                 self.outbox.complete(&a, outcome, now, store);
+                if unpaired {
+                    self.forget_pairing();
+                }
                 if sent {
                     self.refresh();
                 }
@@ -416,10 +518,44 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
+    /// The token write finished.
+    fn saved(&mut self, token: String, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.token = Some(token);
+                self.p.storage().delete(DISCONNECTED_KEY);
+                self.p.set_paired_before();
+                self.p.request_persistence();
+                self.pair_reason = None;
+                self.outbox.paired();
+                self.banner = None;
+                self.signin = false;
+                self.screen = Screen::Home;
+                self.refresh();
+            }
+            Err(_) => self.pair_error = Some(msg::PAIRING_NOT_SAVED.into()),
+        }
+    }
+
+    /// The server said this phone is no longer paired: the only answer that ends the
+    /// pairing (besides Sign out). The outbox stays on the phone.
+    fn forget_pairing(&mut self) {
+        self.p.storage().delete(TOKEN_KEY);
+        self.p.storage().put(DISCONNECTED_KEY, "1");
+        self.token = None;
+        self.outbox.unpaired = true;
+        self.pair_reason = Some(msg::WAS_DISCONNECTED);
+        self.banner = Some((true, msg::DISCONNECTED.into()));
+        if self.screen != Screen::Form {
+            self.screen = Screen::Pair;
+        }
+    }
+
     fn note_failure(&mut self, r: &Response) {
         if r.status == 401 && error_code(r) == "not_paired" {
-            self.outbox.unpaired = true;
-            self.banner = Some((true, msg::DISCONNECTED.into()));
+            self.forget_pairing();
+        } else if is_access_login(r) {
+            self.signin = true;
         }
     }
 
@@ -611,6 +747,14 @@ impl<P: Platform> CaptureApp<P> {
                         }
                     });
                 }
+                if self.signin {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(msg::SIGN_IN_AGAIN).strong());
+                        if ui.button("Sign in").clicked() {
+                            self.p.reload();
+                        }
+                    });
+                }
                 match self.screen {
                     Screen::Loading => {
                         ui.label("Loading…");
@@ -631,6 +775,17 @@ impl<P: Platform> CaptureApp<P> {
 
     fn pair_screen(&mut self, ui: &mut Ui) {
         ui.heading("MoneyKeep capture");
+        if let Some(reason) = self.pair_reason {
+            ui.label(RichText::new(reason).strong());
+        }
+        let install = self.p.install();
+        if install.ios && !install.installed {
+            ui.label(msg::IOS_INSTALL_FIRST);
+        }
+        if self.saving.is_some() {
+            ui.label("Saving the pairing…");
+            return;
+        }
         ui.label("Enter the code shown in MoneyKeep on your computer");
         ui.add(
             egui::TextEdit::singleline(&mut self.pair_code)
@@ -650,6 +805,33 @@ impl<P: Platform> CaptureApp<P> {
         if let Some(e) = &self.pair_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+    }
+
+    /// The Install hint, once, until dismissed (revision 3).
+    fn install_hint(&mut self, ui: &mut Ui) {
+        let install = self.p.install();
+        if install.installed || self.hint_dismissed || !(install.can_prompt || install.ios) {
+            return;
+        }
+        ui.group(|ui| {
+            if install.can_prompt {
+                ui.label("Install MoneyKeep capture on this phone so it opens like an app and keeps its pairing.");
+                if ui.button(RichText::new("Install app").strong()).clicked() {
+                    self.p.prompt_install();
+                    self.dismiss_hint();
+                }
+            } else {
+                ui.label(msg::IOS_INSTALL);
+            }
+            if ui.small_button("Not now").clicked() {
+                self.dismiss_hint();
+            }
+        });
+    }
+
+    fn dismiss_hint(&mut self) {
+        self.hint_dismissed = true;
+        self.p.storage().put(HINT_KEY, "1");
     }
 
     /// `POST /pair` with the code and the phone's name.
@@ -677,13 +859,34 @@ impl<P: Platform> CaptureApp<P> {
                     self.outbox.retry_now();
                     self.refresh();
                 }
+                if ui.button("About this phone").clicked() {
+                    self.about = !self.about;
+                }
                 if ui.button("Sign out").clicked() {
                     self.p.storage().delete(TOKEN_KEY);
                     self.token = None;
+                    self.pair_reason = None;
                     self.screen = Screen::Pair;
                 }
             });
         });
+        if self.about {
+            ui.group(|ui| {
+                ui.label(RichText::new("About this phone").strong());
+                ui.label(match self.p.persisted() {
+                    Some(true) => msg::STORAGE_KEPT,
+                    Some(false) => msg::STORAGE_MAY_CLEAR,
+                    None => "Storage: checking…",
+                });
+                let installed = self.p.install().installed;
+                ui.label(if installed {
+                    "Running as the installed app"
+                } else {
+                    "Running in the browser"
+                });
+            });
+        }
+        self.install_hint(ui);
         if !self.lists.book_name.is_empty() {
             ui.label(RichText::new(&self.lists.book_name).weak());
         }
@@ -1029,6 +1232,13 @@ mod tests {
         store: Mem,
         loaded: Option<Vec<(String, String)>>,
         fragment: Option<String>,
+        /// Token writes fail (private browsing).
+        fail_writes: bool,
+        saved: Vec<(u64, Result<(), String>)>,
+        persist_asked: usize,
+        marker: bool,
+        install: Install,
+        reloads: usize,
         sent: Vec<(u64, Request)>,
         answers: Vec<(u64, Response)>,
         next: u64,
@@ -1070,6 +1280,38 @@ mod tests {
         }
         fn take_fragment(&mut self) -> Option<String> {
             self.fragment.take()
+        }
+        fn put_confirmed(&mut self, key: &str, value: &str) -> u64 {
+            self.next += 1;
+            if self.fail_writes {
+                self.saved
+                    .push((self.next, Err("QuotaExceededError".into())));
+            } else {
+                self.store.put(key, value);
+                self.saved.push((self.next, Ok(())));
+            }
+            self.next
+        }
+        fn poll_saved(&mut self) -> Vec<(u64, Result<(), String>)> {
+            std::mem::take(&mut self.saved)
+        }
+        fn request_persistence(&mut self) {
+            self.persist_asked += 1;
+        }
+        fn persisted(&self) -> Option<bool> {
+            Some(true)
+        }
+        fn install(&self) -> Install {
+            self.install
+        }
+        fn paired_before(&self) -> bool {
+            self.marker
+        }
+        fn set_paired_before(&mut self) {
+            self.marker = true;
+        }
+        fn reload(&mut self) {
+            self.reloads += 1;
         }
     }
 
@@ -1152,6 +1394,11 @@ mod tests {
             app.banner.as_ref().map(|b| b.1.as_str()),
             Some(msg::DISCONNECTED)
         );
+        // not_paired is the one answer that ends the pairing (revision 3).
+        assert!(app.token.is_none());
+        assert!(!app.p.store.0.contains_key("token"));
+        assert_eq!(app.screen, Screen::Pair);
+        assert_eq!(app.pair_reason, Some(msg::WAS_DISCONNECTED));
         // Validation before queueing.
         let mut f = app.new_form();
         f.amount = "1.005".into();
@@ -1206,6 +1453,205 @@ mod tests {
         app.tick();
         assert!(app.pair_code.is_empty());
         assert!(app.p.sent.is_empty());
+    }
+
+    /// mobile-capture.md revision 3, the cause of "asks to pair again": a paired
+    /// phone opening the page again from an address that still carries the used
+    /// `#pair=` code (Chrome's history or address-bar suggestion of the QR address,
+    /// a home-screen shortcut made from it) must stay paired; it must not drop the
+    /// stored token and try the old code.
+    #[test]
+    fn reopening_the_qr_address_keeps_the_pairing() {
+        let token = "t".repeat(43);
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(vec![("token".to_owned(), token.clone())]),
+            fragment: Some("#pair=ABCD2345".into()),
+            ..Fake::default()
+        });
+        app.tick();
+        assert_eq!(app.screen, Screen::Home, "still paired");
+        assert_eq!(app.token.as_deref(), Some(token.as_str()));
+        assert!(
+            !app.p.sent.iter().any(|(_, r)| r.path == "/api/v1/pair"),
+            "the used code is not tried again"
+        );
+    }
+
+    fn paired_app(online: bool) -> CaptureApp<Fake> {
+        let mut app = CaptureApp::new(Fake {
+            online,
+            loaded: Some(vec![("token".to_owned(), "t".repeat(43))]),
+            ..Fake::default()
+        });
+        app.tick();
+        assert_eq!(app.screen, Screen::Home);
+        app
+    }
+
+    fn lists_request(app: &CaptureApp<Fake>) -> u64 {
+        app.p
+            .sent
+            .iter()
+            .rev()
+            .find(|(_, r)| r.path == "/api/v1/lists")
+            .map(|(id, _)| *id)
+            .unwrap()
+    }
+
+    /// mobile-capture.md AT33: Access's sign-in (a 302 or an HTML page) keeps the
+    /// token and asks to sign in again; `not_paired` clears it; a network failure
+    /// keeps it.
+    #[test]
+    fn at33_only_not_paired_ends_the_pairing() {
+        for (status, body) in [
+            (302, ""),
+            (
+                200,
+                "<!DOCTYPE html><html><title>Sign in ・ Cloudflare Access</title>",
+            ),
+            (
+                401,
+                r#"{"error":{"code":"not_signed_in","message":"Not signed in"}}"#,
+            ),
+        ] {
+            let mut app = paired_app(true);
+            let id = lists_request(&app);
+            reply(&mut app, id, status, body);
+            app.tick();
+            assert!(app.token.is_some(), "{status}: token kept");
+            assert!(app.signin, "{status}: sign in again");
+            assert_eq!(app.screen, Screen::Home);
+            assert!(
+                app.lists.book_name.is_empty(),
+                "the HTML is not taken as lists"
+            );
+            // Sign in reloads the page; the pairing stays.
+            app.p.reload();
+            assert_eq!(app.p.reloads, 1);
+        }
+        // The outbox treats the sign-in page as "try again", never as unpaired.
+        let r = Response {
+            status: 302,
+            body: Vec::new(),
+        };
+        assert_eq!(
+            classify(&r),
+            Err(Outcome::Retry {
+                message: msg::SIGN_IN_AGAIN.into()
+            })
+        );
+        // A network failure keeps the token.
+        let mut app = paired_app(true);
+        let id = lists_request(&app);
+        reply(&mut app, id, 0, "");
+        app.tick();
+        assert!(app.token.is_some());
+        assert!(!app.signin);
+        // not_paired clears it and says why.
+        let mut app = paired_app(true);
+        let id = lists_request(&app);
+        reply(
+            &mut app,
+            id,
+            401,
+            r#"{"error":{"code":"not_paired","message":"x"}}"#,
+        );
+        app.tick();
+        assert!(app.token.is_none());
+        assert_eq!(app.screen, Screen::Pair);
+        assert_eq!(app.pair_reason, Some(msg::WAS_DISCONNECTED));
+        // ... and remembers it across a restart.
+        let entries: Vec<(String, String)> = app.p.store.0.clone().into_iter().collect();
+        let mut again = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(entries),
+            ..Fake::default()
+        });
+        again.tick();
+        assert_eq!(again.screen, Screen::Pair);
+        assert_eq!(again.pair_reason, Some(msg::WAS_DISCONNECTED));
+    }
+
+    fn pair_reply(app: &mut CaptureApp<Fake>) {
+        let code = api::pair_url("capture.example.com", "ABCD2345");
+        app.p.fragment = Some(format!("#{}", code.split_once('#').unwrap().1));
+        app.tick();
+        let (id, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!(req.path, "/api/v1/pair");
+        reply(
+            app,
+            id,
+            201,
+            &format!(r#"{{"device_id":"d","device_token":"{}"}}"#, "k".repeat(43)),
+        );
+    }
+
+    /// mobile-capture.md AT34: pairing waits for the storage write; a failed write
+    /// shows the private-browsing message; the token survives a restart.
+    #[test]
+    fn at34_pairing_is_stored_before_home_and_survives_a_restart() {
+        // A failed write.
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fail_writes: true,
+            ..Fake::default()
+        });
+        pair_reply(&mut app);
+        app.tick();
+        assert_eq!(app.screen, Screen::Pair);
+        assert_eq!(app.pair_error.as_deref(), Some(msg::PAIRING_NOT_SAVED));
+        assert!(app.token.is_none());
+        // A write that completes: Home only after it, persistence asked, marker set.
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            ..Fake::default()
+        });
+        let code = api::pair_url("capture.example.com", "ABCD2345");
+        app.p.fragment = Some(format!("#{}", code.split_once('#').unwrap().1));
+        app.tick();
+        let (id, _) = app.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app,
+            id,
+            201,
+            &format!(r#"{{"device_id":"d","device_token":"{}"}}"#, "k".repeat(43)),
+        );
+        // The answer arrives, the write is started; it completes in a later poll.
+        let answers = std::mem::take(&mut app.p.answers);
+        for (id, r) in answers {
+            let pos = app.pending.iter().position(|(p, _)| *p == id).unwrap();
+            let (_, what) = app.pending.remove(pos);
+            app.answer(what, r);
+        }
+        assert_eq!(app.screen, Screen::Pair, "not before the write completes");
+        assert!(app.saving.is_some());
+        app.tick();
+        assert_eq!(app.screen, Screen::Home);
+        assert!(app.p.marker);
+        assert!(app.p.persist_asked >= 1);
+        // A restart with the stored entries: still paired, persistence asked again.
+        let entries: Vec<(String, String)> = app.p.store.0.clone().into_iter().collect();
+        let mut again = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(entries),
+            ..Fake::default()
+        });
+        again.tick();
+        assert_eq!(again.screen, Screen::Home);
+        assert_eq!(again.token.as_deref(), Some("k".repeat(43).as_str()));
+        assert_eq!(again.p.persist_asked, 1);
+        // Storage cleared by the browser: the Pair screen says so.
+        let mut cleared = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            marker: true,
+            ..Fake::default()
+        });
+        cleared.tick();
+        assert_eq!(cleared.pair_reason, Some(msg::STORAGE_CLEARED));
     }
 
     #[test]

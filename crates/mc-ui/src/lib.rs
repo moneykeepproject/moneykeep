@@ -13,7 +13,7 @@ mod layout;
 pub mod theme;
 mod views;
 
-pub use app_icon::{APP_ICON_SIZE, app_icon_rgba};
+pub use app_icon::{APP_ICON_SIZE, app_icon_on, app_icon_rgba};
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
 pub use theme::{Density, Theme};
 pub use views::{

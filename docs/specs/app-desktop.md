@@ -2085,3 +2085,13 @@ Specs: `expenses.md`, `mobile-capture.md`.
 179. Settings → Phone capture: Test connection against the test server succeeds; Pair
      a phone shows an 8-character code; Collect now brings a phone submission into
      Expenses with the From phone badge and a Home Attention entry.
+
+## Revision 29 — phone capture setup dialog and status light (2026-10-26)
+
+Spec: `mobile-capture.md` revision 2, sections B and C. The setup dialog is a modal
+with a step list on the left (numbered, with check marks), the current step on the
+right, Back / Next, and a collapsible **Details** list; it can be closed and resumed
+where it stopped. The status light sits left of the Calculator button. Tests: 180 —
+the light shows each state with its accessible name and tooltip; 181 — the setup
+dialog walks all steps against the faked Cloudflare API and ends with the QR code and
+the Delete Cloudflare token box ticked.

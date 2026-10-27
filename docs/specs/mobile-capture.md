@@ -272,3 +272,172 @@ Client (logic tests run natively; plus a wasm32 build in CI):
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-26) — one address, guided setup, status light (owner request)
+
+Sources added: Cloudflare API — create a remotely-managed tunnel
+(https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/):
+`POST /accounts/{account}/cfd_tunnel` (`config_src: cloudflare`, returns id and
+token), `PUT …/cfd_tunnel/{id}/configurations` (ingress list ending with a catch-all),
+proxied CNAME `<id>.cfargotunnel.com` via `POST /zones/{zone}/dns_records`,
+`cloudflared service install <token>`, status via `GET …/cfd_tunnel/{id}`; token
+permissions Cloudflare Tunnel Edit and DNS Edit. Cloudflare Pages Direct Upload
+(drag-and-drop cannot deploy a `functions` folder — the reason Pages is dropped).
+Cloudflare Access application, policy and service-token endpoints and the
+organization's team domain (`/accounts/{account}/access/apps`, `…/policies`,
+`…/service_tokens`, `…/access/organizations`) from the Cloudflare API reference.
+Owner decisions 2026-10-26: serve the phone app from the capture server; the server
+runs on the same PC as MoneyKeep; delete the Cloudflare token after setup by default.
+
+### A. One address — Cloudflare Pages removed
+
+- The capture server serves the phone app itself (the WASM client's files embedded in
+  the server program at build time) at `/` on the same hostname as the API. There is
+  one public hostname (default `capture.<domain>`), one Access application, no Pages
+  project, no Pages Function, no `CAPTURE_API_ORIGIN`, and no service token between
+  Pages and the server. Requests are same-origin, so there is no CORS.
+- The security headers of `web/_headers` are sent by the server on every page
+  response (unchanged values; `connect-src 'self'` now means the same hostname).
+- Phone requests still need the Access JWT and the device token, as before.
+- AT18 (Pages Function) is withdrawn; AT19 now checks the server's response headers.
+- `web/functions/` and `web/_headers` are removed; the deploy guide is rewritten for
+  the guided setup (section B) with a manual fallback.
+
+### B. Guided setup (desktop)
+
+Turning on **Phone capture** (Settings → Phone capture → **Set up phone capture…**)
+opens a step-by-step dialog. Each step has one primary button that does the work and
+shows a check mark or a plain error with **Try again**. Steps:
+
+1. **Before you start** (text and links only): you need your domain on Cloudflare,
+   Zero Trust turned on once in the Cloudflare dashboard (team name, free plan), and
+   an **API token** created with these permissions — shown as a checklist with a
+   **Copy list** button: Account · Cloudflare Tunnel · Edit; Account · Access: Apps and
+   Policies · Edit; Account · Access: Service Tokens · Edit; Account · Access:
+   Organizations, Identity Providers, and Groups · Read; Zone · DNS · Edit (for the
+   chosen zone); Zone · Zone · Read. Button **Open Cloudflare token page** (opens the
+   browser).
+2. **Connect to Cloudflare:** paste the token (masked). **Check token** verifies it,
+   lists the accounts and zones it can see (pick if more than one) and reports any
+   missing permission by name.
+3. **Choose the address and who can sign in:** subdomain (default `capture`), shown
+   as the full address; email address(es) allowed (default the user's email if known,
+   else empty, required). The address must not already exist in DNS unless it was
+   made by MoneyKeep.
+4. **Where does your tunnel run?** MoneyKeep lists the account's existing tunnels.
+   Choices:
+   - **Create a new tunnel on this computer** (default when none is running here);
+   - **Add to my existing tunnel <name>** — then: **This computer** or **Another
+     device on my network** (e.g. a router or server). For another device, the server
+     must listen on the computer's LAN address (it is set to `--allow-lan` on that one
+     address only) and the ingress service becomes `http://<this computer's LAN
+     address>:8787`; the dialog shows which address it detected and lets the user
+     change it.
+5. **Install:** **Install** asks Windows for permission once (UAC) and then:
+   - installs `moneykeep-server` as a background service that starts with the
+     computer (data folder under the user's application data, owner-only), runs
+     `init`, keeps the desktop token in MoneyKeep's secrets;
+   - for a new tunnel: creates it through the API, and installs `cloudflared` as a
+     service with the tunnel token — using an existing `cloudflared` installation if
+     present, otherwise downloading the official Windows installer from Cloudflare's
+     GitHub releases over HTTPS and refusing it unless its Authenticode signature is
+     valid and issued to Cloudflare; an existing `cloudflared` service running a
+     different tunnel is never replaced (the user is told to choose "Add to my
+     existing tunnel");
+   - sets the tunnel's ingress (keeping existing rules of an existing tunnel, adding
+     the new hostname before the catch-all) and creates the proxied DNS record;
+   - creates the Access application for the hostname with an Allow policy for the
+     emails, reads its AUD tag and the team domain, and writes both into
+     `server.toml`;
+   - creates an Access **service token** "MoneyKeep desktop status" with a Service
+     Auth policy on the same application, stored in MoneyKeep's secrets; the server
+     accepts a service-token identity only for `GET /api/v1/health` and the desktop
+     API (which still also needs the desktop token). This lets the desktop reach the
+     server through the public address for the status check and when away from home.
+   On Linux/macOS the same steps use systemd/launchd and an existing `cloudflared`
+   (download not attempted; the dialog says how to install it).
+6. **Check:** runs the status checks (section C) and shows the light.
+7. **Pair your phone:** shows a **QR code** of `https://<address>/#pair=<code>` with
+   the 8-character code under it and the countdown. The fragment is never sent to the
+   server; the phone app reads it and fills the code. Scanning opens the page, the
+   phone signs in with Cloudflare's email code once, and pairing completes.
+8. **Finish:** a tick box **Delete Cloudflare token — each change requires a new
+   token**, ticked by default. Ticked: MoneyKeep erases its stored copy of the API
+   token and shows a link to Cloudflare's token page to revoke it there too (a token
+   can only delete itself at Cloudflare with extra permissions, which are not asked
+   for). Unticked: the token stays in MoneyKeep's secrets for later changes.
+
+Later changes (address, emails, remove phone capture) start the same dialog at the
+relevant step and ask for a token when none is stored. **Remove phone capture**
+deletes, through the API, what setup created (DNS record, ingress rule or tunnel,
+Access application, policies, service token) and uninstalls the services, after a
+confirmation listing them.
+
+Each API call is logged in the setup dialog's **Details** list (method, path
+template, result) without tokens. Cloudflare API errors are shown with their message.
+Network calls never happen inside a book write.
+
+### C. Status light
+
+- A round light in the top bar to the left of the Calculator button (revision 25),
+  shown while phone capture is set up, plus a large one at the top of Settings →
+  Phone capture.
+- Checks every 60 s while the app is open (and on **Check now**):
+  1. **Server:** `GET /api/v1/health` on the local address → running, version.
+  2. **Internet path:** `GET https://<address>/api/v1/health` with the service token →
+     Cloudflare, Access, the tunnel and the server all work.
+  3. **Collect:** the last collect succeeded (or none was due).
+- Colours (with shapes and text for colour-blind users, WCAG 1.4.1):
+  - **Green** (filled circle) "Phone capture is working" — 1 and 2 pass, 3 not failing.
+  - **Yellow** (circle with "!") — something is partly wrong; the tooltip names it:
+    "The internet address isn't reaching your computer (tunnel down?)", "Collecting
+    from the server failed: <reason>", "Server version differs from the app".
+  - **Red** (circle with "×") "Phone capture isn't working: the server isn't
+    running" (1 fails) — with **Start server** when the service exists but is
+    stopped.
+  - **Grey** (hollow circle) "Phone capture is off".
+- Tooltip also shows: last phone activity (time of the newest submission received),
+  items waiting, last check time. Clicking the light opens Settings → Phone capture.
+- Accessible name "Phone capture status: <state text>".
+- `GET /api/v1/health` returns only `{"ok": true, "version": "…"}`; no counts or names
+  without the desktop token. Waiting count and last activity come from
+  `GET /api/v1/desktop/status` (desktop token).
+
+### D. Building
+
+`cargo xtask dist-capture` (new) installs the wasm32 target and Trunk if missing,
+builds the phone app, and builds `moneykeep-server` with it embedded. The deploy
+guide and the setup dialog say to run it once before setup when the server program is
+missing. A server built without the embedded app serves a page saying "The phone app
+wasn't built into this server — run cargo xtask dist-capture".
+
+### Commands added
+
+`capture.setup_check_token` {token} (MCP no), `capture.setup_plan` {…} (dry run: what
+will be created), `capture.setup_apply` (MCP no), `capture.setup_remove` (MCP no),
+`capture.status` (MCP yes), `capture.forget_cloudflare_token` (MCP no).
+
+### Acceptance tests (Cloudflare API and services faked; no internet)
+
+20. Check token reports missing permissions by name and lists accounts and zones.
+21. Setup with "Create a new tunnel": calls create tunnel, configurations (hostname
+    then catch-all), DNS CNAME to `<id>.cfargotunnel.com` proxied, Access app, Allow
+    policy with the emails, service token and Service Auth policy; writes AUD and team
+    domain to `server.toml`; installs both services (fake service manager).
+22. "Add to my existing tunnel" keeps the tunnel's existing ingress rules and inserts
+    the new hostname before the catch-all; "another device" uses the LAN address.
+23. An existing `cloudflared` service with a different tunnel is not replaced.
+24. A downloaded `cloudflared` installer with an invalid signature is refused.
+25. Finish with Delete Cloudflare token ticked erases the stored token; unticked keeps
+    it; the token never appears in logs, config or the Details list.
+26. The QR code decodes to `https://<address>/#pair=<code>`; the phone app reads the
+    fragment and pre-fills the code; the fragment is not in any server request.
+27. Status: local health ok + public health ok → green; public fails → yellow with the
+    tunnel text; local fails → red with Start server; feature off → grey; accessible
+    name matches.
+28. A service-token identity can call `/api/v1/health` and the desktop API (with the
+    desktop token) but not the phone API.
+29. The server serves the phone app at `/` with the security headers; without an
+    embedded app it serves the explanatory page.
+30. Remove phone capture deletes exactly what setup created and uninstalls the
+    services.

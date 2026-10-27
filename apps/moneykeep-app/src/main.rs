@@ -518,6 +518,28 @@ fn open_link(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// app-desktop.md revision 30 test 182 (platform part): the desktop build has the
+    /// windowing layer's system clipboard (eframe `clipboard`, so egui-winit talks to
+    /// the OS clipboard through arboard, and smithay-clipboard on Wayland). Checked on
+    /// the workspace manifest and the lock file, as a headless test cannot reach the
+    /// operating system clipboard.
+    #[test]
+    fn app_desktop_at182_system_clipboard_is_built_in() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let eframe = manifest
+            .lines()
+            .find(|l| l.starts_with("eframe ="))
+            .unwrap_or_default();
+        assert!(eframe.contains("\"clipboard\""), "{eframe}");
+        let lock = include_str!("../../../Cargo.lock");
+        let winit = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"egui-winit\""))
+            .unwrap_or_default();
+        assert!(winit.contains("\"arboard\""), "{winit}");
+        assert!(winit.contains("\"smithay-clipboard\""), "{winit}");
+    }
+
     /// app-desktop.md AT158: the window builder carries an icon of at least 256×256.
     #[test]
     fn app_desktop_at158_window_icon_is_set() {

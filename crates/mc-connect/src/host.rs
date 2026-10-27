@@ -121,7 +121,8 @@ impl SystemHost {
     }
 
     fn command(&self, exe: &Path) -> std::process::Command {
-        #[allow(unused_mut)]
+        // Changed only on Windows.
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut c = std::process::Command::new(exe);
         #[cfg(windows)]
         {

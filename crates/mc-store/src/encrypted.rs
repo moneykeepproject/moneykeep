@@ -76,7 +76,8 @@ pub fn prev_path(path: &Path) -> PathBuf {
 
 /// Open options that let a locked, open file be renamed on Windows.
 fn options() -> OpenOptions {
-    #[allow(unused_mut)]
+    // Changed only on Windows.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut o = OpenOptions::new();
     #[cfg(windows)]
     {

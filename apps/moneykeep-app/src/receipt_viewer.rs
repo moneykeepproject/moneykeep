@@ -110,13 +110,15 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let mut b = std::fs::DirBuilder::new();
+            // Owner-only on Unix; elsewhere the user's temporary folder is private.
             #[cfg(unix)]
-            {
+            let created = {
                 use std::os::unix::fs::DirBuilderExt;
-                b.mode(0o700);
-            }
-            match b.create(dir) {
+                std::fs::DirBuilder::new().mode(0o700).create(dir)
+            };
+            #[cfg(not(unix))]
+            let created = std::fs::DirBuilder::new().create(dir);
+            match created {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),

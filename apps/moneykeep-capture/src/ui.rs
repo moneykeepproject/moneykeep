@@ -58,6 +58,12 @@ pub trait Platform {
     fn storage(&mut self) -> &mut dyn Storage;
     /// The stored entries, once, after local storage has been read.
     fn loaded(&mut self) -> Option<Vec<(String, String)>>;
+    /// The page address's fragment (`#pair=CODE` from the QR code shown by
+    /// MoneyKeep), once; the browser removes it from the address. Fragments are
+    /// never sent to the server.
+    fn take_fragment(&mut self) -> Option<String> {
+        None
+    }
 }
 
 const TOKEN_KEY: &str = "token";
@@ -233,6 +239,17 @@ impl<P: Platform> CaptureApp<P> {
                     }
                 }
                 self.device_name = self.p.default_device_name();
+                // A pairing code from the QR code (mobile-capture.md revision 2 B7):
+                // fill it in and pair at once.
+                let scanned = self
+                    .p
+                    .take_fragment()
+                    .and_then(|f| api::code_from_fragment(&f));
+                if let Some(code) = scanned {
+                    self.pair_code = code;
+                    self.token = None;
+                    self.send_pair();
+                }
                 self.screen = if self.token.is_some() {
                     Screen::Home
                 } else {
@@ -628,23 +645,28 @@ impl<P: Platform> CaptureApp<P> {
             .add_enabled(!waiting, egui::Button::new(RichText::new("Pair").strong()))
             .clicked()
         {
-            let body = serde_json::to_vec(&api::PairRequest {
-                code: api::normalize_code(&self.pair_code),
-                device_name: self.device_name.clone(),
-            })
-            .unwrap_or_default();
-            self.pair_error = None;
-            self.api(
-                "POST",
-                "/pair",
-                Some(body),
-                Some("application/json"),
-                Pending::Pair,
-            );
+            self.send_pair();
         }
         if let Some(e) = &self.pair_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+    }
+
+    /// `POST /pair` with the code and the phone's name.
+    fn send_pair(&mut self) {
+        let body = serde_json::to_vec(&api::PairRequest {
+            code: api::normalize_code(&self.pair_code),
+            device_name: self.device_name.clone(),
+        })
+        .unwrap_or_default();
+        self.pair_error = None;
+        self.api(
+            "POST",
+            "/pair",
+            Some(body),
+            Some("application/json"),
+            Pending::Pair,
+        );
     }
 
     fn home(&mut self, ui: &mut Ui) {
@@ -1006,6 +1028,7 @@ mod tests {
         online: bool,
         store: Mem,
         loaded: Option<Vec<(String, String)>>,
+        fragment: Option<String>,
         sent: Vec<(u64, Request)>,
         answers: Vec<(u64, Response)>,
         next: u64,
@@ -1044,6 +1067,9 @@ mod tests {
         }
         fn loaded(&mut self) -> Option<Vec<(String, String)>> {
             self.loaded.take()
+        }
+        fn take_fragment(&mut self) -> Option<String> {
+            self.fragment.take()
         }
     }
 
@@ -1141,6 +1167,45 @@ mod tests {
                 .unwrap()
                 .contains("2 decimal")
         );
+    }
+
+    /// mobile-capture.md AT26 (phone part): the QR code's `#pair=` fragment fills in
+    /// the code and pairs; the fragment is in no request.
+    #[test]
+    fn at26_pair_code_from_fragment() {
+        let url = api::pair_url("capture.example.com", "abcd2345");
+        let fragment = format!("#{}", url.split_once('#').unwrap().1);
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some(fragment),
+            ..Fake::default()
+        });
+        app.tick();
+        assert_eq!(app.pair_code, "ABCD2345");
+        assert_eq!(app.screen, Screen::Pair);
+        let (_, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!((req.method, req.path.as_str()), ("POST", "/api/v1/pair"));
+        let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["code"], "ABCD2345");
+        assert_eq!(body["device_name"], "Test phone");
+        for (_, r) in &app.p.sent {
+            assert!(
+                !r.path.contains('#') && !r.path.contains("pair="),
+                "{}",
+                r.path
+            );
+        }
+        // A fragment that isn't a code is ignored.
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some("#pair=nope".into()),
+            ..Fake::default()
+        });
+        app.tick();
+        assert!(app.pair_code.is_empty());
+        assert!(app.p.sent.is_empty());
     }
 
     #[test]

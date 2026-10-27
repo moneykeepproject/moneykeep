@@ -349,6 +349,22 @@ impl Platform for WebPlatform {
         )
     }
 
+    fn take_fragment(&mut self) -> Option<String> {
+        let window = web_sys::window()?;
+        let location = window.location();
+        let hash = location.hash().ok().filter(|h| h.len() > 1)?;
+        // Remove the code from the address bar and history.
+        let clean = format!(
+            "{}{}",
+            location.pathname().unwrap_or_default(),
+            location.search().unwrap_or_default()
+        );
+        if let Ok(history) = window.history() {
+            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&clean));
+        }
+        Some(hash)
+    }
+
     fn online(&self) -> bool {
         web_sys::window().is_none_or(|w| w.navigator().on_line())
     }

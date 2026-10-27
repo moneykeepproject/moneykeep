@@ -25,7 +25,7 @@ use crate::module_settings as ms;
 use crate::{CommandError, CommandResult, Ctx, Registry, is_module_enabled};
 
 pub(crate) const MODULE: &str = crate::expenses::MODULE;
-const SERVER_KEY: &str = "capture.server";
+pub(crate) const SERVER_KEY: &str = "capture.server";
 const STATE_KEY: &str = "capture.state";
 const COLLECTED_KEY: &str = "capture.collected";
 /// Submission ids remembered as collected (a failed acknowledgement never makes a
@@ -129,13 +129,13 @@ fn network_only<A>(_: &Ctx<'_>, _: A) -> CommandResult<Value> {
 // ----- configuration ---------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ServerConf {
+pub(crate) struct ServerConf {
     /// `https://host[:port]` or `http://host:port` (loopback or trusted LAN).
-    url: String,
+    pub url: String,
     #[serde(default)]
-    trusted: bool,
+    pub trusted: bool,
     #[serde(default)]
-    secret_ref: Option<SecretRef>,
+    pub secret_ref: Option<SecretRef>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -144,9 +144,12 @@ struct CaptureState {
     last_collect_at: Option<String>,
     #[serde(default)]
     last_count: usize,
+    /// Why the last collect failed (cleared by the next one that works).
+    #[serde(default)]
+    last_collect_error: Option<String>,
 }
 
-fn conf(ctx: &Ctx<'_>) -> CommandResult<Option<ServerConf>> {
+pub(crate) fn conf(ctx: &Ctx<'_>) -> CommandResult<Option<ServerConf>> {
     Ok(ctx
         .tx
         .get_setting(MODULE, SERVER_KEY)?
@@ -265,7 +268,7 @@ impl std::fmt::Debug for Endpoint {
 }
 
 impl Endpoint {
-    fn req(
+    pub(crate) fn req(
         &self,
         method: HttpMethod,
         path: &str,
@@ -289,7 +292,7 @@ impl Endpoint {
     }
 }
 
-fn endpoint(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<Endpoint> {
+pub(crate) fn endpoint(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<Endpoint> {
     let conf = conf(ctx)?.ok_or_else(|| CommandError::Coded {
         code: "not_set_up",
         message: NOT_SET_UP.into(),
@@ -346,7 +349,61 @@ fn settings(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
         "collect_minutes": ms::get(ctx, "capture.collect_minutes")?.as_i64().unwrap_or(15),
         "last_collect_at": st.last_collect_at,
         "last_count": st.last_count,
+        "last_collect_error": st.last_collect_error,
+        "setup": crate::capture_setup::summary(ctx)?,
     }))
+}
+
+/// Why the last collect failed, if it did (the status light's third check).
+pub(crate) fn collect_error(ctx: &Ctx<'_>) -> CommandResult<Option<String>> {
+    Ok(state(ctx)?.last_collect_error)
+}
+
+/// Keep the server's address and desktop token (guided setup, mobile-capture.md
+/// revision 2 B5): the token goes to the book's secrets when the book is encrypted,
+/// else to the operating system's credential store.
+pub(crate) fn store_server(
+    ctx: &Ctx<'_>,
+    url: &str,
+    trusted: bool,
+    token: &str,
+) -> CommandResult<()> {
+    let (base, _, _) = check_url(url, trusted)?;
+    if !api::is_token_shape(token) {
+        return Err(rejected(
+            "the capture server returned a desktop token of the wrong shape",
+        ));
+    }
+    let book = ctx.tx.info()?.id;
+    let sid = format!("{book}:capture-desktop");
+    let home = if ctx.encrypted {
+        "book"
+    } else {
+        match ctx.connector {
+            Some(c) => crate::connect::secret_home(ctx, c)?,
+            None => "book",
+        }
+    };
+    if home == "book" {
+        ctx.tx.put_secret(&sid, token)?;
+    } else if let Some(c) = ctx.connector {
+        c.secrets
+            .put(&sid, token)
+            .map_err(|e| rejected(format!("the credential store refused: {e}")))?;
+    }
+    let new = ServerConf {
+        url: base,
+        trusted,
+        secret_ref: Some(SecretRef {
+            store: home.to_owned(),
+            id: sid,
+        }),
+    };
+    ctx.save_setting(
+        MODULE,
+        SERVER_KEY,
+        Some(&serde_json::to_value(&new).map_err(|e| CommandError::Integrity(e.to_string()))?),
+    )
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -612,6 +669,38 @@ impl Registry {
         })
     }
 
+    /// Remember why collecting failed (or that it works again); written only when it
+    /// changes, so a server that stays down does not fill the history.
+    fn note_collect_error(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        error: Option<String>,
+    ) -> CommandResult<()> {
+        let current = self.capture_read(store, actor, |ctx| Ok(state(ctx)?.last_collect_error))?;
+        if current == error {
+            return Ok(());
+        }
+        let spec = self
+            .spec("capture.collect")
+            .ok_or_else(|| CommandError::UnknownCommand("capture.collect".into()))?;
+        let audit = json!({"collect_error": error.is_some()});
+        self.execute(store, actor, spec, audit, None, &|ctx, _| {
+            let mut st = state(ctx)?;
+            st.last_collect_error.clone_from(&error);
+            ctx.save_setting(
+                MODULE,
+                STATE_KEY,
+                Some(
+                    &serde_json::to_value(&st)
+                        .map_err(|e| CommandError::Integrity(e.to_string()))?,
+                ),
+            )?;
+            Ok(Value::Null)
+        })?;
+        Ok(())
+    }
+
     /// Start a phone capture network command.
     pub(crate) fn capture_start(
         &self,
@@ -756,7 +845,14 @@ impl Registry {
                 Ok(NetStep::Done(json!({"published": true, "hash": hash})))
             }
             Op::Inbox { ep } => {
-                let body = answer(first, &[200])?;
+                let body = match answer(first, &[200]) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.note_collect_error(store, actor, Some(e.to_string()))?;
+                        return Err(e);
+                    }
+                };
+                self.note_collect_error(store, actor, None)?;
                 let inbox: Inbox = parse(&body)?;
                 let (done, book_id) = self.capture_read(store, actor, |ctx| {
                     Ok((collected_ids(ctx)?, ctx.tx.info()?.id))
@@ -943,6 +1039,7 @@ fn apply_collect(
     let st = CaptureState {
         last_collect_at: Some(mc_store::now_rfc3339()?),
         last_count: collected.len(),
+        last_collect_error: None,
     };
     ctx.save_setting(
         MODULE,

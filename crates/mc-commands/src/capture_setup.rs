@@ -1,0 +1,3097 @@
+//! Phone capture guided setup and status light (mobile-capture.md revision 2,
+//! sections B and C).
+//!
+//! Cloudflare is configured through its v4 API at `https://api.cloudflare.com` with
+//! the user's API token, through the injected [`crate::connect::Fetcher`] (tests fake
+//! it). Endpoints and fields are taken from Cloudflare's documentation:
+//!
+//! - Remotely-managed tunnels, ingress and the proxied CNAME:
+//!   <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/>
+//!   (`POST /accounts/{account}/cfd_tunnel` with `config_src: cloudflare` returns `id`
+//!   and `token`; `PUT …/cfd_tunnel/{id}/configurations` takes `config.ingress`, whose
+//!   last rule is the catch-all `http_status:404`; `POST /zones/{zone}/dns_records`
+//!   with `type: CNAME`, `proxied: true`, `content: <id>.cfargotunnel.com`).
+//! - Access service tokens (`POST /accounts/{account}/access/service_tokens` returns
+//!   `id`, `client_id`, `client_secret`; clients send `CF-Access-Client-Id` and
+//!   `CF-Access-Client-Secret`):
+//!   <https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/>
+//! - Reusable Access policies (`/accounts/{account}/access/policies`, `decision`
+//!   `allow` or `non_identity`, `include` rules `{email: {email}}` and
+//!   `{service_token: {token_id}}`):
+//!   <https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/policies/methods/get>
+//! - Access applications (`/accounts/{account}/access/apps`, `type: self_hosted`,
+//!   `domain`, `policies: [{id, precedence}]`; the answer carries the `aud` tag), the
+//!   organization's `auth_domain` (`/accounts/{account}/access/organizations`), token
+//!   verification (`/user/tokens/verify`), accounts and zones: the Cloudflare API
+//!   reference <https://developers.cloudflare.com/api/resources/zero_trust/>.
+//!
+//! What runs on this computer (the capture server and `cloudflared` as services) is
+//! behind [`CaptureHost`]; `mc-connect` supplies the real one and tests a fake.
+//! Network calls and service installation never happen inside a book write: each step
+//! is a request (or a host action) with no transaction open, followed by a short write
+//! that records what was made, so a stopped setup resumes where it stopped and
+//! removal deletes exactly what was made.
+
+use mc_capture_api as api;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::capture::MODULE;
+use crate::connect::{
+    Connector, FetchError, HttpMethod, HttpRequest, HttpResponse, NetJob, NetOp, NetStep, SecretRef,
+};
+use crate::{CommandError, CommandResult, Ctx, Registry};
+
+/// The only host the setup talks to.
+pub const CLOUDFLARE_HOST: &str = "api.cloudflare.com";
+const CF_BASE: &str = "https://api.cloudflare.com/client/v4";
+const SETUP_KEY: &str = "capture.setup";
+/// The capture server's port.
+pub const SERVER_PORT: u16 = 8787;
+pub const TUNNEL_NAME: &str = "moneykeep-capture";
+pub const DNS_COMMENT: &str = "Made by MoneyKeep phone capture";
+pub const APP_NAME: &str = "MoneyKeep phone capture";
+pub const ALLOW_POLICY_NAME: &str = "MoneyKeep phone capture - allowed people";
+pub const SERVICE_TOKEN_NAME: &str = "MoneyKeep desktop status";
+pub const SERVICE_POLICY_NAME: &str = "MoneyKeep desktop status - service token";
+/// Where people create (and revoke) API tokens.
+pub const TOKEN_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens";
+const MAX_DETAILS: usize = 200;
+const MAX_JSON: usize = 4 * 1024 * 1024;
+
+/// The API token's permissions, as Cloudflare's token page names them (section B1).
+pub const PERMISSIONS: [&str; 6] = [
+    PERM_TUNNEL,
+    PERM_ACCESS_APPS,
+    PERM_SERVICE_TOKENS,
+    PERM_ORGANIZATIONS,
+    PERM_DNS,
+    PERM_ZONE,
+];
+const PERM_TUNNEL: &str = "Account · Cloudflare Tunnel · Edit";
+const PERM_ACCESS_APPS: &str = "Account · Access: Apps and Policies · Edit";
+const PERM_SERVICE_TOKENS: &str = "Account · Access: Service Tokens · Edit";
+const PERM_ORGANIZATIONS: &str =
+    "Account · Access: Organizations, Identity Providers, and Groups · Read";
+const PERM_DNS: &str = "Zone · DNS · Edit";
+const PERM_ZONE: &str = "Zone · Zone · Read";
+
+pub mod text {
+    pub const GREEN: &str = "Phone capture is working";
+    pub const GREY: &str = "Phone capture is off";
+    pub const RED: &str = "Phone capture isn't working: the server isn't running";
+    pub const TUNNEL: &str = "The internet address isn't reaching your computer (tunnel down?)";
+    pub const VERSION: &str = "Server version differs from the app";
+    pub const COLLECT: &str = "Collecting from the server failed";
+}
+
+// ----- this computer ---------------------------------------------------------------------
+
+/// A background service's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceState {
+    #[default]
+    NotInstalled,
+    Stopped,
+    Running,
+}
+
+/// What this computer has (section B4 and B5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostReport {
+    /// `windows`, `linux` or `macos`.
+    #[serde(default)]
+    pub os: String,
+    /// The `moneykeep-server` program was found.
+    #[serde(default)]
+    pub server_program: bool,
+    #[serde(default)]
+    pub server: ServiceState,
+    /// A `cloudflared` program is installed.
+    #[serde(default)]
+    pub cloudflared_installed: bool,
+    /// A `cloudflared` service exists (for whichever tunnel).
+    #[serde(default)]
+    pub cloudflared_service: Option<ServiceState>,
+    /// The official Windows installer may be downloaded (Windows only).
+    #[serde(default)]
+    pub can_download_cloudflared: bool,
+    /// This computer's private network addresses (IPv4).
+    #[serde(default)]
+    pub lan_addresses: Vec<String>,
+    /// Problems finding things out, in words.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// What to install (one permission prompt on Windows).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct InstallRequest {
+    /// `127.0.0.1:8787`, or a LAN address with `allow_lan`.
+    pub listen: String,
+    pub allow_lan: bool,
+    pub team_domain: String,
+    pub aud: String,
+    /// The status service token's Client ID (not a secret).
+    pub service_client_id: String,
+    /// `https://<address>`, shown with pairing codes.
+    pub client_url: String,
+    /// Install `cloudflared` as a service for a new tunnel with this token.
+    pub tunnel_token: Option<String>,
+}
+
+impl std::fmt::Debug for InstallRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallRequest")
+            .field("listen", &self.listen)
+            .field("allow_lan", &self.allow_lan)
+            .field("team_domain", &self.team_domain)
+            .field("client_url", &self.client_url)
+            .field(
+                "tunnel_token",
+                &self.tunnel_token.as_ref().map(|_| "(hidden)"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an installation did.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct InstallOutcome {
+    /// The server's new desktop token (kept in MoneyKeep's secrets).
+    pub desktop_token: String,
+    /// The address MoneyKeep uses on this computer (`http://127.0.0.1:8787`).
+    pub local_url: String,
+    /// What was done, in words.
+    pub actions: Vec<String>,
+    /// `cloudflared` was installed as a service by this run.
+    pub cloudflared_service: bool,
+}
+
+impl std::fmt::Debug for InstallOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallOutcome")
+            .field("local_url", &self.local_url)
+            .field("actions", &self.actions)
+            .field("desktop_token", &"(hidden)")
+            .finish_non_exhaustive()
+    }
+}
+
+/// What to remove.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallRequest {
+    pub server: bool,
+    pub cloudflared: bool,
+}
+
+/// The capture server and `cloudflared` on this computer (section B5). The real one
+/// (in `mc-connect`) runs `moneykeep-server`'s service helper, asking Windows for
+/// permission once; tests use a fake.
+pub trait CaptureHost: Send + Sync {
+    fn inspect(&self) -> HostReport;
+    fn install(&self, req: &InstallRequest) -> Result<InstallOutcome, String>;
+    /// Returns what was done, in words.
+    fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String>;
+    fn start_server(&self) -> Result<(), String>;
+}
+
+/// A host action run with the requests of a [`NetJob`] (no book open).
+#[derive(Debug, Clone)]
+pub(crate) enum HostOp {
+    Inspect,
+    Install(InstallRequest),
+    Uninstall(UninstallRequest),
+    Start,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum HostOut {
+    Report(HostReport),
+    Installed(InstallOutcome),
+    Removed(Vec<String>),
+    Started,
+    Failed(String),
+}
+
+pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
+    match op {
+        HostOp::Inspect => HostOut::Report(h.inspect()),
+        HostOp::Install(r) => h
+            .install(r)
+            .map_or_else(HostOut::Failed, HostOut::Installed),
+        HostOp::Uninstall(r) => h
+            .uninstall(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::Start => h
+            .start_server()
+            .map_or_else(HostOut::Failed, |()| HostOut::Started),
+    }
+}
+
+// ----- records ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TunnelRec {
+    pub id: String,
+    pub name: String,
+    /// Made by this setup (removal deletes the tunnel; else only our ingress rule).
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ServiceTokenRec {
+    pub id: String,
+    pub client_id: String,
+    pub secret_ref: Option<SecretRef>,
+}
+
+/// One API call in the Details list: never a token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Detail {
+    pub method: String,
+    pub path: String,
+    pub result: String,
+}
+
+/// What setup chose and made (book setting `capture.setup`; secrets by reference).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct SetupState {
+    #[serde(default)]
+    pub token_ref: Option<SecretRef>,
+    #[serde(default)]
+    pub account: Option<Named>,
+    #[serde(default)]
+    pub zone: Option<Named>,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub emails: Vec<String>,
+    #[serde(default)]
+    pub tunnel: Option<TunnelRec>,
+    /// `this` or `lan` (another device runs the tunnel).
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub lan_address: String,
+    /// The ingress service (`http://127.0.0.1:8787` or `http://<LAN>:8787`).
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub ingress: bool,
+    #[serde(default)]
+    pub dns_record: Option<String>,
+    #[serde(default)]
+    pub team_domain: String,
+    #[serde(default)]
+    pub service_token: Option<ServiceTokenRec>,
+    #[serde(default)]
+    pub allow_policy: Option<String>,
+    #[serde(default)]
+    pub policy_emails: Vec<String>,
+    #[serde(default)]
+    pub service_policy: Option<String>,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub aud: String,
+    #[serde(default)]
+    pub installed_server: bool,
+    #[serde(default)]
+    pub installed_cloudflared: bool,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub details: Vec<Detail>,
+}
+
+impl SetupState {
+    fn account_id(&self) -> &str {
+        self.account.as_ref().map_or("", |a| a.id.as_str())
+    }
+    fn zone_id(&self) -> &str {
+        self.zone.as_ref().map_or("", |z| z.id.as_str())
+    }
+    fn tunnel_id(&self) -> &str {
+        self.tunnel.as_ref().map_or("", |t| t.id.as_str())
+    }
+    fn detail(&mut self, d: Detail) {
+        self.details.push(d);
+        if self.details.len() > MAX_DETAILS {
+            let cut = self.details.len() - MAX_DETAILS;
+            self.details.drain(..cut);
+        }
+    }
+    /// Anything still made at Cloudflare or installed here.
+    fn has_resources(&self) -> bool {
+        self.tunnel.as_ref().is_some_and(|t| t.created)
+            || self.ingress
+            || self.dns_record.is_some()
+            || self.service_token.is_some()
+            || self.allow_policy.is_some()
+            || self.service_policy.is_some()
+            || self.app.is_some()
+            || self.installed_server
+            || self.installed_cloudflared
+    }
+}
+
+pub(crate) fn load(ctx: &Ctx<'_>) -> CommandResult<SetupState> {
+    Ok(ctx
+        .tx
+        .get_setting(MODULE, SETUP_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+fn save(ctx: &Ctx<'_>, st: &SetupState) -> CommandResult<()> {
+    let v = serde_json::to_value(st).map_err(|e| CommandError::Integrity(e.to_string()))?;
+    ctx.save_setting(MODULE, SETUP_KEY, Some(&v))
+}
+
+/// The setup summary for `capture.settings` (no secrets).
+pub(crate) fn summary(ctx: &Ctx<'_>) -> CommandResult<Value> {
+    let st = load(ctx)?;
+    let has_token = match (&st.token_ref, ctx.connector) {
+        (Some(r), Some(c)) => crate::connect::get_secret(ctx, c, r)
+            .ok()
+            .flatten()
+            .is_some(),
+        (Some(r), None) => r.store == "book" && ctx.tx.get_secret(&r.id)?.is_some(),
+        _ => false,
+    };
+    Ok(json!({
+        "complete": st.complete,
+        "started": st.has_resources() || st.account.is_some(),
+        "address": st.hostname,
+        "emails": st.emails,
+        "account": st.account.as_ref().map(|a| a.name.clone()),
+        "zone": st.zone.as_ref().map(|z| z.name.clone()),
+        "tunnel": st.tunnel.as_ref().map(|t| json!({"id": t.id, "name": t.name, "created": t.created})),
+        "device": st.device,
+        "lan_address": st.lan_address,
+        "has_cloudflare_token": has_token,
+        "installed_server": st.installed_server,
+        "installed_cloudflared": st.installed_cloudflared,
+        "details": st.details,
+        "resources": resources(&st),
+    }))
+}
+
+/// What setup made, in words (the removal confirmation lists them).
+fn resources(st: &SetupState) -> Vec<String> {
+    let mut out = Vec::new();
+    if st.installed_server {
+        out.push("The MoneyKeep capture server service on this computer".to_owned());
+    }
+    if st.installed_cloudflared {
+        out.push("The cloudflared service on this computer".to_owned());
+    }
+    if st.app.is_some() {
+        out.push(format!("The Access application for {}", st.hostname));
+    }
+    if st.allow_policy.is_some() {
+        out.push(format!("The Access policy \"{ALLOW_POLICY_NAME}\""));
+    }
+    if st.service_policy.is_some() {
+        out.push(format!("The Access policy \"{SERVICE_POLICY_NAME}\""));
+    }
+    if st.service_token.is_some() {
+        out.push(format!("The Access service token \"{SERVICE_TOKEN_NAME}\""));
+    }
+    if st.dns_record.is_some() {
+        out.push(format!("The DNS record {}", st.hostname));
+    }
+    match &st.tunnel {
+        Some(t) if t.created => out.push(format!("The tunnel \"{}\"", t.name)),
+        Some(t) if st.ingress => out.push(format!(
+            "The rule for {} in the tunnel \"{}\"",
+            st.hostname, t.name
+        )),
+        _ => {}
+    }
+    out
+}
+
+// ----- commands ----------------------------------------------------------------------------
+
+pub(crate) fn is_network(name: &str) -> bool {
+    matches!(
+        name,
+        "capture.setup_check_token"
+            | "capture.setup_plan"
+            | "capture.setup_apply"
+            | "capture.setup_remove"
+            | "capture.status"
+            | "capture.start_server"
+    )
+}
+
+fn network_only<A>(_: &Ctx<'_>, _: A) -> CommandResult<Value> {
+    Err(no_network())
+}
+
+fn no_network() -> CommandError {
+    CommandError::Rejected("this MoneyKeep front end cannot reach the network; use the app".into())
+}
+
+pub(crate) fn register(r: &mut Registry) {
+    r.add_in(
+        MODULE,
+        "capture.setup_check_token",
+        "Check a Cloudflare API token for phone capture setup: accounts, zones and missing permissions (handles a secret; not offered over MCP)",
+        true,
+        network_only::<CheckArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.setup_plan",
+        "Dry run of phone capture setup: what would be created at Cloudflare and installed on this computer",
+        false,
+        network_only::<PlanArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.setup_apply",
+        "Set up phone capture: tunnel, DNS record, Access application, service token and services (not offered over MCP)",
+        true,
+        network_only::<PlanArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.setup_remove",
+        "Remove phone capture: delete what setup created at Cloudflare and uninstall the services (not offered over MCP)",
+        true,
+        network_only::<RemoveArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.status",
+        "Phone capture status light: whether the server runs, the internet address reaches it and collecting works",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.start_server",
+        "Start the phone capture server service on this computer (not offered over MCP)",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.forget_cloudflare_token",
+        "Erase MoneyKeep's stored copy of the Cloudflare API token (not offered over MCP)",
+        true,
+        forget_token,
+    );
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CheckArgs {
+    /// The Cloudflare API token (stored in MoneyKeep's secrets once it works); the
+    /// stored one is used when omitted.
+    #[serde(default)]
+    token: Option<String>,
+    /// The account to use (id), when the token sees several.
+    #[serde(default)]
+    account: Option<String>,
+    /// The zone (domain) to use (id), when the account has several.
+    #[serde(default)]
+    zone: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanArgs {
+    /// The subdomain (default `capture`); the address is `<subdomain>.<zone>`.
+    #[serde(default)]
+    subdomain: Option<String>,
+    /// Email addresses allowed to sign in on the phone.
+    emails: Vec<String>,
+    /// An existing tunnel's id to add the address to; empty or omitted creates a new
+    /// tunnel on this computer.
+    #[serde(default)]
+    tunnel: Option<String>,
+    /// Where the existing tunnel runs: `this` (default) or `lan` (another device on
+    /// this network).
+    #[serde(default)]
+    device: Option<String>,
+    /// This computer's LAN address for `lan` (detected when omitted).
+    #[serde(default)]
+    lan_address: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoveArgs {
+    /// A Cloudflare API token, when none is stored.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+fn invalid(m: impl Into<String>) -> CommandError {
+    CommandError::InvalidArgs(m.into())
+}
+
+fn coded(code: &'static str, m: impl Into<String>) -> CommandError {
+    CommandError::Coded {
+        code,
+        message: m.into(),
+    }
+}
+
+fn forget_token(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
+    let mut st = load(ctx)?;
+    let had = st.token_ref.is_some();
+    if let Some(r) = st.token_ref.take() {
+        delete_secret(ctx, &r)?;
+    }
+    save(ctx, &st)?;
+    Ok(json!({"forgotten": had, "token_page": TOKEN_PAGE}))
+}
+
+fn put_secret(ctx: &Ctx<'_>, id: &str, value: &str) -> CommandResult<SecretRef> {
+    let home = if ctx.encrypted {
+        "book"
+    } else {
+        match ctx.connector {
+            Some(c) => crate::connect::secret_home(ctx, c)?,
+            None => {
+                return Err(coded(
+                    "no_secure_storage",
+                    "No secure place to keep the secret here; use the desktop app.",
+                ));
+            }
+        }
+    };
+    if home == "book" {
+        ctx.tx.put_secret(id, value)?;
+    } else if let Some(c) = ctx.connector {
+        c.secrets
+            .put(id, value)
+            .map_err(|e| CommandError::Rejected(format!("the credential store refused: {e}")))?;
+    }
+    Ok(SecretRef {
+        store: home.to_owned(),
+        id: id.to_owned(),
+    })
+}
+
+fn delete_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<()> {
+    if r.store == "book" {
+        ctx.tx.delete_secret(&r.id)?;
+    } else if let Some(c) = ctx.connector {
+        let _ = c.secrets.delete(&r.id);
+    }
+    Ok(())
+}
+
+fn get_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<Option<String>> {
+    match ctx.connector {
+        Some(c) => crate::connect::get_secret(ctx, c, r),
+        None if r.store == "book" => Ok(ctx.tx.get_secret(&r.id)?),
+        None => Ok(None),
+    }
+}
+
+fn token_shape(t: &str) -> CommandResult<String> {
+    let t = t.trim();
+    if t.is_empty() || t.len() > 400 || !t.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(invalid(
+            "Paste the Cloudflare API token (a single line of letters, digits and symbols).",
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+fn check_subdomain(s: &str) -> CommandResult<String> {
+    let s = s.trim().to_ascii_lowercase();
+    let ok = !s.is_empty()
+        && s.len() <= 63
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        return Err(invalid(
+            "The subdomain is one word of letters, digits and hyphens, such as capture.",
+        ));
+    }
+    Ok(s)
+}
+
+fn check_emails(list: &[String]) -> CommandResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for e in list {
+        let e = e.trim().to_ascii_lowercase();
+        if e.is_empty() {
+            continue;
+        }
+        let valid = e.len() <= 254
+            && e.split_once('@').is_some_and(|(l, d)| {
+                !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')
+            })
+            && !e.contains([' ', ',', ';', '<', '>']);
+        if !valid {
+            return Err(invalid(format!("{e} is not an email address.")));
+        }
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    if out.is_empty() {
+        return Err(invalid(
+            "Enter at least one email address that may sign in on the phone.",
+        ));
+    }
+    if out.len() > 20 {
+        return Err(invalid("Enter at most 20 email addresses."));
+    }
+    Ok(out)
+}
+
+fn check_lan(a: &str) -> CommandResult<String> {
+    let ip: std::net::Ipv4Addr = a
+        .trim()
+        .parse()
+        .map_err(|_| invalid("The LAN address is an IPv4 address such as 192.168.1.20."))?;
+    if !ip.is_private() {
+        return Err(invalid(
+            "The LAN address must be a private address such as 192.168.1.20.",
+        ));
+    }
+    Ok(ip.to_string())
+}
+
+// ----- Cloudflare requests -----------------------------------------------------------------
+
+/// A Cloudflare API request and its path template for the Details list.
+#[derive(Debug, Clone)]
+pub(crate) struct CfCall {
+    req: HttpRequest,
+    method: &'static str,
+    template: String,
+}
+
+fn cf(
+    token: &str,
+    method: HttpMethod,
+    template: &str,
+    vars: &[(&str, &str)],
+    query: &str,
+    body: Option<&Value>,
+) -> CfCall {
+    let mut path = template.to_owned();
+    for (k, v) in vars {
+        let clean: String = v
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        path = path.replace(&format!("{{{k}}}"), &clean);
+    }
+    let mut headers = vec![("Authorization".to_owned(), format!("Bearer {token}"))];
+    if body.is_some() {
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    }
+    let method_name = match method {
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Delete => "DELETE",
+    };
+    CfCall {
+        req: HttpRequest {
+            method,
+            url: format!("{CF_BASE}{path}{query}"),
+            basic: None,
+            authority: CLOUDFLARE_HOST.to_owned(),
+            max_bytes: MAX_JSON,
+            headers,
+            body: body.map(|b| serde_json::to_vec(b).unwrap_or_default()),
+            allow_http: false,
+        },
+        method: method_name,
+        template: template.to_owned(),
+    }
+}
+
+/// A Cloudflare answer: `{success, errors[{code, message}], result}`.
+#[derive(Debug, Clone)]
+pub(crate) struct CfAnswer {
+    pub ok: bool,
+    pub status: u16,
+    pub result: Value,
+    pub message: String,
+}
+
+fn cf_answer(r: Option<&Result<HttpResponse, FetchError>>) -> CfAnswer {
+    match r {
+        None => CfAnswer {
+            ok: false,
+            status: 0,
+            result: Value::Null,
+            message: "no answer".into(),
+        },
+        Some(Err(e)) => CfAnswer {
+            ok: false,
+            status: 0,
+            result: Value::Null,
+            message: e.to_string(),
+        },
+        Some(Ok(resp)) => {
+            let v: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+            let success = v.get("success").and_then(Value::as_bool).unwrap_or(false);
+            let message = v
+                .get("errors")
+                .and_then(Value::as_array)
+                .map(|errs| {
+                    errs.iter()
+                        .filter_map(|e| e.get("message").and_then(Value::as_str))
+                        .map(|m| mc_core::text::clean(m, 300).text)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| format!("HTTP {}", resp.status));
+            CfAnswer {
+                ok: success && (200..300).contains(&resp.status),
+                status: resp.status,
+                result: v.get("result").cloned().unwrap_or(Value::Null),
+                message,
+            }
+        }
+    }
+}
+
+impl CfAnswer {
+    fn detail(&self, call: &CfCall) -> Detail {
+        Detail {
+            method: call.method.to_owned(),
+            path: call.template.clone(),
+            result: if self.ok {
+                "ok".to_owned()
+            } else if self.status == 0 {
+                format!("failed: {}", self.message)
+            } else {
+                format!("HTTP {}: {}", self.status, self.message)
+            },
+        }
+    }
+    fn error(&self, call: &CfCall) -> CommandError {
+        coded(
+            "cloudflare",
+            format!(
+                "Cloudflare: {} ({} {})",
+                self.message, call.method, call.template
+            ),
+        )
+    }
+}
+
+fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn list_of(v: &Value) -> Vec<Value> {
+    v.as_array().cloned().unwrap_or_default()
+}
+
+// ----- the network steps ---------------------------------------------------------------------
+
+/// Answers kept in memory between the steps of one run (never written).
+#[derive(Clone, Default)]
+pub(crate) struct Mem {
+    token: String,
+    tunnel_token: Option<String>,
+    /// The existing tunnel's configuration (`config` object).
+    config: Option<Value>,
+    /// An existing DNS record for the address that MoneyKeep made.
+    dns_ours: Option<String>,
+    host: HostReport,
+}
+
+impl std::fmt::Debug for Mem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mem")
+            .field("token", &"(hidden)")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Op {
+    /// Verify the token; list accounts and zones.
+    Check {
+        mem: Mem,
+        from_arg: bool,
+        account: Option<String>,
+        zone: Option<String>,
+    },
+    /// Probe permissions in the chosen account and zone.
+    Probe {
+        mem: Mem,
+        from_arg: bool,
+        accounts: Vec<Named>,
+        zones: Vec<(Named, String)>,
+        account: Named,
+        zone: Option<Named>,
+        verify: String,
+    },
+    /// The plan's reads (DNS, existing tunnel, this computer).
+    Prepare {
+        mem: Mem,
+        args: PlanArgs,
+        apply: bool,
+    },
+    /// One setup step: its request (or host action) answered.
+    Step {
+        mem: Mem,
+        step: Step,
+        call: Option<CfCall>,
+    },
+    /// One removal step.
+    Remove {
+        mem: Mem,
+        step: RStep,
+        call: Option<CfCall>,
+    },
+    Status {
+        st: Box<StatusPlan>,
+    },
+    StatusHost {
+        partial: Value,
+    },
+    Start,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    CreateTunnel,
+    TunnelToken,
+    Ingress,
+    Dns,
+    Org,
+    ServiceToken,
+    AllowPolicy,
+    UpdateAllowPolicy,
+    ServicePolicy,
+    App,
+    Install,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RStep {
+    Uninstall,
+    App,
+    AllowPolicy,
+    ServicePolicy,
+    ServiceToken,
+    Dns,
+    Tunnel,
+    ReadIngress,
+    WriteIngress,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StatusPlan {
+    public: bool,
+    desktop: bool,
+    collect_error: Option<String>,
+}
+
+fn job(
+    c: &Connector,
+    op: Op,
+    calls: Vec<HttpRequest>,
+    host: Option<HostOp>,
+) -> CommandResult<NetStep> {
+    let host = match host {
+        Some(h) => Some((
+            c.host.clone().ok_or_else(|| {
+                coded(
+                    "no_host",
+                    "This MoneyKeep front end cannot install or check services; use the desktop app.",
+                )
+            })?,
+            h,
+        )),
+        None => None,
+    };
+    Ok(NetStep::Fetch(NetJob::with_host(
+        NetOp::CaptureSetup(Box::new(op)),
+        calls,
+        c.fetcher.clone(),
+        host,
+    )))
+}
+
+fn host_report(out: Option<HostOut>) -> HostReport {
+    match out {
+        Some(HostOut::Report(r)) => r,
+        Some(HostOut::Failed(e)) => HostReport {
+            notes: vec![e],
+            ..HostReport::default()
+        },
+        _ => HostReport::default(),
+    }
+}
+
+/// The address `<subdomain>.<zone>`.
+fn fqdn(sub: &str, zone: &str) -> String {
+    format!("{sub}.{zone}")
+}
+
+/// The result of the plan's reads.
+struct Plan {
+    hostname: String,
+    emails: Vec<String>,
+    tunnel: Option<TunnelRec>,
+    device: String,
+    lan: String,
+    origin: String,
+    actions: Vec<String>,
+    problems: Vec<String>,
+}
+
+impl Registry {
+    fn setup_spec(&self, name: &str) -> CommandResult<&crate::CommandSpec> {
+        self.spec(name)
+            .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))
+    }
+
+    /// A short read transaction (module `expenses` on).
+    fn setup_read<T>(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        f: impl FnOnce(&Ctx<'_>) -> CommandResult<T>,
+    ) -> CommandResult<T> {
+        let encrypted = store.is_encrypted();
+        let connector = self.connector.as_ref();
+        store.read(|tx| {
+            if !crate::is_module_enabled(tx, MODULE)? {
+                return Err(CommandError::ModuleDisabled {
+                    command: "capture".into(),
+                    module: MODULE.into(),
+                });
+            }
+            let mut ctx = Ctx::new(tx, actor);
+            ctx.connector = connector;
+            ctx.encrypted = encrypted;
+            f(&ctx)
+        })
+    }
+
+    /// A short audited write of the setup state under `command`.
+    fn setup_write(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        command: &str,
+        audit: Value,
+        f: &dyn Fn(&Ctx<'_>, &mut SetupState) -> CommandResult<()>,
+    ) -> CommandResult<SetupState> {
+        let spec = self.setup_spec(command)?;
+        let v = self.execute(store, actor, spec, audit, None, &|ctx, _| {
+            let mut st = load(ctx)?;
+            f(ctx, &mut st)?;
+            save(ctx, &st)?;
+            serde_json::to_value(&st).map_err(|e| CommandError::Integrity(e.to_string()))
+        })?;
+        serde_json::from_value(v).map_err(|e| CommandError::Integrity(e.to_string()))
+    }
+
+    /// Start a setup or status command.
+    pub(crate) fn setup_start(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        name: &str,
+        args: Value,
+    ) -> CommandResult<NetStep> {
+        if name == "capture.status" {
+            return self.status_start(store, actor);
+        }
+        self.setup_read(store, actor, |_| Ok(()))?;
+        let c = self.connector.as_ref().ok_or_else(no_network)?;
+        match name {
+            "capture.setup_check_token" => {
+                let a: CheckArgs = crate::parse_args(args)?;
+                let (token, from_arg) = match a.token.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(t) => (token_shape(t)?, true),
+                    None => (self.stored_token(store, actor)?, false),
+                };
+                let reqs = vec![
+                    cf(
+                        &token,
+                        HttpMethod::Get,
+                        "/user/tokens/verify",
+                        &[],
+                        "",
+                        None,
+                    )
+                    .req,
+                    cf(
+                        &token,
+                        HttpMethod::Get,
+                        "/accounts",
+                        &[],
+                        "?per_page=50",
+                        None,
+                    )
+                    .req,
+                    cf(&token, HttpMethod::Get, "/zones", &[], "?per_page=50", None).req,
+                ];
+                job(
+                    c,
+                    Op::Check {
+                        mem: Mem {
+                            token,
+                            ..Mem::default()
+                        },
+                        from_arg,
+                        account: a.account,
+                        zone: a.zone,
+                    },
+                    reqs,
+                    None,
+                )
+            }
+            "capture.setup_plan" | "capture.setup_apply" => {
+                let a: PlanArgs = crate::parse_args(args)?;
+                let token = self.stored_token(store, actor)?;
+                let st = self.setup_read(store, actor, load)?;
+                if st.account.is_none() || st.zone.is_none() {
+                    return Err(coded(
+                        "not_checked",
+                        "Check the Cloudflare token first (step 2: Connect to Cloudflare).",
+                    ));
+                }
+                let sub = check_subdomain(a.subdomain.as_deref().unwrap_or("capture"))?;
+                check_emails(&a.emails)?;
+                let zone = st.zone.as_ref().map_or("", |z| z.name.as_str());
+                let host = fqdn(&sub, zone);
+                let mut reqs = vec![
+                    cf(
+                        &token,
+                        HttpMethod::Get,
+                        "/zones/{zone}/dns_records",
+                        &[("zone", st.zone_id())],
+                        &format!("?name={host}"),
+                        None,
+                    )
+                    .req,
+                ];
+                if let Some(t) = a.tunnel.as_deref().filter(|t| !t.trim().is_empty()) {
+                    let vars = [("account", st.account_id()), ("tunnel", t.trim())];
+                    reqs.push(
+                        cf(
+                            &token,
+                            HttpMethod::Get,
+                            "/accounts/{account}/cfd_tunnel/{tunnel}",
+                            &vars,
+                            "",
+                            None,
+                        )
+                        .req,
+                    );
+                    reqs.push(
+                        cf(
+                            &token,
+                            HttpMethod::Get,
+                            "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
+                            &vars,
+                            "",
+                            None,
+                        )
+                        .req,
+                    );
+                }
+                job(
+                    c,
+                    Op::Prepare {
+                        mem: Mem {
+                            token,
+                            ..Mem::default()
+                        },
+                        args: a,
+                        apply: name == "capture.setup_apply",
+                    },
+                    reqs,
+                    Some(HostOp::Inspect),
+                )
+            }
+            "capture.setup_remove" => {
+                let a: RemoveArgs = crate::parse_args(args)?;
+                let token = match a.token.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(t) => token_shape(t)?,
+                    None => self.stored_token(store, actor)?,
+                };
+                let st = self.setup_read(store, actor, load)?;
+                self.remove_next(
+                    store,
+                    actor,
+                    c,
+                    Mem {
+                        token,
+                        ..Mem::default()
+                    },
+                    &st,
+                )
+            }
+            "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
+            other => Err(CommandError::UnknownCommand(other.to_owned())),
+        }
+    }
+
+    fn stored_token(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+    ) -> CommandResult<String> {
+        self.setup_read(store, actor, |ctx| {
+            let st = load(ctx)?;
+            let t = match &st.token_ref {
+                Some(r) => get_secret(ctx, r)?,
+                None => None,
+            };
+            t.ok_or_else(|| {
+                coded(
+                    "token_needed",
+                    "A Cloudflare API token is needed for this change: create one and paste it.",
+                )
+            })
+        })
+    }
+
+    /// Continue a setup or status command.
+    pub(crate) fn setup_resume(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        op: Op,
+        responses: Vec<Result<HttpResponse, FetchError>>,
+        host_out: Option<HostOut>,
+    ) -> CommandResult<NetStep> {
+        match op {
+            Op::Check {
+                mem,
+                from_arg,
+                account,
+                zone,
+            } => {
+                let verify = cf_answer(responses.first());
+                if verify.status == 401
+                    || verify.status == 403
+                    || (verify.status == 0 && !verify.ok)
+                {
+                    return Err(coded(
+                        "bad_cloudflare_token",
+                        format!("Cloudflare did not accept this token: {}", verify.message),
+                    ));
+                }
+                let accounts_a = cf_answer(responses.get(1));
+                let zones_a = cf_answer(responses.get(2));
+                let accounts: Vec<Named> = list_of(&accounts_a.result)
+                    .iter()
+                    .map(|a| Named {
+                        id: str_of(a, "id").to_owned(),
+                        name: str_of(a, "name").to_owned(),
+                    })
+                    .filter(|a| !a.id.is_empty())
+                    .collect();
+                let zones: Vec<(Named, String)> = list_of(&zones_a.result)
+                    .iter()
+                    .map(|z| {
+                        (
+                            Named {
+                                id: str_of(z, "id").to_owned(),
+                                name: str_of(z, "name").to_owned(),
+                            },
+                            z.get("account")
+                                .map(|a| str_of(a, "id").to_owned())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .filter(|z| !z.0.id.is_empty())
+                    .collect();
+                let Some(chosen) = account
+                    .as_deref()
+                    .and_then(|id| accounts.iter().find(|a| a.id == id))
+                    .or_else(|| accounts.first())
+                    .cloned()
+                else {
+                    return Err(coded(
+                        "cloudflare",
+                        format!(
+                            "This token can't see any Cloudflare account ({}). Create it with the permissions listed in step 1.",
+                            accounts_a.message
+                        ),
+                    ));
+                };
+                let in_account: Vec<&Named> = zones
+                    .iter()
+                    .filter(|(_, acc)| acc.is_empty() || *acc == chosen.id)
+                    .map(|(z, _)| z)
+                    .collect();
+                let zone_pick = zone
+                    .as_deref()
+                    .and_then(|id| in_account.iter().find(|z| z.id == id).copied())
+                    .or_else(|| in_account.first().copied())
+                    .cloned();
+                let t = mem.token.clone();
+                let acc = [("account", chosen.id.as_str())];
+                let mut reqs = vec![
+                    cf(
+                        &t,
+                        HttpMethod::Get,
+                        "/accounts/{account}/cfd_tunnel",
+                        &acc,
+                        "?is_deleted=false&per_page=50",
+                        None,
+                    )
+                    .req,
+                    cf(
+                        &t,
+                        HttpMethod::Get,
+                        "/accounts/{account}/access/apps",
+                        &acc,
+                        "",
+                        None,
+                    )
+                    .req,
+                    cf(
+                        &t,
+                        HttpMethod::Get,
+                        "/accounts/{account}/access/service_tokens",
+                        &acc,
+                        "",
+                        None,
+                    )
+                    .req,
+                    cf(
+                        &t,
+                        HttpMethod::Get,
+                        "/accounts/{account}/access/organizations",
+                        &acc,
+                        "",
+                        None,
+                    )
+                    .req,
+                ];
+                if let Some(z) = &zone_pick {
+                    reqs.push(
+                        cf(
+                            &t,
+                            HttpMethod::Get,
+                            "/zones/{zone}/dns_records",
+                            &[("zone", z.id.as_str())],
+                            "?per_page=5",
+                            None,
+                        )
+                        .req,
+                    );
+                }
+                job(
+                    c,
+                    Op::Probe {
+                        mem,
+                        from_arg,
+                        accounts,
+                        zones,
+                        account: chosen,
+                        zone: zone_pick,
+                        verify: if verify.ok {
+                            "active".into()
+                        } else {
+                            verify.message
+                        },
+                    },
+                    reqs,
+                    Some(HostOp::Inspect),
+                )
+            }
+            Op::Probe {
+                mem,
+                from_arg,
+                accounts,
+                zones,
+                account,
+                zone,
+                verify,
+            } => {
+                let host = host_report(host_out);
+                let a = |i: usize| cf_answer(responses.get(i));
+                let mut missing: Vec<&str> = Vec::new();
+                let tunnels_a = a(0);
+                if !tunnels_a.ok {
+                    missing.push(PERM_TUNNEL);
+                }
+                if !a(1).ok {
+                    missing.push(PERM_ACCESS_APPS);
+                }
+                if !a(2).ok {
+                    missing.push(PERM_SERVICE_TOKENS);
+                }
+                let org = a(3);
+                if !org.ok {
+                    missing.push(PERM_ORGANIZATIONS);
+                }
+                match &zone {
+                    Some(_) => {
+                        if !a(4).ok {
+                            missing.push(PERM_DNS);
+                        }
+                    }
+                    None => {
+                        missing.push(PERM_ZONE);
+                        missing.push(PERM_DNS);
+                    }
+                }
+                let tunnels: Vec<Value> = list_of(&tunnels_a.result)
+                    .iter()
+                    .map(|t| {
+                        json!({"id": str_of(t, "id"), "name": str_of(t, "name"),
+                               "status": str_of(t, "status"),
+                               "remote_config": t.get("remote_config").and_then(Value::as_bool).unwrap_or(false)})
+                    })
+                    .collect();
+                let team = str_of(&org.result, "auth_domain").to_owned();
+                let token = mem.token.clone();
+                let (acc2, zone2) = (account.clone(), zone.clone());
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_check_token",
+                    json!({"token": "(hidden)", "account": account.id, "zone": zone.as_ref().map(|z| z.id.clone())}),
+                    &|ctx, st| {
+                        if from_arg {
+                            let book = ctx.tx.info()?.id;
+                            if let Some(old) = st.token_ref.take() {
+                                delete_secret(ctx, &old)?;
+                            }
+                            st.token_ref = Some(put_secret(ctx, &format!("{book}:cloudflare-api"), &token)?);
+                        }
+                        st.account = Some(acc2.clone());
+                        st.zone = zone2.clone();
+                        if !team.is_empty() {
+                            st.team_domain.clone_from(&team);
+                        }
+                        Ok(())
+                    },
+                )?;
+                let here = host.cloudflared_service.is_some() && !st.installed_cloudflared;
+                Ok(NetStep::Done(json!({
+                    "ok": missing.is_empty(),
+                    "verify": verify,
+                    "accounts": accounts,
+                    "zones": zones.iter().filter(|(_, acc)| acc.is_empty() || *acc == account.id).map(|(z, _)| z).collect::<Vec<_>>(),
+                    "account": account,
+                    "zone": zone,
+                    "missing": missing,
+                    "tunnels": tunnels,
+                    "team_domain": st.team_domain,
+                    "host": host,
+                    "suggest": if here { "existing" } else { "new" },
+                    "token_stored": st.token_ref.is_some(),
+                })))
+            }
+            Op::Prepare {
+                mut mem,
+                args,
+                apply,
+            } => {
+                mem.host = host_report(host_out);
+                let st = self.setup_read(store, actor, load)?;
+                let plan = plan_of(&st, &args, &responses, &mut mem)?;
+                if !apply {
+                    return Ok(NetStep::Done(json!({
+                        "address": plan.hostname,
+                        "url": format!("https://{}", plan.hostname),
+                        "actions": plan.actions,
+                        "problems": plan.problems,
+                        "host": mem.host,
+                    })));
+                }
+                if !plan.problems.is_empty() {
+                    return Err(coded("setup_blocked", plan.problems.join(" ")));
+                }
+                if st.complete && !st.hostname.is_empty() && st.hostname != plan.hostname {
+                    return Err(coded(
+                        "address_change",
+                        "To use a different address, remove phone capture first (Settings > Phone capture > Remove phone capture), then set it up again.",
+                    ));
+                }
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_apply",
+                    json!({"address": plan.hostname, "emails": plan.emails, "tunnel": plan.tunnel.as_ref().map(|t| t.id.clone()), "device": plan.device}),
+                    &|_, st| {
+                        st.hostname.clone_from(&plan.hostname);
+                        st.emails.clone_from(&plan.emails);
+                        st.device.clone_from(&plan.device);
+                        st.lan_address.clone_from(&plan.lan);
+                        if st.origin != plan.origin {
+                            st.ingress = false;
+                        }
+                        st.origin.clone_from(&plan.origin);
+                        if let Some(t) = &plan.tunnel {
+                            if st.tunnel.as_ref().is_none_or(|old| old.id != t.id) {
+                                st.tunnel = Some(t.clone());
+                                st.ingress = false;
+                            }
+                        } else if st.tunnel.as_ref().is_some_and(|t| !t.created) {
+                            st.tunnel = None;
+                            st.ingress = false;
+                        }
+                        st.complete = false;
+                        Ok(())
+                    },
+                )?;
+                self.setup_next(store, actor, c, mem, &st)
+            }
+            Op::Step {
+                mut mem,
+                step,
+                call,
+            } => {
+                let answer = call.as_ref().map(|_| cf_answer(responses.first()));
+                if let (Some(a), Some(call)) = (&answer, &call) {
+                    if !a.ok {
+                        let d = a.detail(call);
+                        self.setup_write(
+                            store,
+                            actor,
+                            "capture.setup_apply",
+                            json!({"step": format!("{step:?}"), "failed": true}),
+                            &|_, st| {
+                                st.detail(d.clone());
+                                Ok(())
+                            },
+                        )?;
+                        return Err(a.error(call));
+                    }
+                }
+                let detail = match (&answer, &call) {
+                    (Some(a), Some(call)) => Some(a.detail(call)),
+                    _ => None,
+                };
+                let result = answer.map(|a| a.result).unwrap_or(Value::Null);
+                if step == Step::TunnelToken || step == Step::CreateTunnel {
+                    let token = match &result {
+                        Value::String(s) => s.clone(),
+                        v => str_of(v, "token").to_owned(),
+                    };
+                    if !token.is_empty() {
+                        mem.tunnel_token = Some(token);
+                    }
+                }
+                let installed = match (step, host_out) {
+                    (Step::Install, Some(HostOut::Installed(o))) => Some(o),
+                    (Step::Install, Some(HostOut::Failed(e))) => {
+                        let d = Detail {
+                            method: "INSTALL".into(),
+                            path: "this computer".into(),
+                            result: format!("failed: {e}"),
+                        };
+                        self.setup_write(
+                            store,
+                            actor,
+                            "capture.setup_apply",
+                            json!({"step": "Install", "failed": true}),
+                            &|_, st| {
+                                st.detail(d.clone());
+                                Ok(())
+                            },
+                        )?;
+                        return Err(coded(
+                            "install_failed",
+                            format!("Installing on this computer failed: {e}"),
+                        ));
+                    }
+                    (Step::Install, _) => {
+                        return Err(coded(
+                            "install_failed",
+                            "Installing on this computer did not finish.",
+                        ));
+                    }
+                    _ => None,
+                };
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_apply",
+                    json!({"step": format!("{step:?}")}),
+                    &|ctx, st| {
+                        if let Some(d) = &detail {
+                            st.detail(d.clone());
+                        }
+                        absorb(ctx, st, step, &result, installed.as_ref())?;
+                        Ok(())
+                    },
+                )?;
+                self.setup_next(store, actor, c, mem, &st)
+            }
+            Op::Remove { mem, step, call } => {
+                if step == RStep::Uninstall {
+                    match host_out {
+                        Some(HostOut::Removed(done)) => {
+                            let d = Detail {
+                                method: "UNINSTALL".into(),
+                                path: "this computer".into(),
+                                result: if done.is_empty() {
+                                    "ok".into()
+                                } else {
+                                    done.join("; ")
+                                },
+                            };
+                            let st = self.setup_write(
+                                store,
+                                actor,
+                                "capture.setup_remove",
+                                json!({"step": "Uninstall"}),
+                                &|_, st| {
+                                    st.detail(d.clone());
+                                    st.installed_server = false;
+                                    st.installed_cloudflared = false;
+                                    Ok(())
+                                },
+                            )?;
+                            return self.remove_next(store, actor, c, mem, &st);
+                        }
+                        Some(HostOut::Failed(e)) => {
+                            return Err(coded(
+                                "uninstall_failed",
+                                format!("Removing the services from this computer failed: {e}"),
+                            ));
+                        }
+                        _ => {
+                            return Err(coded(
+                                "uninstall_failed",
+                                "Removing the services did not finish.",
+                            ));
+                        }
+                    }
+                }
+                let Some(call) = call else {
+                    return Err(CommandError::Integrity(
+                        "a removal step without a request".into(),
+                    ));
+                };
+                let a = cf_answer(responses.first());
+                // Already gone at Cloudflare counts as removed.
+                let gone = a.status == 404;
+                if !a.ok && !gone {
+                    let d = a.detail(&call);
+                    self.setup_write(
+                        store,
+                        actor,
+                        "capture.setup_remove",
+                        json!({"step": format!("{step:?}"), "failed": true}),
+                        &|_, st| {
+                            st.detail(d.clone());
+                            Ok(())
+                        },
+                    )?;
+                    return Err(a.error(&call));
+                }
+                if step == RStep::ReadIngress {
+                    let st = self.setup_read(store, actor, load)?;
+                    let config = a.result.get("config").cloned().unwrap_or_else(|| json!({}));
+                    let next = without_host(&config, &st.hostname);
+                    let t = mem.token.clone();
+                    let vars = [("account", st.account_id()), ("tunnel", st.tunnel_id())];
+                    let body = json!({"config": next});
+                    let call = cf(
+                        &t,
+                        HttpMethod::Put,
+                        "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
+                        &vars,
+                        "",
+                        Some(&body),
+                    );
+                    let req = call.req.clone();
+                    return job(
+                        c,
+                        Op::Remove {
+                            mem,
+                            step: RStep::WriteIngress,
+                            call: Some(call),
+                        },
+                        vec![req],
+                        None,
+                    );
+                }
+                let d = a.detail(&call);
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_remove",
+                    json!({"step": format!("{step:?}")}),
+                    &|ctx, st| {
+                        st.detail(d.clone());
+                        match step {
+                            RStep::App => st.app = None,
+                            RStep::AllowPolicy => {
+                                st.allow_policy = None;
+                                st.policy_emails.clear();
+                            }
+                            RStep::ServicePolicy => st.service_policy = None,
+                            RStep::ServiceToken => {
+                                if let Some(r) = st.service_token.take().and_then(|s| s.secret_ref)
+                                {
+                                    delete_secret(ctx, &r)?;
+                                }
+                            }
+                            RStep::Dns => st.dns_record = None,
+                            RStep::Tunnel => {
+                                st.tunnel = None;
+                                st.ingress = false;
+                            }
+                            RStep::WriteIngress => st.ingress = false,
+                            RStep::ReadIngress | RStep::Uninstall => {}
+                        }
+                        Ok(())
+                    },
+                )?;
+                self.remove_next(store, actor, c, mem, &st)
+            }
+            Op::Status { st } => self.status_resume(store, actor, c, *st, &responses),
+            Op::StatusHost { partial, .. } => {
+                let host = host_report(host_out);
+                let mut v = partial;
+                if let Some(o) = v.as_object_mut() {
+                    o.insert(
+                        "can_start".into(),
+                        json!(host.server == ServiceState::Stopped),
+                    );
+                    o.insert("server_service".into(), json!(host.server));
+                }
+                Ok(NetStep::Done(v))
+            }
+            Op::Start => match host_out {
+                Some(HostOut::Started) => Ok(NetStep::Done(json!({"started": true}))),
+                Some(HostOut::Failed(e)) => Err(coded(
+                    "start_failed",
+                    format!("The capture server could not be started: {e}"),
+                )),
+                _ => Err(coded(
+                    "start_failed",
+                    "The capture server could not be started.",
+                )),
+            },
+        }
+    }
+
+    /// The next setup step for what is still missing, or the end.
+    fn setup_next(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        mem: Mem,
+        st: &SetupState,
+    ) -> CommandResult<NetStep> {
+        let t = mem.token.clone();
+        let acc = st.account_id().to_owned();
+        let step_call = |step: Step, call: CfCall, mem: Mem| -> CommandResult<NetStep> {
+            let req = call.req.clone();
+            job(
+                c,
+                Op::Step {
+                    mem,
+                    step,
+                    call: Some(call),
+                },
+                vec![req],
+                None,
+            )
+        };
+        let new_tunnel = st.tunnel.as_ref().is_none_or(|t| t.created);
+        if st.tunnel.is_none() {
+            let body = json!({"name": TUNNEL_NAME, "config_src": "cloudflare"});
+            return step_call(
+                Step::CreateTunnel,
+                cf(
+                    &t,
+                    HttpMethod::Post,
+                    "/accounts/{account}/cfd_tunnel",
+                    &[("account", &acc)],
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        let tid = st.tunnel_id().to_owned();
+        let vars = [("account", acc.as_str()), ("tunnel", tid.as_str())];
+        if new_tunnel && !st.installed_cloudflared && mem.tunnel_token.is_none() {
+            return step_call(
+                Step::TunnelToken,
+                cf(
+                    &t,
+                    HttpMethod::Get,
+                    "/accounts/{account}/cfd_tunnel/{tunnel}/token",
+                    &vars,
+                    "",
+                    None,
+                ),
+                mem,
+            );
+        }
+        if !st.ingress {
+            let base = if new_tunnel {
+                json!({})
+            } else {
+                mem.config.clone().unwrap_or_else(|| json!({}))
+            };
+            let config = with_host(&base, &st.hostname, &st.origin);
+            let body = json!({"config": config});
+            return step_call(
+                Step::Ingress,
+                cf(
+                    &t,
+                    HttpMethod::Put,
+                    "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
+                    &vars,
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        if st.dns_record.is_none() {
+            if let Some(id) = mem.dns_ours.clone() {
+                let st2 = self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_apply",
+                    json!({"step": "Dns", "reused": true}),
+                    &|_, s| {
+                        s.dns_record = Some(id.clone());
+                        Ok(())
+                    },
+                )?;
+                return self.setup_next(store, actor, c, mem, &st2);
+            }
+            let body = json!({"type": "CNAME", "name": st.hostname, "content": format!("{tid}.cfargotunnel.com"),
+                              "proxied": true, "comment": DNS_COMMENT});
+            return step_call(
+                Step::Dns,
+                cf(
+                    &t,
+                    HttpMethod::Post,
+                    "/zones/{zone}/dns_records",
+                    &[("zone", st.zone_id())],
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        if st.team_domain.is_empty() {
+            return step_call(
+                Step::Org,
+                cf(
+                    &t,
+                    HttpMethod::Get,
+                    "/accounts/{account}/access/organizations",
+                    &[("account", &acc)],
+                    "",
+                    None,
+                ),
+                mem,
+            );
+        }
+        if st.service_token.is_none() {
+            let body = json!({"name": SERVICE_TOKEN_NAME, "duration": "8760h"});
+            return step_call(
+                Step::ServiceToken,
+                cf(
+                    &t,
+                    HttpMethod::Post,
+                    "/accounts/{account}/access/service_tokens",
+                    &[("account", &acc)],
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        let include: Vec<Value> = st
+            .emails
+            .iter()
+            .map(|e| json!({"email": {"email": e}}))
+            .collect();
+        let allow_body =
+            json!({"name": ALLOW_POLICY_NAME, "decision": "allow", "include": include});
+        match &st.allow_policy {
+            None => {
+                return step_call(
+                    Step::AllowPolicy,
+                    cf(
+                        &t,
+                        HttpMethod::Post,
+                        "/accounts/{account}/access/policies",
+                        &[("account", &acc)],
+                        "",
+                        Some(&allow_body),
+                    ),
+                    mem,
+                );
+            }
+            Some(id) if st.policy_emails != st.emails => {
+                return step_call(
+                    Step::UpdateAllowPolicy,
+                    cf(
+                        &t,
+                        HttpMethod::Put,
+                        "/accounts/{account}/access/policies/{policy}",
+                        &[("account", &acc), ("policy", id)],
+                        "",
+                        Some(&allow_body),
+                    ),
+                    mem,
+                );
+            }
+            Some(_) => {}
+        }
+        if st.service_policy.is_none() {
+            let token_id = st.service_token.as_ref().map_or("", |s| s.id.as_str());
+            let body = json!({"name": SERVICE_POLICY_NAME, "decision": "non_identity",
+                              "include": [{"service_token": {"token_id": token_id}}]});
+            return step_call(
+                Step::ServicePolicy,
+                cf(
+                    &t,
+                    HttpMethod::Post,
+                    "/accounts/{account}/access/policies",
+                    &[("account", &acc)],
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        if st.app.is_none() {
+            let body = json!({
+                "name": APP_NAME,
+                "domain": st.hostname,
+                "type": "self_hosted",
+                "session_duration": "720h",
+                "policies": [
+                    {"id": st.allow_policy, "precedence": 1},
+                    {"id": st.service_policy, "precedence": 2},
+                ],
+            });
+            return step_call(
+                Step::App,
+                cf(
+                    &t,
+                    HttpMethod::Post,
+                    "/accounts/{account}/access/apps",
+                    &[("account", &acc)],
+                    "",
+                    Some(&body),
+                ),
+                mem,
+            );
+        }
+        if !st.installed_server {
+            let lan = st.device == "lan";
+            let listen = if lan {
+                format!("{}:{SERVER_PORT}", st.lan_address)
+            } else {
+                format!("127.0.0.1:{SERVER_PORT}")
+            };
+            let req = InstallRequest {
+                listen,
+                allow_lan: lan,
+                team_domain: st.team_domain.clone(),
+                aud: st.aud.clone(),
+                service_client_id: st
+                    .service_token
+                    .as_ref()
+                    .map(|s| s.client_id.clone())
+                    .unwrap_or_default(),
+                client_url: format!("https://{}", st.hostname),
+                tunnel_token: if new_tunnel && !st.installed_cloudflared {
+                    mem.tunnel_token.clone()
+                } else {
+                    None
+                },
+            };
+            return job(
+                c,
+                Op::Step {
+                    mem,
+                    step: Step::Install,
+                    call: None,
+                },
+                Vec::new(),
+                Some(HostOp::Install(req)),
+            );
+        }
+        let st = self.setup_write(
+            store,
+            actor,
+            "capture.setup_apply",
+            json!({"step": "Finish"}),
+            &|_, s| {
+                s.complete = true;
+                Ok(())
+            },
+        )?;
+        Ok(NetStep::Done(json!({
+            "complete": true,
+            "address": st.hostname,
+            "url": format!("https://{}", st.hostname),
+            "details": st.details,
+            "resources": resources(&st),
+        })))
+    }
+
+    /// The next removal step, or the end (the setup record is cleared).
+    fn remove_next(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        mem: Mem,
+        st: &SetupState,
+    ) -> CommandResult<NetStep> {
+        let t = mem.token.clone();
+        let acc = st.account_id().to_owned();
+        let call_step = |step: RStep, call: CfCall, mem: Mem| -> CommandResult<NetStep> {
+            let req = call.req.clone();
+            job(
+                c,
+                Op::Remove {
+                    mem,
+                    step,
+                    call: Some(call),
+                },
+                vec![req],
+                None,
+            )
+        };
+        if st.installed_server || st.installed_cloudflared {
+            let req = UninstallRequest {
+                server: st.installed_server,
+                cloudflared: st.installed_cloudflared,
+            };
+            return job(
+                c,
+                Op::Remove {
+                    mem,
+                    step: RStep::Uninstall,
+                    call: None,
+                },
+                Vec::new(),
+                Some(HostOp::Uninstall(req)),
+            );
+        }
+        if let Some(id) = &st.app {
+            return call_step(
+                RStep::App,
+                cf(
+                    &t,
+                    HttpMethod::Delete,
+                    "/accounts/{account}/access/apps/{app}",
+                    &[("account", &acc), ("app", id)],
+                    "",
+                    None,
+                ),
+                mem,
+            );
+        }
+        for (step, id) in [
+            (RStep::AllowPolicy, &st.allow_policy),
+            (RStep::ServicePolicy, &st.service_policy),
+        ] {
+            if let Some(id) = id {
+                return call_step(
+                    step,
+                    cf(
+                        &t,
+                        HttpMethod::Delete,
+                        "/accounts/{account}/access/policies/{policy}",
+                        &[("account", &acc), ("policy", id)],
+                        "",
+                        None,
+                    ),
+                    mem,
+                );
+            }
+        }
+        if let Some(s) = &st.service_token {
+            return call_step(
+                RStep::ServiceToken,
+                cf(
+                    &t,
+                    HttpMethod::Delete,
+                    "/accounts/{account}/access/service_tokens/{token}",
+                    &[("account", &acc), ("token", &s.id)],
+                    "",
+                    None,
+                ),
+                mem,
+            );
+        }
+        if let Some(id) = &st.dns_record {
+            return call_step(
+                RStep::Dns,
+                cf(
+                    &t,
+                    HttpMethod::Delete,
+                    "/zones/{zone}/dns_records/{record}",
+                    &[("zone", st.zone_id()), ("record", id)],
+                    "",
+                    None,
+                ),
+                mem,
+            );
+        }
+        if let Some(tun) = &st.tunnel {
+            let vars = [("account", acc.as_str()), ("tunnel", tun.id.as_str())];
+            if tun.created {
+                return call_step(
+                    RStep::Tunnel,
+                    cf(
+                        &t,
+                        HttpMethod::Delete,
+                        "/accounts/{account}/cfd_tunnel/{tunnel}",
+                        &vars,
+                        "",
+                        None,
+                    ),
+                    mem,
+                );
+            }
+            if st.ingress {
+                return call_step(
+                    RStep::ReadIngress,
+                    cf(
+                        &t,
+                        HttpMethod::Get,
+                        "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
+                        &vars,
+                        "",
+                        None,
+                    ),
+                    mem,
+                );
+            }
+        }
+        // Everything is gone: forget the setup, the server address and its secrets.
+        let spec = self.setup_spec("capture.setup_remove")?;
+        let details = st.details.clone();
+        self.execute(
+            store,
+            actor,
+            spec,
+            json!({"step": "Finish"}),
+            None,
+            &|ctx, _| {
+                let st = load(ctx)?;
+                if let Some(r) = &st.token_ref {
+                    delete_secret(ctx, r)?;
+                }
+                if let Some(r) = st
+                    .service_token
+                    .as_ref()
+                    .and_then(|s| s.secret_ref.as_ref())
+                {
+                    delete_secret(ctx, r)?;
+                }
+                if let Some(conf) = crate::capture::conf(ctx)? {
+                    if let Some(r) = conf.secret_ref {
+                        delete_secret(ctx, &r)?;
+                    }
+                    ctx.save_setting(MODULE, crate::capture::SERVER_KEY, None)?;
+                }
+                ctx.save_setting(MODULE, SETUP_KEY, None)?;
+                Ok(Value::Null)
+            },
+        )?;
+        Ok(NetStep::Done(json!({"removed": true, "details": details})))
+    }
+
+    // ----- status -------------------------------------------------------------------------
+
+    fn status_start(
+        &self,
+        store: &mut mc_store::Store,
+        actor: &crate::Actor,
+    ) -> CommandResult<NetStep> {
+        let grey = || NetStep::Done(status_json("grey", text::GREY, Vec::new(), json!({})));
+        let Some(c) = self.connector.as_ref() else {
+            return Ok(grey());
+        };
+        let plan = match self.setup_read(store, actor, |ctx| {
+            let st = load(ctx)?;
+            let Some(conf) = crate::capture::conf(ctx)? else {
+                return Ok(None);
+            };
+            let ep = crate::capture::endpoint(ctx, c).ok();
+            let service = match st.service_token.as_ref() {
+                Some(s) if st.complete && !st.hostname.is_empty() => s
+                    .secret_ref
+                    .as_ref()
+                    .and_then(|r| get_secret(ctx, r).ok().flatten())
+                    .map(|secret| (st.hostname.clone(), s.client_id.clone(), secret)),
+                _ => None,
+            };
+            let state = crate::capture::collect_error(ctx)?;
+            Ok(Some((conf, ep, service, state)))
+        }) {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(CommandError::ModuleDisabled { .. }) => return Ok(grey()),
+            Err(e) => return Err(e),
+        };
+        let (conf, ep, service, collect_error) = plan;
+        let Ok((base, authority, http)) = crate::capture::check_url(&conf.url, conf.trusted) else {
+            return Ok(grey());
+        };
+        let mut reqs = vec![HttpRequest {
+            method: HttpMethod::Get,
+            url: format!("{base}{}", api::HEALTH_PATH),
+            authority: authority.clone(),
+            max_bytes: 64 * 1024,
+            allow_http: http,
+            ..HttpRequest::default()
+        }];
+        let desktop = ep.is_some();
+        if let Some(ep) = ep {
+            reqs.push(ep.req(HttpMethod::Get, "/status", None, 64 * 1024));
+        }
+        let public = service.is_some();
+        if let Some((host, id, secret)) = service {
+            reqs.push(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("https://{host}{}", api::HEALTH_PATH),
+                authority: host.clone(),
+                max_bytes: 64 * 1024,
+                headers: vec![
+                    ("CF-Access-Client-Id".to_owned(), id),
+                    ("CF-Access-Client-Secret".to_owned(), secret),
+                ],
+                ..HttpRequest::default()
+            });
+        }
+        job(
+            c,
+            Op::Status {
+                st: Box::new(StatusPlan {
+                    public,
+                    desktop,
+                    collect_error,
+                }),
+            },
+            reqs,
+            None,
+        )
+    }
+
+    fn status_resume(
+        &self,
+        _store: &mut mc_store::Store,
+        _actor: &crate::Actor,
+        c: &Connector,
+        plan: StatusPlan,
+        responses: &[Result<HttpResponse, FetchError>],
+    ) -> CommandResult<NetStep> {
+        let health = |r: Option<&Result<HttpResponse, FetchError>>| -> Option<api::Health> {
+            match r {
+                Some(Ok(resp)) if resp.status == 200 => {
+                    serde_json::from_slice::<api::Health>(&resp.body)
+                        .ok()
+                        .filter(|h| h.ok)
+                }
+                _ => None,
+            }
+        };
+        let local = health(responses.first());
+        let mut i = 1;
+        let desktop = if plan.desktop {
+            let d = match responses.get(i) {
+                Some(Ok(resp)) if resp.status == 200 => {
+                    serde_json::from_slice::<api::DesktopStatus>(&resp.body).ok()
+                }
+                _ => None,
+            };
+            i += 1;
+            d
+        } else {
+            None
+        };
+        let public_ok = if plan.public {
+            Some(health(responses.get(i)).is_some())
+        } else {
+            None
+        };
+        let extra = json!({
+            "local_ok": local.is_some(),
+            "public_ok": public_ok,
+            "server_version": local.as_ref().map(|h| h.version.clone()),
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "waiting": desktop.as_ref().map(|d| d.waiting),
+            "last_activity": desktop.as_ref().and_then(|d| d.last_activity),
+            "checked_at": c.now(),
+            "can_start": false,
+        });
+        let Some(local) = local else {
+            let partial = status_json("red", text::RED, vec![text::RED.to_owned()], extra);
+            return match c.host {
+                Some(_) => job(
+                    c,
+                    Op::StatusHost { partial },
+                    Vec::new(),
+                    Some(HostOp::Inspect),
+                ),
+                None => Ok(NetStep::Done(partial)),
+            };
+        };
+        let mut problems: Vec<String> = Vec::new();
+        if public_ok == Some(false) {
+            problems.push(text::TUNNEL.to_owned());
+        }
+        if let Some(e) = &plan.collect_error {
+            problems.push(format!("{}: {e}", text::COLLECT));
+        }
+        if local.version != env!("CARGO_PKG_VERSION") {
+            problems.push(text::VERSION.to_owned());
+        }
+        let v = match problems.first() {
+            None => status_json("green", text::GREEN, problems.clone(), extra),
+            Some(first) => {
+                let t = first.clone();
+                status_json("yellow", &t, problems.clone(), extra)
+            }
+        };
+        Ok(NetStep::Done(v))
+    }
+}
+
+fn status_json(state: &str, text: &str, problems: Vec<String>, extra: Value) -> Value {
+    let mut v = json!({
+        "state": state,
+        "text": text,
+        "accessible_name": format!("Phone capture status: {text}"),
+        "problems": problems,
+    });
+    if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+        for (k, x) in e {
+            o.insert(k.clone(), x.clone());
+        }
+    }
+    v
+}
+
+/// The tunnel configuration with `host` routed to `service` before the catch-all,
+/// keeping every other rule and setting.
+pub(crate) fn with_host(config: &Value, host: &str, service: &str) -> Value {
+    let mut out = config.clone();
+    if !out.is_object() {
+        out = json!({});
+    }
+    let rules = list_of(config.get("ingress").unwrap_or(&Value::Null));
+    let is_catch_all = |r: &Value| r.get("hostname").is_none() && r.get("path").is_none();
+    let catch_all = rules
+        .iter()
+        .rev()
+        .find(|r| is_catch_all(r))
+        .cloned()
+        .unwrap_or_else(|| json!({"service": "http_status:404"}));
+    let mut next: Vec<Value> = rules
+        .into_iter()
+        .filter(|r| !is_catch_all(r) && str_of(r, "hostname") != host)
+        .collect();
+    next.push(json!({"hostname": host, "service": service, "originRequest": {}}));
+    next.push(catch_all);
+    if let Some(o) = out.as_object_mut() {
+        o.insert("ingress".into(), Value::Array(next));
+    }
+    out
+}
+
+/// The tunnel configuration without `host`'s rules.
+pub(crate) fn without_host(config: &Value, host: &str) -> Value {
+    let mut out = config.clone();
+    if let Some(o) = out.as_object_mut() {
+        let rules: Vec<Value> = list_of(o.get("ingress").unwrap_or(&Value::Null))
+            .into_iter()
+            .filter(|r| str_of(r, "hostname") != host)
+            .collect();
+        o.insert("ingress".into(), Value::Array(rules));
+    }
+    out
+}
+
+/// The plan from the reads: what will be made and what stands in the way.
+fn plan_of(
+    st: &SetupState,
+    a: &PlanArgs,
+    responses: &[Result<HttpResponse, FetchError>],
+    mem: &mut Mem,
+) -> CommandResult<Plan> {
+    let sub = check_subdomain(a.subdomain.as_deref().unwrap_or("capture"))?;
+    let emails = check_emails(&a.emails)?;
+    let zone = st.zone.as_ref().map_or("", |z| z.name.as_str());
+    let hostname = fqdn(&sub, zone);
+    let mut actions: Vec<String> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    let host = mem.host.clone();
+    if !host.server_program {
+        problems.push(
+            "The capture server program (moneykeep-server) is missing: run cargo xtask dist-capture once, then try again."
+                .into(),
+        );
+    }
+    let existing = a.tunnel.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let device = match a.device.as_deref().map(str::trim) {
+        Some("lan") if existing.is_some() => "lan",
+        Some("lan") => {
+            return Err(invalid(
+                "\"Another device on my network\" is for an existing tunnel.",
+            ));
+        }
+        None | Some("" | "this") => "this",
+        Some(_) => return Err(invalid("device is this or lan")),
+    };
+    let lan = if device == "lan" {
+        match a.lan_address.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(l) => check_lan(l)?,
+            None => host.lan_addresses.first().cloned().ok_or_else(|| {
+                invalid("This computer's network address could not be detected; enter it.")
+            })?,
+        }
+    } else {
+        String::new()
+    };
+    let origin = if device == "lan" {
+        format!("http://{lan}:{SERVER_PORT}")
+    } else {
+        format!("http://127.0.0.1:{SERVER_PORT}")
+    };
+    // DNS: the address must be free unless MoneyKeep made it.
+    let dns = cf_answer(responses.first());
+    if !dns.ok {
+        problems.push(format!(
+            "The DNS records could not be read: {}",
+            dns.message
+        ));
+    }
+    let records = list_of(&dns.result);
+    let tunnel = match existing {
+        Some(id) => {
+            let t = cf_answer(responses.get(1));
+            let cfg = cf_answer(responses.get(2));
+            if !t.ok {
+                problems.push(format!("The tunnel could not be read: {}", t.message));
+                None
+            } else {
+                let remote = t
+                    .result
+                    .get("remote_config")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let config = cfg.result.get("config").cloned().filter(Value::is_object);
+                if !remote && config.is_none() {
+                    problems.push(format!(
+                        "The tunnel \"{}\" is managed by a configuration file on its device, so MoneyKeep can't add the address to it: add {hostname} → {origin} there (see the guide), or create a new tunnel.",
+                        str_of(&t.result, "name")
+                    ));
+                }
+                mem.config = config;
+                Some(TunnelRec {
+                    id: id.to_owned(),
+                    name: str_of(&t.result, "name").to_owned(),
+                    created: false,
+                })
+            }
+        }
+        None => None,
+    };
+    let target_tunnel = tunnel.as_ref().map(|t| t.id.clone()).or_else(|| {
+        st.tunnel
+            .as_ref()
+            .filter(|t| t.created)
+            .map(|t| t.id.clone())
+    });
+    for r in &records {
+        let ours = str_of(r, "comment") == DNS_COMMENT
+            || st.dns_record.as_deref() == Some(str_of(r, "id"));
+        let points = target_tunnel
+            .as_ref()
+            .is_some_and(|t| str_of(r, "content") == format!("{t}.cfargotunnel.com"));
+        if ours && (points || target_tunnel.is_none()) {
+            mem.dns_ours = Some(str_of(r, "id").to_owned());
+        } else {
+            problems.push(format!(
+                "The address {hostname} already exists in your DNS; choose another subdomain."
+            ));
+            break;
+        }
+    }
+    // This computer.
+    match &tunnel {
+        None => {
+            let ours = st.installed_cloudflared;
+            if host.cloudflared_service.is_some() && !ours {
+                problems.push(
+                    "A cloudflared service for another tunnel already runs on this computer; it was not replaced. Choose \"Add to my existing tunnel\"."
+                        .into(),
+                );
+            }
+            if st.tunnel.as_ref().is_none_or(|t| !t.created) {
+                actions.push(format!("Create the tunnel \"{TUNNEL_NAME}\""));
+            }
+            if !ours {
+                if host.cloudflared_installed {
+                    actions.push("Install cloudflared (already on this computer) as a service for the new tunnel".into());
+                } else if host.can_download_cloudflared {
+                    actions.push(
+                        "Download the official cloudflared installer from Cloudflare's GitHub releases (refused unless signed by Cloudflare) and install it as a service"
+                            .into(),
+                    );
+                } else if host.os != "windows" {
+                    problems.push(
+                        "cloudflared is not installed: install it (https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/), then press Try again."
+                            .into(),
+                    );
+                }
+            }
+        }
+        Some(t) => {
+            if device == "lan" {
+                actions.push(format!(
+                    "Let the capture server listen on this computer's network address {lan} (only that address)"
+                ));
+            }
+            actions.push(format!(
+                "Add {hostname} → {origin} to the tunnel \"{}\", keeping its rules (before the catch-all)",
+                t.name
+            ));
+        }
+    }
+    if tunnel.is_none() {
+        actions.push(format!(
+            "Route {hostname} → {origin} in the tunnel's settings"
+        ));
+    }
+    if mem.dns_ours.is_none() {
+        actions.push(format!("Create the proxied DNS record {hostname}"));
+    }
+    if st.app.is_none() {
+        actions.push(format!(
+            "Create the Access application for {hostname}, allowing {}",
+            emails.join(", ")
+        ));
+    } else if st.policy_emails != emails {
+        actions.push(format!("Allow {} to sign in", emails.join(", ")));
+    }
+    if st.service_token.is_none() {
+        actions.push(format!(
+            "Create the service token \"{SERVICE_TOKEN_NAME}\" with a Service Auth policy"
+        ));
+    }
+    if !st.installed_server {
+        actions.push("Install the MoneyKeep capture server as a background service that starts with the computer".into());
+    }
+    Ok(Plan {
+        hostname,
+        emails,
+        tunnel,
+        device: device.to_owned(),
+        lan,
+        origin,
+        actions,
+        problems,
+    })
+}
+
+/// Record what a step made (inside the short write after it).
+fn absorb(
+    ctx: &Ctx<'_>,
+    st: &mut SetupState,
+    step: Step,
+    result: &Value,
+    installed: Option<&InstallOutcome>,
+) -> CommandResult<()> {
+    let id = || str_of(result, "id").to_owned();
+    match step {
+        Step::CreateTunnel => {
+            st.tunnel = Some(TunnelRec {
+                id: id(),
+                name: str_of(result, "name").to_owned(),
+                created: true,
+            });
+            st.ingress = false;
+        }
+        Step::TunnelToken => {}
+        Step::Ingress => st.ingress = true,
+        Step::Dns => st.dns_record = Some(id()),
+        Step::Org => st.team_domain = str_of(result, "auth_domain").to_owned(),
+        Step::ServiceToken => {
+            let book = ctx.tx.info()?.id;
+            let r = put_secret(
+                ctx,
+                &format!("{book}:capture-service-token"),
+                str_of(result, "client_secret"),
+            )?;
+            st.service_token = Some(ServiceTokenRec {
+                id: id(),
+                client_id: str_of(result, "client_id").to_owned(),
+                secret_ref: Some(r),
+            });
+        }
+        Step::AllowPolicy => {
+            st.allow_policy = Some(id());
+            st.policy_emails.clone_from(&st.emails);
+        }
+        Step::UpdateAllowPolicy => st.policy_emails.clone_from(&st.emails),
+        Step::ServicePolicy => st.service_policy = Some(id()),
+        Step::App => {
+            st.app = Some(id());
+            st.aud = str_of(result, "aud").to_owned();
+        }
+        Step::Install => {
+            let Some(o) = installed else {
+                return Err(CommandError::Integrity(
+                    "installation result missing".into(),
+                ));
+            };
+            st.installed_server = true;
+            if o.cloudflared_service {
+                st.installed_cloudflared = true;
+            }
+            let lan = st.device == "lan";
+            crate::capture::store_server(ctx, &o.local_url, lan, &o.desktop_token)?;
+            st.detail(Detail {
+                method: "INSTALL".into(),
+                path: "this computer".into(),
+                result: if o.actions.is_empty() {
+                    "ok".into()
+                } else {
+                    o.actions.join("; ")
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+// ----- test doubles ----------------------------------------------------------------------------
+
+pub mod testing {
+    //! A scripted Cloudflare API, capture server and computer (tests and screen
+    //! reviews; no network, nothing installed).
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::connect::{FetchError, Fetcher, HttpMethod, HttpRequest, HttpResponse};
+
+    /// One request the fake saw.
+    #[derive(Debug, Clone)]
+    pub struct Call {
+        pub method: &'static str,
+        /// The URL without the API prefix for Cloudflare (`/accounts/a1/cfd_tunnel`).
+        pub path: String,
+        pub authority: String,
+        pub body: Option<Value>,
+        /// The request's header values (to check that secrets go only where they belong).
+        pub headers: Vec<(String, String)>,
+    }
+
+    #[derive(Debug)]
+    pub struct CfState {
+        pub token: String,
+        /// Permissions the token has (names from [`PERMISSIONS`]).
+        pub granted: BTreeSet<&'static str>,
+        pub accounts: Vec<(String, String)>,
+        /// (id, name, account id)
+        pub zones: Vec<(String, String, String)>,
+        /// id → (name, config, remote_config)
+        pub tunnels: BTreeMap<String, (String, Value, bool)>,
+        pub dns: BTreeMap<String, Value>,
+        pub apps: BTreeMap<String, Value>,
+        pub policies: BTreeMap<String, Value>,
+        pub service_tokens: BTreeMap<String, Value>,
+        pub team_domain: String,
+        pub calls: Vec<Call>,
+        pub next: u64,
+        /// The capture server's answers.
+        pub local_health: bool,
+        pub public_health: bool,
+        pub server_version: String,
+        pub waiting: usize,
+        pub pairing_code: String,
+    }
+
+    /// A Cloudflare API and capture server answering through [`Fetcher`].
+    #[derive(Debug, Clone)]
+    pub struct FakeCloudflare {
+        pub state: Arc<Mutex<CfState>>,
+    }
+
+    pub const TEST_TOKEN: &str = "cf-test-token-0123456789abcdefSECRET";
+
+    impl Default for FakeCloudflare {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl FakeCloudflare {
+        pub fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(CfState {
+                    token: TEST_TOKEN.into(),
+                    granted: PERMISSIONS.iter().copied().collect(),
+                    accounts: vec![("acc1".into(), "Owner's account".into())],
+                    zones: vec![("zone1".into(), "example.com".into(), "acc1".into())],
+                    tunnels: BTreeMap::new(),
+                    dns: BTreeMap::new(),
+                    apps: BTreeMap::new(),
+                    policies: BTreeMap::new(),
+                    service_tokens: BTreeMap::new(),
+                    team_domain: "owner.cloudflareaccess.com".into(),
+                    calls: Vec::new(),
+                    next: 0,
+                    local_health: true,
+                    public_health: true,
+                    server_version: env!("CARGO_PKG_VERSION").into(),
+                    waiting: 0,
+                    pairing_code: "ABCD2345".into(),
+                })),
+            }
+        }
+
+        pub fn with<T>(&self, f: impl FnOnce(&mut CfState) -> T) -> Option<T> {
+            self.state.lock().ok().map(|mut s| f(&mut s))
+        }
+
+        /// Calls to Cloudflare as `METHOD /path`.
+        pub fn cf_calls(&self) -> Vec<String> {
+            self.with(|s| {
+                s.calls
+                    .iter()
+                    .filter(|c| c.authority == CLOUDFLARE_HOST)
+                    .map(|c| format!("{} {}", c.method, c.path))
+                    .collect()
+            })
+            .unwrap_or_default()
+        }
+
+        /// Add an existing tunnel with an ingress configuration.
+        pub fn add_tunnel(&self, id: &str, name: &str, ingress: Value) {
+            self.with(|s| {
+                s.tunnels
+                    .insert(id.into(), (name.into(), json!({"ingress": ingress}), true));
+            });
+        }
+    }
+
+    fn ok(result: Value) -> Result<HttpResponse, FetchError> {
+        Ok(HttpResponse {
+            status: 200,
+            body: json!({"success": true, "errors": [], "messages": [], "result": result})
+                .to_string()
+                .into_bytes(),
+            retry_after: None,
+        })
+    }
+
+    fn fail(status: u16, code: u32, message: &str) -> Result<HttpResponse, FetchError> {
+        Ok(HttpResponse {
+            status,
+            body: json!({"success": false, "errors": [{"code": code, "message": message}], "messages": [], "result": null})
+                .to_string()
+                .into_bytes(),
+            retry_after: None,
+        })
+    }
+
+    fn plain(status: u16, body: Value) -> Result<HttpResponse, FetchError> {
+        Ok(HttpResponse {
+            status,
+            body: body.to_string().into_bytes(),
+            retry_after: None,
+        })
+    }
+
+    impl Fetcher for FakeCloudflare {
+        fn send(&self, req: &HttpRequest) -> Result<HttpResponse, FetchError> {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| FetchError::Network("fake poisoned".into()))?;
+            let s = &mut *guard;
+            let method = match req.method {
+                HttpMethod::Get => "GET",
+                HttpMethod::Post => "POST",
+                HttpMethod::Put => "PUT",
+                HttpMethod::Delete => "DELETE",
+            };
+            let body: Option<Value> = req
+                .body
+                .as_ref()
+                .and_then(|b| serde_json::from_slice(b).ok());
+            let (authority, path) = {
+                let rest = req
+                    .url
+                    .strip_prefix("https://")
+                    .or_else(|| req.url.strip_prefix("http://"))
+                    .unwrap_or(&req.url);
+                let (a, p) = rest.split_once('/').unwrap_or((rest, ""));
+                (a.to_owned(), format!("/{p}"))
+            };
+            if authority != req.authority {
+                return Err(FetchError::Refused("authority mismatch".into()));
+            }
+            let path = path
+                .strip_prefix("/client/v4")
+                .map(str::to_owned)
+                .unwrap_or(path);
+            s.calls.push(Call {
+                method,
+                path: path.clone(),
+                authority: authority.clone(),
+                body: body.clone(),
+                headers: req.headers.clone(),
+            });
+            let header = |name: &str| {
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.clone())
+            };
+            if authority != CLOUDFLARE_HOST {
+                return capture_server(s, method, &authority, &path, &header);
+            }
+            if header("Authorization").as_deref() != Some(&format!("Bearer {}", s.token)) {
+                return fail(401, 10000, "Authentication error");
+            }
+            let bare = path.split('?').next().unwrap_or("").to_owned();
+            let query = path
+                .split_once('?')
+                .map(|(_, q)| q.to_owned())
+                .unwrap_or_default();
+            let segs: Vec<&str> = bare.split('/').filter(|x| !x.is_empty()).collect();
+            let need = |p: &'static str, s: &CfState| s.granted.contains(p);
+            s.next += 1;
+            let new_id = format!("id{:04}", s.next);
+            let body = body.unwrap_or(Value::Null);
+            match (method, segs.as_slice()) {
+                ("GET", ["user", "tokens", "verify"]) => ok(json!({"id": "tok", "status": "active"})),
+                ("GET", ["accounts"]) => ok(Value::Array(
+                    s.accounts.iter().map(|(i, n)| json!({"id": i, "name": n})).collect(),
+                )),
+                ("GET", ["zones"]) => {
+                    if !need(PERM_ZONE, s) {
+                        return ok(json!([]));
+                    }
+                    ok(Value::Array(
+                        s.zones
+                            .iter()
+                            .map(|(i, n, a)| json!({"id": i, "name": n, "account": {"id": a}}))
+                            .collect(),
+                    ))
+                }
+                (_, ["accounts", _, "cfd_tunnel", ..]) if !need(PERM_TUNNEL, s) => fail(403, 10000, "Authentication error"),
+                ("GET", ["accounts", _, "cfd_tunnel"]) => ok(Value::Array(
+                    s.tunnels
+                        .iter()
+                        .map(|(i, (n, _, r))| json!({"id": i, "name": n, "status": "healthy", "remote_config": r}))
+                        .collect(),
+                )),
+                ("POST", ["accounts", _, "cfd_tunnel"]) => {
+                    let name = str_of(&body, "name").to_owned();
+                    let id = format!("tun-{new_id}");
+                    s.tunnels.insert(id.clone(), (name.clone(), json!({}), true));
+                    ok(json!({"id": id, "name": name, "token": format!("TUNNEL-TOKEN-{id}"), "status": "inactive"}))
+                }
+                ("GET", ["accounts", _, "cfd_tunnel", id]) => match s.tunnels.get(*id) {
+                    Some((n, _, r)) => ok(json!({"id": id, "name": n, "remote_config": r})),
+                    None => fail(404, 1003, "Tunnel not found"),
+                },
+                ("DELETE", ["accounts", _, "cfd_tunnel", id]) => match s.tunnels.remove(*id) {
+                    Some(_) => ok(json!({"id": id})),
+                    None => fail(404, 1003, "Tunnel not found"),
+                },
+                ("GET", ["accounts", _, "cfd_tunnel", id, "token"]) => ok(json!(format!("TUNNEL-TOKEN-{id}"))),
+                ("GET", ["accounts", _, "cfd_tunnel", id, "configurations"]) => match s.tunnels.get(*id) {
+                    Some((_, c, _)) => ok(json!({"tunnel_id": id, "config": c})),
+                    None => fail(404, 1003, "Tunnel not found"),
+                },
+                ("PUT", ["accounts", _, "cfd_tunnel", id, "configurations"]) => match s.tunnels.get_mut(*id) {
+                    Some(t) => {
+                        t.1 = body.get("config").cloned().unwrap_or(Value::Null);
+                        ok(json!({"tunnel_id": id, "config": t.1}))
+                    }
+                    None => fail(404, 1003, "Tunnel not found"),
+                },
+                (_, ["zones", _, "dns_records", ..]) if !need(PERM_DNS, s) => fail(403, 10000, "Authentication error"),
+                ("GET", ["zones", _, "dns_records"]) => {
+                    let name = query
+                        .split('&')
+                        .find_map(|p| p.strip_prefix("name="))
+                        .map(str::to_owned);
+                    ok(Value::Array(
+                        s.dns
+                            .values()
+                            .filter(|r| name.as_deref().is_none_or(|n| str_of(r, "name") == n))
+                            .cloned()
+                            .collect(),
+                    ))
+                }
+                ("POST", ["zones", _, "dns_records"]) => {
+                    let mut r = body.clone();
+                    if let Some(o) = r.as_object_mut() {
+                        o.insert("id".into(), json!(format!("dns-{new_id}")));
+                    }
+                    s.dns.insert(format!("dns-{new_id}"), r.clone());
+                    ok(r)
+                }
+                ("DELETE", ["zones", _, "dns_records", id]) => match s.dns.remove(*id) {
+                    Some(_) => ok(json!({"id": id})),
+                    None => fail(404, 81044, "Record does not exist."),
+                },
+                (_, ["accounts", _, "access", "service_tokens", ..]) if !need(PERM_SERVICE_TOKENS, s) => {
+                    fail(403, 10000, "Authentication error")
+                }
+                ("GET", ["accounts", _, "access", "service_tokens"]) => ok(Value::Array(s.service_tokens.values().cloned().collect())),
+                ("POST", ["accounts", _, "access", "service_tokens"]) => {
+                    let id = format!("st-{new_id}");
+                    let t = json!({"id": id, "name": str_of(&body, "name"), "client_id": format!("{id}.access"),
+                                   "client_secret": format!("SERVICE-SECRET-{id}")});
+                    s.service_tokens.insert(id, t.clone());
+                    ok(t)
+                }
+                ("DELETE", ["accounts", _, "access", "service_tokens", id]) => match s.service_tokens.remove(*id) {
+                    Some(_) => ok(json!({"id": id})),
+                    None => fail(404, 12130, "not found"),
+                },
+                (_, ["accounts", _, "access", "organizations"]) if !need(PERM_ORGANIZATIONS, s) => fail(403, 10000, "Authentication error"),
+                ("GET", ["accounts", _, "access", "organizations"]) => ok(json!({"auth_domain": s.team_domain, "name": "owner"})),
+                (_, ["accounts", _, "access", "apps" | "policies", ..]) if !need(PERM_ACCESS_APPS, s) => {
+                    fail(403, 10000, "Authentication error")
+                }
+                ("GET", ["accounts", _, "access", "apps"]) => ok(Value::Array(s.apps.values().cloned().collect())),
+                ("POST", ["accounts", _, "access", "apps"]) => {
+                    let id = format!("app-{new_id}");
+                    let mut a = body.clone();
+                    if let Some(o) = a.as_object_mut() {
+                        o.insert("id".into(), json!(id));
+                        o.insert("aud".into(), json!(format!("aud-{id}")));
+                    }
+                    s.apps.insert(id, a.clone());
+                    ok(a)
+                }
+                ("DELETE", ["accounts", _, "access", "apps", id]) => match s.apps.remove(*id) {
+                    Some(_) => ok(json!({"id": id})),
+                    None => fail(404, 12130, "not found"),
+                },
+                ("POST", ["accounts", _, "access", "policies"]) => {
+                    let id = format!("pol-{new_id}");
+                    let mut p = body.clone();
+                    if let Some(o) = p.as_object_mut() {
+                        o.insert("id".into(), json!(id));
+                    }
+                    s.policies.insert(id, p.clone());
+                    ok(p)
+                }
+                ("PUT", ["accounts", _, "access", "policies", id]) => {
+                    let mut p = body.clone();
+                    if let Some(o) = p.as_object_mut() {
+                        o.insert("id".into(), json!(id));
+                    }
+                    s.policies.insert((*id).to_owned(), p.clone());
+                    ok(p)
+                }
+                ("DELETE", ["accounts", _, "access", "policies", id]) => {
+                    let used = s.apps.values().any(|a| {
+                        list_of(a.get("policies").unwrap_or(&Value::Null))
+                            .iter()
+                            .any(|p| str_of(p, "id") == *id)
+                    });
+                    if used {
+                        return fail(400, 12130, "policy is used by an application");
+                    }
+                    match s.policies.remove(*id) {
+                        Some(_) => ok(json!({"id": id})),
+                        None => fail(404, 12130, "not found"),
+                    }
+                }
+                _ => fail(404, 7000, "No route for that URI"),
+            }
+        }
+    }
+
+    /// The capture server's health, status and pairing answers.
+    fn capture_server(
+        s: &mut CfState,
+        method: &str,
+        authority: &str,
+        path: &str,
+        header: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<HttpResponse, FetchError> {
+        let local = authority.starts_with("127.0.0.1") || authority.starts_with("192.168.");
+        let health = json!({"ok": true, "version": s.server_version});
+        match (method, path) {
+            ("GET", api::HEALTH_PATH) if local => {
+                if s.local_health {
+                    plain(200, health)
+                } else {
+                    Err(FetchError::Network("connection refused".into()))
+                }
+            }
+            ("GET", api::HEALTH_PATH) => {
+                let token_ok = s.service_tokens.values().any(|t| {
+                    header("CF-Access-Client-Id").as_deref() == Some(str_of(t, "client_id"))
+                        && header("CF-Access-Client-Secret").as_deref()
+                            == Some(str_of(t, "client_secret"))
+                });
+                if s.public_health && token_ok {
+                    plain(200, health)
+                } else if !token_ok {
+                    plain(403, json!({}))
+                } else {
+                    plain(502, json!({}))
+                }
+            }
+            ("GET", api::DESKTOP_STATUS_PATH) if s.local_health => plain(
+                200,
+                json!({"waiting": s.waiting, "last_activity": 1_790_000_000, "version": s.server_version}),
+            ),
+            ("POST", "/api/v1/desktop/pairing-codes") if s.local_health => plain(
+                201,
+                json!({"code": s.pairing_code, "expires_at": 0, "expires_in": 600, "client_url": null}),
+            ),
+            ("GET", "/api/v1/desktop/devices") if s.local_health => {
+                plain(200, json!({"devices": []}))
+            }
+            ("GET", "/api/v1/desktop/inbox") if s.local_health => plain(200, json!({"items": []})),
+            ("PUT", "/api/v1/desktop/lists") if s.local_health => plain(200, json!({})),
+            _ if !s.local_health => Err(FetchError::Network("connection refused".into())),
+            _ => plain(
+                404,
+                json!({"error": {"code": "not_found", "message": "No such address."}}),
+            ),
+        }
+    }
+
+    /// What the fake computer was asked to do.
+    #[derive(Debug, Default)]
+    pub struct HostState {
+        pub report: HostReport,
+        pub installs: Vec<InstallRequest>,
+        pub uninstalls: Vec<UninstallRequest>,
+        pub starts: usize,
+        pub fail_install: Option<String>,
+        /// The `server.toml` text the fake "wrote" (what a real install writes).
+        pub config_text: String,
+    }
+
+    /// A computer with services, for tests.
+    #[derive(Debug, Clone, Default)]
+    pub struct FakeHost {
+        pub state: Arc<Mutex<HostState>>,
+    }
+
+    pub const DESKTOP_TOKEN: &str = "ZGVza3RvcC10b2tlbi1mb3ItdGVzdHMtMDEyMzQ1Njc";
+
+    impl FakeHost {
+        /// A Windows computer with the server program and nothing installed.
+        pub fn windows() -> Self {
+            let h = Self::default();
+            h.with(|s| {
+                s.report = HostReport {
+                    os: "windows".into(),
+                    server_program: true,
+                    can_download_cloudflared: true,
+                    lan_addresses: vec!["192.168.1.20".into()],
+                    ..HostReport::default()
+                };
+            });
+            h
+        }
+
+        pub fn with<T>(&self, f: impl FnOnce(&mut HostState) -> T) -> Option<T> {
+            self.state.lock().ok().map(|mut s| f(&mut s))
+        }
+    }
+
+    impl CaptureHost for FakeHost {
+        fn inspect(&self) -> HostReport {
+            self.with(|s| s.report.clone()).unwrap_or_default()
+        }
+        fn install(&self, req: &InstallRequest) -> Result<InstallOutcome, String> {
+            self.with(|s| {
+                if let Some(e) = &s.fail_install {
+                    return Err(e.clone());
+                }
+                s.installs.push(req.clone());
+                s.config_text = format!(
+                    "listen = \"{}\"\naccess_team_domain = \"{}\"\naccess_aud = \"{}\"\nclient_url = \"{}\"\naccess_service_client_id = \"{}\"\n",
+                    req.listen, req.team_domain, req.aud, req.client_url, req.service_client_id
+                );
+                s.report.server = ServiceState::Running;
+                let mut actions = vec!["moneykeep-server service installed".to_owned()];
+                if req.tunnel_token.is_some() {
+                    s.report.cloudflared_installed = true;
+                    s.report.cloudflared_service = Some(ServiceState::Running);
+                    actions.push("cloudflared service installed".into());
+                }
+                let host = req.listen.split(':').next().unwrap_or("127.0.0.1");
+                Ok(InstallOutcome {
+                    desktop_token: DESKTOP_TOKEN.into(),
+                    local_url: format!("http://{host}:{SERVER_PORT}"),
+                    actions,
+                    cloudflared_service: req.tunnel_token.is_some(),
+                })
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.uninstalls.push(*req);
+                let mut done = Vec::new();
+                if req.server {
+                    s.report.server = ServiceState::NotInstalled;
+                    done.push("moneykeep-server service removed".to_owned());
+                }
+                if req.cloudflared {
+                    s.report.cloudflared_service = None;
+                    done.push("cloudflared service removed".to_owned());
+                }
+                done
+            })
+            .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn start_server(&self) -> Result<(), String> {
+            self.with(|s| {
+                s.starts += 1;
+                s.report.server = ServiceState::Running;
+            })
+            .ok_or_else(|| "fake poisoned".to_owned())
+        }
+    }
+}

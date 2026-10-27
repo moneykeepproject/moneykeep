@@ -13,6 +13,7 @@ mod balances_spec;
 mod book_profile_spec;
 mod brokerage_spec;
 mod budgets_spec;
+mod capture_setup_spec;
 mod connect_spec;
 mod definitions_spec;
 mod dimensions_spec;

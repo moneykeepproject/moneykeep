@@ -47,6 +47,7 @@ fn connector(fake: &FakeSimplefin, secrets: &MemorySecrets, now: i64) -> Connect
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(now),
+        host: None,
     }
 }
 

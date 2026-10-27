@@ -57,6 +57,7 @@ fn setup() -> T {
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: None,
+        host: None,
     });
     s.invoke("module.enable", json!({"module": "expenses"}))
         .unwrap();

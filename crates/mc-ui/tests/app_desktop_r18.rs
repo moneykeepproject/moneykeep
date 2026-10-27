@@ -64,6 +64,7 @@ fn app_with(fake: &FakeProcessors, today: &str) -> (H, tempfile::TempDir) {
         secrets: Box::new(MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: Some(NOW),
+        host: None,
     });
     for (c, a) in [
         ("module.enable", json!({"module": "payment-processing"})),

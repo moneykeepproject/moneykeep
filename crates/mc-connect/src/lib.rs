@@ -329,6 +329,7 @@ pub fn connector() -> Connector {
         secrets: Box::new(OsSecrets),
         utc_offset_secs: local_offset_secs(),
         now: None,
+        host: None,
     }
 }
 

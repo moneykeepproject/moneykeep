@@ -125,6 +125,9 @@ pub struct Connector {
     pub utc_offset_secs: i32,
     /// Fixed current time in epoch seconds (tests and reviews); `None` uses the clock.
     pub now: Option<i64>,
+    /// The capture server and `cloudflared` on this computer (phone capture setup,
+    /// mobile-capture.md revision 2); `None` where services cannot be managed.
+    pub host: Option<std::sync::Arc<dyn crate::capture_setup::CaptureHost>>,
 }
 
 impl std::fmt::Debug for Connector {
@@ -132,6 +135,7 @@ impl std::fmt::Debug for Connector {
         f.debug_struct("Connector")
             .field("utc_offset_secs", &self.utc_offset_secs)
             .field("now", &self.now)
+            .field("host", &self.host.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1117,6 +1121,7 @@ pub(crate) fn is_network(name: &str) -> bool {
         name,
         "connect.add" | "connect.resume" | "connect.sync" | "connect.answer_challenge"
     ) || crate::capture::is_network(name)
+        || crate::capture_setup::is_network(name)
 }
 
 #[derive(Debug, Clone)]
@@ -1153,6 +1158,8 @@ pub(crate) enum NetOp {
     },
     /// Phone capture requests (mobile-capture.md).
     Capture(crate::capture::Op),
+    /// Phone capture setup and status (mobile-capture.md revision 2).
+    CaptureSetup(Box<crate::capture_setup::Op>),
 }
 
 #[derive(Debug, Clone)]
@@ -1186,6 +1193,11 @@ pub struct NetJob {
     /// SnapTrade reads.
     snap: Vec<crate::snap_conn::SnapJob>,
     fetcher: std::sync::Arc<dyn Fetcher>,
+    /// A phone capture action on this computer, run after the requests.
+    host: Option<(
+        std::sync::Arc<dyn crate::capture_setup::CaptureHost>,
+        crate::capture_setup::HostOp,
+    )>,
 }
 
 impl std::fmt::Debug for NetJob {
@@ -1205,6 +1217,7 @@ pub struct Fetched {
     processed: Vec<Result<mc_import::processors::ProcessorData, crate::processors::ProcError>>,
     ofx_out: Vec<crate::ofx_conn::OfxResult>,
     snap_out: Vec<crate::snap_conn::SnapResult>,
+    host_out: Option<crate::capture_setup::HostOut>,
     cancelled: bool,
 }
 
@@ -1228,6 +1241,7 @@ impl NetJob {
             ofx: Vec::new(),
             snap: Vec::new(),
             fetcher,
+            host: None,
         }
     }
 
@@ -1244,7 +1258,23 @@ impl NetJob {
             ofx: Vec::new(),
             snap: Vec::new(),
             fetcher,
+            host: None,
         }
+    }
+
+    /// Requests followed by an action on this computer (phone capture setup).
+    pub(crate) fn with_host(
+        op: NetOp,
+        requests: Vec<HttpRequest>,
+        fetcher: std::sync::Arc<dyn Fetcher>,
+        host: Option<(
+            std::sync::Arc<dyn crate::capture_setup::CaptureHost>,
+            crate::capture_setup::HostOp,
+        )>,
+    ) -> Self {
+        let mut job = Self::many(op, requests, fetcher);
+        job.host = host;
+        job
     }
 
     /// Send the requests. Raising `cancel` stops waiting at once; the answers are
@@ -1256,6 +1286,7 @@ impl NetJob {
             processed: Vec::new(),
             ofx_out: Vec::new(),
             snap_out: Vec::new(),
+            host_out: None,
             cancelled: false,
         };
         for req in &self.requests {
@@ -1292,6 +1323,13 @@ impl NetJob {
                 return out;
             }
             out.snap_out.push(r);
+        }
+        if let Some((host, op)) = &self.host {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                out.cancelled = true;
+                return out;
+            }
+            out.host_out = Some(crate::capture_setup::run_host(host.as_ref(), op));
         }
         out
     }
@@ -1411,6 +1449,9 @@ impl Registry {
     ) -> CommandResult<NetStep> {
         if crate::capture::is_network(name) {
             return self.capture_start(store, actor, name, args);
+        }
+        if crate::capture_setup::is_network(name) {
+            return self.setup_start(store, actor, name, args);
         }
         match name {
             "connect.add" => {
@@ -1582,6 +1623,9 @@ impl Registry {
         let c = self.connector.as_ref().ok_or_else(no_network)?;
         if let NetOp::Capture(op) = f.op {
             return self.capture_resume(store, actor, c, op, f.responses);
+        }
+        if let NetOp::CaptureSetup(op) = f.op {
+            return self.setup_resume(store, actor, c, *op, f.responses, f.host_out);
         }
         let first = f
             .responses
@@ -1855,7 +1899,9 @@ impl Registry {
                 Ok(NetStep::Done(v))
             }
             // Handled above.
-            NetOp::Capture(_) => Err(rejected("unexpected phone capture step")),
+            NetOp::Capture(_) | NetOp::CaptureSetup(_) => {
+                Err(rejected("unexpected phone capture step"))
+            }
         }
     }
 
@@ -2076,6 +2122,7 @@ fn plan_sync(
         ofx,
         snap,
         fetcher: c.fetcher.clone(),
+        host: None,
     })
 }
 

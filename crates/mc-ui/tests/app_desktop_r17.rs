@@ -39,6 +39,7 @@ fn feeds_app(fake: &FakeSimplefin, secrets: &MemorySecrets) -> (H, tempfile::Tem
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),
+        host: None,
     });
     for (c, a) in [
         ("module.enable", json!({"module": "bank-feeds"})),

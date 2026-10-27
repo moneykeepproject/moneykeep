@@ -28,6 +28,7 @@ fn capture_app(server: &LocalServer) -> (H, tempfile::TempDir) {
         secrets: Box::new(MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: None,
+        host: None,
     });
     for (c, a) in [
         ("module.enable", json!({"module": "expenses"})),

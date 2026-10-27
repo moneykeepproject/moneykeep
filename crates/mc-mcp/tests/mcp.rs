@@ -720,6 +720,7 @@ fn connect_tools_without_credentials() {
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),
+        host: None,
     });
     let mut store = store();
     let actor = mc_commands::Actor("app".into());
@@ -795,6 +796,7 @@ fn brokerage_tools_and_new_host_refused() {
         secrets: Box::new(mc_commands::connect::MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: Some(1_791_072_000),
+        host: None,
     });
     let actor = mc_commands::Actor("app".into());
     for m in ["bank-feeds", "investments"] {
@@ -935,11 +937,23 @@ fn capture_secret_commands_not_over_mcp() {
         "capture_devices",
         "capture_revoke_device",
         "capture_publish_lists",
+        // mobile-capture.md revision 2: the dry run and the status light.
+        "capture_setup_plan",
+        "capture_status",
     ] {
         assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
     }
-    assert!(!names.contains(&"capture_set_server".to_owned()));
-    assert!(!names.contains(&"capture_pair_code".to_owned()));
+    for t in [
+        "capture_set_server",
+        "capture_pair_code",
+        "capture_setup_check_token",
+        "capture_setup_apply",
+        "capture_setup_remove",
+        "capture_forget_cloudflare_token",
+        "capture_start_server",
+    ] {
+        assert!(!names.contains(&t.to_owned()), "{t} is offered over MCP");
+    }
     let out = modern_call(
         &mut s,
         2,

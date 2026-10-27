@@ -233,6 +233,7 @@ fn at9_end_to_end_with_refusals() {
         secrets: Box::new(MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: Some(1_790_812_800),
+        host: None,
     });
     s.invoke("module.enable", json!({"module": "bank-feeds"}))
         .unwrap();

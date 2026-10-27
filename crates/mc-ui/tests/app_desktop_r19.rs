@@ -28,6 +28,7 @@ fn app_with(fetcher: std::sync::Arc<dyn Fetcher>) -> (H, tempfile::TempDir) {
         secrets: Box::new(MemorySecrets::new(true)),
         utc_offset_secs: 0,
         now: Some(NOW),
+        host: None,
     });
     for (c, a) in [
         ("module.enable", json!({"module": "bank-feeds"})),

@@ -35,6 +35,7 @@ pub mod snap_conn;
 pub use import::auto_committable;
 mod budgets;
 mod capture;
+pub mod capture_setup;
 pub mod modules;
 mod profiles;
 mod reconcile;
@@ -156,8 +157,13 @@ pub type CommandResult<T> = Result<T, CommandError>;
 /// (expenses.md). Phone capture's server token and pairing codes stay local
 /// (mobile-capture.md).
 pub const NOT_OVER_MCP: &[&str] = &[
+    "capture.forget_cloudflare_token",
     "capture.pair_code",
     "capture.set_server",
+    "capture.setup_apply",
+    "capture.setup_check_token",
+    "capture.setup_remove",
+    "capture.start_server",
     "connect.add",
     "connect.disconnect",
     "connect.answer_challenge",
@@ -372,6 +378,7 @@ impl Registry {
         ofx_conn::register(&mut r);
         expenses::register(&mut r);
         capture::register(&mut r);
+        capture_setup::register(&mut r);
         r
     }
 

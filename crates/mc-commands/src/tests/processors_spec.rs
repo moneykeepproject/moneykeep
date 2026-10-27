@@ -24,6 +24,7 @@ fn connector(fake: &FakeProcessors, secrets: &MemorySecrets, now: i64) -> Connec
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(now),
+        host: None,
     }
 }
 

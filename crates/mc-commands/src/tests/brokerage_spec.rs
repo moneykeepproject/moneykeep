@@ -16,6 +16,7 @@ fn connector(fetcher: std::sync::Arc<dyn Fetcher>, secrets: &MemorySecrets, now:
         secrets: Box::new(secrets.clone()),
         utc_offset_secs: 0,
         now: Some(now),
+        host: None,
     }
 }
 

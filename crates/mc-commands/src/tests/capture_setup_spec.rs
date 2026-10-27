@@ -601,3 +601,46 @@ fn mcp_exposure() {
         assert!(Registry::with_builtins().spec(name).is_some());
     }
 }
+
+/// app-desktop.md revision 30 test 183: an empty `GET /accounts` with a zone that
+/// carries its account still finds the account; both empty gives the new message;
+/// Details shows how many each call returned.
+#[test]
+fn app_desktop_at183_accounts_from_zones() {
+    let mut t = setup_book();
+    t.cf.with(|s| s.hide_accounts = true);
+    let v = check(&mut t);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["account"]["id"], "acc1");
+    assert_eq!(v["account"]["name"], "Owner's account");
+    assert_eq!(v["zone"]["name"], "example.com");
+    let s = t.b.run("capture.settings", json!({}));
+    let details = s["setup"]["details"].as_array().unwrap();
+    let find = |path: &str| {
+        details
+            .iter()
+            .find(|d| d["path"] == path)
+            .map(|d| d["result"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    assert_eq!(find("/accounts"), "ok: 0 accounts");
+    assert_eq!(find("/zones"), "ok: 1 zone");
+    // Setup goes on with that account.
+    let out = apply(&mut t, new_tunnel_args());
+    assert_eq!(out["complete"], true);
+    // Both empty: the message names the zone and account permissions.
+    let mut t = setup_book();
+    t.cf.with(|s| {
+        s.hide_accounts = true;
+        s.granted.remove(PERMISSIONS[5]);
+    });
+    let e =
+        t.b.err("capture.setup_check_token", json!({"token": TEST_TOKEN}));
+    assert_eq!(e.to_string(), crate::capture_setup::NO_ACCOUNT);
+    assert!(
+        e.to_string()
+            .contains("Zone · Zone · Read and Zone · DNS · Edit")
+    );
+    let s = t.b.run("capture.settings", json!({}));
+    assert!(s["setup"]["details"].to_string().contains("ok: 0 zones"));
+}

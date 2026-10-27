@@ -58,6 +58,8 @@ pub const SERVICE_POLICY_NAME: &str = "MoneyKeep desktop status - service token"
 /// Where people create (and revoke) API tokens.
 pub const TOKEN_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens";
 const MAX_DETAILS: usize = 200;
+/// No account from either list (app-desktop.md revision 30).
+pub const NO_ACCOUNT: &str = "This token can't see your domain. Check that it includes Zone · Zone · Read and Zone · DNS · Edit for your domain, and the Account permissions for your account.";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 
 /// The API token's permissions, as Cloudflare's token page names them (section B1).
@@ -846,6 +848,7 @@ pub(crate) enum Op {
         account: Named,
         zone: Option<Named>,
         verify: String,
+        details: Vec<Detail>,
     },
     /// The plan's reads (DNS, existing tunnel, this computer).
     Prepare {
@@ -1203,7 +1206,7 @@ impl Registry {
                 }
                 let accounts_a = cf_answer(responses.get(1));
                 let zones_a = cf_answer(responses.get(2));
-                let accounts: Vec<Named> = list_of(&accounts_a.result)
+                let mut accounts: Vec<Named> = list_of(&accounts_a.result)
                     .iter()
                     .map(|a| Named {
                         id: str_of(a, "id").to_owned(),
@@ -1211,7 +1214,8 @@ impl Registry {
                     })
                     .filter(|a| !a.id.is_empty())
                     .collect();
-                let zones: Vec<(Named, String)> = list_of(&zones_a.result)
+                let zone_list = list_of(&zones_a.result);
+                let zones: Vec<(Named, String)> = zone_list
                     .iter()
                     .map(|z| {
                         (
@@ -1226,19 +1230,61 @@ impl Registry {
                     })
                     .filter(|z| !z.0.id.is_empty())
                     .collect();
+                // app-desktop.md revision 30: `GET /accounts` can be empty for a token
+                // without account-settings read access; zones carry their account.
+                let from_accounts = accounts.len();
+                for z in &zone_list {
+                    if let Some(a) = z.get("account") {
+                        let id = str_of(a, "id");
+                        if !id.is_empty() && !accounts.iter().any(|x| x.id == id) {
+                            accounts.push(Named {
+                                id: id.to_owned(),
+                                name: str_of(a, "name").to_owned(),
+                            });
+                        }
+                    }
+                }
+                let count = |a: &CfAnswer, n: usize, one: &str, many: &str| {
+                    let what = if n == 1 { one } else { many };
+                    if a.ok {
+                        format!("ok: {n} {what}")
+                    } else if a.status == 0 {
+                        format!("failed: {}", a.message)
+                    } else {
+                        format!("HTTP {}: {}", a.status, a.message)
+                    }
+                };
+                let details = vec![
+                    Detail {
+                        method: "GET".into(),
+                        path: "/accounts".into(),
+                        result: count(&accounts_a, from_accounts, "account", "accounts"),
+                    },
+                    Detail {
+                        method: "GET".into(),
+                        path: "/zones".into(),
+                        result: count(&zones_a, zones.len(), "zone", "zones"),
+                    },
+                ];
                 let Some(chosen) = account
                     .as_deref()
                     .and_then(|id| accounts.iter().find(|a| a.id == id))
                     .or_else(|| accounts.first())
                     .cloned()
                 else {
-                    return Err(coded(
-                        "cloudflare",
-                        format!(
-                            "This token can't see any Cloudflare account ({}). Create it with the permissions listed in step 1.",
-                            accounts_a.message
-                        ),
-                    ));
+                    self.setup_write(
+                        store,
+                        actor,
+                        "capture.setup_check_token",
+                        json!({"token": "(hidden)", "accounts": 0}),
+                        &|_, st| {
+                            for d in &details {
+                                st.detail(d.clone());
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    return Err(coded("cloudflare", NO_ACCOUNT));
                 };
                 let in_account: Vec<&Named> = zones
                     .iter()
@@ -1312,6 +1358,7 @@ impl Registry {
                         zones,
                         account: chosen,
                         zone: zone_pick,
+                        details,
                         verify: if verify.ok {
                             "active".into()
                         } else {
@@ -1330,6 +1377,7 @@ impl Registry {
                 account,
                 zone,
                 verify,
+                details,
             } => {
                 let host = host_report(host_out);
                 let a = |i: usize| cf_answer(responses.get(i));
@@ -1382,6 +1430,9 @@ impl Registry {
                                 delete_secret(ctx, &old)?;
                             }
                             st.token_ref = Some(put_secret(ctx, &format!("{book}:cloudflare-api"), &token)?);
+                        }
+                        for d in &details {
+                            st.detail(d.clone());
                         }
                         st.account = Some(acc2.clone());
                         st.zone = zone2.clone();
@@ -2644,6 +2695,9 @@ pub mod testing {
         pub server_version: String,
         pub waiting: usize,
         pub pairing_code: String,
+        /// `GET /accounts` answers an empty list (a token without account-settings
+        /// read access, app-desktop.md revision 30).
+        pub hide_accounts: bool,
     }
 
     /// A Cloudflare API and capture server answering through [`Fetcher`].
@@ -2681,6 +2735,7 @@ pub mod testing {
                     server_version: env!("CARGO_PKG_VERSION").into(),
                     waiting: 0,
                     pairing_code: "ABCD2345".into(),
+                    hide_accounts: false,
                 })),
             }
         }
@@ -2802,6 +2857,7 @@ pub mod testing {
             let body = body.unwrap_or(Value::Null);
             match (method, segs.as_slice()) {
                 ("GET", ["user", "tokens", "verify"]) => ok(json!({"id": "tok", "status": "active"})),
+                ("GET", ["accounts"]) if s.hide_accounts => ok(json!([])),
                 ("GET", ["accounts"]) => ok(Value::Array(
                     s.accounts.iter().map(|(i, n)| json!({"id": i, "name": n})).collect(),
                 )),
@@ -2812,7 +2868,10 @@ pub mod testing {
                     ok(Value::Array(
                         s.zones
                             .iter()
-                            .map(|(i, n, a)| json!({"id": i, "name": n, "account": {"id": a}}))
+                            .map(|(i, n, a)| {
+                                let an = s.accounts.iter().find(|x| x.0 == *a).map_or("", |x| x.1.as_str());
+                                json!({"id": i, "name": n, "account": {"id": a, "name": an}})
+                            })
                             .collect(),
                     ))
                 }

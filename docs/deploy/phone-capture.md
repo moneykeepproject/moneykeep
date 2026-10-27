@@ -101,7 +101,8 @@ bottom lists every Cloudflare call (method, path, result), never a token.
      rules; the new one goes before the catch-all) and creates the proxied DNS
      record;
    - creates the Access application for the address with an Allow policy for your
-     emails, and writes its AUD tag and your team domain into `server.toml`;
+     emails and a 30-day session (so the phone rarely signs in again), and writes
+     its AUD tag and your team domain into `server.toml`;
    - creates an Access service token "MoneyKeep desktop status" with a Service Auth
      policy on the same application. The server accepts this identity only for
      `/api/v1/health` and the desktop API (which still needs the desktop token).
@@ -122,6 +123,8 @@ repository, or `brew install cloudflared`) and its service is installed with
 administrator rights (`pkexec` / an administrator prompt).
 
 **Later changes.** Settings > Phone capture offers **Change address or emails…**,
+**Repair Cloudflare settings** (sets the Access application's 30-day session and its
+policies again — use it once for setups made before this was the default),
 **Pair a phone with a QR code…** and **Remove phone capture…**. Changes ask for an API
 token when none is stored. A different address: remove phone capture, then set it up
 again. **Remove phone capture** lists what will go, then uninstalls the services and
@@ -190,8 +193,8 @@ a `config.yml`.
    `service: http://127.0.0.1:8787` above the catch-all rule and restart
    `cloudflared`.
 4. **Access.** Zero Trust > Access > Applications: one **self-hosted** application for
-   `capture.<your domain>` with an **Allow** policy for your email (pick a session
-   length you are comfortable with on the phone, for example a month). Optionally
+   `capture.<your domain>` with an **Allow** policy for your email and a session
+   duration of **1 month** (720 hours), so the phone rarely needs to sign in again. Optionally
    create a service token, add a **Service Auth** policy for it, and enter its Client
    ID as `access_service_client_id` (used by the status light's internet check; the
    manual setup's light checks only this computer). Copy the application's
@@ -221,11 +224,27 @@ a `config.yml`.
    `https://capture.<your domain>` on the phone, sign in, enter the code and a name,
    and tap **Pair**.
 
+## Install the app on the phone
+
+The phone app is an installable web app: it opens like an app, works offline (its
+outbox keeps what you enter until there is a connection) and keeps its pairing.
+
+- **Android (Chrome):** the app shows **Install app** on its home screen (or use
+  the browser menu > Install app). Open it from the new icon.
+- **iPhone/iPad (Safari):** tap Share > **Add to Home Screen**, then open the app
+  from the icon and pair *inside it*: the installed app has its own storage, separate
+  from Safari's.
+- The app asks the browser to keep its storage; the menu's **About this phone**
+  shows "Storage: kept" or "Storage: may be cleared by the browser".
+- The pairing ends only when you choose **Sign out** or when the phone is revoked in
+  MoneyKeep. When Cloudflare's sign-in has expired, the app shows **Sign in to
+  Cloudflare again** with a **Sign in** button; the pairing stays.
+
+On iPhone, set Settings > Camera > Formats to **Most Compatible** so photos are saved
+as JPEG.
+
 ## Everyday use
 
-- Add the page to the phone's home screen (Share > Add to Home Screen on iPhone; the
-  menu > Add to Home screen or Install app on Android). On iPhone, set Settings >
-  Camera > Formats to **Most Compatible** so photos are saved as JPEG.
 - Take a photo or enter an expense on the phone; it is saved on the phone first and
   sent when there is a connection. The Sent list shows "Waiting for your computer"
   until MoneyKeep collects it, then "Collected on <date>".

@@ -593,6 +593,7 @@ fn mcp_exposure() {
         "capture.setup_remove",
         "capture.forget_cloudflare_token",
         "capture.start_server",
+        "capture.setup_repair",
     ] {
         assert!(NOT_OVER_MCP.contains(&name), "{name}");
     }
@@ -643,4 +644,59 @@ fn app_desktop_at183_accounts_from_zones() {
     );
     let s = t.b.run("capture.settings", json!({}));
     assert!(s["setup"]["details"].to_string().contains("ok: 0 zones"));
+}
+
+/// mobile-capture.md AT36: guided setup creates the Access application with a 30-day
+/// session; Repair rewrites an existing application with it.
+#[test]
+fn at36_session_duration_and_repair() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    let app = &call_body(&t, "POST", "/access/apps")[0];
+    assert_eq!(app["session_duration"], "720h");
+    // An application made earlier with a shorter session.
+    let id =
+        t.cf.with(|s| s.apps.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+    t.cf.with(|s| {
+        s.apps.get_mut(&id).unwrap()["session_duration"] = json!("24h");
+    });
+    let out = t.b.run("capture.setup_repair", json!({}));
+    assert_eq!(out["repaired"], true);
+    let put = call_body(&t, "PUT", "/access/apps/");
+    assert_eq!(put.len(), 1);
+    assert_eq!(put[0]["session_duration"], "720h");
+    assert_eq!(put[0]["domain"], "capture.example.com");
+    assert_eq!(put[0]["policies"].as_array().unwrap().len(), 2);
+    t.cf.with(|s| {
+        assert_eq!(s.apps[&id]["session_duration"], "720h");
+        assert!(
+            s.apps[&id]["aud"].as_str().unwrap().starts_with("aud-"),
+            "the AUD tag stays"
+        );
+    });
+    let s = t.b.run("capture.settings", json!({}));
+    assert!(
+        s["setup"]["details"]
+            .to_string()
+            .contains("/accounts/{account}/access/apps/{app}")
+    );
+    // Without a stored token, a token is asked for.
+    t.b.run("capture.forget_cloudflare_token", json!({}));
+    assert_eq!(
+        t.b.err("capture.setup_repair", json!({})).code(),
+        "token_needed"
+    );
+    let out =
+        t.b.run("capture.setup_repair", json!({"token": TEST_TOKEN}));
+    assert_eq!(out["repaired"], true);
+    // Nothing to repair before setup.
+    let mut fresh = setup_book();
+    check(&mut fresh);
+    assert_eq!(
+        fresh.b.err("capture.setup_repair", json!({})).code(),
+        "not_set_up"
+    );
 }

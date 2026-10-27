@@ -58,6 +58,8 @@ pub const SERVICE_POLICY_NAME: &str = "MoneyKeep desktop status - service token"
 /// Where people create (and revoke) API tokens.
 pub const TOKEN_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens";
 const MAX_DETAILS: usize = 200;
+/// The Access application's session length: 30 days (revision 3).
+pub const SESSION_DURATION: &str = "720h";
 /// No account from either list (app-desktop.md revision 30).
 pub const NO_ACCOUNT: &str = "This token can't see your domain. Check that it includes Zone · Zone · Read and Zone · DNS · Edit for your domain, and the Account permissions for your account.";
 const MAX_JSON: usize = 4 * 1024 * 1024;
@@ -434,6 +436,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.setup_remove"
             | "capture.status"
             | "capture.start_server"
+            | "capture.setup_repair"
     )
 }
 
@@ -487,6 +490,13 @@ pub(crate) fn register(r: &mut Registry) {
         "Start the phone capture server service on this computer (not offered over MCP)",
         false,
         network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.setup_repair",
+        "Repair phone capture's Cloudflare settings: the Access application's 30-day sign-in and its policies (not offered over MCP)",
+        true,
+        network_only::<RemoveArgs>,
     );
     r.add_in(
         MODULE,
@@ -868,6 +878,10 @@ pub(crate) enum Op {
         step: RStep,
         call: Option<CfCall>,
     },
+    /// The Access application rewritten with the current settings.
+    Repair {
+        call: CfCall,
+    },
     Status {
         st: Box<StatusPlan>,
     },
@@ -1153,6 +1167,30 @@ impl Registry {
                 )
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
+            "capture.setup_repair" => {
+                let a: RemoveArgs = crate::parse_args(args)?;
+                let token = match a.token.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(t) => token_shape(t)?,
+                    None => self.stored_token(store, actor)?,
+                };
+                let st = self.setup_read(store, actor, load)?;
+                let Some(app) = st.app.clone().filter(|_| st.complete) else {
+                    return Err(coded(
+                        "not_set_up",
+                        "Phone capture is not set up with the guided setup, so there is nothing to repair.",
+                    ));
+                };
+                let call = cf(
+                    &token,
+                    HttpMethod::Put,
+                    "/accounts/{account}/access/apps/{app}",
+                    &[("account", st.account_id()), ("app", &app)],
+                    "",
+                    Some(&app_body(&st)),
+                );
+                let req = call.req.clone();
+                job(c, Op::Repair { call }, vec![req], None)
+            }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
         }
     }
@@ -1719,6 +1757,27 @@ impl Registry {
                 )?;
                 self.remove_next(store, actor, c, mem, &st)
             }
+            Op::Repair { call } => {
+                let a = cf_answer(responses.first());
+                let d = a.detail(&call);
+                self.setup_write(
+                    store,
+                    actor,
+                    "capture.setup_repair",
+                    json!({"session_duration": SESSION_DURATION}),
+                    &|_, st| {
+                        st.detail(d.clone());
+                        Ok(())
+                    },
+                )?;
+                if !a.ok {
+                    return Err(a.error(&call));
+                }
+                Ok(NetStep::Done(json!({
+                    "repaired": true,
+                    "session_duration": SESSION_DURATION,
+                })))
+            }
             Op::Status { st } => self.status_resume(store, actor, c, *st, &responses),
             Op::StatusHost { partial, .. } => {
                 let host = host_report(host_out);
@@ -1937,16 +1996,7 @@ impl Registry {
             );
         }
         if st.app.is_none() {
-            let body = json!({
-                "name": APP_NAME,
-                "domain": st.hostname,
-                "type": "self_hosted",
-                "session_duration": "720h",
-                "policies": [
-                    {"id": st.allow_policy, "precedence": 1},
-                    {"id": st.service_policy, "precedence": 2},
-                ],
-            });
+            let body = app_body(st);
             return step_call(
                 Step::App,
                 cf(
@@ -2350,6 +2400,21 @@ fn status_json(state: &str, text: &str, problems: Vec<String>, extra: Value) -> 
         }
     }
     v
+}
+
+/// The Access application: self-hosted at the address, a 30-day session so the
+/// phone rarely signs in again (revision 3), the Allow and Service Auth policies.
+fn app_body(st: &SetupState) -> Value {
+    json!({
+        "name": APP_NAME,
+        "domain": st.hostname,
+        "type": "self_hosted",
+        "session_duration": SESSION_DURATION,
+        "policies": [
+            {"id": st.allow_policy, "precedence": 1},
+            {"id": st.service_policy, "precedence": 2},
+        ],
+    })
 }
 
 /// The tunnel configuration with `host` routed to `service` before the catch-all,
@@ -2965,6 +3030,18 @@ pub mod testing {
                     s.apps.insert(id, a.clone());
                     ok(a)
                 }
+                ("PUT", ["accounts", _, "access", "apps", id]) => match s.apps.get_mut(*id) {
+                    Some(a) => {
+                        let mut b = body.clone();
+                        if let Some(o) = b.as_object_mut() {
+                            o.insert("id".into(), json!(id));
+                            o.insert("aud".into(), a.get("aud").cloned().unwrap_or(Value::Null));
+                        }
+                        *a = b.clone();
+                        ok(b)
+                    }
+                    None => fail(404, 12130, "not found"),
+                },
                 ("DELETE", ["accounts", _, "access", "apps", id]) => match s.apps.remove(*id) {
                     Some(_) => ok(json!({"id": id})),
                     None => fail(404, 12130, "not found"),

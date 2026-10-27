@@ -27,6 +27,7 @@ pub(crate) enum Kind {
     QrCode,
     Remove,
     Start,
+    Repair,
 }
 
 /// How often the status light checks while the app is open (seconds).
@@ -132,6 +133,10 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
         (Kind::Status { dialog: false }, Err(_)) => {}
+        (Kind::Repair, Ok(_)) => {
+            app.notify("Cloudflare settings repaired: the phone stays signed in for 30 days.");
+            app.generation += 1;
+        }
         (Kind::Start, Ok(_)) => {
             app.notify("The capture server was started.");
             app.capture.last_status = None;
@@ -587,6 +592,18 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
         } else {
             if ui.button("Change address or emails…").clicked() {
                 super::capture_setup::open(app, Some(2));
+            }
+            if ui
+                .add_enabled(!busy(app, Kind::Repair), egui::Button::new("Repair Cloudflare settings"))
+                .on_hover_text("Sets the 30-day sign-in and the policies again (needs a Cloudflare API token)")
+                .clicked()
+            {
+                if setup.at("has_cloudflare_token").as_bool() == Some(true) {
+                    start(app, "capture.setup_repair", json!({}), Kind::Repair);
+                } else {
+                    app.notify("Repairing needs a Cloudflare API token: paste one and press Check token, then Repair again.");
+                    super::capture_setup::open(app, Some(1));
+                }
             }
             if ui.button("Pair a phone with a QR code…").clicked() {
                 super::capture_setup::open_pairing(app);

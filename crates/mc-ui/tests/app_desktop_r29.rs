@@ -326,3 +326,18 @@ fn setup_dialog_resumes_and_remove_confirms() {
     );
     assert!(has(&t.h, "Set up phone capture…"));
 }
+
+/// mobile-capture.md AT36 in Settings: Repair Cloudflare settings rewrites the
+/// Access application with the 30-day session.
+#[test]
+fn repair_from_settings() {
+    let mut t = start(true);
+    open_phone_capture(&mut t.h);
+    press(&mut t.h, "Repair Cloudflare settings");
+    wait_for(&mut t.h, "Cloudflare settings repaired");
+    assert!(
+        t.cf.cf_calls()
+            .iter()
+            .any(|c| c.starts_with("PUT /accounts/acc1/access/apps/"))
+    );
+}

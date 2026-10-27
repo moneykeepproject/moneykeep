@@ -2095,3 +2095,31 @@ where it stopped. The status light sits left of the Calculator button. Tests: 18
 the light shows each state with its accessible name and tooltip; 181 — the setup
 dialog walks all steps against the faked Cloudflare API and ends with the QR code and
 the Delete Cloudflare token box ticked.
+
+## Revision 30 — clipboard and Cloudflare account discovery (2026-10-27, owner report)
+
+Owner report: pasting into the Cloudflare token field does nothing (the text pastes
+fine into other programs), and a correctly typed token with the step 1 permissions
+gets "This token can't see any Cloudflare account (HTTP 200)".
+
+1. **Clipboard.** The desktop app is built without the windowing layer's system
+   clipboard support, so Ctrl+V, Ctrl+C, Ctrl+X and the context menu's paste/copy
+   never reach the operating system clipboard anywhere in the app (also the
+   calculator's Copy). The desktop build must enable system clipboard support in
+   eframe (its `clipboard` feature, egui-winit with the platform clipboard). Password
+   fields accept paste (copy/cut from them stay disabled, as egui does).
+   Test 182: with the app's real integration layer (or, where a headless test can't
+   reach the OS clipboard, a check on the built feature set), paste into a password
+   field and a normal field inserts the text; the calculator's Copy sets the clipboard.
+2. **Account discovery.** Cloudflare's account list (`GET /accounts`) can come back
+   empty (HTTP 200, no results) for a token that lacks account-settings read access,
+   even when the token has every permission step 1 asks for. `capture.setup_check_token`
+   must therefore also take the accounts from the zone list (`GET /zones` results
+   carry `account.id` and `account.name`), merge both (by id), and only report "can't
+   see any account" when both are empty — then saying "This token can't see your
+   domain. Check that it includes Zone · Zone · Read and Zone · DNS · Edit for your
+   domain, and the Account permissions for your account." The Details list shows how
+   many accounts and zones each call returned.
+   Test 183: `/accounts` returns an empty list and `/zones` returns one zone with its
+   account → the check succeeds with that account and zone; both empty → the new
+   message.

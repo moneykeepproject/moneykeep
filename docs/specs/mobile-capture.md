@@ -519,3 +519,63 @@ install requirements (manifest with name, icons of 192 and 512 px, `start_url`,
 35. The CSP header includes `worker-src 'self'` and `manifest-src 'self'`.
 36. Guided setup creates the Access application with `session_duration` "720h";
     Repair updates an existing application's session duration.
+
+## Revision 4 (2026-10-27) — updating the server, menu position (owner reports)
+
+Owner reports: rebuilding the server failed because the running service locks
+`target\release\moneykeep-server.exe` ("failed to remove file"), and stopping the
+service from a normal PowerShell window is refused; the phone kept getting the old app.
+Owner request: the phone app's menu button belongs at the left of the title bar.
+
+### Server runs from its own copy
+
+- Setup (and Repair) installs the server program into a fixed **install folder**
+  (Windows: `%ProgramFiles%\MoneyKeep\capture\moneykeep-server.exe`; Linux/macOS:
+  `~/.local/share/moneykeep/capture/` / `~/Library/Application Support/MoneyKeep/capture/`)
+  and registers the service with that path — never the build folder. Building the
+  project therefore never touches the running program.
+- Existing installs whose service points at the build folder are moved by the
+  **Update server** action below (it re-registers the service path).
+
+### Update server (desktop)
+
+- The status light turns **yellow** with "The capture server is older than this app"
+  (or "…newer…") when `GET /api/v1/health`'s `version` (which includes the build's
+  git commit) differs from the desktop's, with an **Update server** button in the
+  tooltip and in Settings → Phone capture.
+- **Update server**: finds the newly built server program (next to the desktop
+  program, i.e. `target\release`, or on PATH); refuses with "Build it first: cargo
+  xtask dist-capture" when missing or when it has no phone app embedded or is not
+  newer; otherwise asks Windows for permission once (UAC) and, elevated: stops the
+  service, waits for the process to exit (up to 30 s, then ends it), copies the new
+  program into the install folder (keeping the old one as `.old` until the new one
+  starts and answers health), re-registers the service path if needed, starts it, and
+  checks health; on failure restores the old program and starts it.
+- `cargo xtask dist-capture` no longer fails when an old service still holds the
+  build-folder program: it builds to a temporary target name and reports "Built —
+  open MoneyKeep and press Update server" (or, when the service still runs from the
+  build folder, explains that Update server moves it).
+- Command `capture.update_server` (MCP no).
+
+### Service permissions
+
+- On Windows the service keeps the default service security (administrators can
+  stop/start it). MoneyKeep never asks the user to type service commands: Start
+  server, Update server and Remove use the one-time permission prompt.
+
+### Phone app title bar
+
+- The menu button (☰, drawn as three lines, not a font glyph) is the **first** item
+  at the left of the title bar, followed by "MoneyKeep capture"; the menu opens
+  below it, left-aligned. Tap target ≥ 44 px.
+
+### Acceptance tests
+
+37. Setup registers the service with the install-folder path (fake service manager);
+    a build-folder path in an existing registration is replaced by Update server.
+38. Version differs → yellow with the update text and button; Update server stops,
+    copies, restarts and verifies (fakes); a failed start restores the old program.
+39. Update server refuses a missing server program or one without the embedded app,
+    with the build message.
+40. The phone app's first title-bar widget is the menu button (accessible name
+    "Menu"), left of the title.

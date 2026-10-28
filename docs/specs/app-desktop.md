@@ -2123,3 +2123,13 @@ gets "This token can't see any Cloudflare account (HTTP 200)".
    Test 183: `/accounts` returns an empty list and `/zones` returns one zone with its
    account → the check succeeds with that account and zone; both empty → the new
    message.
+
+## Revision 31 — dashboards (2026-10-28)
+
+Spec: `dashboards.md`. The Home screen becomes the built-in Home dashboard (blocks Net
+worth, Account balances, Attention); the left rail gains the Dashboards tab at its top;
+the dashboard header has Edit layout / Done, + Add block and its ⋯ menu; blocks draw
+with a title bar (drag handle in edit mode), ⋯ menu and a resize handle in edit mode,
+and a dashed outline marks the drop cell while dragging. Tests 184–186: the Home
+dashboard replaces the old Home screen with the same information; dragging and the
+keyboard alternative move a block; the Dashboards tab opens the list.

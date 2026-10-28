@@ -852,9 +852,10 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn home(&mut self, ui: &mut Ui) {
+        // The menu button first, at the left of the title (revision 4).
         ui.horizontal(|ui| {
-            ui.heading("MoneyKeep capture");
-            ui.menu_button("☰", |ui| {
+            let menu = menu_button(ui);
+            egui::Popup::menu(&menu).show(|ui| {
                 if ui.button("Refresh").clicked() {
                     self.outbox.retry_now();
                     self.refresh();
@@ -869,6 +870,7 @@ impl<P: Platform> CaptureApp<P> {
                     self.screen = Screen::Pair;
                 }
             });
+            ui.heading("MoneyKeep capture");
         });
         if self.about {
             ui.group(|ui| {
@@ -894,7 +896,7 @@ impl<P: Platform> CaptureApp<P> {
         if ui
             .add_sized(
                 wide,
-                egui::Button::new(RichText::new("📷 Take photo").size(20.0)),
+                egui::Button::new(RichText::new("Take photo").size(20.0)),
             )
             .clicked()
         {
@@ -906,7 +908,7 @@ impl<P: Platform> CaptureApp<P> {
         if ui
             .add_sized(
                 wide,
-                egui::Button::new(RichText::new("🖼 Choose photos").size(20.0)),
+                egui::Button::new(RichText::new("Choose photos").size(20.0)),
             )
             .clicked()
         {
@@ -918,7 +920,7 @@ impl<P: Platform> CaptureApp<P> {
         if ui
             .add_sized(
                 wide,
-                egui::Button::new(RichText::new("✏ Enter expense").size(20.0)),
+                egui::Button::new(RichText::new("Enter expense").size(20.0)),
             )
             .clicked()
         {
@@ -1059,10 +1061,10 @@ impl<P: Platform> CaptureApp<P> {
                 });
             }
             if f.photos.len() < MAX_PHOTOS {
-                if ui.button("📷 Add photo").clicked() {
+                if ui.button("Add photo").clicked() {
                     self.p.pick_photos(true);
                 }
-                if ui.button("🖼 Choose").clicked() {
+                if ui.button("Choose").clicked() {
                     self.p.pick_photos(false);
                 }
             }
@@ -1160,6 +1162,28 @@ impl<P: Platform> CaptureApp<P> {
 }
 
 /// "2026-10-23 · Office Depot · 45.20 · 1 photo".
+/// The menu button: three painted lines (no font glyph), a 44 px tap target,
+/// accessible name "Menu".
+// Pixel positions of the three lines (drawing only, no money).
+#[allow(clippy::float_arithmetic)]
+fn menu_button(ui: &mut Ui) -> egui::Response {
+    let side = 44.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
+    let visuals = ui.style().interact(&resp);
+    let painter = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        painter.rect_filled(rect, 6, visuals.bg_fill);
+    }
+    let stroke = egui::Stroke::new(2.5, visuals.fg_stroke.color);
+    let (x0, x1) = (rect.left() + 12.0, rect.right() - 12.0);
+    for dy in [-7.0_f32, 0.0, 7.0] {
+        let y = rect.center().y + dy;
+        painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+    }
+    resp
+}
+
 fn summary(f: &ExpenseFields, photos: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     for v in [&f.date, &f.merchant, &f.amount].into_iter().flatten() {
@@ -1652,6 +1676,46 @@ mod tests {
         });
         cleared.tick();
         assert_eq!(cleared.pair_reason, Some(msg::STORAGE_CLEARED));
+    }
+
+    /// mobile-capture.md AT40: the title bar's first widget is the menu button
+    /// ("Menu"), left of the title; its menu opens below it, left-aligned.
+    #[test]
+    fn at40_menu_button_first_at_the_left() {
+        use egui_kittest::kittest::Queryable;
+        let app = paired_app(true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 800.0))
+            .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
+        h.run_steps(3);
+        let menu = h.get_by_label("Menu").rect();
+        let title = h
+            .query_all_by_label_contains("MoneyKeep capture")
+            .map(|n| n.rect())
+            .next()
+            .unwrap();
+        assert!(
+            menu.max.x <= title.min.x,
+            "menu {menu:?} left of title {title:?}"
+        );
+        assert!(
+            (menu.center().y - title.center().y).abs() < 20.0,
+            "same row"
+        );
+        assert!(menu.width() >= 44.0 && menu.height() >= 44.0);
+        // Nothing sits left of the menu button in the title row.
+        let left_of_menu = h
+            .query_all_by_label_contains("")
+            .filter(|n| {
+                n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0
+            })
+            .count();
+        assert_eq!(left_of_menu, 0);
+        h.get_by_label("Menu").click();
+        h.run_steps(3);
+        let sign_out = h.get_by_label("Sign out").rect();
+        assert!(sign_out.min.y >= menu.max.y - 1.0, "below the button");
+        assert!((sign_out.min.x - menu.min.x).abs() < 16.0, "left-aligned");
     }
 
     #[test]

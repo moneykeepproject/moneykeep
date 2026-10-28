@@ -49,6 +49,10 @@ web-sys = { version = "0.3", features = [
     "Response", "Url", "Window",
 ] }
 
+[dev-dependencies]
+# mobile-capture.md AT40: the title bar checked through the accessibility tree.
+egui_kittest.workspace = true
+
 [features]
 web-check = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
 

@@ -26,9 +26,10 @@ pub use validate::{
 /// it in `/api/v1/health`; the desktop compares it with its own.
 pub const BUILD_VERSION: &str = env!("MC_BUILD_VERSION");
 
-/// Which of two build versions is newer: the package versions first, then the
-/// commit times. `None` when they cannot be ordered (unknown format, or the same
-/// time with different commits).
+/// Which of two build versions is newer: the package versions first; then a version
+/// with build information is newer than one without (servers built before revision
+/// 4 report none, revision 4a); then the commit times. `None` when they cannot be
+/// ordered (unknown format, or the same time with different commits).
 pub fn compare_versions(a: &str, b: &str) -> Option<core::cmp::Ordering> {
     fn parts(v: &str) -> Option<(Vec<u64>, Option<u64>, Option<&str>)> {
         let (pkg, meta) = match v.split_once('+') {
@@ -52,6 +53,8 @@ pub fn compare_versions(a: &str, b: &str) -> Option<core::cmp::Ordering> {
         o => return Some(o),
     }
     match (ta, tb) {
+        (Some(_), None) => Some(core::cmp::Ordering::Greater),
+        (None, Some(_)) => Some(core::cmp::Ordering::Less),
         (Some(x), Some(y)) if x != y => Some(x.cmp(&y)),
         _ if ca == cb => Some(core::cmp::Ordering::Equal),
         _ => None,
@@ -281,7 +284,13 @@ mod tests {
         );
         assert_eq!(compare_versions("0.0.1+100.aaa", "0.0.1+100.bbb"), None);
         assert_eq!(compare_versions("0.0.1", "0.0.1"), Some(Equal));
-        assert_eq!(compare_versions("0.0.1", "0.0.1+100.aaa"), None);
+        // Revision 4a: build information beats none.
+        assert_eq!(compare_versions("0.0.1", "0.0.1+100.aaa"), Some(Less));
+        assert_eq!(
+            compare_versions("0.0.1+1793216209.59ebe798226f", "0.0.1"),
+            Some(Greater)
+        );
+        assert_eq!(compare_versions("0.0.2", "0.0.1+100.aaa"), Some(Greater));
         assert_eq!(compare_versions("x", "0.0.1"), None);
         assert!(BUILD_VERSION.starts_with(env!("CARGO_PKG_VERSION")));
     }

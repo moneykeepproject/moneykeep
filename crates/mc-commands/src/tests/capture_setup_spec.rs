@@ -740,31 +740,20 @@ fn at38_older_server_and_update() {
     );
 }
 
-/// mobile-capture.md AT39: Update server refuses a missing program, one without the
-/// phone app, and one that is not newer, with the build message.
+/// mobile-capture.md AT39: Update server refuses a missing program and one without
+/// the phone app, with the build message.
 #[test]
 fn at39_update_refuses_without_a_new_build() {
     let mut t = setup_book();
     check(&mut t);
     apply(&mut t, new_tunnel_args());
     t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
-    for (what, f) in [
-        (
-            "missing",
-            Box::new(|r: &mut crate::capture_setup::HostReport| r.server_program = false)
-                as Box<dyn Fn(&mut crate::capture_setup::HostReport)>,
-        ),
-        (
-            "no app",
-            Box::new(|r: &mut crate::capture_setup::HostReport| r.program_has_app = false),
-        ),
-        (
-            "not newer",
-            Box::new(|r: &mut crate::capture_setup::HostReport| {
-                r.program_version = "0.0.0+50.bbbbbbbbbbbb".into();
-            }),
-        ),
-    ] {
+    type Change = Box<dyn Fn(&mut crate::capture_setup::HostReport)>;
+    let changes: [(&str, Change); 2] = [
+        ("missing", Box::new(|r| r.server_program = false)),
+        ("no app", Box::new(|r| r.program_has_app = false)),
+    ];
+    for (what, f) in changes {
         let saved = t.host.with(|s| s.report.clone()).unwrap();
         t.host.with(|s| f(&mut s.report));
         let e = t.b.err("capture.update_server", json!({}));
@@ -777,4 +766,47 @@ fn at39_update_refuses_without_a_new_build() {
         t.host.with(|s| s.report = saved);
     }
     assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
+}
+
+/// mobile-capture.md test 41 (revision 4a): a build with build information is newer
+/// than a server without it; equal is refused as "already this build"; an older
+/// build is refused; an undecidable pair asks "Update anyway?" and goes ahead when
+/// confirmed.
+#[test]
+fn at41_version_rules_for_update() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    let built = |t: &T, v: &str| t.host.with(|s| s.report.program_version = v.to_owned());
+    let running = |t: &T, v: &str| t.cf.with(|s| s.server_version = v.to_owned());
+    // The owner's case: a server from before revision 4 reports "0.0.1".
+    running(&t, "0.0.1");
+    built(&t, "0.0.1+1793216209.59ebe798226f");
+    assert_eq!(t.b.run("capture.update_server", json!({}))["updated"], true);
+    // Equal: already this build.
+    running(&t, "0.0.1+1793216209.59ebe798226f");
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "already_this_build");
+    assert_eq!(e.to_string(), text::ALREADY_THIS_BUILD);
+    // Older build than the running server.
+    built(&t, "0.0.1+1793000000.0123456789ab");
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "running_is_newer");
+    assert!(e.to_string().starts_with(text::RUNNING_IS_NEWER));
+    // Undecidable (same time, other commit): confirmation, then forced.
+    built(&t, "0.0.1+1793216209.ffffffffffff");
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "confirm_needed");
+    assert_eq!(e.to_string(), text::UPDATE_ANYWAY);
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+    assert_eq!(
+        t.b.run("capture.update_server", json!({"force": true}))["updated"],
+        true
+    );
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 2);
+    // The status light calls a pre-revision-4 server older.
+    if mc_capture_api::BUILD_VERSION.contains('+') {
+        running(&t, "0.0.1");
+        assert_eq!(status(&mut t)["text"], text::OLDER);
+    }
 }

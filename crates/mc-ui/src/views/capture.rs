@@ -74,6 +74,8 @@ pub(crate) struct CaptureState {
     last_status: Option<f64>,
     /// Remove phone capture: what will go, and a token typed when none is stored.
     confirm_remove: Option<(Vec<String>, bool)>,
+    /// Update server asked "Update anyway?" (revision 4a).
+    confirm_update: bool,
     remove_token: String,
 }
 
@@ -134,6 +136,9 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
         (Kind::Status { dialog: false }, Err(_)) => {}
+        (Kind::Update, Err(e)) if e.code == "confirm_needed" => {
+            app.capture.confirm_update = true;
+        }
         (Kind::Update, Ok(_)) => {
             app.notify("The capture server was updated.");
             app.capture.last_status = None;
@@ -661,6 +666,33 @@ pub(crate) fn top_light(app: &App) -> Option<Value> {
     }))
 }
 
+/// "The built server can't be compared with the running one. Update anyway?"
+fn update_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.capture.confirm_update {
+        return;
+    }
+    let (mut go, mut cancel) = (false, false);
+    anchored(ui, "capture-update").show(ui.ctx(), |ui| {
+        ui.heading("Update server?");
+        ui.label("The built server can't be compared with the running one. Update anyway?");
+        ui.horizontal(|ui| {
+            go = ui.add(crate::theme::primary("Update")).clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    if go {
+        app.capture.confirm_update = false;
+        start(
+            app,
+            "capture.update_server",
+            json!({"force": true}),
+            Kind::Update,
+        );
+    } else if cancel {
+        app.capture.confirm_update = false;
+    }
+}
+
 /// The removal confirmation.
 fn remove_dialog(app: &mut App, ui: &mut Ui) {
     let Some((list, needs_token)) = app.capture.confirm_remove.clone() else {
@@ -723,6 +755,7 @@ fn epoch_date(secs: Option<i64>) -> String {
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
+    update_dialog(app, ui);
     let now = ui.input(|i| i.time);
     if let Some((code, secs, url)) = app.capture.pair_new.take() {
         app.capture.pair = Some(PairShown {

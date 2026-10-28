@@ -90,6 +90,10 @@ pub mod text {
     pub const OLDER: &str = "The capture server is older than this app";
     pub const NEWER: &str = "The capture server is newer than this app";
     pub const BUILD_FIRST: &str = "Build it first: cargo xtask dist-capture";
+    pub const ALREADY_THIS_BUILD: &str = "The running server is already this build.";
+    pub const RUNNING_IS_NEWER: &str = "The running server is newer than the built one.";
+    pub const UPDATE_ANYWAY: &str =
+        "The built server can't be compared with the running one. Update anyway?";
     pub const COLLECT: &str = "Collecting from the server failed";
 }
 
@@ -524,7 +528,7 @@ pub(crate) fn register(r: &mut Registry) {
         "capture.update_server",
         "Replace the phone capture server with the newly built one and restart it (asks Windows for permission; not offered over MCP)",
         true,
-        network_only::<crate::builtin::NoArgs>,
+        network_only::<UpdateArgs>,
     );
     r.add_in(
         MODULE,
@@ -576,6 +580,15 @@ pub(crate) struct PlanArgs {
     /// This computer's LAN address for `lan` (detected when omitted).
     #[serde(default)]
     lan_address: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateArgs {
+    /// Update even when the built server can't be compared with the running one
+    /// (the user confirmed "Update anyway?").
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -916,6 +929,7 @@ pub(crate) enum Op {
     /// Update server: the running version and the built program.
     UpdateCheck {
         allow_lan: bool,
+        force: bool,
     },
     /// Update server: the host replaced the program.
     UpdateDone {
@@ -1211,6 +1225,7 @@ impl Registry {
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
             "capture.update_server" => {
+                let a: UpdateArgs = crate::parse_args(args)?;
                 let (conf, st) = self.setup_read(store, actor, |ctx| {
                     Ok((crate::capture::conf(ctx)?, load(ctx)?))
                 })?;
@@ -1229,6 +1244,7 @@ impl Registry {
                     c,
                     Op::UpdateCheck {
                         allow_lan: st.device == "lan",
+                        force: a.force,
                     },
                     vec![health],
                     Some(HostOp::Inspect),
@@ -1824,7 +1840,7 @@ impl Registry {
                 )?;
                 self.remove_next(store, actor, c, mem, &st)
             }
-            Op::UpdateCheck { allow_lan } => {
+            Op::UpdateCheck { allow_lan, force } => {
                 let host = host_report(host_out);
                 if !host.server_program {
                     return Err(coded(
@@ -1853,17 +1869,25 @@ impl Registry {
                     _ => None,
                 };
                 if let Some(v) = &running {
-                    let newer = api::compare_versions(&host.program_version, v)
-                        == Some(std::cmp::Ordering::Greater);
-                    if !newer {
-                        return Err(coded(
-                            "build_first",
-                            format!(
-                                "The built server program ({}) is not newer than the running one ({v}). {}",
-                                host.program_version,
-                                text::BUILD_FIRST
-                            ),
-                        ));
+                    // Revision 4a: newer goes ahead; equal or older is refused;
+                    // undecidable asks first.
+                    match api::compare_versions(&host.program_version, v) {
+                        Some(std::cmp::Ordering::Greater) => {}
+                        Some(std::cmp::Ordering::Equal) => {
+                            return Err(coded("already_this_build", text::ALREADY_THIS_BUILD));
+                        }
+                        Some(std::cmp::Ordering::Less) => {
+                            return Err(coded(
+                                "running_is_newer",
+                                format!(
+                                    "{} (running {v}, built {})",
+                                    text::RUNNING_IS_NEWER,
+                                    host.program_version
+                                ),
+                            ));
+                        }
+                        None if force => {}
+                        None => return Err(coded("confirm_needed", text::UPDATE_ANYWAY)),
                     }
                 }
                 job(

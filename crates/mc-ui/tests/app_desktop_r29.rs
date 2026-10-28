@@ -361,3 +361,23 @@ fn update_server_from_settings() {
     wait_for(&mut t.h, "The capture server was updated.");
     assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
 }
+
+/// mobile-capture.md test 41 in the app: an undecidable version asks "Update
+/// anyway?"; Update goes ahead.
+#[test]
+fn update_anyway_confirmation() {
+    let mut t = start(true);
+    t.cf.with(|s| s.server_version = "0.0.1+100.aaaaaaaaaaaa".into());
+    t.host
+        .with(|s| s.report.program_version = "0.0.1+100.bbbbbbbbbbbb".into());
+    open_phone_capture(&mut t.h);
+    press(&mut t.h, "Check now");
+    wait_for(&mut t.h, "Update server");
+    t.h.get_by_role_and_label(egui::accesskit::Role::Button, "Update server")
+        .click();
+    t.h.run_steps(2);
+    wait_for(&mut t.h, "Update anyway?");
+    press(&mut t.h, "Update");
+    wait_for(&mut t.h, "The capture server was updated.");
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+}

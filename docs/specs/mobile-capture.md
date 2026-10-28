@@ -579,3 +579,21 @@ Owner request: the phone app's menu button belongs at the left of the title bar.
     with the build message.
 40. The phone app's first title-bar widget is the menu button (accessible name
     "Menu"), left of the title.
+
+### Revision 4a (2026-10-28) — version comparison (owner report)
+
+Owner report: Update server refused "The built server program
+(0.0.1+1793216209.59ebe798226f) is not newer than the running one (0.0.1)". Servers
+built before revision 4 report no build information. Rules:
+
+- A version **with** build information is newer than the same package version
+  **without** it.
+- Same package version, both with build information: the later build time is newer;
+  equal times with different commits, or any order that can't be decided, count as
+  "different" — Update server then asks "The built server can't be compared with the
+  running one. Update anyway?" (Update / Cancel) instead of refusing.
+- Only an equal version (same build time and commit) or an older one is refused, with
+  "The running server is already this build" / "…newer than the built one".
+
+Tests 41: `0.0.1+…` vs `0.0.1` → newer and the update proceeds; equal → refused with
+the "already this build" text; undecidable → the confirmation; older → refused.

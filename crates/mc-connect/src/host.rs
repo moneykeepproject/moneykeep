@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use mc_commands::capture_setup::{
-    CaptureHost, HostReport, InstallOutcome, InstallRequest, UninstallRequest,
+    CaptureHost, HostReport, InstallOutcome, InstallRequest, UninstallRequest, UpdateRequest,
 };
 use serde_json::{Value, json};
 
@@ -304,6 +304,18 @@ impl CaptureHost for SystemHost {
             "data_dir": dir,
             "remove_server": req.server,
             "remove_cloudflared": req.cloudflared,
+        }))?;
+        Ok(actions(&report))
+    }
+
+    fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
+        let dir = self.dir()?.to_path_buf();
+        // The helper is the newly built program (next to MoneyKeep): it copies
+        // itself into the install folder.
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "update_server": true,
+            "allow_lan": req.allow_lan,
         }))?;
         Ok(actions(&report))
     }

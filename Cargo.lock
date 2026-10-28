@@ -2544,6 +2544,7 @@ dependencies = [
  "base64 0.22.1",
  "eframe",
  "egui",
+ "egui_kittest",
  "js-sys",
  "mc-capture-api",
  "serde",

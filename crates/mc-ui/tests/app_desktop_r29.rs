@@ -341,3 +341,23 @@ fn repair_from_settings() {
             .any(|c| c.starts_with("PUT /accounts/acc1/access/apps/"))
     );
 }
+
+/// mobile-capture.md AT38 in the app: an older server shows the yellow update text
+/// and Update server, which replaces it.
+#[test]
+fn update_server_from_settings() {
+    let mut t = start(true);
+    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    open_phone_capture(&mut t.h);
+    press(&mut t.h, "Check now");
+    wait_for(
+        &mut t.h,
+        "Phone capture status: The capture server is older than this app",
+    );
+    wait_for(&mut t.h, "Update server");
+    t.h.get_by_role_and_label(egui::accesskit::Role::Button, "Update server")
+        .click();
+    t.h.run_steps(2);
+    wait_for(&mut t.h, "The capture server was updated.");
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+}

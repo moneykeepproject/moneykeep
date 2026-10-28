@@ -165,6 +165,7 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.setup_remove",
     "capture.setup_repair",
     "capture.start_server",
+    "capture.update_server",
     "connect.add",
     "connect.disconnect",
     "connect.answer_challenge",

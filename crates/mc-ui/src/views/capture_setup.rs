@@ -880,6 +880,9 @@ pub(crate) fn tooltip(v: &Value) -> String {
     if let Some(t) = v.at("checked_at").as_i64() {
         lines.push(format!("Last checked: {}", when(t, offset)));
     }
+    if v.at("can_update").as_bool() == Some(true) {
+        lines.push("Update server: Settings > Phone capture".into());
+    }
     lines.join("\n")
 }
 

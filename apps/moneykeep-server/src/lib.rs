@@ -28,8 +28,9 @@ pub use config::Config;
 pub use jwt::{CertsSource, HttpCerts, Identity, Verifier};
 pub use phone_app::PhoneApp;
 
-/// This program's version (reported by `/api/v1/health`).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// This program's version with its build's commit (reported by `/api/v1/health`,
+/// mobile-capture.md revision 4).
+pub const VERSION: &str = mc_capture_api::BUILD_VERSION;
 pub use store::{KeyHome, Store};
 
 /// Where log lines go (standard error by default).

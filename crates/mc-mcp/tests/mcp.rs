@@ -952,6 +952,7 @@ fn capture_secret_commands_not_over_mcp() {
         "capture_forget_cloudflare_token",
         "capture_start_server",
         "capture_setup_repair",
+        "capture_update_server",
     ] {
         assert!(!names.contains(&t.to_owned()), "{t} is offered over MCP");
     }

@@ -193,8 +193,19 @@ fn dist_capture() -> Result<(), String> {
         ));
     }
     println!("==> moneykeep-server with the phone app embedded");
+    // Built in its own target folder (revision 4): a service still running the
+    // program in target/release keeps that file locked on Windows, so the build
+    // must not need to replace it.
+    let build_dir = root.join("target").join("capture-build");
     let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "moneykeep-server"])
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "moneykeep-server",
+            "--target-dir",
+        ])
+        .arg(&build_dir)
         .env("MC_CAPTURE_DIST", &dist)
         .current_dir(&root)
         .status()
@@ -202,11 +213,103 @@ fn dist_capture() -> Result<(), String> {
     if !status.success() {
         return Err("building moneykeep-server failed".into());
     }
+    let name = server_program_name();
+    let built = build_dir.join("release").join(name);
+    let release = root.join("target").join("release");
+    let dest = place_server(&built, &release, now_secs())?;
     println!(
-        "\nxtask dist-capture: target/release/moneykeep-server now serves the phone app (built from {})",
+        "\nxtask dist-capture: {} serves the phone app (built from {})",
+        dest.display(),
         dist.display()
     );
+    let service = Command::new(&dest)
+        .args(["services", "status"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| {
+            v.get("server_path")
+                .and_then(|p| p.as_str())
+                .map(str::to_owned)
+        });
+    println!(
+        "{}",
+        update_guidance(service.as_deref(), &root.join("target"))
+    );
     Ok(())
+}
+
+fn server_program_name() -> &'static str {
+    if cfg!(windows) {
+        "moneykeep-server.exe"
+    } else {
+        "moneykeep-server"
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Put the built program next to the desktop program (`release`). A copy that is
+/// still running (and so locked on Windows) cannot be deleted but can be renamed: it
+/// is set aside as `<name>.old-<secs>` and removed by a later run.
+fn place_server(
+    built: &std::path::Path,
+    release: &std::path::Path,
+    secs: u64,
+) -> Result<std::path::PathBuf, String> {
+    let name = built
+        .file_name()
+        .ok_or("the built program has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(release)
+        .map_err(|e| format!("cannot create {}: {e}", release.display()))?;
+    // Earlier set-aside copies that are no longer running.
+    if let Ok(entries) = std::fs::read_dir(release) {
+        for e in entries.flatten() {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{name}.old-"))
+            {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let dest = release.join(&name);
+    if dest.exists() && std::fs::remove_file(&dest).is_err() {
+        let aside = release.join(format!("{name}.old-{secs}"));
+        std::fs::rename(&dest, &aside).map_err(|e| {
+            format!(
+                "{} is in use and could not be set aside ({e}). Press Update server in MoneyKeep, or restart the computer, then run cargo xtask dist-capture again.",
+                dest.display()
+            )
+        })?;
+    }
+    std::fs::copy(built, &dest).map_err(|e| format!("cannot copy to {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// What to do next: press Update server, and, when the service still runs the
+/// program in the build folder, that Update server moves it to the install folder.
+fn update_guidance(service_path: Option<&str>, target: &std::path::Path) -> String {
+    let in_build = service_path.is_some_and(|p| {
+        let p = std::path::Path::new(p);
+        let canon = |x: &std::path::Path| x.canonicalize().unwrap_or_else(|_| x.to_path_buf());
+        canon(p).starts_with(canon(target))
+    });
+    if in_build {
+        format!(
+            "Built — open MoneyKeep and press Update server. The capture service still runs the program in the build folder ({}); Update server moves it to its own copy in the install folder, so later builds never touch the running program.",
+            service_path.unwrap_or_default()
+        )
+    } else {
+        "Built — open MoneyKeep and press Update server.".to_owned()
+    }
 }
 
 /// mobile-capture.md AT32: the phone app's service worker, tested with Node when
@@ -268,4 +371,56 @@ fn cargo(label: &str, args: &[&str]) -> Result<(), String> {
 fn step(label: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     println!("==> {label}");
     f().map_err(|e| format!("{label}:\n{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("xtask-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// mobile-capture.md revision 4: the built program is placed next to the desktop
+    /// program; an existing copy is replaced, earlier set-aside copies are removed.
+    #[test]
+    fn places_the_built_server() {
+        let d = scratch("place");
+        let built = d.join("build").join("moneykeep-server");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, b"NEW").unwrap();
+        let release = d.join("release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(release.join("moneykeep-server"), b"OLD").unwrap();
+        std::fs::write(release.join("moneykeep-server.old-1"), b"OLDER").unwrap();
+        let dest = place_server(&built, &release, 2).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"NEW");
+        assert!(!release.join("moneykeep-server.old-1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn guidance_mentions_the_build_folder_service() {
+        let d = scratch("guide");
+        let target = d.join("target");
+        std::fs::create_dir_all(target.join("release")).unwrap();
+        let in_build = target.join("release").join("moneykeep-server");
+        let g = update_guidance(Some(&in_build.display().to_string()), &target);
+        assert!(
+            g.starts_with("Built — open MoneyKeep and press Update server."),
+            "{g}"
+        );
+        assert!(
+            g.contains("still runs the program in the build folder"),
+            "{g}"
+        );
+        let g = update_guidance(Some("/opt/elsewhere/moneykeep-server"), &target);
+        assert_eq!(g, "Built — open MoneyKeep and press Update server.");
+        assert_eq!(update_guidance(None, &target), g);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

@@ -7,12 +7,17 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use moneykeep_server::services::{
-    self, CLOUDFLARED_MSI_URL, Downloader, Plan, ServiceManager, SignatureChecker, State,
+    self, CLOUDFLARED_MSI_URL, Downloader, Env, Plan, Probe, ServiceManager, SignatureChecker,
+    State,
 };
 
 #[derive(Default)]
 struct FakeSm {
     server: RefCell<State>,
+    /// The program the service is registered with.
+    path: RefCell<Option<PathBuf>>,
+    /// Starting fails (a broken new program).
+    fail_start: RefCell<bool>,
     cloudflared: RefCell<Option<PathBuf>>,
     service: RefCell<Option<(State, String)>>,
     log: RefCell<Vec<String>>,
@@ -28,8 +33,23 @@ impl ServiceManager for FakeSm {
             exe.display(),
             args.join(" ")
         ));
+        *self.path.borrow_mut() = Some(exe.to_path_buf());
+        // The program the service now runs: a broken one does not start.
+        let broken = std::fs::read(exe).is_ok_and(|b| b == b"BROKEN");
+        if broken && *self.fail_start.borrow() {
+            *self.server.borrow_mut() = State::Stopped;
+            return Ok(());
+        }
         *self.server.borrow_mut() = State::Running;
         Ok(())
+    }
+    fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
+        self.log.borrow_mut().push("stop_server".into());
+        *self.server.borrow_mut() = State::Stopped;
+        Ok(())
+    }
+    fn server_path(&self) -> Option<PathBuf> {
+        self.path.borrow().clone()
     }
     fn uninstall_server(&self) -> Result<(), String> {
         self.log.borrow_mut().push("uninstall_server".into());
@@ -106,15 +126,61 @@ fn plan(tunnel: Option<&str>) -> Plan {
     }
 }
 
-fn apply(p: &Plan, sm: &FakeSm, sig: &FakeSig, dl: &FakeDl, tmp: &Path) -> services::Report {
+/// Healthy when the service runs.
+struct FakeProbe<'a>(&'a FakeSm);
+
+impl Probe for FakeProbe<'_> {
+    fn healthy(&self, _: &Path) -> bool {
+        *self.0.server.borrow() == State::Running
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_apply(
+    p: &Plan,
+    exe: &Path,
+    sm: &FakeSm,
+    sig: &FakeSig,
+    dl: &FakeDl,
+    can_download: bool,
+    tmp: &Path,
+    install: &Path,
+) -> services::Report {
     services::apply(
         p,
-        Path::new("/apps/moneykeep-server"),
+        exe,
+        &Env {
+            sm,
+            sig,
+            dl,
+            probe: &FakeProbe(sm),
+            can_download,
+            tmp,
+            install_dir: install,
+        },
+    )
+}
+
+/// A stand-in "built" server program.
+fn built(dir: &Path, content: &[u8]) -> PathBuf {
+    let p = dir.join("build").join(services::program_name());
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, content).unwrap();
+    p
+}
+
+fn apply(p: &Plan, sm: &FakeSm, sig: &FakeSig, dl: &FakeDl, tmp: &Path) -> services::Report {
+    let work = tempfile::tempdir().unwrap();
+    let exe = built(work.path(), b"NEW");
+    run_apply(
+        p,
+        &exe,
         sm,
         sig,
         dl,
         true,
         tmp,
+        &work.path().join("install"),
     )
 }
 
@@ -171,14 +237,16 @@ fn at24_installer_signature_checked() {
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     // No download where it is not allowed (Linux and macOS): a clear message.
     let sm = FakeSm::default();
-    let r = services::apply(
+    let work = tempfile::tempdir().unwrap();
+    let r = run_apply(
         &plan(Some("TOKEN-A")),
-        Path::new("/x"),
+        &built(work.path(), b"NEW"),
         &sm,
         &FakeSig(Ok(SIGNED.into())),
         &FakeDl::default(),
         false,
         tmp.path(),
+        &work.path().join("install"),
     );
     assert!(r.error.unwrap().contains("cloudflared is not installed"));
 }
@@ -295,4 +363,137 @@ fn downloader_refuses_other_hosts() {
         .download("http://github.com/x", 10)
         .unwrap_err();
     assert!(e.contains("not allowed"), "{e}");
+}
+
+/// mobile-capture.md AT37: setup registers the service with the install-folder copy,
+/// never the build folder; Update server replaces a build-folder registration.
+#[test]
+fn at37_service_runs_the_install_folder_copy() {
+    let work = tempfile::tempdir().unwrap();
+    let install = work.path().join("install");
+    let exe = built(work.path(), b"VERSION-1");
+    let sm = FakeSm::default();
+    let r = run_apply(
+        &plan(None),
+        &exe,
+        &sm,
+        &FakeSig(Err("x".into())),
+        &FakeDl::default(),
+        true,
+        work.path(),
+        &install,
+    );
+    assert!(r.ok, "{r:?}");
+    let registered = sm.server_path().unwrap();
+    assert_eq!(registered, install.join(services::program_name()));
+    assert_eq!(std::fs::read(&registered).unwrap(), b"VERSION-1");
+    // An older install registered with the build folder ...
+    *sm.path.borrow_mut() = Some(exe.clone());
+    std::fs::write(&exe, b"VERSION-2").unwrap();
+    let update = Plan {
+        data_dir: PathBuf::from("/data/capture"),
+        update_server: true,
+        ..Plan::default()
+    };
+    let r = run_apply(
+        &update,
+        &exe,
+        &sm,
+        &FakeSig(Err("x".into())),
+        &FakeDl::default(),
+        true,
+        work.path(),
+        &install,
+    );
+    assert!(r.ok, "{r:?}");
+    // ... now runs the install-folder copy.
+    assert_eq!(
+        sm.server_path().unwrap(),
+        install.join(services::program_name())
+    );
+    assert!(
+        r.actions.iter().any(|a| a.contains("the service now runs")),
+        "{:?}",
+        r.actions
+    );
+}
+
+/// mobile-capture.md AT38 (service layer): Update server stops, copies, restarts and
+/// checks health; a new program that does not start is replaced by the old one.
+#[test]
+fn at38_update_and_rollback() {
+    let work = tempfile::tempdir().unwrap();
+    let install = work.path().join("install");
+    let target = install.join(services::program_name());
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(&target, b"OLD").unwrap();
+    let sm = FakeSm::default();
+    *sm.server.borrow_mut() = State::Running;
+    *sm.path.borrow_mut() = Some(target.clone());
+    let update = Plan {
+        data_dir: PathBuf::from("/data/capture"),
+        update_server: true,
+        ..Plan::default()
+    };
+    let exe = built(work.path(), b"NEW");
+    let r = run_apply(
+        &update,
+        &exe,
+        &sm,
+        &FakeSig(Err("x".into())),
+        &FakeDl::default(),
+        true,
+        work.path(),
+        &install,
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+    assert!(
+        !install
+            .join(format!("{}.old", services::program_name()))
+            .exists(),
+        ".old removed once healthy"
+    );
+    let log = sm.log.borrow().clone();
+    assert_eq!(log[0], "stop_server", "{log:?}");
+    assert!(log[1].starts_with("install_server"));
+    assert_eq!(sm.server_state(), State::Running);
+    // A broken new program: the old one is restored and started.
+    *sm.fail_start.borrow_mut() = true;
+    let broken = built(work.path(), b"BROKEN");
+    let r = run_apply(
+        &update,
+        &broken,
+        &sm,
+        &FakeSig(Err("x".into())),
+        &FakeDl::default(),
+        true,
+        work.path(),
+        &install,
+    );
+    assert!(!r.ok);
+    assert!(
+        r.error
+            .unwrap()
+            .contains("previous server program was restored")
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+    assert_eq!(sm.server_state(), State::Running);
+}
+
+#[test]
+fn service_command_lines() {
+    assert_eq!(
+        services::program_of(
+            "\"C:\\Program Files\\MoneyKeep\\capture\\moneykeep-server.exe\" service-run --data x"
+        ),
+        Some(PathBuf::from(
+            "C:\\Program Files\\MoneyKeep\\capture\\moneykeep-server.exe"
+        ))
+    );
+    assert_eq!(
+        services::program_of("/usr/bin/x run"),
+        Some(PathBuf::from("/usr/bin/x"))
+    );
+    assert!(services::install_dir().ends_with("capture"));
 }

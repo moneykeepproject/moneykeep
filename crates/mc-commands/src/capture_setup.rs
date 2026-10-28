@@ -87,6 +87,9 @@ pub mod text {
     pub const RED: &str = "Phone capture isn't working: the server isn't running";
     pub const TUNNEL: &str = "The internet address isn't reaching your computer (tunnel down?)";
     pub const VERSION: &str = "Server version differs from the app";
+    pub const OLDER: &str = "The capture server is older than this app";
+    pub const NEWER: &str = "The capture server is newer than this app";
+    pub const BUILD_FIRST: &str = "Build it first: cargo xtask dist-capture";
     pub const COLLECT: &str = "Collecting from the server failed";
 }
 
@@ -128,6 +131,22 @@ pub struct HostReport {
     /// Problems finding things out, in words.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The found server program's build version (revision 4).
+    #[serde(default)]
+    pub program_version: String,
+    /// The found server program has the phone app built in.
+    #[serde(default)]
+    pub program_has_app: bool,
+    /// The program the server's service runs, when installed.
+    #[serde(default)]
+    pub server_path: Option<String>,
+}
+
+/// Update server (revision 4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRequest {
+    /// The server listens on a LAN address (`--allow-lan`).
+    pub allow_lan: bool,
 }
 
 /// What to install (one permission prompt on Windows).
@@ -200,6 +219,10 @@ pub trait CaptureHost: Send + Sync {
     /// Returns what was done, in words.
     fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String>;
     fn start_server(&self) -> Result<(), String>;
+    /// Replace the installed server program with the newly built one (one
+    /// permission prompt): stop, copy (old kept until the new one answers), register
+    /// the install-folder path, start, check health; restore the old one on failure.
+    fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String>;
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -209,6 +232,7 @@ pub(crate) enum HostOp {
     Install(InstallRequest),
     Uninstall(UninstallRequest),
     Start,
+    Update(UpdateRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +256,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
         HostOp::Start => h
             .start_server()
             .map_or_else(HostOut::Failed, |()| HostOut::Started),
+        HostOp::Update(r) => h
+            .update_server(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
 
@@ -437,6 +464,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.status"
             | "capture.start_server"
             | "capture.setup_repair"
+            | "capture.update_server"
     )
 }
 
@@ -489,6 +517,13 @@ pub(crate) fn register(r: &mut Registry) {
         "capture.start_server",
         "Start the phone capture server service on this computer (not offered over MCP)",
         false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.update_server",
+        "Replace the phone capture server with the newly built one and restart it (asks Windows for permission; not offered over MCP)",
+        true,
         network_only::<crate::builtin::NoArgs>,
     );
     r.add_in(
@@ -878,6 +913,14 @@ pub(crate) enum Op {
         step: RStep,
         call: Option<CfCall>,
     },
+    /// Update server: the running version and the built program.
+    UpdateCheck {
+        allow_lan: bool,
+    },
+    /// Update server: the host replaced the program.
+    UpdateDone {
+        version: String,
+    },
     /// The Access application rewritten with the current settings.
     Repair {
         call: CfCall,
@@ -1167,6 +1210,30 @@ impl Registry {
                 )
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
+            "capture.update_server" => {
+                let (conf, st) = self.setup_read(store, actor, |ctx| {
+                    Ok((crate::capture::conf(ctx)?, load(ctx)?))
+                })?;
+                let conf =
+                    conf.ok_or_else(|| coded("not_set_up", "Phone capture is not set up."))?;
+                let (base, authority, http) = crate::capture::check_url(&conf.url, conf.trusted)?;
+                let health = HttpRequest {
+                    method: HttpMethod::Get,
+                    url: format!("{base}{}", api::HEALTH_PATH),
+                    authority,
+                    max_bytes: 64 * 1024,
+                    allow_http: http,
+                    ..HttpRequest::default()
+                };
+                job(
+                    c,
+                    Op::UpdateCheck {
+                        allow_lan: st.device == "lan",
+                    },
+                    vec![health],
+                    Some(HostOp::Inspect),
+                )
+            }
             "capture.setup_repair" => {
                 let a: RemoveArgs = crate::parse_args(args)?;
                 let token = match a.token.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -1756,6 +1823,93 @@ impl Registry {
                     },
                 )?;
                 self.remove_next(store, actor, c, mem, &st)
+            }
+            Op::UpdateCheck { allow_lan } => {
+                let host = host_report(host_out);
+                if !host.server_program {
+                    return Err(coded(
+                        "build_first",
+                        format!(
+                            "The new server program was not found. {}",
+                            text::BUILD_FIRST
+                        ),
+                    ));
+                }
+                if !host.program_has_app {
+                    return Err(coded(
+                        "build_first",
+                        format!(
+                            "The server program has no phone app built in. {}",
+                            text::BUILD_FIRST
+                        ),
+                    ));
+                }
+                let running = match responses.first() {
+                    Some(Ok(r)) if r.status == 200 => {
+                        serde_json::from_slice::<api::Health>(&r.body)
+                            .ok()
+                            .map(|h| h.version)
+                    }
+                    _ => None,
+                };
+                if let Some(v) = &running {
+                    let newer = api::compare_versions(&host.program_version, v)
+                        == Some(std::cmp::Ordering::Greater);
+                    if !newer {
+                        return Err(coded(
+                            "build_first",
+                            format!(
+                                "The built server program ({}) is not newer than the running one ({v}). {}",
+                                host.program_version,
+                                text::BUILD_FIRST
+                            ),
+                        ));
+                    }
+                }
+                job(
+                    c,
+                    Op::UpdateDone {
+                        version: host.program_version,
+                    },
+                    Vec::new(),
+                    Some(HostOp::Update(UpdateRequest { allow_lan })),
+                )
+            }
+            Op::UpdateDone { version } => {
+                let (result, actions) = match host_out {
+                    Some(HostOut::Removed(done)) => (Ok(()), done.join("; ")),
+                    Some(HostOut::Failed(e)) => (Err(e.clone()), format!("failed: {e}")),
+                    _ => (
+                        Err("the update did not finish".to_owned()),
+                        "failed".to_owned(),
+                    ),
+                };
+                let d = Detail {
+                    method: "UPDATE".into(),
+                    path: "this computer".into(),
+                    result: if actions.is_empty() {
+                        "ok".into()
+                    } else {
+                        actions
+                    },
+                };
+                self.setup_write(
+                    store,
+                    actor,
+                    "capture.update_server",
+                    json!({"version": version}),
+                    &|_, st| {
+                        st.detail(d.clone());
+                        Ok(())
+                    },
+                )?;
+                match result {
+                    Ok(()) => Ok(NetStep::Done(json!({"updated": true, "version": version}))),
+                    Err(e) => Err(coded(
+                        "update_failed",
+                        format!("Updating the capture server failed: {e}"),
+                    )),
+                }
             }
             Op::Repair { call } => {
                 let a = cf_answer(responses.first());
@@ -2347,7 +2501,7 @@ impl Registry {
             "local_ok": local.is_some(),
             "public_ok": public_ok,
             "server_version": local.as_ref().map(|h| h.version.clone()),
-            "app_version": env!("CARGO_PKG_VERSION"),
+            "app_version": api::BUILD_VERSION,
             "waiting": desktop.as_ref().map(|d| d.waiting),
             "last_activity": desktop.as_ref().and_then(|d| d.last_activity),
             "checked_at": c.now(),
@@ -2373,8 +2527,20 @@ impl Registry {
         if let Some(e) = &plan.collect_error {
             problems.push(format!("{}: {e}", text::COLLECT));
         }
-        if local.version != env!("CARGO_PKG_VERSION") {
-            problems.push(text::VERSION.to_owned());
+        let differs = local.version != api::BUILD_VERSION;
+        if differs {
+            problems.push(
+                match api::compare_versions(&local.version, api::BUILD_VERSION) {
+                    Some(std::cmp::Ordering::Less) => text::OLDER,
+                    Some(std::cmp::Ordering::Greater) => text::NEWER,
+                    _ => text::VERSION,
+                }
+                .to_owned(),
+            );
+        }
+        let mut extra = extra;
+        if let Some(o) = extra.as_object_mut() {
+            o.insert("can_update".into(), json!(differs));
         }
         let v = match problems.first() {
             None => status_json("green", text::GREEN, problems.clone(), extra),
@@ -2797,7 +2963,7 @@ pub mod testing {
                     next: 0,
                     local_health: true,
                     public_health: true,
-                    server_version: env!("CARGO_PKG_VERSION").into(),
+                    server_version: api::BUILD_VERSION.into(),
                     waiting: 0,
                     pairing_code: "ABCD2345".into(),
                     hide_accounts: false,
@@ -3143,6 +3309,8 @@ pub mod testing {
         pub uninstalls: Vec<UninstallRequest>,
         pub starts: usize,
         pub fail_install: Option<String>,
+        pub updates: Vec<UpdateRequest>,
+        pub fail_update: Option<String>,
         /// The `server.toml` text the fake "wrote" (what a real install writes).
         pub config_text: String,
     }
@@ -3163,6 +3331,8 @@ pub mod testing {
                 s.report = HostReport {
                     os: "windows".into(),
                     server_program: true,
+                    program_has_app: true,
+                    program_version: api::BUILD_VERSION.into(),
                     can_download_cloudflared: true,
                     lan_addresses: vec!["192.168.1.20".into()],
                     ..HostReport::default()
@@ -3222,6 +3392,17 @@ pub mod testing {
                 done
             })
             .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                if let Some(e) = &s.fail_update {
+                    return Err(e.clone());
+                }
+                s.updates.push(*req);
+                s.report.server = ServiceState::Running;
+                Ok(vec!["capture server updated and running".to_owned()])
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
         }
         fn start_server(&self) -> Result<(), String> {
             self.with(|s| {

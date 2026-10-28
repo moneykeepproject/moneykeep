@@ -163,14 +163,19 @@ fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
     let tmp = std::env::temp_dir();
     let sm = services::system();
     let sig = services::signature_checker();
+    let install = services::install_dir();
     let report = services::apply(
         &plan,
         &exe,
-        sm.as_ref(),
-        sig.as_ref(),
-        &services::HttpsDownloader,
-        cfg!(windows),
-        &tmp,
+        &services::Env {
+            sm: sm.as_ref(),
+            sig: sig.as_ref(),
+            dl: &services::HttpsDownloader,
+            probe: &services::HttpProbe,
+            can_download: cfg!(windows),
+            tmp: &tmp,
+            install_dir: &install,
+        },
     );
     let json = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
     moneykeep_server::store::write_private(report_file, &json)?;

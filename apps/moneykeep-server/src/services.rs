@@ -60,6 +60,15 @@ pub struct Status {
     pub can_download_cloudflared: bool,
     pub lan_addresses: Vec<String>,
     pub notes: Vec<String>,
+    /// This program's build version (revision 4: Update server compares it).
+    #[serde(default)]
+    pub program_version: String,
+    /// This program has the phone app built in.
+    #[serde(default)]
+    pub program_has_app: bool,
+    /// The program the server's service runs, when installed.
+    #[serde(default)]
+    pub server_path: Option<String>,
 }
 
 /// The operating system's service control.
@@ -69,6 +78,11 @@ pub trait ServiceManager {
     fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String>;
     fn uninstall_server(&self) -> Result<(), String>;
     fn start_server(&self) -> Result<(), String>;
+    /// Stop the server's service and wait until its process has ended, ending it
+    /// after `wait` (revision 4: the program file must be free to replace).
+    fn stop_server(&self, wait: std::time::Duration) -> Result<(), String>;
+    /// The program file the server's service runs, when installed.
+    fn server_path(&self) -> Option<PathBuf>;
     /// An installed `cloudflared` program.
     fn cloudflared_path(&self) -> Option<PathBuf>;
     /// The `cloudflared` service, if one exists: its state and command line (which
@@ -92,6 +106,68 @@ pub trait Downloader {
     fn download(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String>;
 }
 
+/// Whether the server in `data_dir` answers its health check (waiting a little
+/// for it to start).
+pub trait Probe {
+    fn healthy(&self, data_dir: &Path) -> bool;
+}
+
+/// What `apply` works with: the operating system's pieces (fakes in tests) and the
+/// install folder.
+pub struct Env<'a> {
+    pub sm: &'a dyn ServiceManager,
+    pub sig: &'a dyn SignatureChecker,
+    pub dl: &'a dyn Downloader,
+    pub probe: &'a dyn Probe,
+    pub can_download: bool,
+    pub tmp: &'a Path,
+    /// Where the server program is installed (the service runs it from here).
+    pub install_dir: &'a Path,
+}
+
+impl std::fmt::Debug for Env<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Env")
+            .field("install_dir", &self.install_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The server program's file name.
+pub fn program_name() -> &'static str {
+    if cfg!(windows) {
+        "moneykeep-server.exe"
+    } else {
+        "moneykeep-server"
+    }
+}
+
+/// The install folder (revision 4): `%ProgramFiles%\MoneyKeep\capture` on Windows,
+/// `~/.local/share/moneykeep/capture` on Linux, `~/Library/Application
+/// Support/MoneyKeep/capture` on macOS.
+pub fn install_dir() -> PathBuf {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    };
+    if cfg!(windows) {
+        std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\Program Files"))
+            .join("MoneyKeep")
+            .join("capture")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/MoneyKeep/capture")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local/share"))
+            .join("moneykeep")
+            .join("capture")
+    }
+}
+
 /// What to do (written by the desktop, read once and deleted).
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
@@ -111,6 +187,10 @@ pub struct Plan {
     pub remove_cloudflared: bool,
     #[serde(default)]
     pub start_server: bool,
+    /// Replace the installed server program with this one and restart it
+    /// (revision 4, Update server).
+    #[serde(default)]
+    pub update_server: bool,
 }
 
 impl std::fmt::Debug for Plan {
@@ -151,34 +231,96 @@ pub fn server_args(data_dir: &Path, allow_lan: bool) -> Vec<String> {
 }
 
 /// Carry out a plan. Stops at the first failure.
-pub fn apply(
-    plan: &Plan,
-    exe: &Path,
-    sm: &dyn ServiceManager,
-    sig: &dyn SignatureChecker,
-    dl: &dyn Downloader,
-    can_download: bool,
-    tmp: &Path,
-) -> Report {
+pub fn apply(plan: &Plan, exe: &Path, env: &Env<'_>) -> Report {
     let mut report = Report::default();
-    match apply_inner(plan, exe, sm, sig, dl, can_download, tmp, &mut report) {
+    match apply_inner(plan, exe, env, &mut report) {
         Ok(()) => report.ok = true,
         Err(e) => report.error = Some(e),
     }
     report
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_inner(
-    plan: &Plan,
-    exe: &Path,
-    sm: &dyn ServiceManager,
-    sig: &dyn SignatureChecker,
-    dl: &dyn Downloader,
-    can_download: bool,
-    tmp: &Path,
-    report: &mut Report,
-) -> Result<(), String> {
+/// Copy `exe` into the install folder (unless it already runs from there); returns
+/// the installed path.
+fn install_copy(exe: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let target = dir.join(program_name());
+    if same_file(exe, &target) {
+        return Ok(target);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::copy(exe, &target).map_err(|e| {
+        format!(
+            "cannot copy the server program to {}: {e}",
+            target.display()
+        )
+    })?;
+    Ok(target)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Update server (revision 4): stop the service and wait for its process, keep the
+/// installed program as `.old`, copy the new one in, register the service with the
+/// install-folder path, start it and check its health; on failure put the old
+/// program back and start it.
+fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let sm = env.sm;
+    let target = env.install_dir.join(program_name());
+    let old = env.install_dir.join(format!("{}.old", program_name()));
+    let args = server_args(&plan.data_dir, plan.allow_lan);
+    if sm.server_state() != State::NotInstalled {
+        sm.stop_server(std::time::Duration::from_secs(30))?;
+        report.actions.push("capture server stopped".into());
+    }
+    std::fs::create_dir_all(env.install_dir)
+        .map_err(|e| format!("cannot create {}: {e}", env.install_dir.display()))?;
+    let had_old = target.is_file();
+    if had_old {
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&target, &old)
+            .map_err(|e| format!("cannot set the old server program aside: {e}"))?;
+    }
+    let restore = |why: String| -> Result<(), String> {
+        let _ = sm.stop_server(std::time::Duration::from_secs(30));
+        if had_old {
+            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::rename(&old, &target);
+            let _ = sm.install_server(&target, &args);
+        }
+        Err(format!("{why} The previous server program was restored."))
+    };
+    if let Err(e) = std::fs::copy(exe, &target) {
+        return restore(format!("The new server program could not be copied: {e}."));
+    }
+    let moved = sm.server_path().is_some_and(|p| !same_file(&p, &target));
+    if let Err(e) = sm.install_server(&target, &args) {
+        return restore(format!("The new server could not be started: {e}."));
+    }
+    if !env.probe.healthy(&plan.data_dir) {
+        return restore("The new server did not answer its health check.".into());
+    }
+    let _ = std::fs::remove_file(&old);
+    if moved {
+        report
+            .actions
+            .push(format!("the service now runs {}", target.display()));
+    }
+    report
+        .actions
+        .push("capture server updated and running".into());
+    Ok(())
+}
+
+fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let (sm, sig, dl, can_download, tmp) = (env.sm, env.sig, env.dl, env.can_download, env.tmp);
+    if plan.update_server {
+        update(plan, exe, env, report)?;
+    }
     if plan.remove_cloudflared {
         if let Some(cf) = sm.cloudflared_path() {
             sm.uninstall_cloudflared_service(&cf)?;
@@ -190,7 +332,13 @@ fn apply_inner(
         report.actions.push("capture server service removed".into());
     }
     if plan.install_server {
-        sm.install_server(exe, &server_args(&plan.data_dir, plan.allow_lan))?;
+        // The service runs its own copy in the install folder, never the build
+        // folder (revision 4), so rebuilding never touches the running program.
+        if sm.server_state() != State::NotInstalled {
+            sm.stop_server(std::time::Duration::from_secs(30))?;
+        }
+        let installed = install_copy(exe, env.install_dir)?;
+        sm.install_server(&installed, &server_args(&plan.data_dir, plan.allow_lan))?;
         report
             .actions
             .push("capture server installed as a service that starts with the computer".into());
@@ -286,6 +434,9 @@ pub fn lan_addresses() -> Vec<String> {
 /// `services status` with these service controls.
 pub fn status(sm: &dyn ServiceManager) -> Status {
     Status {
+        program_version: crate::VERSION.to_owned(),
+        program_has_app: crate::PhoneApp::embedded().is_some(),
+        server_path: sm.server_path().map(|p| p.display().to_string()),
         os: std::env::consts::OS.to_owned(),
         server_program: true,
         server: sm.server_state(),
@@ -295,6 +446,17 @@ pub fn status(sm: &dyn ServiceManager) -> Status {
         lan_addresses: lan_addresses(),
         notes: Vec::new(),
     }
+}
+
+/// The program of a service command line: the quoted first part, or up to the
+/// first space.
+pub fn program_of(command_line: &str) -> Option<PathBuf> {
+    let c = command_line.trim();
+    let p = match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => c.split(' ').next()?,
+    };
+    (!p.is_empty()).then(|| PathBuf::from(p))
 }
 
 /// Run a program and wait; `Err` with its output when it fails.
@@ -332,6 +494,40 @@ pub fn find_program(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
         .chain(extra.iter().cloned())
         .map(|d| d.join(&file))
         .find(|p| p.is_file())
+}
+
+/// The health check over plain HTTP to the address in `server.toml`, retried for
+/// up to 20 seconds while the server starts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HttpProbe;
+
+impl Probe for HttpProbe {
+    fn healthy(&self, data_dir: &Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(data_dir.join(crate::config::CONFIG_FILE)) else {
+            return false;
+        };
+        let Ok(config) = crate::Config::parse(&text) else {
+            return false;
+        };
+        let url = format!("http://{}{}", config.listen, mc_capture_api::HEALTH_PATH);
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(3)))
+            .build()
+            .new_agent();
+        for _ in 0..40 {
+            if agent
+                .get(&url)
+                .call()
+                .is_ok_and(|r| r.status().as_u16() == 200)
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        false
+    }
 }
 
 /// HTTPS downloads restricted to [`DOWNLOAD_HOSTS`], following at most five
@@ -465,6 +661,12 @@ impl ServiceManager for Unsupported {
     fn start_server(&self) -> Result<(), String> {
         Err("services are not supported on this system".into())
     }
+    fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn server_path(&self) -> Option<PathBuf> {
+        None
+    }
     fn cloudflared_path(&self) -> Option<PathBuf> {
         find_program("cloudflared", &[])
     }
@@ -549,6 +751,19 @@ mod linux {
         }
         fn start_server(&self) -> Result<(), String> {
             systemctl(&["--user", "start", UNIT]).map(|_| ())
+        }
+        fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
+            // `systemctl stop` waits for the process (and ends it after systemd's
+            // own stop timeout).
+            if self.server_state() == State::Running {
+                systemctl(&["--user", "stop", UNIT])?;
+            }
+            Ok(())
+        }
+        fn server_path(&self) -> Option<PathBuf> {
+            let unit = std::fs::read_to_string(unit_path()?).ok()?;
+            let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+            program_of(line)
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
             find_program(
@@ -655,6 +870,25 @@ mod macos {
         }
         fn start_server(&self) -> Result<(), String> {
             run(Path::new("launchctl"), &["start", LABEL]).map(|_| ())
+        }
+        fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
+            // Unloading stops it (KeepAlive would restart a plain stop).
+            if let Some(path) = plist_path().filter(|p| p.is_file()) {
+                let p = path.display().to_string();
+                let _ = run(Path::new("launchctl"), &["unload", &p]);
+            }
+            Ok(())
+        }
+        fn server_path(&self) -> Option<PathBuf> {
+            let text = std::fs::read_to_string(plist_path()?).ok()?;
+            let after = text.split("<key>ProgramArguments</key>").nth(1)?;
+            let first = after.split("<string>").nth(1)?.split("</string>").next()?;
+            Some(PathBuf::from(
+                first
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&"),
+            ))
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
             find_program(

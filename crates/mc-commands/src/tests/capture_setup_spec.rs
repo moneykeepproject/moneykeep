@@ -469,9 +469,9 @@ fn at27_status_light() {
     let v = status(&mut t);
     assert_eq!(
         (v["state"].as_str(), v["text"].as_str()),
-        (Some("yellow"), Some(text::VERSION))
+        (Some("yellow"), Some(text::NEWER))
     );
-    t.cf.with(|s| s.server_version = env!("CARGO_PKG_VERSION").into());
+    t.cf.with(|s| s.server_version = mc_capture_api::BUILD_VERSION.into());
     // Local fails: red, with Start server when the service exists but is stopped.
     t.cf.with(|s| s.local_health = false);
     t.host.with(|s| s.report.server = ServiceState::Stopped);
@@ -594,6 +594,7 @@ fn mcp_exposure() {
         "capture.forget_cloudflare_token",
         "capture.start_server",
         "capture.setup_repair",
+        "capture.update_server",
     ] {
         assert!(NOT_OVER_MCP.contains(&name), "{name}");
     }
@@ -699,4 +700,81 @@ fn at36_session_duration_and_repair() {
         fresh.b.err("capture.setup_repair", json!({})).code(),
         "not_set_up"
     );
+}
+
+/// mobile-capture.md AT38 (desktop): an older server turns the light yellow with the
+/// update text and Update server; Update server replaces it through the host and the
+/// light is green again; a failed update is reported.
+#[test]
+fn at38_older_server_and_update() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    let v = status(&mut t);
+    assert_eq!(v["state"], "yellow");
+    assert_eq!(v["text"], text::OLDER);
+    assert_eq!(v["can_update"], true);
+    let out = t.b.run("capture.update_server", json!({}));
+    assert_eq!(out["updated"], true);
+    assert_eq!(out["version"], mc_capture_api::BUILD_VERSION);
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+    let s = t.b.run("capture.settings", json!({}));
+    assert!(s["setup"]["details"].to_string().contains("UPDATE"));
+    // The new server answers with this build's version.
+    t.cf.with(|s| s.server_version = mc_capture_api::BUILD_VERSION.into());
+    let v = status(&mut t);
+    assert_eq!(v["state"], "green");
+    assert_eq!(v["can_update"], false);
+    // A failed update (the old program was restored by the host) is reported.
+    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    t.host.with(|s| {
+        s.fail_update =
+            Some("The new server did not answer its health check. The previous server program was restored.".into())
+    });
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "update_failed");
+    assert!(
+        e.to_string()
+            .contains("previous server program was restored")
+    );
+}
+
+/// mobile-capture.md AT39: Update server refuses a missing program, one without the
+/// phone app, and one that is not newer, with the build message.
+#[test]
+fn at39_update_refuses_without_a_new_build() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    for (what, f) in [
+        (
+            "missing",
+            Box::new(|r: &mut crate::capture_setup::HostReport| r.server_program = false)
+                as Box<dyn Fn(&mut crate::capture_setup::HostReport)>,
+        ),
+        (
+            "no app",
+            Box::new(|r: &mut crate::capture_setup::HostReport| r.program_has_app = false),
+        ),
+        (
+            "not newer",
+            Box::new(|r: &mut crate::capture_setup::HostReport| {
+                r.program_version = "0.0.0+50.bbbbbbbbbbbb".into();
+            }),
+        ),
+    ] {
+        let saved = t.host.with(|s| s.report.clone()).unwrap();
+        t.host.with(|s| f(&mut s.report));
+        let e = t.b.err("capture.update_server", json!({}));
+        assert_eq!(e.code(), "build_first", "{what}");
+        assert!(
+            e.to_string()
+                .contains("Build it first: cargo xtask dist-capture"),
+            "{what}: {e}"
+        );
+        t.host.with(|s| s.report = saved);
+    }
+    assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
 }

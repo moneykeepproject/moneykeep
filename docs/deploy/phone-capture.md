@@ -43,11 +43,28 @@ cargo xtask dist-capture
 ```
 
 It installs the `wasm32-unknown-unknown` target and Trunk when they are missing,
-builds the phone app, and builds `target/release/moneykeep-server` with the app
-inside. Put `moneykeep-server` (`moneykeep-server.exe` on Windows) in the same
-folder as the MoneyKeep program: the setup looks for it there. A server built
-without the phone app answers every page with "The phone app wasn't built into this
-server — run cargo xtask dist-capture".
+builds the phone app, builds the server with the app inside (in its own
+`target/capture-build` folder) and puts `moneykeep-server`
+(`moneykeep-server.exe` on Windows) next to the MoneyKeep program in
+`target/release`, where the setup looks for it. A server built without the phone
+app answers every page with "The phone app wasn't built into this server — run
+cargo xtask dist-capture".
+
+The service never runs the program in the build folder: setup copies it into its
+own **install folder** (Windows: `%ProgramFiles%\MoneyKeep\capture`; Linux:
+`~/.local/share/moneykeep/capture`; macOS: `~/Library/Application
+Support/MoneyKeep/capture`), so rebuilding never touches the running server.
+
+**Updating after a rebuild.** Run `cargo xtask dist-capture` again; it ends with
+"Built — open MoneyKeep and press Update server". The status light turns yellow
+("The capture server is older than this app") and Settings > Phone capture shows
+**Update server**: Windows asks for permission once, then MoneyKeep stops the
+service, copies the new program into the install folder (keeping the old one until
+the new one answers), starts it and checks it; if the new one does not start, the
+old one is put back. You never need to type service commands. Installs made before
+the install folder existed (their service runs the program in `target\release`) are
+moved by the first Update server; until then `dist-capture` sets the locked old file
+aside instead of failing.
 
 If the command says the wasm32 target or Trunk could not be installed, install them
 yourself (`rustup target add wasm32-unknown-unknown`, `cargo install trunk --locked`)

@@ -21,6 +21,43 @@ pub use validate::{
     validate_device_name, validate_expense, validate_lists,
 };
 
+/// This build's version: `<package version>+<commit time>.<commit>` (revision 4;
+/// the package version alone outside a git checkout). The capture server reports
+/// it in `/api/v1/health`; the desktop compares it with its own.
+pub const BUILD_VERSION: &str = env!("MC_BUILD_VERSION");
+
+/// Which of two build versions is newer: the package versions first, then the
+/// commit times. `None` when they cannot be ordered (unknown format, or the same
+/// time with different commits).
+pub fn compare_versions(a: &str, b: &str) -> Option<core::cmp::Ordering> {
+    fn parts(v: &str) -> Option<(Vec<u64>, Option<u64>, Option<&str>)> {
+        let (pkg, meta) = match v.split_once('+') {
+            Some((p, m)) => (p, Some(m)),
+            None => (v, None),
+        };
+        let nums = pkg
+            .split('.')
+            .map(|n| n.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let (time, commit) = match meta.and_then(|m| m.split_once('.')) {
+            Some((t, c)) => (Some(t.parse::<u64>().ok()?), Some(c)),
+            None => (None, None),
+        };
+        Some((nums, time, commit))
+    }
+    let (pa, ta, ca) = parts(a)?;
+    let (pb, tb, cb) = parts(b)?;
+    match pa.cmp(&pb) {
+        core::cmp::Ordering::Equal => {}
+        o => return Some(o),
+    }
+    match (ta, tb) {
+        (Some(x), Some(y)) if x != y => Some(x.cmp(&y)),
+        _ if ca == cb => Some(core::cmp::Ordering::Equal),
+        _ => None,
+    }
+}
+
 /// Path prefix of every API route.
 pub const API_PREFIX: &str = "/api/v1";
 /// Path prefix of the desktop API.
@@ -128,7 +165,7 @@ pub mod msg {
     pub const PAIRING_NOT_SAVED: &str = "This browser didn't save the pairing (private browsing?)";
     pub const WAS_DISCONNECTED: &str = "This phone was disconnected from your computer";
     pub const STORAGE_CLEARED: &str = "This browser cleared the app's storage";
-    pub const IOS_INSTALL_FIRST: &str = "Install the app first (Share → Add to Home Screen), then pair inside it — the installed app keeps its own pairing.";
+    pub const IOS_INSTALL_FIRST: &str = "Install the app first (Share, then Add to Home Screen), then pair inside it — the installed app keeps its own pairing.";
     pub const IOS_INSTALL: &str = "To install: tap Share, then Add to Home Screen";
     pub const ALREADY_PAIRED: &str =
         "This phone is already paired. To pair it again, choose Sign out first.";
@@ -224,6 +261,29 @@ mod tests {
                 "{w}x{h} -> {a}x{b}"
             );
         }
+    }
+
+    /// Revision 4: build versions order by package version, then commit time.
+    #[test]
+    fn versions_compare() {
+        use core::cmp::Ordering::*;
+        assert_eq!(
+            compare_versions("0.0.1+100.aaa", "0.0.1+200.bbb"),
+            Some(Less)
+        );
+        assert_eq!(
+            compare_versions("0.0.2+100.aaa", "0.0.1+200.bbb"),
+            Some(Greater)
+        );
+        assert_eq!(
+            compare_versions("0.0.1+100.aaa", "0.0.1+100.aaa"),
+            Some(Equal)
+        );
+        assert_eq!(compare_versions("0.0.1+100.aaa", "0.0.1+100.bbb"), None);
+        assert_eq!(compare_versions("0.0.1", "0.0.1"), Some(Equal));
+        assert_eq!(compare_versions("0.0.1", "0.0.1+100.aaa"), None);
+        assert_eq!(compare_versions("x", "0.0.1"), None);
+        assert!(BUILD_VERSION.starts_with(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

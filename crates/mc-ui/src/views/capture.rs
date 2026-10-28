@@ -28,6 +28,7 @@ pub(crate) enum Kind {
     Remove,
     Start,
     Repair,
+    Update,
 }
 
 /// How often the status light checks while the app is open (seconds).
@@ -133,6 +134,11 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
         (Kind::Status { dialog: false }, Err(_)) => {}
+        (Kind::Update, Ok(_)) => {
+            app.notify("The capture server was updated.");
+            app.capture.last_status = None;
+            app.generation += 1;
+        }
         (Kind::Repair, Ok(_)) => {
             app.notify("Cloudflare settings repaired: the phone stays signed in for 30 days.");
             app.generation += 1;
@@ -558,6 +564,20 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
             }
             if checking {
                 ui.add(egui::Spinner::new());
+            }
+        }
+        if status.at("can_update").as_bool() == Some(true) {
+            let updating = busy(app, Kind::Update);
+            if ui
+                .add_enabled(!updating, crate::theme::primary("Update server"))
+                .on_hover_text("Replace the capture server with the newly built one (Windows asks for permission once)")
+                .clicked()
+            {
+                start(app, "capture.update_server", json!({}), Kind::Update);
+            }
+            if updating {
+                ui.add(egui::Spinner::new());
+                ui.label("Updating…");
             }
         }
         if status.at("can_start").as_bool() == Some(true)

@@ -243,13 +243,11 @@ fn main() -> ExitCode {
             allow_lan,
             key_file,
         } => {
-            #[cfg(windows)]
-            {
-                let _ = key_file;
+            // Both branches compile on every system; the Windows service always
+            // keeps its inbox key in its data folder.
+            if cfg!(windows) {
                 services::windows::run_service(data, allow_lan)
-            }
-            #[cfg(not(windows))]
-            {
+            } else {
                 run(data, allow_lan, None, key_file)
             }
         }

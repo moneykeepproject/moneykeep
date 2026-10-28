@@ -17,7 +17,9 @@
 //!
 //! Everything that touches the operating system sits behind [`ServiceManager`],
 //! [`SignatureChecker`] and [`Downloader`], so the rules are tested with fakes. The
-//! real Windows code is compiled only on Windows (`cfg(windows)`).
+//! Windows, Linux and macOS service managers all compile on every system; only the
+//! few calls into the Windows API (`windows::WindowsApi`) have a Windows-only
+//! implementation, with a stand-in elsewhere.
 
 use std::path::{Path, PathBuf};
 
@@ -600,22 +602,16 @@ impl Downloader for HttpsDownloader {
 
 // ----- the operating systems --------------------------------------------------------------
 
-/// The real service controls of this operating system.
+/// The real service controls of this operating system (every branch compiles on
+/// every system).
 pub fn system() -> Box<dyn ServiceManager> {
-    #[cfg(windows)]
-    {
+    if cfg!(windows) {
         Box::new(windows::WindowsServices)
-    }
-    #[cfg(target_os = "linux")]
-    {
+    } else if cfg!(target_os = "linux") {
         Box::new(linux::SystemdUser)
-    }
-    #[cfg(target_os = "macos")]
-    {
+    } else if cfg!(target_os = "macos") {
         Box::new(macos::Launchd)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
+    } else {
         Box::new(Unsupported)
     }
 }
@@ -623,12 +619,9 @@ pub fn system() -> Box<dyn ServiceManager> {
 /// The real signature check: Authenticode on Windows; elsewhere nothing is
 /// downloaded, so every file is refused.
 pub fn signature_checker() -> Box<dyn SignatureChecker> {
-    #[cfg(windows)]
-    {
+    if cfg!(windows) {
         Box::new(windows::Authenticode)
-    }
-    #[cfg(not(windows))]
-    {
+    } else {
         Box::new(NoSignatures)
     }
 }
@@ -643,11 +636,11 @@ impl SignatureChecker for NoSignatures {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+/// Systems without a supported service manager. Like the other systems' managers it
+/// compiles everywhere, so every one is type-checked on every build.
 #[derive(Debug, Clone, Copy)]
-struct Unsupported;
+pub struct Unsupported;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl ServiceManager for Unsupported {
     fn server_state(&self) -> State {
         State::NotInstalled
@@ -684,8 +677,9 @@ impl ServiceManager for Unsupported {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+// Compiled on every system (only `system()` picks by OS), so a missing trait method
+// or type error fails every build, not just the matching system's.
+pub mod linux {
     //! A systemd user unit (starts at login; at boot once lingering is enabled) and
     //! the `cloudflared` system service installed through `pkexec`.
 
@@ -793,8 +787,7 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+pub mod macos {
     //! A launchd agent for the server; `cloudflared service install` with
     //! administrator rights through `osascript`.
 
@@ -923,63 +916,67 @@ mod macos {
     }
 }
 
-#[cfg(windows)]
 pub mod windows {
-    //! Windows: the server as a Windows service (the `windows-service` crate, whose
-    //! API wraps the Service Control Manager), `cloudflared` through its own
+    //! Windows: the server as a Windows service, `cloudflared` through its own
     //! `service install`, and the installer's Authenticode signature checked by
     //! Windows through PowerShell's `Get-AuthenticodeSignature` (no unsafe code: the
-    //! workspace forbids it). This module is compiled only on Windows and was not
-    //! built in the Linux environment the rest was tested in.
+    //! workspace forbids it).
+    //!
+    //! The service logic here compiles on every operating system, so a missing trait
+    //! method or a type error fails the Linux CI too. Only the calls into Windows sit
+    //! in the small [`Os`] shim: the real one (`cfg(windows)`, the `windows-service`
+    //! crate's Service Control Manager API) and a stand-in elsewhere that answers
+    //! "Windows only". The real shim cannot be compiled outside Windows.
 
-    use std::ffi::OsString;
-    use std::os::windows::process::CommandExt;
-    use std::sync::OnceLock;
-    use std::sync::mpsc;
     use std::time::Duration;
-
-    use windows_service::service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-        ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
-    };
-    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
-    use windows_service::service_manager::{ServiceManager as Scm, ServiceManagerAccess};
-    use windows_service::{define_windows_service, service_dispatcher};
 
     use super::*;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CLOUDFLARED_SERVICE: &str = "Cloudflared";
+    const DISPLAY_NAME: &str = "MoneyKeep phone capture server";
+    const DESCRIPTION: &str =
+        "Keeps receipts and expenses sent from your phone until MoneyKeep collects them.";
 
-    fn err(e: windows_service::Error) -> String {
-        e.to_string()
+    /// A service as the Service Control Manager reports it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Queried {
+        /// `Stopped`, or `Running` for every other state (starting, stopping, …).
+        pub state: State,
+        /// The registered command line (program and arguments).
+        pub command: String,
+        pub pid: Option<u32>,
     }
 
-    fn state_of(name: &str) -> Option<(State, String)> {
-        let scm = Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-        let svc = scm
-            .open_service(
-                name,
-                ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG,
-            )
-            .ok()?;
-        let state = match svc.query_status().ok()?.current_state {
-            ServiceState::Running | ServiceState::StartPending => State::Running,
-            _ => State::Stopped,
-        };
-        let command = svc
-            .query_config()
-            .map(|c| c.executable_path.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        Some((state, command))
+    /// The calls into Windows. Every signature is checked on every system through
+    /// the stand-in implementation.
+    pub trait WindowsApi {
+        fn query(name: &str) -> Option<Queried>;
+        /// Create the service, or change an existing one's configuration, then start
+        /// it.
+        fn install(
+            name: &str,
+            display: &str,
+            description: &str,
+            exe: &Path,
+            args: &[String],
+        ) -> Result<(), String>;
+        /// Ask the service to stop (no wait).
+        fn stop(name: &str) -> Result<(), String>;
+        fn start(name: &str) -> Result<(), String>;
+        fn delete(name: &str) -> Result<(), String>;
+        /// Run a program without a console window; its output.
+        fn run_hidden(program: &Path, args: &[&str]) -> Result<std::process::Output, String>;
+        /// `service-run`: hand control to the Service Control Manager.
+        fn run_service(data: PathBuf, allow_lan: bool) -> Result<(), String>;
     }
 
-    fn quiet(program: &Path, args: &[&str]) -> Result<(), String> {
-        let out = std::process::Command::new(program)
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    #[cfg(windows)]
+    pub use real::Real as Os;
+    #[cfg(not(windows))]
+    pub use stand_in::StandIn as Os;
+
+    fn hidden(program: &Path, args: &[&str]) -> Result<(), String> {
+        let out = Os::run_hidden(program, args)?;
         if out.status.success() {
             Ok(())
         } else {
@@ -994,84 +991,82 @@ pub mod windows {
     #[derive(Debug, Clone, Copy)]
     pub struct WindowsServices;
 
-    impl super::ServiceManager for WindowsServices {
+    impl ServiceManager for WindowsServices {
         fn server_state(&self) -> State {
-            state_of(SERVER_SERVICE).map_or(State::NotInstalled, |s| s.0)
+            Os::query(SERVER_SERVICE).map_or(State::NotInstalled, |q| q.state)
         }
         fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            let scm = Scm::local_computer(
-                None::<&str>,
-                ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
-            )
-            .map_err(err)?;
-            let info = ServiceInfo {
-                name: OsString::from(SERVER_SERVICE),
-                display_name: OsString::from("MoneyKeep phone capture server"),
-                service_type: ServiceType::OWN_PROCESS,
-                start_type: ServiceStartType::AutoStart,
-                error_control: ServiceErrorControl::Normal,
-                executable_path: exe.to_path_buf(),
-                launch_arguments: args.iter().map(OsString::from).collect(),
-                dependencies: Vec::new(),
-                account_name: None,
-                account_password: None,
-            };
-            let access = ServiceAccess::QUERY_STATUS
-                | ServiceAccess::START
-                | ServiceAccess::STOP
-                | ServiceAccess::CHANGE_CONFIG;
-            let svc = match scm.open_service(SERVER_SERVICE, access) {
-                Ok(svc) => {
-                    let _ = svc.stop();
-                    std::thread::sleep(Duration::from_secs(2));
-                    svc.change_config(&info).map_err(err)?;
-                    svc
-                }
-                Err(_) => scm.create_service(&info, access).map_err(err)?,
-            };
-            let _ = svc.set_description(
-                "Keeps receipts and expenses sent from your phone until MoneyKeep collects them.",
-            );
-            svc.start::<&str>(&[]).map_err(err)
+            Os::install(SERVER_SERVICE, DISPLAY_NAME, DESCRIPTION, exe, args)
         }
         fn uninstall_server(&self) -> Result<(), String> {
-            let scm =
-                Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(err)?;
-            let svc = scm
-                .open_service(SERVER_SERVICE, ServiceAccess::STOP | ServiceAccess::DELETE)
-                .map_err(err)?;
-            let _ = svc.stop();
-            svc.delete().map_err(err)
+            if Os::query(SERVER_SERVICE).is_none() {
+                return Ok(());
+            }
+            self.stop_server(Duration::from_secs(30))?;
+            Os::delete(SERVER_SERVICE)
         }
         fn start_server(&self) -> Result<(), String> {
-            let scm =
-                Scm::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(err)?;
-            let svc = scm
-                .open_service(SERVER_SERVICE, ServiceAccess::START)
-                .map_err(err)?;
-            svc.start::<&str>(&[]).map_err(err)
+            Os::start(SERVER_SERVICE)
+        }
+        fn stop_server(&self, wait: Duration) -> Result<(), String> {
+            let Some(first) = Os::query(SERVER_SERVICE) else {
+                return Ok(());
+            };
+            if first.state == State::Stopped {
+                return Ok(());
+            }
+            // A service already stopping refuses a second stop; the wait follows.
+            let _ = Os::stop(SERVER_SERVICE);
+            let started = std::time::Instant::now();
+            while started.elapsed() < wait {
+                match Os::query(SERVER_SERVICE) {
+                    Some(q) if q.state == State::Stopped => return Ok(()),
+                    None => return Ok(()),
+                    _ => std::thread::sleep(Duration::from_millis(500)),
+                }
+            }
+            // Still running after the wait: end its process.
+            let pid = Os::query(SERVER_SERVICE)
+                .and_then(|q| q.pid)
+                .or(first.pid)
+                .ok_or("the capture server did not stop and its process is unknown")?;
+            hidden(Path::new("taskkill"), &["/F", "/PID", &pid.to_string()])
+        }
+        fn server_path(&self) -> Option<PathBuf> {
+            Os::query(SERVER_SERVICE).and_then(|q| program_of(&q.command))
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
             let extra: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
                 .iter()
-                .filter_map(|v| std::env::var_os(v))
+                .filter_map(std::env::var_os)
                 .map(|p| PathBuf::from(p).join("cloudflared"))
                 .collect();
             find_program("cloudflared", &extra)
         }
         fn cloudflared_service(&self) -> Option<(State, String)> {
-            state_of(CLOUDFLARED_SERVICE)
+            Os::query(CLOUDFLARED_SERVICE).map(|q| (q.state, q.command))
         }
         fn install_cloudflared_package(&self, installer: &Path) -> Result<(), String> {
             let file = installer.display().to_string();
-            quiet(Path::new("msiexec"), &["/i", &file, "/quiet", "/norestart"])
+            hidden(Path::new("msiexec"), &["/i", &file, "/quiet", "/norestart"])
         }
         fn install_cloudflared_service(&self, exe: &Path, token: &str) -> Result<(), String> {
-            quiet(exe, &["service", "install", token])
+            hidden(exe, &["service", "install", token])
         }
         fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String> {
-            quiet(exe, &["service", "uninstall"])
+            hidden(exe, &["service", "uninstall"])
         }
+    }
+
+    /// The PowerShell script that reports a file's Authenticode signer only when the
+    /// signature is `Valid` (exit code 2 and the status otherwise).
+    pub fn authenticode_script(file: &Path) -> String {
+        let path = file.display().to_string().replace('\'', "''");
+        format!(
+            "$s = Get-AuthenticodeSignature -LiteralPath '{path}'; \
+             if ($s.Status -ne 'Valid') {{ Write-Output $s.Status; exit 2 }}; \
+             Write-Output $s.SignerCertificate.Subject"
+        )
     }
 
     /// Authenticode through Windows (`Get-AuthenticodeSignature`): `Ok` with the
@@ -1081,17 +1076,11 @@ pub mod windows {
 
     impl SignatureChecker for Authenticode {
         fn signer(&self, file: &Path) -> Result<String, String> {
-            let path = file.display().to_string().replace('\'', "''");
-            let script = format!(
-                "$s = Get-AuthenticodeSignature -LiteralPath '{path}'; \
-                 if ($s.Status -ne 'Valid') {{ Write-Output $s.Status; exit 2 }}; \
-                 Write-Output $s.SignerCertificate.Subject"
-            );
-            let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| format!("cannot run PowerShell: {e}"))?;
+            let script = authenticode_script(file);
+            let out = Os::run_hidden(
+                Path::new("powershell"),
+                &["-NoProfile", "-NonInteractive", "-Command", &script],
+            )?;
             let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             if out.status.success() {
                 Ok(text)
@@ -1101,73 +1090,292 @@ pub mod windows {
         }
     }
 
-    // ----- running as a service ----------------------------------------------------------
-
-    static ARGS: OnceLock<(PathBuf, bool)> = OnceLock::new();
-
-    define_windows_service!(ffi_service_main, service_main);
-
-    /// `service-run`: hand control to the Service Control Manager.
+    /// `service-run`.
     pub fn run_service(data: PathBuf, allow_lan: bool) -> Result<(), String> {
-        let _ = ARGS.set((data, allow_lan));
-        service_dispatcher::start(SERVER_SERVICE, ffi_service_main).map_err(err)
+        Os::run_service(data, allow_lan)
     }
 
-    fn service_main(_: Vec<OsString>) {
-        let _ = serve();
-    }
-
-    fn serve() -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
-        let handler = move |event| match event {
-            ServiceControl::Stop | ServiceControl::Shutdown => {
-                let _ = tx.send(());
-                ServiceControlHandlerResult::NoError
-            }
-            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-            _ => ServiceControlHandlerResult::NotImplemented,
-        };
-        let handle = service_control_handler::register(SERVER_SERVICE, handler).map_err(err)?;
-        let status = |state: ServiceState, accept: ServiceControlAccept, code: u32| ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: state,
-            controls_accepted: accept,
-            exit_code: ServiceExitCode::Win32(code),
-            checkpoint: 0,
-            wait_hint: Duration::default(),
-            process_id: None,
-        };
-        let (data, allow_lan) = ARGS.get().cloned().ok_or("no service arguments")?;
-        let started = crate::Options::for_dir(&data, allow_lan).and_then(|mut o| {
+    /// Start the capture server as the service: log to `server.log`, inbox key in
+    /// its file. Shared by the real shim's service main.
+    pub fn start_for_service(data: &Path, allow_lan: bool) -> Result<crate::Running, String> {
+        crate::Options::for_dir(data, allow_lan).and_then(|mut o| {
             o.key_home = crate::KeyHome::File;
             o.log = crate::file_log(&data.join("server.log"));
             crate::start(o)
-        });
-        match started {
-            Ok(running) => {
-                let _ = handle.set_service_status(status(
-                    ServiceState::Running,
-                    ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-                    0,
-                ));
-                let _ = rx.recv();
-                drop(running);
-                let _ = handle.set_service_status(status(
-                    ServiceState::Stopped,
-                    ServiceControlAccept::empty(),
-                    0,
-                ));
+        })
+    }
+
+    #[cfg(not(windows))]
+    mod stand_in {
+        //! Outside Windows: every call answers "Windows only" (the service logic
+        //! above still compiles and is type-checked here).
+        use super::*;
+
+        const WINDOWS_ONLY: &str = "Windows only";
+
+        #[derive(Debug)]
+        pub struct StandIn;
+
+        impl WindowsApi for StandIn {
+            fn query(_: &str) -> Option<Queried> {
+                None
             }
-            Err(e) => {
-                let log = crate::file_log(&data.join("server.log"));
-                log(&format!("could not start: {e}"));
-                let _ = handle.set_service_status(status(
-                    ServiceState::Stopped,
-                    ServiceControlAccept::empty(),
-                    1,
-                ));
+            fn install(_: &str, _: &str, _: &str, _: &Path, _: &[String]) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn stop(_: &str) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn start(_: &str) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn delete(_: &str) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn run_hidden(_: &Path, _: &[&str]) -> Result<std::process::Output, String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn run_service(_: PathBuf, _: bool) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
             }
         }
-        Ok(())
+    }
+
+    #[cfg(windows)]
+    mod real {
+        //! The Service Control Manager through the `windows-service` crate (0.8),
+        //! and processes without a console window. Compiled on Windows only.
+        use std::ffi::OsString;
+        use std::os::windows::process::CommandExt;
+        use std::sync::OnceLock;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use windows_service::service::{
+            ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+            ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
+            ServiceType,
+        };
+        use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+        use windows_service::service_manager::{ServiceManager as Scm, ServiceManagerAccess};
+        use windows_service::{define_windows_service, service_dispatcher};
+
+        use super::*;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        fn err(e: windows_service::Error) -> String {
+            e.to_string()
+        }
+
+        fn scm(access: ServiceManagerAccess) -> Result<Scm, String> {
+            Scm::local_computer(None::<&str>, access).map_err(err)
+        }
+
+        #[derive(Debug)]
+        pub struct Real;
+
+        impl WindowsApi for Real {
+            fn query(name: &str) -> Option<Queried> {
+                let svc = scm(ServiceManagerAccess::CONNECT)
+                    .ok()?
+                    .open_service(
+                        name,
+                        ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG,
+                    )
+                    .ok()?;
+                let status = svc.query_status().ok()?;
+                let state = match status.current_state {
+                    ServiceState::Stopped => State::Stopped,
+                    _ => State::Running,
+                };
+                let command = svc
+                    .query_config()
+                    .map(|c| c.executable_path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Some(Queried {
+                    state,
+                    command,
+                    pid: status.process_id,
+                })
+            }
+
+            fn install(
+                name: &str,
+                display: &str,
+                description: &str,
+                exe: &Path,
+                args: &[String],
+            ) -> Result<(), String> {
+                let manager =
+                    scm(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
+                let info = ServiceInfo {
+                    name: OsString::from(name),
+                    display_name: OsString::from(display),
+                    service_type: ServiceType::OWN_PROCESS,
+                    start_type: ServiceStartType::AutoStart,
+                    error_control: ServiceErrorControl::Normal,
+                    executable_path: exe.to_path_buf(),
+                    launch_arguments: args.iter().map(OsString::from).collect(),
+                    dependencies: Vec::new(),
+                    account_name: None,
+                    account_password: None,
+                };
+                let access = ServiceAccess::QUERY_STATUS
+                    | ServiceAccess::START
+                    | ServiceAccess::STOP
+                    | ServiceAccess::CHANGE_CONFIG;
+                let svc = match manager.open_service(name, access) {
+                    Ok(svc) => {
+                        svc.change_config(&info).map_err(err)?;
+                        svc
+                    }
+                    Err(_) => manager.create_service(&info, access).map_err(err)?,
+                };
+                let _ = svc.set_description(description);
+                let running = svc
+                    .query_status()
+                    .is_ok_and(|s| s.current_state != ServiceState::Stopped);
+                if running {
+                    return Ok(());
+                }
+                svc.start::<&str>(&[]).map_err(err)
+            }
+
+            fn stop(name: &str) -> Result<(), String> {
+                let svc = scm(ServiceManagerAccess::CONNECT)?
+                    .open_service(name, ServiceAccess::STOP)
+                    .map_err(err)?;
+                svc.stop().map(|_| ()).map_err(err)
+            }
+
+            fn start(name: &str) -> Result<(), String> {
+                let svc = scm(ServiceManagerAccess::CONNECT)?
+                    .open_service(name, ServiceAccess::START)
+                    .map_err(err)?;
+                svc.start::<&str>(&[]).map_err(err)
+            }
+
+            fn delete(name: &str) -> Result<(), String> {
+                let svc = scm(ServiceManagerAccess::CONNECT)?
+                    .open_service(name, ServiceAccess::DELETE)
+                    .map_err(err)?;
+                svc.delete().map_err(err)
+            }
+
+            fn run_hidden(program: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+                std::process::Command::new(program)
+                    .args(args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map_err(|e| format!("cannot run {}: {e}", program.display()))
+            }
+
+            fn run_service(data: PathBuf, allow_lan: bool) -> Result<(), String> {
+                let _ = ARGS.set((data, allow_lan));
+                service_dispatcher::start(SERVER_SERVICE, ffi_service_main).map_err(err)
+            }
+        }
+
+        static ARGS: OnceLock<(PathBuf, bool)> = OnceLock::new();
+
+        define_windows_service!(ffi_service_main, service_main);
+
+        fn service_main(_: Vec<OsString>) {
+            let _ = serve();
+        }
+
+        fn serve() -> Result<(), String> {
+            let (tx, rx) = mpsc::channel();
+            let handler = move |event| match event {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    let _ = tx.send(());
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            };
+            let handle = service_control_handler::register(SERVER_SERVICE, handler).map_err(err)?;
+            let status =
+                |state: ServiceState, accept: ServiceControlAccept, code: u32| ServiceStatus {
+                    service_type: ServiceType::OWN_PROCESS,
+                    current_state: state,
+                    controls_accepted: accept,
+                    exit_code: ServiceExitCode::Win32(code),
+                    checkpoint: 0,
+                    wait_hint: Duration::default(),
+                    process_id: None,
+                };
+            let (data, allow_lan) = ARGS.get().cloned().ok_or("no service arguments")?;
+            match start_for_service(&data, allow_lan) {
+                Ok(running) => {
+                    let _ = handle.set_service_status(status(
+                        ServiceState::Running,
+                        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                        0,
+                    ));
+                    let _ = rx.recv();
+                    drop(running);
+                    let _ = handle.set_service_status(status(
+                        ServiceState::Stopped,
+                        ServiceControlAccept::empty(),
+                        0,
+                    ));
+                }
+                Err(e) => {
+                    crate::file_log(&data.join("server.log"))(&format!("could not start: {e}"));
+                    let _ = handle.set_service_status(status(
+                        ServiceState::Stopped,
+                        ServiceControlAccept::empty(),
+                        1,
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used)]
+        use super::*;
+
+        /// Outside Windows the service logic is compiled and answers safely: no
+        /// service, and every action says "Windows only".
+        #[cfg(not(windows))]
+        #[test]
+        fn stand_in_answers_windows_only() {
+            let w = WindowsServices;
+            assert_eq!(w.server_state(), State::NotInstalled);
+            assert!(w.server_path().is_none());
+            assert!(
+                w.stop_server(Duration::from_millis(1)).is_ok(),
+                "nothing to stop"
+            );
+            assert_eq!(w.start_server().unwrap_err(), "Windows only");
+            assert_eq!(
+                w.install_server(Path::new("x"), &[]).unwrap_err(),
+                "Windows only"
+            );
+            assert!(w.cloudflared_service().is_none());
+            assert_eq!(
+                Authenticode.signer(Path::new("x")).unwrap_err(),
+                "Windows only"
+            );
+            assert_eq!(
+                run_service(PathBuf::from("x"), false).unwrap_err(),
+                "Windows only"
+            );
+        }
+
+        #[test]
+        fn authenticode_script_quotes_the_path() {
+            let s = authenticode_script(Path::new("C:\\Users\\O'Neil\\x.msi"));
+            assert!(
+                s.contains("-LiteralPath 'C:\\Users\\O''Neil\\x.msi'"),
+                "{s}"
+            );
+            assert!(s.contains("if ($s.Status -ne 'Valid')"));
+        }
     }
 }

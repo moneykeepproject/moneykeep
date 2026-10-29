@@ -11,6 +11,7 @@ use mc_capture_api::{
     SubmissionStatus, Tags, msg,
 };
 
+use crate::icons::{self, TileIcon};
 use crate::outbox::{Action, Item, Outbox, Outcome, Photo, State, Storage};
 
 /// A request to the page's own origin (`/api/v1/...`).
@@ -125,6 +126,10 @@ enum Screen {
     Pair,
     Home,
     Form,
+    /// The outbox list, opened from its tile (revision 5).
+    Outbox,
+    /// The sent list, opened from its tile.
+    Sent,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -762,6 +767,8 @@ impl<P: Platform> CaptureApp<P> {
                     Screen::Pair => self.pair_screen(ui),
                     Screen::Home => self.home(ui),
                     Screen::Form => self.form_screen(ui),
+                    Screen::Outbox => self.outbox_screen(ui),
+                    Screen::Sent => self.sent_screen(ui),
                 }
             });
         let busy = !self.pending.is_empty() || self.action.is_some();
@@ -892,44 +899,87 @@ impl<P: Platform> CaptureApp<P> {
         if !self.lists.book_name.is_empty() {
             ui.label(RichText::new(&self.lists.book_name).weak());
         }
-        let wide = egui::vec2(ui.available_width(), 56.0);
-        if ui
-            .add_sized(
-                wide,
-                egui::Button::new(RichText::new("Take photo").size(20.0)),
-            )
-            .clicked()
-        {
-            let f = self.new_form();
-            self.form = Some(f);
-            self.screen = Screen::Form;
-            self.p.pick_photos(true);
+        // The actions as tiles (revision 5): 2 per row on phones, 3 when wider.
+        let waiting = self.outbox.items.len();
+        let outbox_name = if waiting == 0 {
+            "Outbox".to_owned()
+        } else {
+            format!("Outbox, {waiting} waiting")
+        };
+        let tiles = [
+            (
+                TileIcon::Camera,
+                "Take photo",
+                "Take photo".to_owned(),
+                true,
+            ),
+            (
+                TileIcon::Gallery,
+                "Choose photos",
+                "Choose photos".to_owned(),
+                true,
+            ),
+            (
+                TileIcon::ReceiptPencil,
+                "Enter expense",
+                "Enter expense".to_owned(),
+                true,
+            ),
+            (TileIcon::Outbox, "Outbox", outbox_name, false),
+            (TileIcon::Sent, "Sent", "Sent".to_owned(), false),
+        ];
+        let mut tapped = None;
+        let (cols, side) = tile_layout(ui.available_width());
+        let gap = 12.0;
+        egui::Grid::new("home-tiles")
+            .spacing(egui::vec2(gap, gap))
+            .show(ui, |ui| {
+                for (i, (icon, label, name, accent)) in tiles.iter().enumerate() {
+                    let badge = (*icon == TileIcon::Outbox && waiting > 0).then_some(waiting);
+                    if tile(ui, side, *icon, label, name, *accent, badge).clicked() {
+                        tapped = Some(i);
+                    }
+                    if (i + 1) % cols == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        match tapped {
+            Some(0) => {
+                let f = self.new_form();
+                self.form = Some(f);
+                self.screen = Screen::Form;
+                self.p.pick_photos(true);
+            }
+            Some(1) => {
+                let f = self.new_form();
+                self.form = Some(f);
+                self.screen = Screen::Form;
+                self.p.pick_photos(false);
+            }
+            Some(2) => {
+                let f = self.new_form();
+                self.form = Some(f);
+                self.screen = Screen::Form;
+            }
+            Some(3) => self.screen = Screen::Outbox,
+            Some(4) => self.screen = Screen::Sent,
+            _ => {}
         }
-        if ui
-            .add_sized(
-                wide,
-                egui::Button::new(RichText::new("Choose photos").size(20.0)),
-            )
-            .clicked()
-        {
-            let f = self.new_form();
-            self.form = Some(f);
-            self.screen = Screen::Form;
-            self.p.pick_photos(false);
-        }
-        if ui
-            .add_sized(
-                wide,
-                egui::Button::new(RichText::new("Enter expense").size(20.0)),
-            )
-            .clicked()
-        {
-            let f = self.new_form();
-            self.form = Some(f);
-            self.screen = Screen::Form;
-        }
-        ui.separator();
-        ui.heading("Outbox");
+    }
+
+    /// A list screen's title row: Back (to the tiles) and the heading.
+    fn list_header(&mut self, ui: &mut Ui, title: &str) {
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() {
+                self.screen = Screen::Home;
+            }
+            ui.heading(title);
+        });
+    }
+
+    fn outbox_screen(&mut self, ui: &mut Ui) {
+        self.list_header(ui, "Outbox");
         if self.outbox.items.is_empty() {
             ui.label(RichText::new("Nothing waiting to send.").weak());
         }
@@ -974,8 +1024,10 @@ impl<P: Platform> CaptureApp<P> {
             let store = self.p.storage();
             self.outbox.remove(&c, store);
         }
-        ui.separator();
-        ui.heading("Sent");
+    }
+
+    fn sent_screen(&mut self, ui: &mut Ui) {
+        self.list_header(ui, "Sent");
         let waiting = self.server.waiting.clone();
         let collected = self.server.collected.clone();
         if waiting.is_empty() && collected.is_empty() {
@@ -1162,6 +1214,96 @@ impl<P: Platform> CaptureApp<P> {
 }
 
 /// "2026-10-23 · Office Depot · 45.20 · 1 photo".
+/// The tile grid for a screen `width` wide: (columns, tile side in px).
+#[allow(clippy::float_arithmetic)]
+fn tile_layout(width: f32) -> (usize, f32) {
+    let cols: usize = if width >= 480.0 { 3 } else { 2 };
+    let n = if cols == 3 { 3.0 } else { 2.0 };
+    let side = ((width - 12.0 * (n - 1.0)) / n).clamp(120.0, 160.0);
+    (cols, side)
+}
+
+/// The capture actions' accent colour (white text on it has a contrast above 4.5).
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x5f, 0xbf);
+
+/// A home-screen tile: a rounded square with a large painted icon above `label`,
+/// accent-coloured for the capture actions, neutral otherwise, darker while pressed;
+/// a count badge at the top right when `badge` is set. Accessible name `name`.
+#[allow(clippy::float_arithmetic)]
+fn tile(
+    ui: &mut Ui,
+    side: f32,
+    icon: TileIcon,
+    label: &str,
+    name: &str,
+    accent: bool,
+    badge: Option<usize>,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let v = ui.visuals();
+    let (mut fill, fg) = if accent {
+        (ACCENT, egui::Color32::WHITE)
+    } else {
+        (v.widgets.inactive.weak_bg_fill, v.text_color())
+    };
+    let darker = |c: egui::Color32, by: u8| {
+        egui::Color32::from_rgb(
+            c.r().saturating_sub(by),
+            c.g().saturating_sub(by),
+            c.b().saturating_sub(by),
+        )
+    };
+    if resp.is_pointer_button_down_on() {
+        fill = darker(fill, 40);
+    } else if resp.hovered() {
+        fill = darker(fill, 14);
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 16.0, fill);
+    if !accent {
+        painter.rect_stroke(
+            rect,
+            16.0,
+            v.widgets.inactive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            18.0,
+            v.selection.stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+    let icon_side = side * 0.42;
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + side * 0.4),
+        egui::vec2(icon_side, icon_side),
+    );
+    icons::paint(painter, icon_rect, icon, fg);
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + side * 0.8),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(17.0),
+        fg,
+    );
+    if let Some(n) = badge {
+        let c = egui::pos2(rect.right() - 20.0, rect.top() + 20.0);
+        painter.circle_filled(c, 13.0, egui::Color32::from_rgb(0xc0, 0x26, 0x26));
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            n.to_string(),
+            egui::FontId::proportional(14.0),
+            egui::Color32::WHITE,
+        );
+    }
+    resp
+}
+
 /// The menu button: three painted lines (no font glyph), a 44 px tap target,
 /// accessible name "Menu".
 // Pixel positions of the three lines (drawing only, no money).
@@ -1716,6 +1858,64 @@ mod tests {
         let sign_out = h.get_by_label("Sign out").rect();
         assert!(sign_out.min.y >= menu.max.y - 1.0, "below the button");
         assert!((sign_out.min.x - menu.min.x).abs() < 16.0, "left-aligned");
+    }
+
+    /// mobile-capture.md revision 5, test 42: five tiles in a grid with their labels;
+    /// test 43: the Outbox tile names the count and opens the outbox list.
+    #[test]
+    fn at42_43_home_tiles_and_the_outbox_list() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = paired_app(false);
+        let mut f = app.new_form();
+        f.merchant = "Cafe".into();
+        f.amount = "3.00".into();
+        app.form = Some(f);
+        app.save_form(false);
+        assert_eq!(app.outbox.items.len(), 1);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 800.0))
+            .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
+        h.run_steps(3);
+        let names = [
+            "Take photo",
+            "Choose photos",
+            "Enter expense",
+            "Outbox, 1 waiting",
+            "Sent",
+        ];
+        let rects: Vec<egui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        // A grid of two columns on a phone: rows of two, tiles 120–160 px square.
+        for r in &rects {
+            assert!((120.0..=161.0).contains(&r.width()), "{r:?}");
+            assert!((r.width() - r.height()).abs() < 1.0, "{r:?}");
+        }
+        assert!((rects[0].top() - rects[1].top()).abs() < 1.0, "same row");
+        assert!(rects[1].left() > rects[0].right());
+        assert!(rects[2].top() > rects[0].bottom(), "next row");
+        assert!((rects[2].left() - rects[0].left()).abs() < 1.0);
+        assert!((rects[3].top() - rects[2].top()).abs() < 1.0);
+        assert!(rects[4].top() > rects[2].bottom());
+        // The lists are not on the home screen.
+        assert_eq!(h.query_all_by_label("Edit").count(), 0);
+        assert!(h.query_by_label("Nothing sent yet.").is_none());
+        // The labels are painted text: no font glyph icons, just the tile names.
+        h.get_by_label("Outbox, 1 waiting").click();
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Edit").count(), 1, "the outbox list");
+        assert!(h.query_by_label("Take photo").is_none());
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        h.get_by_label("Sent").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Nothing sent yet.").is_some());
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Take photo").is_some());
+        // Wider screens: three per row.
+        let (cols, side) = tile_layout(600.0);
+        assert_eq!(cols, 3);
+        assert!((120.0..=160.0).contains(&side));
+        assert_eq!(tile_layout(360.0).0, 2);
     }
 
     #[test]

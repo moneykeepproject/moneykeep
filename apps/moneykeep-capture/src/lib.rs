@@ -9,6 +9,7 @@
 //! layer (`web`) builds for `wasm32-unknown-unknown`, or natively with the
 //! `web-check` feature for type checking.
 
+pub mod icons;
 pub mod outbox;
 pub mod photo;
 pub mod ui;

@@ -11,6 +11,7 @@ mod builtin;
 mod changes;
 pub mod connect;
 mod corporate;
+mod dashboards;
 mod definitions;
 mod dimension_reports;
 mod dimensions;
@@ -381,6 +382,7 @@ impl Registry {
         expenses::register(&mut r);
         capture::register(&mut r);
         capture_setup::register(&mut r);
+        dashboards::register(&mut r);
         r
     }
 
@@ -548,6 +550,33 @@ impl Registry {
             store.read(body)
         }
     }
+}
+
+/// Every built-in command, for [`call`].
+static BUILTINS: std::sync::OnceLock<Vec<Box<dyn Command>>> = std::sync::OnceLock::new();
+
+/// Run a reading command by name inside the current command (dashboard blocks get
+/// their data through the existing commands this way). Mutating commands are refused,
+/// and module gating applies as for any other caller.
+pub(crate) fn call(ctx: &Ctx<'_>, name: &str, args: Value) -> CommandResult<Value> {
+    let commands = BUILTINS.get_or_init(|| Registry::with_builtins().commands);
+    let command = commands
+        .iter()
+        .find(|c| c.spec().name == name)
+        .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))?;
+    let spec = command.spec();
+    if spec.mutates || connect::is_network(name) {
+        return Err(CommandError::Integrity(format!(
+            "{name} changes the book and cannot be read from another command"
+        )));
+    }
+    if !is_module_enabled(ctx.tx, spec.module)? {
+        return Err(CommandError::ModuleDisabled {
+            command: name.to_owned(),
+            module: spec.module.to_owned(),
+        });
+    }
+    command.run(ctx, args)
 }
 
 pub(crate) const ENABLED_KEY: &str = "enabled";

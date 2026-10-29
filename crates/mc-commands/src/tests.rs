@@ -15,6 +15,7 @@ mod brokerage_spec;
 mod budgets_spec;
 mod capture_setup_spec;
 mod connect_spec;
+mod dashboards_spec;
 mod definitions_spec;
 mod dimensions_spec;
 mod expenses_spec;

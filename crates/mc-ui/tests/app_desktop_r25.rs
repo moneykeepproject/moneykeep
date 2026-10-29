@@ -224,8 +224,9 @@ fn app_desktop_at151_calculator_settings_close_book_rightmost() {
             h.run();
         }
         open_register(&mut h, "Assets:Checking");
-        // The top bar's controls: everything above the accounts rail.
-        let bar_bottom = rail_tab(&h, "All accounts").rect().top();
+        // The top bar's controls: everything above the rail (whose first tab is
+        // Dashboards since revision 31).
+        let bar_bottom = rail_tab(&h, "Dashboards").rect().top();
         let mut controls: Vec<(f32, String)> = h
             .query_all_by_role(Role::Button)
             .chain(h.query_all_by_role(Role::Tab))

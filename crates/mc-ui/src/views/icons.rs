@@ -57,6 +57,12 @@ pub(crate) enum Icon {
     Backspace,
     /// Has receipts (revision 28): a paperclip, two nested rounded loops.
     Paperclip,
+    /// Dashboards (revision 31): four tiles in a square.
+    Tiles,
+    /// A menu of more actions: three dots in a row.
+    More,
+    /// The startup dashboard: a five-pointed star (filled).
+    Star,
 }
 
 /// The icon of a rail tab: `None` for All accounts, else the sidebar group index.
@@ -69,6 +75,7 @@ pub(crate) fn for_group(group: Option<usize>) -> Icon {
         Some(3) => Icon::House,
         Some(4) => Icon::Document,
         Some(5) => Icon::Scale,
+        Some(super::rail::DASHBOARDS) => Icon::Tiles,
         Some(_) => Icon::Tag,
     }
 }
@@ -287,6 +294,38 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         ));
     };
     match icon {
+        Icon::Tiles => {
+            for (x, y) in [(0.12, 0.12), (0.54, 0.12), (0.12, 0.54), (0.54, 0.54)] {
+                painter.rect_stroke(
+                    Rect::from_min_max(p(x, y), p(x + 0.34, y + 0.34)),
+                    side * 0.05,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+            }
+        }
+        Icon::More => {
+            for x in [0.2, 0.5, 0.8] {
+                painter.circle_filled(p(x, 0.5), (side * 0.08).max(1.2), color);
+            }
+        }
+        Icon::Star => {
+            // Ten points, alternating outer and inner radius, from the top.
+            let c = p(0.5, 0.53);
+            let pts: Vec<Pos2> = (0..10)
+                .map(|i| {
+                    let r = if i % 2 == 0 { side * 0.46 } else { side * 0.19 };
+                    let a = std::f32::consts::PI * (i as f32) / 5.0 - std::f32::consts::FRAC_PI_2;
+                    Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+                })
+                .collect();
+            // A filled star as triangles from the centre (each is convex).
+            for i in 0..10 {
+                let a = pts.get(i).copied().unwrap_or(c);
+                let b = pts.get((i + 1) % 10).copied().unwrap_or(c);
+                painter.add(Shape::convex_polygon(vec![c, a, b], color, Stroke::NONE));
+            }
+        }
         Icon::List => {
             for y in [0.25, 0.5, 0.75] {
                 line(&[(0.15, y), (0.85, y)]);

@@ -16,8 +16,6 @@ pub(crate) struct ScheduledState {
     pub estimate: Option<EstimateForm>,
     pub confirm_delete: Option<(String, String)>,
     pub error: Option<String>,
-    /// (generation|today, rows) for Home's Coming up.
-    pub coming: Option<(String, Vec<Value>)>,
 }
 
 /// The Repeats choices, in order.
@@ -202,29 +200,6 @@ pub(crate) fn upcoming_rows(app: &mut App) -> Vec<Value> {
     app.read("schedule.upcoming", json!({"today": today, "to": to}))
         .map(|v| v.list("occurrences").to_vec())
         .unwrap_or_default()
-}
-
-/// The next five pending occurrences that are not overdue, however far ahead
-/// (Home's Coming up). Looks up to two years ahead; cached per book change.
-pub(crate) fn coming_up(app: &mut App) -> Vec<Value> {
-    let today = app.today();
-    let key = format!("{}|{today}", app.generation);
-    if let Some((k, rows)) = &app.scheduled.coming {
-        if *k == key {
-            return rows.clone();
-        }
-    }
-    let to = shift_days(&today, 731);
-    let rows: Vec<Value> = app
-        .read("schedule.upcoming", json!({"today": today, "to": to}))
-        .map(|v| v.list("occurrences").to_vec())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|o| o.str("when") != "overdue")
-        .take(5)
-        .collect();
-    app.scheduled.coming = Some((key, rows.clone()));
-    rows
 }
 
 fn amount_text(o: &Value) -> String {

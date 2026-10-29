@@ -116,7 +116,7 @@ fn app_desktop_at48_unlock_prompt_wrong_then_right() {
     h.run();
     assert_eq!(h.state().screen(), Screen::Main);
     open_pane(&mut h, "All accounts");
-    assert!(has(&h, "Account Assets") || has_contains(&h, "Checking"));
+    assert!(has(&h, "Account Assets") || !labels_containing(&h, "Checking").is_empty());
     // Opening it again from another session is refused while it is open.
     let e = Session::open_with(
         std::path::Path::new(&path),

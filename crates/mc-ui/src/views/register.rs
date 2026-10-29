@@ -107,6 +107,11 @@ pub(crate) struct RegisterState {
     pub scheduled_selected: Option<usize>,
     /// The New / Edit transaction pop-up, when open.
     pub popup: Option<popup::Popup>,
+    /// A transaction to select once the register has loaded (a dashboard row was
+    /// clicked, dashboards.md).
+    pub pending_select: Option<String>,
+    /// Open "New transaction" once the register has loaded (a dashboard shortcut).
+    pub pending_new: bool,
     /// The Vendor column (1099 module): vendor names and transaction → vendor name,
     /// loaded once per generation.
     vendor_gen: u64,
@@ -272,6 +277,21 @@ fn sync(app: &mut App, account: &str) {
         .unwrap_or_default();
 }
 
+/// Select the row of transaction `txn` (looked for among the newest and oldest rows)
+/// and scroll it into view.
+fn select_txn(app: &mut App, txn: &str) {
+    let n = total(&app.register);
+    let mut look: Vec<usize> = (0..n.min(PAGE)).collect();
+    look.extend(n.saturating_sub(PAGE).max(n.min(PAGE))..n);
+    for i in look {
+        if row(app, i).is_some_and(|r| r.str("txn") == txn) {
+            app.register.selected = Some(i);
+            app.register.scroll_to = Some(ScrollTo::Row(i));
+            return;
+        }
+    }
+}
+
 fn total(st: &RegisterState) -> usize {
     match &st.filtered {
         Some(f) => f.len(),
@@ -344,6 +364,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     if app.register.header.is_null() {
         ui.label("This account cannot be shown.");
         return;
+    }
+    if let Some(txn) = app.register.pending_select.take() {
+        select_txn(app, &txn);
+    }
+    if std::mem::take(&mut app.register.pending_new) {
+        popup::open_new(app);
     }
     let header = app.register.header.clone();
     let (first_title, second_title, _) = titles(&header);

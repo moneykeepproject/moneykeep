@@ -820,11 +820,17 @@ fn app_desktop_at46_coming_up_reaches_beyond_30_days() {
     h.state_mut().navigate(mc_ui::View::Home);
     h.run();
     assert!(has(&h, "Coming up"));
+    // Home's Coming up block (a dashboard since revision 31) names each row by its
+    // payee, due date and amount.
     for (date, payee) in [
         ("2026-10-25", "Soon"),
         ("2026-11-29", "Later"),
         ("2026-12-29", "Much later"),
     ] {
-        assert!(present(&h, date) && present(&h, payee), "{payee}");
+        assert!(
+            has_contains(&h, &format!("Scheduled {payee} due {date}")),
+            "{payee}: {:?}",
+            labels_containing(&h, "Scheduled")
+        );
     }
 }

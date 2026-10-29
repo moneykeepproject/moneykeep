@@ -138,6 +138,8 @@ fn app_desktop_at129_one_tab_per_group_with_accounts() {
     assert_eq!(
         groups,
         [
+            // The Dashboards tab sits above them (revision 31).
+            "Dashboards",
             "All accounts",
             "Cash & bank",
             "Credit cards",
@@ -146,8 +148,8 @@ fn app_desktop_at129_one_tab_per_group_with_accounts() {
         ],
         "{tabs:?}"
     );
-    assert_eq!(tabs[1], "Cash & bank, 1,000.00");
-    assert_eq!(tabs[2], "Credit cards, 35.94");
+    assert_eq!(tabs[2], "Cash & bank, 1,000.00");
+    assert_eq!(tabs[3], "Credit cards, 35.94");
     // The icons are drawn shapes: the rail itself draws no text.
     let rail = egui::Rect::from_min_max(
         pos2(0.0, rail_tab(&h, "All accounts").rect().top()),
@@ -478,7 +480,8 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
         .filter(|n| n.rect().right() <= rail + 1.0)
         .map(|n| n.rect())
         .collect();
-    assert_eq!(tabs.len(), 5, "{tabs:?}");
+    // Dashboards (revision 31), All accounts and three groups.
+    assert_eq!(tabs.len(), 6, "{tabs:?}");
     for (i, a) in tabs.iter().enumerate() {
         assert!(window.contains_rect(*a), "tab {a:?} outside the window");
         for b in tabs.iter().skip(i + 1) {

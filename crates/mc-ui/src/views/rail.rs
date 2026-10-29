@@ -39,8 +39,12 @@ const SLIDE_SECS: f32 = 0.15;
 /// Width of the grab strip on the pane's right edge.
 const HANDLE: f32 = 6.0;
 
-/// A rail tab: `None` is All accounts, `Some(i)` the sidebar group `GROUPS[i]`.
+/// A rail tab: `None` is All accounts, `Some(i)` the sidebar group `GROUPS[i]`, and
+/// `Some(DASHBOARDS)` the Dashboards tab (revision 31).
 pub(crate) type Tab = Option<usize>;
+
+/// The Dashboards tab's index (above every group's).
+pub(crate) const DASHBOARDS: usize = 99;
 
 /// Per-user settings of the pane (app config).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,10 +62,16 @@ pub struct AccountsPaneConfig {
 
 /// The tab named in the config (unknown names read as All accounts).
 fn tab_of(name: &str) -> Tab {
+    if name == "Dashboards" {
+        return Some(DASHBOARDS);
+    }
     GROUPS.iter().position(|g| *g == name)
 }
 
 fn tab_name(tab: Tab) -> &'static str {
+    if tab == Some(DASHBOARDS) {
+        return "Dashboards";
+    }
     tab.and_then(|i| GROUPS.get(i).copied())
         .unwrap_or("All accounts")
 }
@@ -216,8 +226,16 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
 
 /// The tabs: All accounts and one per group with accounts.
 fn tabs(app: &mut App, ui: &mut Ui, data: &home::SidebarData, now: f64, esc: bool) {
-    let mut list: Vec<(Tab, String, String)> =
-        vec![(None, "All accounts".to_owned(), "All accounts".to_owned())];
+    // Dashboards first (revision 31): its tooltip lists the dashboards.
+    let names = super::dashboard::names(app);
+    let mut list: Vec<(Tab, String, String)> = vec![
+        (
+            Some(DASHBOARDS),
+            format!("Dashboards\n{}", names.join("\n")),
+            "Dashboards".to_owned(),
+        ),
+        (None, "All accounts".to_owned(), "All accounts".to_owned()),
+    ];
     for gi in 0..GROUPS.len() {
         if let Some(title) = home::group_title(data, gi) {
             let name = match home::group_total(data, gi) {
@@ -360,10 +378,19 @@ fn pane(
         ui.set_clip_rect(inner.expand(2.0).intersect(clip));
         header(app, ui);
         ui.separator();
-        home::sidebar(app, ui, data, app.pane.group);
+        if app.pane.group == Some(DASHBOARDS) {
+            super::dashboard::list_pane(app, ui);
+        } else {
+            home::sidebar(app, ui, data, app.pane.group);
+        }
     });
-    // Clicking an account opens its register; an unpinned pane then slides away.
-    if app.view != before && matches!(app.view, View::Register { .. }) && !app.pane.pinned {
+    // Clicking an account opens its register (a dashboard, the dashboard); an
+    // unpinned pane then slides away.
+    let opened = matches!(
+        app.view,
+        View::Register { .. } | View::Dashboard { .. } | View::Home
+    );
+    if app.view != before && opened && !app.pane.pinned {
         app.close_pane();
     }
     // The right edge resizes the pane; the width is remembered per user.

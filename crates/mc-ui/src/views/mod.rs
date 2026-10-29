@@ -10,6 +10,7 @@ mod capture_setup;
 mod charts;
 mod connections;
 mod corporate;
+mod dashboard;
 mod definitions;
 mod dimensions;
 mod display;
@@ -55,7 +56,12 @@ pub use recent::{RecentBook, TileCache, TileIcon};
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
+    /// The startup dashboard (revision 31; the Home navigation item).
     Home,
+    /// A dashboard by id (dashboards.md).
+    Dashboard {
+        id: String,
+    },
     Register {
         account: String,
     },
@@ -305,6 +311,8 @@ pub struct App {
     fonts: display::FontState,
     /// The accounts rail's pane (revision 23).
     pane: rail::PaneState,
+    /// Dashboards (revision 31).
+    dash: dashboard::DashState,
     /// The floating calculator (revision 25).
     calc: calculator::CalcState,
     /// Failures from the last `schedule.run_due`, listed under Attention.
@@ -401,6 +409,7 @@ impl App {
             receipts: receipts::ReceiptsState::default(),
             fonts: display::FontState::default(),
             pane,
+            dash: dashboard::DashState::default(),
             calc,
             schedule_failures: Vec::new(),
             today_override: None,
@@ -486,6 +495,17 @@ impl App {
             "sales" => self.navigate(View::Sales),
             "purchases" => self.navigate(View::Purchases),
             "expenses" => self.navigate(View::Expenses),
+            "dashboard" => {
+                let found = self
+                    .backend
+                    .invoke("dashboard.get", json!({"dashboard": arg}))
+                    .ok()
+                    .map(|d| d.str("id").to_owned());
+                match found {
+                    Some(id) => dashboard::open(self, &id),
+                    None => self.navigate(View::Home),
+                }
+            }
             "register" => self.navigate(View::Register { account }),
             "reconcile" => self.navigate(View::Reconcile { account }),
             "import" if !arg.is_empty() => self.navigate(View::Import {
@@ -739,6 +759,7 @@ impl App {
         self.security.book_path = None;
         self.profile_name = None;
         self.profile = profile::ProfileState::default();
+        self.dash = dashboard::DashState::default();
         self.screen = Screen::Start;
         self.view = View::Home;
         self.back.clear();
@@ -1159,7 +1180,8 @@ impl App {
         // The accounts rail and its pane (revision 23), before the main area.
         rail::show(self, ui);
         egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
-            View::Home => home::home(self, ui),
+            View::Home => dashboard::view(self, ui, None),
+            View::Dashboard { id } => dashboard::view(self, ui, Some(id)),
             View::Register { account } | View::Reconcile { account }
                 if self.resolve_account(&account).is_none() =>
             {
@@ -1177,20 +1199,21 @@ impl App {
             View::History => history::view(self, ui),
             View::Scheduled => scheduled::view(self, ui),
             View::Budget if self.budgets_enabled() => budget::view(self, ui),
-            View::Budget => home::home(self, ui),
+            View::Budget => dashboard::view(self, ui, None),
             View::Reports => reports::view(self, ui),
             View::Securities => investments::securities_view(self, ui),
             View::Sales if sales::module_on(self, "invoicing") => sales::view(self, ui),
-            View::Sales => home::home(self, ui),
+            View::Sales => dashboard::view(self, ui, None),
             View::Purchases if sales::module_on(self, "bills") => purchases::view(self, ui),
-            View::Purchases => home::home(self, ui),
+            View::Purchases => dashboard::view(self, ui, None),
             View::Expenses if sales::module_on(self, expenses::MODULE) => {
                 expenses::view(self, ui);
             }
-            View::Expenses => home::home(self, ui),
+            View::Expenses => dashboard::view(self, ui, None),
         });
         receipts::dialogs(self, ui);
         scheduled::dialogs(self, ui);
+        dashboard::dialogs(self, ui);
         iif::export_dialog(self, ui);
         // Above all other content (revision 25).
         self.calculator_window(ui.ctx());
@@ -1529,6 +1552,9 @@ fn is_mutating(command: &str) -> bool {
             | "receipt.inbox"
             | "receipt.list"
             | "receipt.find_transactions"
+            | "dashboard.list"
+            | "dashboard.get"
+            | "dashboard.block_data"
     ) && !command.starts_with("report.")
 }
 
@@ -1654,6 +1680,16 @@ pub(crate) fn describe_command(command: &str) -> String {
         "receipt.link" => "receipt attached",
         "receipt.unlink" => "receipt removed",
         "receipt.delete" => "receipt delete",
+        "dashboard.create" => "new dashboard",
+        "dashboard.update" => "dashboard rename",
+        "dashboard.delete" => "dashboard delete",
+        "dashboard.reorder" => "dashboard order",
+        "dashboard.set_startup" => "startup dashboard",
+        "dashboard.reset_home" => "Home reset",
+        "dashboard.add_block" => "new block",
+        "dashboard.update_block" => "block settings",
+        "dashboard.move_blocks" => "layout change",
+        "dashboard.remove_block" => "block removal",
         other => return other.to_owned(),
     }
     .to_owned()

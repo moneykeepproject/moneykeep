@@ -44,6 +44,21 @@ pub(crate) struct ReportsState {
     pub funds_on: bool,
     /// Profit and loss columns (index into `PL_COLUMNS`).
     pub pl_columns: usize,
+    /// A report to show when the view next draws (from a dashboard block or
+    /// shortcut): command name, preset and custom From / To (ISO).
+    pub pending: Option<(String, String, String, String)>,
+}
+
+/// Open the Reports view on report `name` (the command name without `report.`)
+/// with a preset period (`custom` uses `from` / `to`, ISO dates).
+pub(crate) fn open(app: &mut App, name: &str, preset: &str, from: &str, to: &str) {
+    app.reports.pending = Some((
+        name.to_owned(),
+        preset.to_owned(),
+        from.to_owned(),
+        to.to_owned(),
+    ));
+    app.navigate(super::View::Reports);
 }
 
 /// (command name, title)
@@ -314,6 +329,18 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         .find(|a| a.str("subtype") == "bank")
         .map(|a| a.str("full_name").to_owned())
         .unwrap_or_default();
+    if let Some((name, preset, from, to)) = app.reports.pending.take() {
+        if let Some(i) = listed(app).iter().position(|r| r.0 == name) {
+            app.reports.report = i;
+        }
+        if let Some(p) = PRESETS.iter().position(|p| p.0 == preset) {
+            app.reports.preset = p;
+        }
+        if preset == "custom" {
+            app.reports.from = fmt::date(&from);
+            app.reports.to = fmt::date(&to);
+        }
+    }
     if app.reports.report >= listed(app).len() {
         app.reports.report = 0;
     }

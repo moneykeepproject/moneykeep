@@ -261,10 +261,21 @@ fn x_labels(ui: &Ui, painter: &egui::Painter, plot: Rect, labels: &[String], cen
 /// Paired bars per period (first series in the accent colour, second in grey) and
 /// a line for the third series.
 pub(crate) fn paired(ui: &mut Ui, labels: &[String], series: [(&str, &[Decimal]); 3], desc: &str) {
+    paired_sized(ui, HEIGHT, labels, series, desc);
+}
+
+/// [`paired`] at a given height (a dashboard block sizes it to itself).
+pub(crate) fn paired_sized(
+    ui: &mut Ui,
+    height: f32,
+    labels: &[String],
+    series: [(&str, &[Decimal]); 3],
+    desc: &str,
+) {
     if labels.is_empty() {
         return;
     }
-    let (rect, resp) = area(ui, HEIGHT, desc);
+    let (rect, resp) = area(ui, height.max(BOTTOM + 40.0), desc);
     let painter = ui.painter_at(rect);
     let plot = plot_rect(rect);
     let all = series.iter().flat_map(|(_, v)| v.iter().map(|d| to_f(*d)));
@@ -325,10 +336,21 @@ pub(crate) fn paired(ui: &mut Ui, labels: &[String], series: [(&str, &[Decimal])
 /// Lines per period end; the first series strong in the accent colour, the others
 /// lighter.
 pub(crate) fn lines(ui: &mut Ui, labels: &[String], series: &[(&str, Vec<Decimal>)], desc: &str) {
+    lines_sized(ui, HEIGHT, labels, series, desc);
+}
+
+/// [`lines`] at a given height (a dashboard block sizes it to itself).
+pub(crate) fn lines_sized(
+    ui: &mut Ui,
+    height: f32,
+    labels: &[String],
+    series: &[(&str, Vec<Decimal>)],
+    desc: &str,
+) {
     if labels.is_empty() {
         return;
     }
-    let (rect, resp) = area(ui, HEIGHT, desc);
+    let (rect, resp) = area(ui, height.max(BOTTOM + 40.0), desc);
     let painter = ui.painter_at(rect);
     let plot = plot_rect(rect);
     let all: Vec<f32> = series

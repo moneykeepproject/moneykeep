@@ -1460,7 +1460,7 @@ fn sec_cols() -> [Col; 6] {
 
 pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
     if !enabled(app) {
-        super::home::home(app, ui);
+        super::dashboard::view(app, ui, None);
         return;
     }
     ui.heading("Securities");

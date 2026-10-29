@@ -597,3 +597,19 @@ built before revision 4 report no build information. Rules:
 
 Tests 41: `0.0.1+…` vs `0.0.1` → newer and the update proceeds; equal → refused with
 the "already this build" text; undecidable → the confirmation; older → refused.
+
+## Revision 5 (2026-10-28) — tiles on the phone home screen (owner request)
+
+The phone app's home screen shows its three actions as **tiles** in a grid (2 per row
+on phones, 3 on wider screens): each tile is a rounded square about 120–160 px, with a
+large drawn icon above a short label — **Take photo** (camera), **Choose photos**
+(picture/gallery), **Enter expense** (receipt with a pencil) — plus **Outbox**
+(tray with an up arrow, with a count badge when items wait) and **Sent** (check mark
+in a circle). Icons are painted shapes (no font glyphs). Tiles have the app's accent
+colour for the three capture actions and a neutral colour for Outbox and Sent; pressed
+state darkens; accessible names are the labels (with the count for Outbox). The Outbox
+and Sent lists open from their tiles (instead of being always shown below).
+
+Tests 42–43: the home screen shows five tiles in a grid with the labels and icons;
+tapping Outbox shows the outbox list; the Outbox tile's accessible name includes the
+count.

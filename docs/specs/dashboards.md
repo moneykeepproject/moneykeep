@@ -186,3 +186,31 @@ None.
   old Home did).
 - Follow-ups (not yet built): fields for a dashboard's icon and shortcut-button icons;
   bills/invoices rows opening the specific document; resizing in the narrow layout.
+
+## Revision 3 (2026-10-28) — tidier header, button icons and sizes (owner request)
+
+- **Header:** the dashboard header shows only the dashboard name on the left and the
+  ⋯ menu button at the **far right** of the same line. **Edit layout** and **+ Add
+  block** move into the ⋯ menu (first two items), followed by Rename, Duplicate, Set
+  as startup, Delete. While editing, the header shows a **Done** button immediately
+  left of the ⋯ button (so leaving edit mode is one click).
+- **Shortcut buttons — icons:** every button shows an icon to the left of its label.
+  The button editor gains an **Icon** picker: a grid of the symbol list (book-profile
+  symbols plus new ones: register, report, calendar, receipt, camera, calculator,
+  import, reconcile, dashboard, gear, invoice, bill, chart), drawn as shapes. Default
+  icon by target: account → register (or the account group's rail icon), report →
+  report, screen → that screen's icon, dashboard → dashboard, actions → their own
+  (New transaction → plus, Import → import, Reconcile → reconcile, Calculator →
+  calculator, New expense → receipt, Collect from phone → camera).
+- **Shortcut buttons — sizes:** block setting **Button size**: Small (one text line
+  high, icon and label side by side), Medium (default; about two lines, icon and label
+  side by side), Large (tile: icon above the label, about four lines high, square-ish).
+  Buttons wrap to the block width with even gaps; all buttons in a block share the
+  size.
+- **Dashboard icon:** the Rename dialog also offers the icon picker; the icon shows in
+  the Dashboards list and before the name in the header.
+
+Tests 16–19: the header has only the name and the ⋯ button (rightmost); Edit layout and
+Add block are reachable in the menu and Done appears while editing; a button with the
+default icon for its target and a chosen icon; Small/Medium/Large render at their
+heights with Large placing the icon above the label.

@@ -39,10 +39,13 @@ pub enum ItemKind {
     /// An OFX Direct Connect server (connectivity-brokerage.md): where a bank password
     /// would be sent, so inspect lists its host.
     OfxInstitution,
+    /// A dashboard (dashboards.md): its blocks with account and dashboard references
+    /// by name; never amounts or transactions.
+    Dashboard,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 7] = [
+    pub const ALL: [ItemKind; 8] = [
         ItemKind::Category,
         ItemKind::Security,
         ItemKind::BankProfile,
@@ -50,6 +53,7 @@ impl ItemKind {
         ItemKind::Rule,
         ItemKind::DocumentTemplate,
         ItemKind::OfxInstitution,
+        ItemKind::Dashboard,
     ];
 
     /// The TOML table name (`[[rule]]`).
@@ -62,6 +66,7 @@ impl ItemKind {
             ItemKind::Rule => "rule",
             ItemKind::DocumentTemplate => "document_template",
             ItemKind::OfxInstitution => "ofx_institution",
+            ItemKind::Dashboard => "dashboard",
         }
     }
 
@@ -79,6 +84,7 @@ impl ItemKind {
             ItemKind::Rule => ("rule", "rules"),
             ItemKind::DocumentTemplate => ("document template", "document templates"),
             ItemKind::OfxInstitution => ("bank connection address", "bank connection addresses"),
+            ItemKind::Dashboard => ("dashboard", "dashboards"),
         }
     }
 
@@ -134,6 +140,7 @@ impl ItemKind {
             ],
             ItemKind::DocumentTemplate => &TEMPLATE_KEYS,
             ItemKind::OfxInstitution => &OFX_KEYS,
+            ItemKind::Dashboard => &["name", "icon", "blocks"],
         }
     }
 
@@ -195,6 +202,7 @@ impl ItemKind {
                 "app_ver",
                 "notes",
             ],
+            ItemKind::Dashboard => &["key", "name", "icon", "blocks"],
             ItemKind::DocumentTemplate => &[
                 "key",
                 "name",
@@ -324,6 +332,140 @@ fn check_template(m: &Map<String, Value>, path: &str, p: &mut Problems) -> Optio
         p.error(format!(
             "{path}.logo: logos are not shared through definition files"
         ));
+    }
+    Some(name)
+}
+
+/// The canonical form of a dashboard item: name, icon and blocks in reading order
+/// (each with type, title, x, y, w, h and settings).
+pub fn canonical_dashboard(m: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    if let Some(n) = get_str(m, "name") {
+        out.insert("name".into(), Value::String(n.trim().to_owned()));
+    }
+    if let Some(i) = get_str(m, "icon").filter(|i| !i.trim().is_empty()) {
+        out.insert("icon".into(), Value::String(i.trim().to_owned()));
+    }
+    let mut blocks: Vec<Value> = m
+        .get("blocks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| {
+            let mut o = Map::new();
+            for k in ["type", "title", "x", "y", "w", "h", "settings"] {
+                if let Some(v) = b.get(k).filter(|v| !v.is_null()) {
+                    o.insert(k.to_owned(), v.clone());
+                }
+            }
+            o.entry("settings")
+                .or_insert_with(|| Value::Object(Map::new()));
+            Value::Object(o)
+        })
+        .collect();
+    let at = |b: &Value, k: &str| b.get(k).and_then(Value::as_u64).unwrap_or(0);
+    blocks.sort_by_key(|b| (at(b, "y"), at(b, "x")));
+    out.insert("blocks".into(), Value::Array(blocks));
+    Value::Object(out)
+}
+
+fn check_dashboard(m: &Map<String, Value>, path: &str, p: &mut Problems) -> Option<String> {
+    use mc_core::dashboard as grid;
+    let name = get_str(m, "name").unwrap_or_default().trim().to_owned();
+    if name.is_empty() || name.chars().count() > 60 {
+        p.error(format!("{path}.name: required, 1-60 characters"));
+    }
+    if let Some(i) = m.get("icon") {
+        let ok = i.as_str().is_some_and(|i| {
+            i.len() <= 30 && i.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+        });
+        if !ok {
+            p.error(format!("{path}.icon: a symbol name such as \"church\""));
+        }
+    }
+    let blocks = match m.get("blocks") {
+        None => Vec::new(),
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => {
+            p.error(format!(
+                "{path}.blocks: must be an array of tables ([[dashboard.blocks]])"
+            ));
+            return None;
+        }
+    };
+    if blocks.len() > grid::MAX_BLOCKS {
+        p.error(format!(
+            "{path}.blocks: {} blocks; the limit is {}",
+            blocks.len(),
+            grid::MAX_BLOCKS
+        ));
+        return None;
+    }
+    let mut cells = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let bp = format!("{path}.blocks[{i}]");
+        let Some(o) = b.as_object() else {
+            p.error(format!("{bp}: must be a table"));
+            continue;
+        };
+        let kind = get_str(o, "type").unwrap_or_default();
+        let kind_ok = !kind.is_empty()
+            && kind.len() <= 40
+            && kind
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !kind_ok {
+            p.error(format!(
+                "{bp}.type: required, a block type such as \"note\""
+            ));
+        } else if grid::block_type(kind).is_none() {
+            p.warn(format!(
+                "{bp}: block type `{kind}` is not known to this version; it is kept and shows that it needs a newer MoneyKeep"
+            ));
+        }
+        if let Some(t) = o.get("title") {
+            if t.as_str().is_none_or(|t| t.chars().count() > 60) {
+                p.error(format!("{bp}.title: text of at most 60 characters"));
+            }
+        }
+        if o.get("settings").is_some_and(|s| !s.is_object()) {
+            p.error(format!("{bp}.settings: must be a table"));
+        }
+        for k in o.keys() {
+            if !["type", "title", "x", "y", "w", "h", "settings"].contains(&k.as_str())
+                && !k.starts_with("x_")
+            {
+                p.warn(format!("ignored: unknown key `{k}` in {bp}"));
+            }
+        }
+        let mut num = |k: &str| -> u32 {
+            match o
+                .get(k)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            {
+                Some(n) => n,
+                None => {
+                    p.error(format!("{bp}.{k}: required, a whole number"));
+                    0
+                }
+            }
+        };
+        let cell = grid::Cell::new(num("x"), num("y"), num("w"), num("h"));
+        cells.push((cell, grid::min_size(kind)));
+    }
+    if let Err(e) = grid::validate(&cells) {
+        let what = match e {
+            grid::LayoutError::TooMany(n) => {
+                format!("{n} blocks; the limit is {}", grid::MAX_BLOCKS)
+            }
+            grid::LayoutError::OutOfGrid(i) => format!("block {i} is outside the 12-column grid"),
+            grid::LayoutError::TooSmall(i) => format!("block {i} is smaller than its type allows"),
+            grid::LayoutError::TooLarge(i) => format!("block {i} is larger than 12 x 12 cells"),
+            grid::LayoutError::Overlap(i, j) => format!("blocks {i} and {j} overlap"),
+        };
+        p.error(format!("{path}.blocks: {what}"));
     }
     Some(name)
 }
@@ -567,6 +709,8 @@ fn check_strings(v: &mut Value, path: &str, key: &str, op: Option<&str>, p: &mut
             let class = match key {
                 "description" => TextClass::Long(4000),
                 "notes" => TextClass::Long(1000),
+                // A dashboard note block's text (dashboards.md).
+                "text" if path.contains(".blocks[") => TextClass::Long(2000),
                 "name" => TextClass::Strict {
                     limit: 100,
                     confusable: true,
@@ -970,6 +1114,10 @@ fn parse_item(
     p: &mut Problems,
 ) -> Option<(String, Value, Option<i64>)> {
     match kind {
+        ItemKind::Dashboard => {
+            let name = check_dashboard(&m, path, p)?;
+            Some((name, canonical_dashboard(&m), None))
+        }
         ItemKind::DocumentTemplate => {
             let name = check_template(&m, path, p)?;
             Some((name, canonical_template(&m), None))

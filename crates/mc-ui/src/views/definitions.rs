@@ -426,7 +426,7 @@ fn names_of(p: &Value, kind: &str) -> Vec<String> {
             i.str("kind") == kind && i.at("keep_reason").as_str() != Some("no longer in the book")
         })
         .map(|i| {
-            if kind == "rule" {
+            if kind == "rule" || kind == "dashboard" {
                 i.str("object").to_owned()
             } else {
                 i.str("name").to_owned()
@@ -444,6 +444,7 @@ fn export_again(app: &mut App, p: &Value) {
         "rules": names_of(p, "rule"),
         "categories": names_of(p, "category"),
         "securities": names_of(p, "security"),
+        "dashboards": names_of(p, "dashboard"),
         "authors": h.at("authors"), "tags": h.at("tags"),
     });
     for k in ["description", "license", "homepage"] {
@@ -593,6 +594,7 @@ fn export_args(f: &CreateForm) -> Value {
         "rules": chosen("rules"),
         "categories": chosen("categories"),
         "securities": chosen("securities"),
+        "dashboards": chosen("dashboards"),
     });
     for (k, v) in [
         ("description", &f.description),
@@ -702,6 +704,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                 checklist(ui, &mut f, "rules", "Rules");
                 checklist(ui, &mut f, "categories", "Category subtrees");
                 checklist(ui, &mut f, "securities", "Securities");
+                checklist(ui, &mut f, "dashboards", "Dashboards");
                 match &f.result {
                     Some(Ok(msg)) => {
                         ui.label(msg.as_str());

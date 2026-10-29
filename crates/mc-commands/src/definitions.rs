@@ -50,7 +50,7 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add(
         "definition.export",
-        "Write chosen profiles, rules, categories and securities as a definition file",
+        "Write chosen profiles, rules, categories, securities, templates and dashboards as a definition file",
         false,
         export,
     );
@@ -227,6 +227,8 @@ struct Book {
     templates: Vec<crate::templates::Template>,
     /// Installed OFX institution profiles by lower-cased name.
     ofx: HashMap<String, mc_import::ofx_dc::Institution>,
+    /// Dashboards: (id, name, portable form with names for references).
+    dashboards: Vec<(String, String, Value)>,
 }
 
 impl Book {
@@ -256,7 +258,13 @@ impl Book {
                 tag_names.insert(r.id, r.name);
             }
         }
+        let mut dashboards = Vec::new();
+        for d in crate::dashboards::load_all(ctx)? {
+            let p = crate::dashboards::portable(ctx, &d)?;
+            dashboards.push((d.id, d.name, p));
+        }
         Ok(Self {
+            dashboards,
             chart,
             by_path,
             bank,
@@ -329,6 +337,11 @@ impl Book {
                 .ofx
                 .get(&object.to_lowercase())
                 .map(mc_import::definition::canonical_ofx_institution),
+            ItemKind::Dashboard => self
+                .dashboards
+                .iter()
+                .find(|d| d.0 == object)
+                .map(|d| dashboard_canonical(&d.2)),
         }
     }
 
@@ -370,8 +383,19 @@ impl Book {
                     Some(mc_import::definition::canonical_ofx_institution(i)),
                 )
             }),
+            ItemKind::Dashboard => self
+                .dashboards
+                .iter()
+                .find(|d| d.1.eq_ignore_ascii_case(&item.name))
+                .map(|d| (d.0.clone(), Some(dashboard_canonical(&d.2)))),
         }
     }
+}
+
+/// A dashboard's definition form (references by name).
+fn dashboard_canonical(portable: &Value) -> Value {
+    let m = portable.as_object().cloned().unwrap_or_default();
+    mc_import::definition::canonical_dashboard(&m)
 }
 
 /// A template's definition form (never the logo).
@@ -594,6 +618,7 @@ fn summary_rank(k: ItemKind) -> usize {
         ItemKind::Security => 4,
         ItemKind::DocumentTemplate => 5,
         ItemKind::OfxInstitution => 6,
+        ItemKind::Dashboard => 7,
     }
 }
 
@@ -947,6 +972,16 @@ fn apply(
     };
     let f = &item.fields;
     match item.kind {
+        ItemKind::Dashboard => {
+            let note = |notes: Vec<String>| (!notes.is_empty()).then(|| notes.join("; "));
+            if let (Op::Replace, Some(obj)) = (op, &p.existing) {
+                let notes = crate::dashboards::replace_from_portable(ctx, obj, f)?;
+                return Ok((obj.clone(), note(notes)));
+            }
+            let name = rename.unwrap_or_else(|| item.name.clone());
+            let (id, notes) = crate::dashboards::create_from_portable(ctx, &name, f)?;
+            Ok((id, note(notes)))
+        }
         ItemKind::OfxInstitution => {
             let mut inst: mc_import::ofx_dc::Institution = serde_json::from_value(f.clone())
                 .map_err(|e| invalid(format!("{}: {e}", item.key)))?;
@@ -1316,6 +1351,7 @@ fn candidates(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
         "rules": rules.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "categories": cats,
         "securities": secs,
+        "dashboards": book.dashboards.iter().map(|d| d.1.clone()).collect::<Vec<_>>(),
     }))
 }
 
@@ -1360,6 +1396,9 @@ fn uninstall(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
         match kind {
             ItemKind::OfxInstitution => {
                 crate::ofx_conn::delete_institution(ctx, &it.object)?;
+            }
+            ItemKind::Dashboard => {
+                crate::dashboards::remove(ctx, &it.object)?;
             }
             ItemKind::DocumentTemplate => {
                 ctx.save_doc(DocTable::Template, &it.object, None)?;
@@ -1448,6 +1487,9 @@ struct ExportArgs {
     /// Document template names (without their logos).
     #[serde(default)]
     document_templates: Vec<String>,
+    /// Dashboard names (account and dashboard references written as names).
+    #[serde(default)]
+    dashboards: Vec<String>,
 }
 
 fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
@@ -1600,6 +1642,21 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
             key,
             name: t.name.clone(),
             fields: template_canonical(t),
+            priority: None,
+        });
+    }
+    for name in &a.dashboards {
+        let d = book
+            .dashboards
+            .iter()
+            .find(|d| d.0 == *name || d.1.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| CommandError::NotFound(format!("dashboard {name:?}")))?;
+        let key = key_for(ItemKind::Dashboard, &d.0, &d.1, &mut used);
+        items.push(DefItem {
+            kind: ItemKind::Dashboard,
+            key,
+            name: d.1.clone(),
+            fields: dashboard_canonical(&d.2),
             priority: None,
         });
     }

@@ -471,3 +471,137 @@ fn input_safety_at6_hostile_definition_and_data_file() {
         assert!(i["errors"].to_string().contains("evil"), "{i}");
     }
 }
+
+/// dashboards.md acceptance test 14: export "Church" and import it into another book;
+/// blocks resolve accounts by name and an unknown account asks to choose one.
+#[test]
+fn dashboards_at14_export_and_import_by_name() {
+    let mut a = book();
+    a.account(json!({"name": "Savings", "type": "asset", "subtype": "bank", "parent": "Assets"}));
+    a.transfer(
+        "2026-10-01",
+        "Assets:Checking",
+        "Opening Balances",
+        "1234.56",
+    );
+    let church = a.run(
+        "dashboard.create",
+        json!({"name": "Church", "icon": "church"}),
+    );
+    let dash = church["id"].as_str().unwrap().to_owned();
+    for (kind, settings) in [
+        (
+            "account_transactions",
+            json!({"account": "Assets:Checking", "n": 5}),
+        ),
+        (
+            "account_transactions",
+            json!({"account": "Assets:Savings", "n": 3}),
+        ),
+        ("note", json!({"text": "Offerings\ncounted on Monday"})),
+        (
+            "shortcuts",
+            json!({"buttons": [
+                {"label": "Checking", "target": {"kind": "account", "account": "Assets:Checking"}},
+                {"label": "Church", "target": {"kind": "dashboard", "dashboard": "Church"}},
+                {"label": "New expense", "target": {"kind": "action", "action": "new_expense"}}]}),
+        ),
+    ] {
+        a.run(
+            "dashboard.add_block",
+            json!({"dashboard": dash, "type": kind, "settings": settings}),
+        );
+    }
+    let out = a.run(
+        "definition.export",
+        json!({"id": "org.example.church", "version": "1.0.0", "name": "Church screens",
+               "dashboards": ["Church"]}),
+    );
+    let content = out["content"].as_str().unwrap().to_owned();
+    assert!(content.contains("[[dashboard]]"), "{content}");
+    assert!(content.contains("[[dashboard.blocks]]"), "{content}");
+    assert!(content.contains("Assets:Checking"), "{content}");
+    // No ids, no amounts.
+    assert!(!content.contains(&dash), "{content}");
+    let checking = a.run("account.get", json!({"account": "Assets:Checking"}));
+    assert!(!content.contains(checking["id"].as_str().unwrap()));
+    assert!(!content.contains("1234.56") && !content.contains("1,234.56"));
+    // It validates and re-inspects as unchanged in the book it came from.
+    let v = a.run("definition.validate", json!({"content": content}));
+    assert_eq!(v["valid"], true, "{v}");
+    assert_eq!(actions(&inspect(&mut a, &content))[0].1, "unchanged");
+
+    // Another book has Checking but no Savings.
+    let mut b = book();
+    let i = inspect(&mut b, &content);
+    assert_eq!(i["summary"], "Adds 1 dashboard", "{i}");
+    let r = install(&mut b, &content);
+    assert_eq!(r["installed"], 1, "{r}");
+    let got = b.run("dashboard.get", json!({"dashboard": "Church"}));
+    assert_eq!(got["icon"], "church");
+    let blocks = got["blocks"].as_array().unwrap().clone();
+    assert_eq!(blocks.len(), 4);
+    let id = got["id"].as_str().unwrap().to_owned();
+    let data = |b: &mut Book, block: &Value| {
+        b.run(
+            "dashboard.block_data",
+            json!({"dashboard": id, "block": block["id"], "today": "2026-10-20"}),
+        )
+    };
+    let checking_b = b.run("account.get", json!({"account": "Assets:Checking"}));
+    let first = blocks
+        .iter()
+        .find(|x| x["settings"]["account"] == checking_b["id"])
+        .expect("the Checking block resolves to this book's account");
+    assert_eq!(data(&mut b, first)["status"], "ok");
+    let unknown = blocks
+        .iter()
+        .find(|x| x["type"] == "account_transactions" && x["settings"]["account"] == "")
+        .unwrap();
+    let d = data(&mut b, unknown);
+    assert_eq!(d["status"], "choose_account");
+    assert_eq!(d["message"], "Choose an account");
+    let note = blocks.iter().find(|x| x["type"] == "note").unwrap();
+    assert_eq!(note["settings"]["text"], "Offerings\ncounted on Monday");
+    let sc = blocks.iter().find(|x| x["type"] == "shortcuts").unwrap();
+    let d = data(&mut b, sc);
+    assert_eq!(d["buttons"][0]["target"]["full_name"], "Assets:Checking");
+    assert_eq!(
+        d["buttons"][1]["target"]["name"], "Church",
+        "the dashboard resolves by name"
+    );
+    // One undo removes it again; uninstalling removes an unedited dashboard.
+    b.run("history.undo", json!({}));
+    assert_eq!(
+        b.run("dashboard.list", json!({})).as_array().unwrap().len(),
+        1
+    );
+    b.run("history.redo", json!({}));
+    let u = b.run("definition.uninstall", json!({"id": "org.example.church"}));
+    assert_eq!(u["removed"].as_array().unwrap().len(), 1, "{u}");
+    assert_eq!(
+        b.run("dashboard.list", json!({})).as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn dashboard_items_are_validated() {
+    let mut b = book();
+    let bad = format!(
+        "{}\n[[dashboard]]\nkey = \"d\"\nname = \"D\"\n[[dashboard.blocks]]\ntype = \"note\"\nx = 0\ny = 0\nw = 4\nh = 2\n[[dashboard.blocks]]\ntype = \"note\"\nx = 2\ny = 1\nw = 4\nh = 2\n",
+        header("org.example.bad")
+    );
+    let v = inspect(&mut b, &bad);
+    assert!(errors(&v).contains("overlap"), "{v}");
+    let future = format!(
+        "{}\n[[dashboard]]\nkey = \"d\"\nname = \"Future\"\n[[dashboard.blocks]]\ntype = \"hologram\"\nx = 0\ny = 0\nw = 4\nh = 2\nsettings = {{ depth = 3 }}\n",
+        header("org.example.future")
+    );
+    let v = inspect(&mut b, &future);
+    assert!(v["warnings"].to_string().contains("hologram"), "{v}");
+    install(&mut b, &future);
+    let got = b.run("dashboard.get", json!({"dashboard": "Future"}));
+    assert_eq!(got["blocks"][0]["settings"], json!({"depth": 3}));
+    assert_eq!(got["blocks"][0]["known"], false);
+}

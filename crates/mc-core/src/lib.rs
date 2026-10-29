@@ -5,6 +5,7 @@
 
 mod commodity;
 pub mod currency;
+pub mod dashboard;
 mod date;
 pub mod datefmt;
 mod error;

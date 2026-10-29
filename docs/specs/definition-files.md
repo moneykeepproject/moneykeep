@@ -240,3 +240,10 @@ None.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision (2026-10-28) — dashboard item kind
+
+`[[dashboard]]` joins the item kinds (`dashboards.md`, Sharing): name, optional icon,
+blocks with type, title, settings and layout; account and dashboard references by full
+name; a block's `text` may be multi-line up to 2,000 characters; shortcut button
+targets are flat fields of the button (nesting limit). No amounts or transactions.

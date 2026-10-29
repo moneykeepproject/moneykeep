@@ -177,3 +177,12 @@ None.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-10-28) — implementation notes accepted
+
+- Dashboards are stored as book settings (module `book`), not a new table, so older
+  versions open the book and ignore them.
+- Home's standard layout also has a "Coming up" scheduled-transactions block (as the
+  old Home did).
+- Follow-ups (not yet built): fields for a dashboard's icon and shortcut-button icons;
+  bills/invoices rows opening the specific document; resizing in the narrow layout.

@@ -282,21 +282,21 @@ fn standard_home_blocks() -> Vec<Block> {
             "attention",
             None,
             json!({}),
-            Cell::new(6, 0, 6, 4),
-        ),
-        block(
-            "balances",
-            "balances",
-            None,
-            json!({"source": "groups", "groups": []}),
-            Cell::new(0, 2, 6, 6),
+            Cell::new(0, 2, 6, 3),
         ),
         block(
             "coming-up",
             "scheduled",
             Some("Coming up"),
             json!({"mode": "next", "n": 5, "accounts": []}),
-            Cell::new(6, 4, 6, 4),
+            Cell::new(0, 5, 6, 3),
+        ),
+        block(
+            "balances",
+            "balances",
+            None,
+            json!({"source": "groups", "groups": []}),
+            Cell::new(6, 0, 6, 8),
         ),
     ]
 }
@@ -717,12 +717,7 @@ fn check_title(title: Option<&str>) -> CommandResult<Option<String>> {
 }
 
 fn layout_error(d: &Dashboard, e: &LayoutError) -> CommandError {
-    let name = |i: &usize| {
-        d.blocks
-            .get(*i)
-            .map(title_of_stored)
-            .unwrap_or_default()
-    };
+    let name = |i: &usize| d.blocks.get(*i).map(title_of_stored).unwrap_or_default();
     refused(match e {
         LayoutError::TooMany(n) => format!(
             "A dashboard holds at most {} blocks ({n} given).",
@@ -2032,7 +2027,10 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
             ));
         }
     }
-    if is_module_enabled(ctx.tx, "bank-feeds")? {
+    let feeds = is_module_enabled(ctx.tx, "bank-feeds")?
+        || is_module_enabled(ctx.tx, "payment-processing")?
+        || is_module_enabled(ctx.tx, "investments")?;
+    if feeds {
         for it in arr(&call(ctx, "connect.attention", json!({"today": today}))?) {
             let msg = s(&it, "message").to_owned();
             let target = match s(&it, "kind") {

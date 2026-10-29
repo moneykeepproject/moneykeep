@@ -62,6 +62,12 @@ fn add(h: &mut H, dash: &str, kind: &str, title: Option<&str>, settings: Value) 
         .to_owned()
 }
 
+/// Edit layout from the dashboard's ⋯ menu (dashboards.md revision 3).
+fn edit_layout(h: &mut H) {
+    click(h, "Dashboard menu");
+    click(h, "Edit layout");
+}
+
 fn show(h: &mut H, name: &str) {
     h.state_mut().open_view_spec(&format!("dashboard:{name}"));
     h.run();
@@ -146,10 +152,12 @@ fn app_desktop_at184_home_dashboard_shows_the_home_information() {
     assert!(has(&h, "Assets:Checking register"));
     assert!(has(&h, "Coming up"));
     assert!(has_contains(&h, "Scheduled Water due 2026-11-25"));
-    // It is a dashboard: its header has Edit layout, + Add block and a menu.
+    // It is a dashboard: its header has the ⋯ menu with Edit layout and + Add
+    // block (revision 3).
+    click(&mut h, "Dashboard menu");
     assert!(has(&h, "Edit layout"));
     assert!(has(&h, "+ Add block"));
-    assert!(has(&h, "Dashboard menu"));
+    key(&mut h, Key::Escape);
     // An account name opens its register.
     click(&mut h, "Assets:Checking register");
     assert!(matches!(h.state().view(), View::Register { .. }));
@@ -357,7 +365,7 @@ fn app_desktop_at185_dragging_a_block_moves_the_other_down_and_done_is_one_undo_
     let (mut h, _b) = book();
     let dash = two_notes(&mut h);
     let before = layout(&mut h, &dash);
-    click(&mut h, "Edit layout");
+    edit_layout(&mut h);
     let a = h.get_by_label("Block A").rect();
     let b = h.get_by_label("Block B").rect();
     let from = a.center();
@@ -385,7 +393,7 @@ fn app_desktop_at185_dragging_a_block_moves_the_other_down_and_done_is_one_undo_
 fn dashboards_at8_keyboard_and_menu_move_and_resize() {
     let (mut h, _b) = book();
     let dash = two_notes(&mut h);
-    click(&mut h, "Edit layout");
+    edit_layout(&mut h);
     h.get_by_label("Block A").focus();
     h.run();
     key(&mut h, Key::ArrowDown); // nothing below A: stays
@@ -404,7 +412,7 @@ fn dashboards_at8_keyboard_and_menu_move_and_resize() {
         "taller, narrower then wider"
     );
     // Arrow keys move it.
-    click(&mut h, "Edit layout");
+    edit_layout(&mut h);
     h.get_by_label("Block B").focus();
     h.run();
     key(&mut h, Key::ArrowRight);
@@ -532,6 +540,7 @@ fn dashboards_add_block_through_the_picker() {
     let (mut h, _b) = book();
     let dash = dashboard(&mut h, "Church");
     show(&mut h, "Church");
+    click(&mut h, "Dashboard menu");
     click(&mut h, "+ Add block");
     assert!(has_contains(&h, "A short text of your own"));
     click(&mut h, "Note");
@@ -584,4 +593,190 @@ fn dashboards_at15_home_menu_resets_and_has_no_delete() {
     assert!(!has(&h, "Delete…"));
     click(&mut h, "Reset to standard");
     assert!(has(&h, "Attention"));
+}
+
+// ----- dashboards.md revision 3 (tests 16–19) ------------------------------------------
+
+/// The header row: buttons whose vertical middle lies within the heading's line.
+fn header_buttons(h: &H, heading: &str) -> Vec<(String, egui::Rect)> {
+    let head = h.get_by_label(heading).rect();
+    let mut v: Vec<(String, egui::Rect)> = h
+        .query_all_by_role(Role::Button)
+        .filter(|n| {
+            let r = n.rect();
+            r.left() >= head.left() - 1.0
+                && r.center().y >= head.top() - 2.0
+                && r.center().y <= head.bottom() + 2.0
+        })
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+        .collect();
+    v.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    v
+}
+
+#[test]
+fn dashboards_at16_header_has_only_the_name_and_the_menu_button_at_the_right() {
+    let (mut h, _b) = book();
+    let dash = dashboard(&mut h, "Church");
+    add(&mut h, &dash, "note", Some("A"), json!({"text": "Hello"}));
+    show(&mut h, "Church");
+    let buttons = header_buttons(&h, "Church");
+    let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Dashboard menu"], "{buttons:?}");
+    assert!(!has(&h, "Edit layout") && !has(&h, "+ Add block"));
+    // The menu button is the rightmost thing on the dashboard (blocks included).
+    let menu = buttons[0].1;
+    let block = h.get_by_label("Menu for A").rect();
+    assert!(menu.right() >= block.right() - 2.0, "{menu:?} {block:?}");
+}
+
+#[test]
+fn dashboards_at17_edit_layout_and_add_block_in_the_menu_done_beside_it() {
+    let (mut h, _b) = book();
+    let dash = dashboard(&mut h, "Church");
+    add(&mut h, &dash, "note", Some("A"), json!({"text": "Hello"}));
+    show(&mut h, "Church");
+    click(&mut h, "Dashboard menu");
+    // Edit layout and + Add block come first.
+    let mut items: Vec<(f32, String)> = h
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| {
+            let l = n.accesskit_node().label().unwrap_or_default();
+            [
+                "Edit layout",
+                "+ Add block",
+                "Rename…",
+                "Duplicate…",
+                "Set as startup",
+                "Delete…",
+            ]
+            .contains(&l.as_str())
+            .then(|| (n.rect().top(), l))
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order: Vec<&str> = items.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "Edit layout",
+            "+ Add block",
+            "Rename…",
+            "Duplicate…",
+            "Set as startup",
+            "Delete…"
+        ]
+    );
+    click(&mut h, "Edit layout");
+    let buttons = header_buttons(&h, "Church");
+    let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Done", "Dashboard menu"], "{buttons:?}");
+    let gap = buttons[1].1.left() - buttons[0].1.right();
+    assert!(
+        (0.0..=16.0).contains(&gap),
+        "Done sits just left of the menu: {gap}"
+    );
+    click(&mut h, "Done");
+    assert!(!has(&h, "Done"));
+}
+
+#[test]
+fn dashboards_at18_button_icons_default_by_target_and_chosen() {
+    let (mut h, _b) = book();
+    let dash = dashboard(&mut h, "Office");
+    let block = add(
+        &mut h,
+        &dash,
+        "shortcuts",
+        Some("Go"),
+        json!({"buttons": [
+            {"label": "Spending", "target": {"kind": "report", "report": "spending"}},
+            {"label": "Phone", "target": {"kind": "action", "action": "collect_from_phone"}},
+            {"label": "Mine", "icon": "church", "target": {"kind": "screen", "screen": "home"}}]}),
+    );
+    let data = cmd(
+        &mut h,
+        "dashboard.block_data",
+        json!({"dashboard": dash, "block": block, "today": TODAY}),
+    );
+    let icons: Vec<&str> = data["buttons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["icon"].as_str().unwrap())
+        .collect();
+    assert_eq!(icons, ["report", "camera", "church"]);
+    // Choosing an icon in the button editor.
+    show(&mut h, "Office");
+    click(&mut h, "Menu for Go");
+    click(&mut h, "Settings…");
+    click(&mut h, "Button 1 icon: Default");
+    assert!(has(&h, "Icon calendar") && has(&h, "Icon receipt") && has(&h, "Icon house"));
+    click(&mut h, "Icon calendar");
+    assert!(has(&h, "Button 1 icon: calendar"));
+    click(&mut h, "Save");
+    let d = cmd(&mut h, "dashboard.get", json!({"dashboard": dash}));
+    let buttons = &d["blocks"][0]["settings"]["buttons"];
+    assert_eq!(buttons[0]["icon"], "calendar");
+    assert_eq!(buttons[2]["icon"], "church");
+    assert!(buttons[1].get("icon").is_none(), "{buttons}");
+    // The dashboard's own icon from the Rename dialog.
+    click(&mut h, "Dashboard menu");
+    click(&mut h, "Rename…");
+    click(&mut h, "Dashboard icon: None");
+    click(&mut h, "Icon briefcase");
+    click(&mut h, "Save");
+    let d = cmd(&mut h, "dashboard.get", json!({"dashboard": dash}));
+    assert_eq!(d["icon"], "briefcase");
+}
+
+#[test]
+fn dashboards_at19_button_sizes() {
+    let (mut h, _b) = book();
+    let dash = dashboard(&mut h, "Office");
+    let mut heights = Vec::new();
+    for (size, label) in [
+        ("small", "Small one"),
+        ("medium", "Medium one"),
+        ("large", "Large one"),
+    ] {
+        add(
+            &mut h,
+            &dash,
+            "shortcuts",
+            Some(size),
+            json!({"button_size": size, "buttons": [
+                {"label": label, "target": {"kind": "screen", "screen": "home"}}]}),
+        );
+        show(&mut h, "Office");
+        let r = h.get_by_role_and_label(Role::Button, label).rect();
+        heights.push((size, r));
+    }
+    let line = 16.0_f32; // the body text height in points at the default style
+    let (s, m, l) = (heights[0].1, heights[1].1, heights[2].1);
+    assert!(s.height() < line * 1.7, "small: {s:?}");
+    assert!(
+        m.height() > s.height() + 8.0 && m.height() < line * 3.0,
+        "medium: {m:?}"
+    );
+    assert!(l.height() > line * 3.5, "large: {l:?}");
+    // Large is a square-ish tile.
+    assert!(l.width() / l.height() < 1.6, "{l:?}");
+    // The default size is Medium.
+    let block = add(
+        &mut h,
+        &dash,
+        "shortcuts",
+        None,
+        json!({"buttons": [{"label": "Plain", "target": {"kind": "screen", "screen": "home"}}]}),
+    );
+    let d = cmd(&mut h, "dashboard.get", json!({"dashboard": dash}));
+    let b = d["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == block)
+        .unwrap()
+        .clone();
+    assert_eq!(b["settings"]["button_size"], "medium");
 }

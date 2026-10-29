@@ -613,3 +613,46 @@ fn dashboard_reorder_needs_every_id() {
     assert_eq!(list[0]["name"], "Church");
     assert_eq!(list[1]["name"], "Home");
 }
+
+/// Revision 3: button sizes and icons (the extended symbol list, defaults by target).
+#[test]
+fn dashboards_rev3_button_sizes_and_icons() {
+    let mut b = book();
+    let dash = church(&mut b);
+    let btn = |icon: Option<&str>| {
+        let mut x = json!({"label": "Go", "target": {"kind": "action", "action": "import_file"}});
+        if let Some(i) = icon {
+            x["icon"] = json!(i);
+        }
+        x
+    };
+    let e = b.err(
+        "dashboard.add_block",
+        json!({"dashboard": dash, "type": "shortcuts",
+            "settings": {"button_size": "huge", "buttons": [btn(None)]}}),
+    );
+    assert!(e.to_string().contains("button size"), "{e}");
+    let e = b.err(
+        "dashboard.add_block",
+        json!({"dashboard": dash, "type": "shortcuts",
+            "settings": {"buttons": [btn(Some("rocket"))]}}),
+    );
+    assert!(e.to_string().contains("Unknown icon"), "{e}");
+    let id = add(
+        &mut b,
+        &dash,
+        "shortcuts",
+        json!({"button_size": "large", "buttons": [btn(None), btn(Some("receipt"))]}),
+    );
+    let d = data(&mut b, &dash, &id);
+    assert_eq!(d["button_size"], "large");
+    assert_eq!(d["buttons"][0]["icon"], "import");
+    assert_eq!(d["buttons"][1]["icon"], "receipt");
+    // Dashboards take the extended symbols too.
+    b.run(
+        "dashboard.update",
+        json!({"dashboard": dash, "icon": "calculator"}),
+    );
+    let g = b.run("dashboard.get", json!({"dashboard": dash}));
+    assert_eq!(g["icon"], "calculator");
+}

@@ -591,3 +591,126 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
     }
 }
+
+/// The symbols dashboards and shortcut buttons add to the book-profile list
+/// (dashboards.md revision 3), drawn into `rect`. Returns `false` for a name it
+/// does not know.
+pub(crate) fn paint_named(painter: &Painter, rect: Rect, name: &str, color: Color32) -> bool {
+    let side = rect.width().min(rect.height());
+    let sq = Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let p = |x: f32, y: f32| Pos2::new(sq.left() + x * side, sq.top() + y * side);
+    let stroke = Stroke::new((side / 12.0).clamp(1.2, 3.0), color);
+    let line = |pts: &[(f32, f32)]| {
+        painter.add(Shape::line(
+            pts.iter().map(|(x, y)| p(*x, *y)).collect(),
+            stroke,
+        ));
+    };
+    let closed = |pts: &[(f32, f32)]| {
+        painter.add(Shape::closed_line(
+            pts.iter().map(|(x, y)| p(*x, *y)).collect(),
+            stroke,
+        ));
+    };
+    let boxed = |a: (f32, f32), b: (f32, f32)| {
+        painter.rect_stroke(
+            Rect::from_min_max(p(a.0, a.1), p(b.0, b.1)),
+            side * 0.05,
+            stroke,
+            StrokeKind::Middle,
+        );
+    };
+    match name {
+        "register" => {
+            // A ledger page: a box with ruled lines and a column rule.
+            boxed((0.14, 0.1), (0.86, 0.9));
+            for y in [0.32, 0.5, 0.68] {
+                line(&[(0.14, y), (0.86, y)]);
+            }
+            line(&[(0.62, 0.1), (0.62, 0.9)]);
+        }
+        "report" => {
+            // A page with a folded corner and a small bar chart.
+            closed(&[
+                (0.18, 0.06),
+                (0.62, 0.06),
+                (0.82, 0.26),
+                (0.82, 0.94),
+                (0.18, 0.94),
+            ]);
+            line(&[(0.62, 0.06), (0.62, 0.26), (0.82, 0.26)]);
+            for (x, top) in [(0.34, 0.66), (0.5, 0.5), (0.66, 0.58)] {
+                line(&[(x, 0.82), (x, top)]);
+            }
+        }
+        "calendar" => {
+            boxed((0.1, 0.16), (0.9, 0.9));
+            line(&[(0.1, 0.36), (0.9, 0.36)]);
+            line(&[(0.3, 0.06), (0.3, 0.24)]);
+            line(&[(0.7, 0.06), (0.7, 0.24)]);
+            for row in 0..2 {
+                for col in 0..3 {
+                    let c = p(0.28 + 0.22 * col as f32, 0.54 + 0.2 * row as f32);
+                    painter.circle_filled(c, (side * 0.04).max(1.0), color);
+                }
+            }
+        }
+        "receipt" => {
+            // A slip with a zigzag bottom edge and text lines.
+            let mut pts = vec![(0.2, 0.06), (0.8, 0.06)];
+            for i in 0..=6 {
+                let x = 0.8 - 0.1 * i as f32;
+                pts.push((x, if i % 2 == 0 { 0.94 } else { 0.86 }));
+            }
+            closed(&pts);
+            for y in [0.26, 0.42, 0.58] {
+                line(&[(0.32, y), (0.68, y)]);
+            }
+        }
+        "camera" => {
+            closed(&[
+                (0.06, 0.3),
+                (0.3, 0.3),
+                (0.38, 0.16),
+                (0.62, 0.16),
+                (0.7, 0.3),
+                (0.94, 0.3),
+                (0.94, 0.86),
+                (0.06, 0.86),
+            ]);
+            painter.circle_stroke(p(0.5, 0.57), side * 0.17, stroke);
+        }
+        "calculator" => paint(painter, sq, Icon::Calculator, color),
+        "gear" => paint(painter, sq, Icon::Gear, color),
+        "dashboard" => paint(painter, sq, Icon::Tiles, color),
+        "import" => {
+            // A tray with an arrow coming down into it.
+            line(&[(0.1, 0.6), (0.1, 0.9), (0.9, 0.9), (0.9, 0.6)]);
+            line(&[(0.5, 0.08), (0.5, 0.66)]);
+            line(&[(0.3, 0.46), (0.5, 0.66), (0.7, 0.46)]);
+        }
+        "reconcile" => {
+            // A check mark inside a circle.
+            painter.circle_stroke(p(0.5, 0.5), side * 0.42, stroke);
+            line(&[(0.3, 0.52), (0.44, 0.66), (0.72, 0.36)]);
+        }
+        "invoice" => {
+            boxed((0.16, 0.06), (0.84, 0.94));
+            line(&[(0.3, 0.24), (0.56, 0.24)]);
+            line(&[(0.3, 0.42), (0.7, 0.42)]);
+            line(&[(0.3, 0.56), (0.7, 0.56)]);
+            line(&[(0.5, 0.76), (0.7, 0.76)]);
+        }
+        "bill" => {
+            // An envelope.
+            boxed((0.06, 0.2), (0.94, 0.8));
+            line(&[(0.06, 0.2), (0.5, 0.54), (0.94, 0.2)]);
+        }
+        "plus" => {
+            line(&[(0.5, 0.12), (0.5, 0.88)]);
+            line(&[(0.12, 0.5), (0.88, 0.5)]);
+        }
+        _ => return false,
+    }
+    true
+}

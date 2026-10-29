@@ -518,8 +518,10 @@ pub(crate) fn paint_symbol(painter: &Painter, rect: Rect, symbol: &str, color: C
                 painter.circle_filled(p(x, y), side * 0.085, color);
             }
         }
-        _ => {
-            painter.circle_stroke(p(0.5, 0.5), side * 0.3, stroke);
+        other => {
+            if !super::icons::paint_named(painter, rect, other, color) {
+                painter.circle_stroke(p(0.5, 0.5), side * 0.3, stroke);
+            }
         }
     }
 }

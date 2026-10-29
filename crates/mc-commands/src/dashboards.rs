@@ -387,14 +387,77 @@ fn check_name(ctx: &Ctx<'_>, name: &str, except: Option<&str>) -> CommandResult<
     Ok(n)
 }
 
+/// Symbols added for dashboards and shortcut buttons (revision 3), after the
+/// book-profile symbols.
+pub const EXTRA_SYMBOLS: [&str; 13] = [
+    "register",
+    "report",
+    "calendar",
+    "receipt",
+    "camera",
+    "calculator",
+    "import",
+    "reconcile",
+    "dashboard",
+    "gear",
+    "invoice",
+    "bill",
+    "plus",
+];
+
+/// Every symbol a dashboard or shortcut button can show.
+pub fn icon_symbols() -> Vec<&'static str> {
+    SYMBOLS
+        .iter()
+        .chain(EXTRA_SYMBOLS.iter())
+        .copied()
+        .collect()
+}
+
+/// Button sizes of a shortcuts block (medium is the default).
+pub(crate) const BUTTON_SIZES: [&str; 3] = ["medium", "small", "large"];
+
 pub(crate) fn check_icon(icon: Option<&str>) -> CommandResult<Option<String>> {
+    let all = icon_symbols();
     match icon.map(str::trim) {
         None | Some("") => Ok(None),
-        Some(i) if SYMBOLS.contains(&i) => Ok(Some(i.to_owned())),
+        Some(i) if all.contains(&i) => Ok(Some(i.to_owned())),
         Some(i) => Err(refused(format!(
             "Unknown icon {i:?}; choose one of {}.",
-            SYMBOLS.join(", ")
+            all.join(", ")
         ))),
+    }
+}
+
+/// The icon a shortcut button shows when none was chosen, by its target.
+pub(crate) fn default_icon(t: &Value) -> &'static str {
+    match s(t, "kind") {
+        "account" => "register",
+        "report" => "report",
+        "dashboard" => "dashboard",
+        "screen" => match s(t, "screen") {
+            "home" => "house",
+            "scheduled" => "calendar",
+            "reports" => "report",
+            "accounts" => "wallet",
+            "expenses" => "receipt",
+            "sales" => "invoice",
+            "purchases" => "bill",
+            "budget" => "piggy-bank",
+            "securities" => "chart",
+            "settings" => "gear",
+            _ => "dashboard",
+        },
+        "action" => match s(t, "action") {
+            "new_transaction" => "plus",
+            "import_file" => "import",
+            "reconcile" => "reconcile",
+            "calculator" => "calculator",
+            "new_expense" => "receipt",
+            "collect_from_phone" => "camera",
+            _ => "plus",
+        },
+        _ => "star",
     }
 }
 
@@ -683,6 +746,8 @@ pub(crate) fn check_settings(ctx: &Ctx<'_>, kind: &str, v: &Value) -> CommandRes
                 out.push(x);
             }
             o.insert("buttons".into(), json!(out));
+            let size = one_of(v, "button_size", &BUTTON_SIZES, "The button size")?;
+            o.insert("button_size".into(), json!(size));
         }
         "bills_due" => {
             o.insert(
@@ -1885,12 +1950,21 @@ fn shortcuts(ctx: &Ctx<'_>, st: &Value) -> CommandResult<Value> {
                 None => missing = true,
             }
         }
+        let icon = b
+            .get("icon")
+            .and_then(Value::as_str)
+            .filter(|i| !i.is_empty())
+            .unwrap_or_else(|| default_icon(&t));
         out.push(
-            json!({"label": b.get("label"), "icon": b.get("icon"), "target": resolved,
+            json!({"label": b.get("label"), "icon": icon, "target": resolved,
             "missing": missing}),
         );
     }
-    Ok(json!({"buttons": out}))
+    let size = match s(st, "button_size") {
+        "" => "medium",
+        x => x,
+    };
+    Ok(json!({"buttons": out, "button_size": size}))
 }
 
 fn item(label: String, target: Value) -> Value {

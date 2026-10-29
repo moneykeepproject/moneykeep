@@ -56,6 +56,8 @@ enum Naming {
 #[derive(Debug, Clone, Default)]
 struct ButtonForm {
     label: String,
+    /// A chosen symbol; empty shows the default for the target.
+    icon: String,
     kind: String,
     account: String,
     report: String,
@@ -87,6 +89,7 @@ struct BlockForm {
     to: String,
     report: String,
     buttons: Vec<ButtonForm>,
+    button_size: String,
     text: String,
     error: Option<String>,
 }
@@ -97,6 +100,8 @@ pub(crate) struct DashState {
     current: Option<(u64, String, Value)>,
     data: HashMap<(String, String), (String, Value)>,
     edit: Option<Edit>,
+    /// The icon chosen in the Rename dialog.
+    naming_icon: String,
     picker: Option<String>,
     form: Option<BlockForm>,
     naming: Option<(Naming, String, Option<String>)>,
@@ -388,42 +393,59 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, id: Option<String>) {
     blocks(app, ui, &d, &id);
 }
 
+/// The header: the dashboard's icon and name on the left, the ⋯ menu at the far
+/// right, and Done just left of it while editing (dashboards.md revision 3).
 fn header(app: &mut App, ui: &mut Ui, d: &Value) {
     let id = d.str("id").to_owned();
     let edit = editing(app, &id);
     ui.horizontal(|ui| {
+        if let Some(sym) = d.at("icon").as_str() {
+            let side = ui.text_style_height(&egui::TextStyle::Heading);
+            let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            super::tiles::paint_symbol(ui.painter(), r, sym, ui.visuals().text_color());
+        }
         ui.heading(d.str("name"));
-        ui.add_space(12.0);
-        if edit {
-            if ui.add(crate::theme::primary("Done")).clicked() {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let menu = more_button(ui, "Dashboard menu");
+            egui::Popup::menu(&menu).show(|ui| {
+                if !edit && ui.button("Edit layout").clicked() {
+                    start_edit(app, d);
+                    ui.close();
+                }
+                if ui.button("+ Add block").clicked() {
+                    app.dash.picker = Some(id.clone());
+                    ui.close();
+                }
+                ui.separator();
+                dashboard_menu(
+                    app,
+                    ui,
+                    d.str("id"),
+                    d.str("name"),
+                    d.at("home").as_bool() == Some(true),
+                    false,
+                );
+            });
+            if edit && ui.add(crate::theme::primary("Done")).clicked() {
                 finish_edit(app, d);
             }
-            ui.label(widgets::secondary(
-                ui,
-                "Drag a block by its title bar, or focus it and use the arrow keys (Shift to resize).",
-            ));
-        } else {
-            let resp = ui
-                .selectable_label(false, "Edit layout")
-                .on_hover_text("Move and resize blocks");
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, false, "Edit layout"));
-            if resp.clicked() {
-                app.dash.error = None;
-                app.dash.edit = Some(Edit {
-                    dashboard: id.clone(),
-                    cells: cells_of(d),
-                    drag: None,
-                    resize: None,
-                });
-            }
-        }
-        if ui.button("+ Add block").clicked() {
-            app.dash.picker = Some(id.clone());
-        }
-        let menu = more_button(ui, "Dashboard menu");
-        egui::Popup::menu(&menu).show(|ui| {
-            dashboard_menu(app, ui, d.str("id"), d.str("name"), d.at("home").as_bool() == Some(true), false);
         });
+    });
+    if edit {
+        ui.label(widgets::secondary(
+            ui,
+            "Drag a block by its title bar, or focus it and use the arrow keys (Shift to resize).",
+        ));
+    }
+}
+
+fn start_edit(app: &mut App, d: &Value) {
+    app.dash.error = None;
+    app.dash.edit = Some(Edit {
+        dashboard: d.str("id").to_owned(),
+        cells: cells_of(d),
+        drag: None,
+        resize: None,
     });
 }
 
@@ -434,6 +456,11 @@ fn dashboard_menu(app: &mut App, ui: &mut Ui, id: &str, name: &str, home: bool, 
         ui.close();
     }
     if ui.button("Rename…").clicked() {
+        app.dash.naming_icon = list(app)
+            .iter()
+            .find(|d| d.str("id") == id)
+            .and_then(|d| d.at("icon").as_str().map(str::to_owned))
+            .unwrap_or_default();
         app.dash.naming = Some((Naming::Rename(id.to_owned()), name.to_owned(), None));
         ui.close();
     }
@@ -558,7 +585,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
     if d.list("blocks").is_empty() {
         ui.label(widgets::secondary(
             ui,
-            "This dashboard has no blocks yet. Add one with + Add block.",
+            "This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.",
         ));
     }
     egui::ScrollArea::vertical()
@@ -1367,22 +1394,248 @@ fn summary(ui: &mut Ui, data: &Value) {
     ));
 }
 
+/// Every symbol a dashboard or shortcut button can show: the book-profile symbols
+/// and those dashboards add (dashboards.md revision 3).
+pub(crate) fn icon_symbols() -> Vec<&'static str> {
+    super::recent::SYMBOLS
+        .iter()
+        .copied()
+        .chain([
+            "register",
+            "report",
+            "calendar",
+            "receipt",
+            "camera",
+            "calculator",
+            "import",
+            "reconcile",
+            "dashboard",
+            "gear",
+            "invoice",
+            "bill",
+            "plus",
+        ])
+        .collect()
+}
+
+/// An icon field: a button showing the chosen symbol (named `label`) that opens a
+/// grid of every symbol; with `default`, a first choice leaves it to the target.
+fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let side = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(side * 2.4, side), Sense::click());
+        let shown = if value.is_empty() {
+            if default { "Default" } else { "None" }.to_owned()
+        } else {
+            value.clone()
+        };
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}: {shown}"))
+        });
+        let v = ui.visuals();
+        let fill = if resp.hovered() {
+            v.widgets.hovered.weak_bg_fill
+        } else {
+            v.widgets.inactive.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        let color = v.text_color();
+        if value.is_empty() {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                &shown,
+                egui::TextStyle::Small.resolve(ui.style()),
+                color,
+            );
+        } else {
+            super::tiles::paint_symbol(
+                ui.painter(),
+                Rect::from_center_size(rect.center(), vec2(side - 6.0, side - 6.0)),
+                value,
+                color,
+            );
+        }
+        egui::Popup::menu(&resp).show(|ui| {
+            let cell = ui.text_style_height(&egui::TextStyle::Body) * 1.8;
+            let none = if default {
+                "Default for the target"
+            } else {
+                "No icon"
+            };
+            if ui.selectable_label(value.is_empty(), none).clicked() {
+                value.clear();
+                ui.close();
+            }
+            egui::Grid::new("icon-grid")
+                .spacing(vec2(4.0, 4.0))
+                .show(ui, |ui| {
+                    for (i, sym) in icon_symbols().into_iter().enumerate() {
+                        let (r, c) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                        let on = value == sym;
+                        c.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                true,
+                                on,
+                                format!("Icon {sym}"),
+                            )
+                        });
+                        let v = ui.visuals();
+                        if on {
+                            ui.painter().rect_filled(r, 4.0, v.selection.bg_fill);
+                        } else if c.hovered() {
+                            ui.painter()
+                                .rect_filled(r, 4.0, v.widgets.hovered.weak_bg_fill);
+                        }
+                        super::tiles::paint_symbol(
+                            ui.painter(),
+                            r.shrink(4.0),
+                            sym,
+                            v.text_color(),
+                        );
+                        let c = c.on_hover_text(sym);
+                        if c.clicked() {
+                            *value = sym.to_owned();
+                            ui.close();
+                        }
+                        if i % 6 == 5 {
+                            ui.end_row();
+                        }
+                    }
+                });
+        });
+    });
+}
+
+/// The height of a shortcut button of `size` (Small one line, Medium about two,
+/// Large about four with the icon above the label).
+fn button_height(ui: &Ui, size: &str) -> f32 {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    match size {
+        "small" => line + 6.0,
+        "large" => line * 4.0 + 8.0,
+        _ => line * 2.0 + 4.0,
+    }
+}
+
 fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
     let buttons = data.list("buttons").to_vec();
+    let size = match data.str("button_size") {
+        "" => "medium",
+        x => x,
+    }
+    .to_owned();
+    let h = button_height(ui, &size);
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    // All buttons in the block share one width: the widest label's, or a square-ish
+    // tile for Large.
+    let widest = buttons
+        .iter()
+        .map(|b| {
+            ui.ctx()
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        b.str("label").to_owned(),
+                        font.clone(),
+                        egui::Color32::WHITE,
+                    )
+                })
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let icon_side = if size == "large" { line * 2.0 } else { line };
+    let w = if size == "large" {
+        (widest + 16.0).max(h)
+    } else {
+        widest + icon_side + 24.0
+    }
+    .min(ui.available_width().max(h));
+    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
     ui.horizontal_wrapped(|ui| {
         for b in buttons {
             let label = b.str("label").to_owned();
             let missing = b.at("missing").as_bool() == Some(true);
-            if let Some(sym) = b.at("icon").as_str() {
-                let side = ui.text_style_height(&egui::TextStyle::Body);
-                let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                super::tiles::paint_symbol(ui.painter(), r, sym, ui.visuals().text_color());
-            }
-            let resp = ui.add_enabled(!missing, egui::Button::new(&label));
-            if missing {
-                resp.on_disabled_hover_text(
-                    "Choose an account or dashboard for this button in Settings…",
+            let sense = if missing {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !missing, &label));
+            let v = ui.visuals();
+            let fill = if missing {
+                v.widgets.noninteractive.weak_bg_fill
+            } else if resp.is_pointer_button_down_on() {
+                v.widgets.active.weak_bg_fill
+            } else if resp.hovered() {
+                v.widgets.hovered.weak_bg_fill
+            } else {
+                v.widgets.inactive.weak_bg_fill
+            };
+            let color = if missing {
+                v.weak_text_color()
+            } else {
+                v.text_color()
+            };
+            let p = ui.painter();
+            p.rect_filled(rect, 6.0, fill);
+            p.rect_stroke(
+                rect,
+                6.0,
+                v.widgets.inactive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+            if resp.has_focus() {
+                p.rect_stroke(
+                    rect.expand(1.0),
+                    6.0,
+                    v.selection.stroke,
+                    egui::StrokeKind::Outside,
                 );
+            }
+            let sym = b.str("icon");
+            let galley = ui.ctx().fonts_mut(|f| {
+                f.layout(
+                    label.clone(),
+                    font.clone(),
+                    color,
+                    (rect.width() - 8.0).max(10.0),
+                )
+            });
+            if size == "large" {
+                let gap = 6.0;
+                let total = icon_side + gap + galley.size().y;
+                let top = rect.center().y - total / 2.0;
+                let ir = Rect::from_center_size(
+                    Pos2::new(rect.center().x, top + icon_side / 2.0),
+                    vec2(icon_side, icon_side),
+                );
+                super::tiles::paint_symbol(p, ir, sym, color);
+                let tp = Pos2::new(
+                    rect.center().x - galley.size().x / 2.0,
+                    top + icon_side + gap,
+                );
+                ui.painter().galley(tp, galley, color);
+            } else {
+                let total = icon_side + 6.0 + galley.size().x;
+                let left = rect.center().x - total / 2.0;
+                let ir = Rect::from_min_size(
+                    Pos2::new(left, rect.center().y - icon_side / 2.0),
+                    vec2(icon_side, icon_side),
+                );
+                super::tiles::paint_symbol(p, ir, sym, color);
+                let tp = Pos2::new(
+                    left + icon_side + 6.0,
+                    rect.center().y - galley.size().y / 2.0,
+                );
+                ui.painter().galley(tp, galley, color);
+            }
+            if missing {
+                resp.on_hover_text("Choose an account or dashboard for this button in Settings…");
             } else if resp.clicked() {
                 go(app, ui, b.at("target"));
             }
@@ -1521,6 +1774,7 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
     let Some((kind, mut name, error)) = app.dash.naming.clone() else {
         return;
     };
+    let mut icon = app.dash.naming_icon.clone();
     let mut close = false;
     let mut error = error;
     egui::Modal::new(Id::unique("dashboard-name")).show(ui.ctx(), |ui| {
@@ -1531,6 +1785,9 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
         });
         let resp = widgets::form_row(ui, "Dashboard name", &mut name);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if matches!(kind, Naming::Rename(_)) {
+            icon_picker(ui, "Dashboard icon", &mut icon, false);
+        }
         if let Some(e) = &error {
             widgets::error_text(ui, e);
         }
@@ -1542,9 +1799,10 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
             if ui.add(crate::theme::primary(label)).clicked() || enter {
                 let r = match &kind {
                     Naming::New => app.run("dashboard.create", json!({"name": name})),
-                    Naming::Rename(id) => {
-                        app.run("dashboard.update", json!({"dashboard": id, "name": name}))
-                    }
+                    Naming::Rename(id) => app.run(
+                        "dashboard.update",
+                        json!({"dashboard": id, "name": name, "icon": icon}),
+                    ),
                     Naming::Duplicate(id) => {
                         app.run("dashboard.create", json!({"name": name, "from": id}))
                     }
@@ -1565,6 +1823,7 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+    app.dash.naming_icon = icon;
     app.dash.naming = if close {
         None
     } else {
@@ -1749,6 +2008,7 @@ fn form_for(app: &mut App, dash: &str, b: &Value) -> BlockForm {
                 let t = x.at("target");
                 ButtonForm {
                     label: x.str("label").to_owned(),
+                    icon: x.str("icon").to_owned(),
                     kind: t.str("kind").to_owned(),
                     account: name(t.str("account")),
                     report: t.str("report").to_owned(),
@@ -1762,6 +2022,7 @@ fn form_for(app: &mut App, dash: &str, b: &Value) -> BlockForm {
                 }
             })
             .collect();
+        f.button_size = st.str("button_size").to_owned();
     }
     f
 }
@@ -1971,12 +2232,22 @@ fn period_fields(ui: &mut Ui, f: &mut BlockForm) {
 }
 
 fn shortcut_fields(ui: &mut Ui, f: &mut BlockForm, accts: &[(String, String)], dashes: &[String]) {
+    if f.button_size.is_empty() {
+        f.button_size = "medium".into();
+    }
+    combo(
+        ui,
+        "Button size",
+        &mut f.button_size,
+        &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+    );
     let mut remove = None;
     let n = f.buttons.len();
     for (i, b) in f.buttons.iter_mut().enumerate() {
         ui.separator();
         ui.push_id(("button", i), |ui| {
             widgets::form_row(ui, &format!("Button {} label", i + 1), &mut b.label);
+            icon_picker(ui, &format!("Button {} icon", i + 1), &mut b.icon, true);
             combo(
                 ui,
                 &format!("Button {} goes to", i + 1),
@@ -2136,10 +2407,19 @@ fn save_form(app: &mut App, f: &BlockForm) -> Result<(), String> {
                         "dashboard" => json!({"kind": "dashboard", "dashboard": b.dashboard}),
                         _ => json!({"kind": "action", "action": b.action, "account": b.account}),
                     };
-                    json!({"label": b.label, "target": t})
+                    let mut x = json!({"label": b.label, "target": t});
+                    if !b.icon.is_empty() {
+                        widgets::set(&mut x, "icon", json!(b.icon));
+                    }
+                    x
                 })
                 .collect();
-            json!({"buttons": buttons})
+            let size = if f.button_size.is_empty() {
+                "medium"
+            } else {
+                f.button_size.as_str()
+            };
+            json!({"buttons": buttons, "button_size": size})
         }
         "bills_due" => json!({"days": num(&f.days)}),
         "note" => json!({"text": f.text}),

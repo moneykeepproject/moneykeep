@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use mc_capture_api::{CERTS_REFRESH_SECS, JWT_LEEWAY_SECS};
+use mk_capture_api::{CERTS_REFRESH_SECS, JWT_LEEWAY_SECS};
 use serde::Deserialize;
 
 /// Where the JWK set comes from.

@@ -5,16 +5,16 @@ members = [
     "apps/moneykeep-capture",
     "apps/moneykeep-cli",
     "apps/moneykeep-server",
-    "crates/mc-capture-api",
-    "crates/mc-core",
-    "crates/mc-store",
-    "crates/mc-ui",
-    "crates/mc-commands",
-    "crates/mc-connect",
-    "crates/mc-import",
-    "crates/mc-ledger",
-    "crates/mc-mcp",
-    "crates/mc-watch",
+    "crates/mk-capture-api",
+    "crates/mk-core",
+    "crates/mk-store",
+    "crates/mk-ui",
+    "crates/mk-commands",
+    "crates/mk-connect",
+    "crates/mk-import",
+    "crates/mk-ledger",
+    "crates/mk-mcp",
+    "crates/mk-watch",
     "xtask",
 ]
 default-members = ["apps/moneykeep-cli"]
@@ -29,16 +29,16 @@ repository = "https://github.com/OWNER/moneykeep"
 publish = false
 
 [workspace.dependencies]
-mc-core = { path = "crates/mc-core" }
-mc-store = { path = "crates/mc-store" }
-mc-commands = { path = "crates/mc-commands" }
-mc-import = { path = "crates/mc-import" }
-mc-ledger = { path = "crates/mc-ledger" }
-mc-mcp = { path = "crates/mc-mcp" }
-mc-watch = { path = "crates/mc-watch" }
-mc-ui = { path = "crates/mc-ui" }
-mc-connect = { path = "crates/mc-connect" }
-mc-capture-api = { path = "crates/mc-capture-api" }
+mk-core = { path = "crates/mk-core" }
+mk-store = { path = "crates/mk-store" }
+mk-commands = { path = "crates/mk-commands" }
+mk-import = { path = "crates/mk-import" }
+mk-ledger = { path = "crates/mk-ledger" }
+mk-mcp = { path = "crates/mk-mcp" }
+mk-watch = { path = "crates/mk-watch" }
+mk-ui = { path = "crates/mk-ui" }
+mk-connect = { path = "crates/mk-connect" }
+mk-capture-api = { path = "crates/mk-capture-api" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -141,5 +141,5 @@ opt-level = 3
 
 # Receipt pictures (expenses.md): scaling, turning and JPEG encoding of
 # multi-megapixel photos in tests.
-[profile.dev.package.mc-import]
+[profile.dev.package.mk-import]
 opt-level = 3

@@ -10,71 +10,71 @@ use serde_json::Value;
 
 /// (crate, workspace crates it may depend on)
 const RULES: &[(&str, &[&str])] = &[
-    ("mc-core", &[]),
+    ("mk-core", &[]),
     // Phone capture API types, limits and validation: pure, no IO, builds for wasm32.
-    ("mc-capture-api", &[]),
+    ("mk-capture-api", &[]),
     // Pure ledger rules (validation, balance arithmetic): no storage.
-    ("mc-ledger", &["mc-core"]),
+    ("mk-ledger", &["mk-core"]),
     // Pure import logic: parsers take bytes, no file system or storage.
-    ("mc-import", &["mc-core"]),
-    ("mc-store", &["mc-core"]),
+    ("mk-import", &["mk-core"]),
+    ("mk-store", &["mk-core"]),
     (
-        "mc-commands",
+        "mk-commands",
         &[
-            "mc-capture-api",
-            "mc-core",
-            "mc-import",
-            "mc-ledger",
-            "mc-store",
+            "mk-capture-api",
+            "mk-core",
+            "mk-import",
+            "mk-ledger",
+            "mk-store",
         ],
     ),
     // Connectivity: the only network-capable crate (connectivity.md); implements the
     // registry's fetcher and credential-store interfaces.
-    ("mc-connect", &["mc-commands"]),
+    ("mk-connect", &["mk-commands"]),
     // The MCP front end calls the registry; it opens a store but never runs SQL.
-    ("mc-mcp", &["mc-commands", "mc-store"]),
+    ("mk-mcp", &["mk-commands", "mk-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
-    ("mc-watch", &["mc-commands", "mc-store"]),
+    ("mk-watch", &["mk-commands", "mk-store"]),
     // Desktop UI: views and widgets over registry commands; no storage, no file IO.
-    ("mc-ui", &["mc-capture-api", "mc-core"]),
+    ("mk-ui", &["mk-capture-api", "mk-core"]),
     // Desktop app: window, dialogs, config, worker thread.
     (
         "moneykeep-app",
-        &["mc-core", "mc-commands", "mc-connect", "mc-ui", "mc-watch"],
+        &["mk-core", "mk-commands", "mk-connect", "mk-ui", "mk-watch"],
     ),
     (
         "moneykeep-cli",
         &[
-            "mc-core",
-            "mc-store",
-            "mc-commands",
-            "mc-connect",
-            "mc-mcp",
-            "mc-watch",
+            "mk-core",
+            "mk-store",
+            "mk-commands",
+            "mk-connect",
+            "mk-mcp",
+            "mk-watch",
         ],
     ),
     // Phone capture server (mobile-capture.md): network IO allowed; never opens a
-    // book (no mc-store, no mc-commands); reuses mc-import's receipt picture code.
-    ("moneykeep-server", &["mc-capture-api", "mc-import"]),
+    // book (no mk-store, no mk-commands); reuses mk-import's receipt picture code.
+    ("moneykeep-server", &["mk-capture-api", "mk-import"]),
     // Phone capture web client (wasm32): the shared API crate only.
-    ("moneykeep-capture", &["mc-capture-api"]),
+    ("moneykeep-capture", &["mk-capture-api"]),
     ("xtask", &[]),
 ];
 
 /// Crates whose normal dependencies are limited to this list (pure crates that must
 /// build for wasm32 and do no IO).
-const PURE: &[(&str, &[&str])] = &[("mc-capture-api", &["serde"])];
+const PURE: &[(&str, &[&str])] = &[("mk-capture-api", &["serde"])];
 
 /// External crates restricted to specific workspace crates.
 const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     // Only the storage layer talks to SQLite (the capture server's inbox is its own
     // file, never a book).
-    ("rusqlite", &["mc-store", "moneykeep-server"]),
-    // Network and credential-store crates live in mc-connect and the capture server.
-    ("ureq", &["mc-connect", "moneykeep-server"]),
-    ("rustls", &["mc-connect", "moneykeep-server"]),
-    ("rustls-native-certs", &["mc-connect", "moneykeep-server"]),
-    ("keyring", &["mc-connect", "moneykeep-server"]),
+    ("rusqlite", &["mk-store", "moneykeep-server"]),
+    // Network and credential-store crates live in mk-connect and the capture server.
+    ("ureq", &["mk-connect", "moneykeep-server"]),
+    ("rustls", &["mk-connect", "moneykeep-server"]),
+    ("rustls-native-certs", &["mk-connect", "moneykeep-server"]),
+    ("keyring", &["mk-connect", "moneykeep-server"]),
     // The HTTP server crate: the capture server only.
     ("tiny_http", &["moneykeep-server"]),
     // Windows service control (mobile-capture.md revision 2): the capture server only.
@@ -155,25 +155,25 @@ const DENIED: &[&str] = &[
 ];
 
 /// Workspace crates that must stay network-free (input-safety.md R1, connectivity.md):
-/// only `mc-connect` and the apps may reach an HTTP client.
+/// only `mk-connect` and the apps may reach an HTTP client.
 const GUARDED: &[&str] = &[
-    "mc-capture-api",
-    "mc-core",
-    "mc-ledger",
-    "mc-store",
-    "mc-import",
-    "mc-commands",
-    "mc-ui",
-    "mc-mcp",
-    "mc-watch",
+    "mk-capture-api",
+    "mk-core",
+    "mk-ledger",
+    "mk-store",
+    "mk-import",
+    "mk-commands",
+    "mk-ui",
+    "mk-mcp",
+    "mk-watch",
 ];
 
 /// Source files that must not use the standard library's file, process or network
 /// APIs (the parsers and the definitions module).
 const GUARDED_SOURCES: &[&str] = &[
-    "crates/mc-capture-api/src",
-    "crates/mc-import/src",
-    "crates/mc-commands/src/definitions.rs",
+    "crates/mk-capture-api/src",
+    "crates/mk-import/src",
+    "crates/mk-commands/src/definitions.rs",
 ];
 const DENIED_APIS: &[&str] = &[
     "std::fs",
@@ -396,56 +396,56 @@ mod tests {
 
     #[test]
     fn denied_crate_reached_through_a_dependency_fails() {
-        let ok = graph(&[("mc-import", &["regex", "serde"]), ("regex", &["memchr"])]);
-        assert!(denied_reachable(&ok, "mc-import").is_empty());
+        let ok = graph(&[("mk-import", &["regex", "serde"]), ("regex", &["memchr"])]);
+        assert!(denied_reachable(&ok, "mk-import").is_empty());
         let bad = graph(&[
-            ("mc-import", &["regex", "helper"]),
+            ("mk-import", &["regex", "helper"]),
             ("helper", &["reqwest"]),
             ("reqwest", &["hyper"]),
         ]);
-        let errs = denied_reachable(&bad, "mc-import");
+        let errs = denied_reachable(&bad, "mk-import");
         assert!(
             errs.iter()
-                .any(|e| e.contains("reqwest") && e.contains("mc-import -> helper -> reqwest")),
+                .any(|e| e.contains("reqwest") && e.contains("mk-import -> helper -> reqwest")),
             "{errs:?}"
         );
-        let direct = graph(&[("mc-import", &["libloading"])]);
-        assert_eq!(denied_reachable(&direct, "mc-import").len(), 1);
+        let direct = graph(&[("mk-import", &["libloading"])]);
+        assert_eq!(denied_reachable(&direct, "mk-import").len(), 1);
     }
 
-    /// connectivity.md AT12: an HTTP dependency of mc-commands fails the check.
+    /// connectivity.md AT12: an HTTP dependency of mk-commands fails the check.
     #[test]
     fn http_client_in_commands_fails() {
         let bad = graph(&[
-            ("mc-commands", &["mc-store", "ureq"]),
+            ("mk-commands", &["mk-store", "ureq"]),
             ("ureq", &["rustls"]),
         ]);
-        let errs = denied_reachable(&bad, "mc-commands");
+        let errs = denied_reachable(&bad, "mk-commands");
         assert!(errs.iter().any(|e| e.contains("ureq")), "{errs:?}");
-        let via_connect = graph(&[("mc-commands", &["mc-connect"]), ("mc-connect", &["ureq"])]);
-        assert!(!denied_reachable(&via_connect, "mc-commands").is_empty());
-        let ok = graph(&[("mc-connect", &["ureq"])]);
+        let via_connect = graph(&[("mk-commands", &["mk-connect"]), ("mk-connect", &["ureq"])]);
+        assert!(!denied_reachable(&via_connect, "mk-commands").is_empty());
+        let ok = graph(&[("mk-connect", &["ureq"])]);
         assert!(GUARDED.iter().all(|g| denied_reachable(&ok, g).is_empty()));
-        assert!(!GUARDED.contains(&"mc-connect"));
+        assert!(!GUARDED.contains(&"mk-connect"));
     }
 
     /// mobile-capture.md: the capture server may listen and fetch; the pure API crate
     /// and the network-free crates may not reach an HTTP server or client.
     #[test]
     fn capture_crates_layering() {
-        assert!(GUARDED.contains(&"mc-capture-api"));
+        assert!(GUARDED.contains(&"mk-capture-api"));
         assert!(!GUARDED.contains(&"moneykeep-server"));
-        let bad = graph(&[("mc-capture-api", &["tiny_http"])]);
-        assert!(!denied_reachable(&bad, "mc-capture-api").is_empty());
-        let via = graph(&[("mc-commands", &["helper"]), ("helper", &["tiny_http"])]);
-        assert!(!denied_reachable(&via, "mc-commands").is_empty());
+        let bad = graph(&[("mk-capture-api", &["tiny_http"])]);
+        assert!(!denied_reachable(&bad, "mk-capture-api").is_empty());
+        let via = graph(&[("mk-commands", &["helper"]), ("helper", &["tiny_http"])]);
+        assert!(!denied_reachable(&via, "mk-commands").is_empty());
         assert!(
             RESTRICTED_EXTERNAL
                 .iter()
                 .any(|(c, owners)| *c == "tiny_http" && owners == &["moneykeep-server"])
         );
-        assert_eq!(PURE, &[("mc-capture-api", &["serde"][..])]);
-        assert!(GUARDED_SOURCES.contains(&"crates/mc-capture-api/src"));
+        assert_eq!(PURE, &[("mk-capture-api", &["serde"][..])]);
+        assert!(GUARDED_SOURCES.contains(&"crates/mk-capture-api/src"));
     }
 
     #[test]

@@ -1,0 +1,365 @@
+//! The real [`CaptureHost`] (mobile-capture.md revision 2, section B5): the capture
+//! server and `cloudflared` on this computer, through the `moneykeep-server`
+//! program installed next to MoneyKeep.
+//!
+//! - `init`/`rotate-desktop-token --json` and `configure` run as the user (the data
+//!   folder is under the user's application data, owner-only, with the inbox key in
+//!   `inbox.key` because the service may run under another account);
+//! - `services apply --plan FILE --report FILE` installs or removes the services. On
+//!   Windows it runs elevated: Windows asks the user for permission once (UAC,
+//!   through PowerShell's `Start-Process -Verb RunAs`). The plan file holds the
+//!   tunnel token only until the helper reads and deletes it; the report holds no
+//!   token.
+
+use std::path::{Path, PathBuf};
+
+use mk_commands::capture_setup::{
+    CaptureHost, HostReport, InstallOutcome, InstallRequest, UninstallRequest, UpdateRequest,
+};
+use serde_json::{Value, json};
+
+/// The capture server program and the data folder.
+#[derive(Debug, Clone)]
+pub struct SystemHost {
+    exe: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+}
+
+impl Default for SystemHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn program_name() -> &'static str {
+    if cfg!(windows) {
+        "moneykeep-server.exe"
+    } else {
+        "moneykeep-server"
+    }
+}
+
+/// `moneykeep-server` next to this program, or on `PATH`.
+fn find_server() -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(program_name())))
+        .filter(|p| p.is_file());
+    beside.or_else(|| {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join(program_name()))
+                .find(|p| p.is_file())
+        })
+    })
+}
+
+/// A string as a single-quoted PowerShell literal.
+pub fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The PowerShell command that runs `exe args…` elevated and returns its exit code.
+/// Each argument is wrapped in double quotes because `Start-Process` joins
+/// `-ArgumentList` with spaces.
+pub fn elevation_script(exe: &Path, args: &[String]) -> String {
+    let list: Vec<String> = args
+        .iter()
+        .map(|a| ps_quote(&format!("\"{}\"", a.replace('"', ""))))
+        .collect();
+    format!(
+        "$p = Start-Process -FilePath {} -ArgumentList @({}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
+        ps_quote(&exe.display().to_string()),
+        list.join(",")
+    )
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    f.write_all(bytes).map_err(|e| e.to_string())
+}
+
+impl SystemHost {
+    /// The installed server program and the standard data folder.
+    pub fn new() -> Self {
+        Self {
+            exe: find_server(),
+            data_dir: directories::ProjectDirs::from("", "", "MoneyKeep")
+                .map(|d| d.data_local_dir().join("capture-server")),
+        }
+    }
+
+    /// A given program and data folder (tests).
+    pub fn with(exe: Option<PathBuf>, data_dir: PathBuf) -> Self {
+        Self {
+            exe,
+            data_dir: Some(data_dir),
+        }
+    }
+
+    fn exe(&self) -> Result<&Path, String> {
+        self.exe.as_deref().ok_or_else(|| {
+            "the capture server program (moneykeep-server) is missing: run cargo xtask dist-capture"
+                .to_owned()
+        })
+    }
+
+    fn dir(&self) -> Result<&Path, String> {
+        self.data_dir
+            .as_deref()
+            .ok_or_else(|| "no application data folder on this computer".to_owned())
+    }
+
+    fn command(&self, exe: &Path) -> std::process::Command {
+        // Changed only on Windows.
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut c = std::process::Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c
+    }
+
+    /// Run the server program as the user; its standard output.
+    fn output(&self, args: &[&str]) -> Result<String, String> {
+        let exe = self.exe()?;
+        let out = self
+            .command(exe)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run moneykeep-server: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr)
+                .trim()
+                .trim_start_matches("moneykeep-server: ")
+                .chars()
+                .take(500)
+                .collect())
+        }
+    }
+
+    /// Run the service helper with administrator rights where needed.
+    fn elevated(&self, args: &[String]) -> Result<(), String> {
+        let exe = self.exe()?;
+        if cfg!(windows) {
+            let out = self
+                .command(Path::new("powershell"))
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &elevation_script(exe, args),
+                ])
+                .output()
+                .map_err(|e| format!("cannot run PowerShell: {e}"))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err("Windows did not give permission, or the installation stopped".into())
+            }
+        } else {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.output(&refs).map(|_| ())
+        }
+    }
+
+    /// Hand a plan to `services apply` and read its report.
+    fn apply(&self, plan: &Value) -> Result<Value, String> {
+        let dir = self.dir()?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let plan_file = dir.join("setup-plan.json");
+        let report_file = dir.join("setup-report.json");
+        let _ = std::fs::remove_file(&report_file);
+        let bytes = serde_json::to_vec(plan).map_err(|e| e.to_string())?;
+        write_private(&plan_file, &bytes)?;
+        let ran = self.elevated(&[
+            "services".to_owned(),
+            "apply".to_owned(),
+            "--plan".to_owned(),
+            plan_file.display().to_string(),
+            "--report".to_owned(),
+            report_file.display().to_string(),
+        ]);
+        let _ = std::fs::remove_file(&plan_file);
+        let report: Option<Value> = std::fs::read(&report_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let _ = std::fs::remove_file(&report_file);
+        match (report, ran) {
+            (Some(r), _) if r.get("ok").and_then(Value::as_bool) == Some(true) => Ok(r),
+            (Some(r), _) => Err(r
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the installation failed")
+                .to_owned()),
+            (None, Err(e)) => Err(e),
+            (None, Ok(())) => Err("the installation gave no report".into()),
+        }
+    }
+}
+
+fn actions(report: &Value) -> Vec<String> {
+    report
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl CaptureHost for SystemHost {
+    fn inspect(&self) -> HostReport {
+        let os = std::env::consts::OS.to_owned();
+        if self.exe.is_none() {
+            return HostReport {
+                os,
+                notes: vec!["The capture server program (moneykeep-server) was not found next to MoneyKeep.".into()],
+                ..HostReport::default()
+            };
+        }
+        match self
+            .output(&["services", "status"])
+            .and_then(|s| serde_json::from_str::<HostReport>(&s).map_err(|e| e.to_string()))
+        {
+            Ok(r) => r,
+            Err(e) => HostReport {
+                os,
+                server_program: true,
+                notes: vec![format!("The services could not be checked: {e}")],
+                ..HostReport::default()
+            },
+        }
+    }
+
+    fn install(&self, req: &InstallRequest) -> Result<InstallOutcome, String> {
+        let dir = self.dir()?.to_path_buf();
+        let d = dir.display().to_string();
+        let fresh = !dir.join("server.toml").is_file();
+        let out = if fresh {
+            self.output(&["init", "--data", &d, "--key-file", "--json"])?
+        } else {
+            self.output(&["rotate-desktop-token", "--data", &d, "--key-file", "--json"])?
+        };
+        let token = serde_json::from_str::<Value>(out.trim())
+            .ok()
+            .and_then(|v| {
+                v.get("desktop_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .ok_or("moneykeep-server did not report a desktop token")?;
+        self.output(&[
+            "configure",
+            "--data",
+            &d,
+            "--team-domain",
+            &req.team_domain,
+            "--aud",
+            &req.aud,
+            "--listen",
+            &req.listen,
+            "--client-url",
+            &req.client_url,
+            "--service-client-id",
+            &req.service_client_id,
+        ])?;
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "install_server": true,
+            "allow_lan": req.allow_lan,
+            "tunnel_token": req.tunnel_token,
+        }))?;
+        Ok(InstallOutcome {
+            desktop_token: token,
+            local_url: format!("http://{}", req.listen),
+            actions: actions(&report),
+            cloudflared_service: report
+                .get("cloudflared_service")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String> {
+        let dir = self.dir()?.to_path_buf();
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "remove_server": req.server,
+            "remove_cloudflared": req.cloudflared,
+        }))?;
+        Ok(actions(&report))
+    }
+
+    fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
+        let dir = self.dir()?.to_path_buf();
+        // The helper is the newly built program (next to MoneyKeep): it copies
+        // itself into the install folder.
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "update_server": true,
+            "allow_lan": req.allow_lan,
+        }))?;
+        Ok(actions(&report))
+    }
+
+    fn start_server(&self) -> Result<(), String> {
+        let dir = self.dir()?.to_path_buf();
+        self.apply(&json!({"data_dir": dir, "start_server": true}))
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    #[test]
+    fn elevation_quotes_paths() {
+        let s = elevation_script(
+            Path::new("C:\\Program Files\\MoneyKeep\\moneykeep-server.exe"),
+            &[
+                "services".into(),
+                "--plan".into(),
+                "C:\\Users\\O'Neil\\plan.json".into(),
+            ],
+        );
+        assert!(s.starts_with(
+            "$p = Start-Process -FilePath 'C:\\Program Files\\MoneyKeep\\moneykeep-server.exe'"
+        ));
+        assert!(
+            s.contains("@('\"services\"','\"--plan\"','\"C:\\Users\\O''Neil\\plan.json\"')"),
+            "{s}"
+        );
+        assert!(s.contains("-Verb RunAs -Wait -PassThru"));
+    }
+
+    #[test]
+    fn missing_program_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = SystemHost::with(None, dir.path().to_path_buf());
+        let r = h.inspect();
+        assert!(!r.server_program);
+        assert!(r.notes[0].contains("moneykeep-server"));
+        let e = h.install(&InstallRequest::default()).unwrap_err();
+        assert!(e.contains("cargo xtask dist-capture"), "{e}");
+    }
+}

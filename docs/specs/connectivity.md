@@ -1,6 +1,6 @@
 # Spec: Connectivity, part 1 — connection framework and SimpleFIN feeds (Phase 5a)
 
-- **Area / module:** `bank-feeds` (already in the catalog); new crate `mc-connect`
+- **Area / module:** `bank-feeds` (already in the catalog); new crate `mk-connect`
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
 - **Status:** draft
@@ -13,7 +13,7 @@
 | 2 | Standard | RFC 9110 (HTTP semantics), RFC 7617 (Basic authentication), RFC 8446 (TLS 1.3) | Transport |
 | 3 | Vendor doc | `keyring` crate documentation — https://docs.rs/keyring (Windows Credential Manager, macOS Keychain, Linux Secret Service) | Secret storage outside the book |
 | 4 | Spec | `import-pipeline.md`, `input-safety.md`, `book-encryption.md`, `scheduled-transactions.md`, `mcp-server.md` | Feeds land in the import pipeline; safety rules; secrets |
-| 5 | Design | MoneyKeep plan "Connectivity landscape": SimpleFIN first (cheap, self-host friendly), `mc-connect` provider trait, all feeds share the import path; no browser automation or scraping | |
+| 5 | Design | MoneyKeep plan "Connectivity landscape": SimpleFIN first (cheap, self-host friendly), `mk-connect` provider trait, all feeds share the import path; no browser automation or scraping | |
 
 No target product was observed. Names and wording are MoneyKeep's own.
 
@@ -27,10 +27,10 @@ transaction reviewable exactly like a file import.
 
 ### Architecture
 
-- New crate **`mc-connect`**: provider trait + providers. It is the **only** crate
+- New crate **`mk-connect`**: provider trait + providers. It is the **only** crate
   allowed to do network IO (the `xtask` denied-crate check is extended: HTTP crates
-  may appear in `mc-connect` and the app only; `mc-core`, `mc-ledger`, `mc-store`,
-  `mc-import`, `mc-commands`, `mc-ui` stay network-free).
+  may appear in `mk-connect` and the app only; `mk-core`, `mk-ledger`, `mk-store`,
+  `mk-import`, `mk-commands`, `mk-ui` stay network-free).
 - A provider turns its data into the **format-neutral statement** of
   `import-pipeline.md` (sections with account identity, currency, balances and raw
   rows). From there, staging, fingerprints (provider transaction id → `external_id`),
@@ -39,7 +39,7 @@ transaction reviewable exactly like a file import.
 - Provider trait (conceptual): `info()`, `connect(setup_input) → Credential`,
   `accounts(credential) → Vec<RemoteAccount>`, `fetch(credential, accounts, since,
   until) → Statement`, `disconnect(credential)`. Providers declare their allowed hosts.
-- Commands live in `mc-commands` but call `mc-connect` through an injected fetcher
+- Commands live in `mk-commands` but call `mk-connect` through an injected fetcher
   interface, so commands stay testable offline (tests use recorded responses).
 
 ### Connections and account links
@@ -201,7 +201,7 @@ recorded responses through the injected fetcher; no test touches the internet.
 11. The MCP tool list contains `connect.sync` and `connect.list` but not
     `connect.add` or `connect.disconnect`; `connect.sync` output contains no
     credentials.
-12. The xtask check fails if `mc-commands` gains an HTTP dependency.
+12. The xtask check fails if `mk-commands` gains an HTTP dependency.
 13. A v1 response (accounts with `org`) stages the same way as v2.
 
 ## Clean-room check

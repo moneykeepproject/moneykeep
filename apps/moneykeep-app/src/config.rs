@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use mc_ui::UserConfig;
+use mk_ui::UserConfig;
 
 fn dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "MoneyKeep", "MoneyKeep")

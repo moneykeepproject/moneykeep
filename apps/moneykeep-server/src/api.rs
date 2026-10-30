@@ -4,7 +4,7 @@ use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use mc_capture_api::{
+use mk_capture_api::{
     self as api, ApiError, ExpenseList, ExpensePatch, FieldError, Inbox, Lists, NewExpense,
     PAIRING_CODE_LEN, PAIRING_MAX_WRONG, PAIRING_TTL_SECS, PairRequest, PairResponse, PairingCode,
     ReceiptCreated, SubmissionStatus, msg,
@@ -566,13 +566,13 @@ fn post_receipt(state: &State, device: &str, content_type: &str, body: &[u8], no
     // Decode, turn upright, strip all metadata (including GPS), scale and re-encode
     // (the same code as the desktop's receipts, expenses.md).
     let name = if png { "receipt.png" } else { "receipt.jpg" };
-    let processed = match mc_import::receipt::process(body, name) {
+    let processed = match mk_import::receipt::process(body, name) {
         Ok(p) => p,
         Err(e) => {
             let t = e.to_string();
-            return if t.contains(mc_import::receipt::MSG_HEIC) {
+            return if t.contains(mk_import::receipt::MSG_HEIC) {
                 error(415, "unsupported_type", msg::PHOTO_TYPE)
-            } else if t.contains(mc_import::receipt::MSG_TOO_BIG) {
+            } else if t.contains(mk_import::receipt::MSG_TOO_BIG) {
                 error(413, "too_large", "This upload is too large.")
             } else {
                 error(422, "unreadable", msg::PICTURE)

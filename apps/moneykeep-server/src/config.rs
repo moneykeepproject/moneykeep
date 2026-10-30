@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use mc_capture_api::{
+use mk_capture_api::{
     DEFAULT_INBOX_LIMIT_MB, DEFAULT_LISTEN, DEFAULT_MAX_RECEIPT_MB,
     DEFAULT_MAX_RECEIPTS_PER_EXPENSE,
 };

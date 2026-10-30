@@ -5,8 +5,8 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
-use mc_commands::{BookKind, Secret, Session};
-use mc_ui::{Backend, SecurityOp, UiError, UiSecret};
+use mk_commands::{BookKind, Secret, Session};
+use mk_ui::{Backend, SecurityOp, UiError, UiSecret};
 use serde_json::{Value, json};
 
 enum Request {
@@ -72,7 +72,7 @@ impl std::fmt::Debug for WorkerBackend {
     }
 }
 
-fn err(e: &mc_commands::CommandError) -> UiError {
+fn err(e: &mk_commands::CommandError) -> UiError {
     UiError::new(e.code(), e.to_string())
 }
 
@@ -86,7 +86,7 @@ fn secret(s: &UiSecret) -> Secret {
 fn security(
     session: &mut Session,
     op: SecurityOp,
-) -> Result<Option<String>, mc_commands::CommandError> {
+) -> Result<Option<String>, mk_commands::CommandError> {
     match op {
         SecurityOp::Encrypt { password, recovery } => session.encrypt(&password, recovery),
         SecurityOp::ChangePassword { current, new } => session
@@ -113,22 +113,22 @@ fn restore_previous(path: &std::path::Path) -> std::io::Result<()> {
     let mut damaged = path.as_os_str().to_owned();
     damaged.push(".damaged");
     std::fs::rename(path, &damaged)?;
-    std::fs::copy(mc_commands::prev_path(path), path)?;
+    std::fs::copy(mk_commands::prev_path(path), path)?;
     Ok(())
 }
 
 /// Give a session its network access (connectivity.md) once.
 fn networked(s: &mut Session) -> &mut Session {
     if s.connector_mut().is_none() {
-        s.set_connector(mc_connect::connector());
+        s.set_connector(mk_connect::connector());
     }
     s
 }
 
 fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
     let mut session: Option<Session> = None;
-    let mut net = mc_commands::connect::NetRunner::default();
-    let mut watcher = mc_watch::Watcher::new(std::time::Duration::from_secs(2));
+    let mut net = mk_commands::connect::NetRunner::default();
+    let mut watcher = mk_watch::Watcher::new(std::time::Duration::from_secs(2));
     while let Ok((req, reply)) = rx.recv() {
         // Background jobs belong to the book that started them.
         if matches!(
@@ -140,7 +140,7 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 | Request::OpenPrevious { .. }
                 | Request::Close
         ) {
-            net = mc_commands::connect::NetRunner::default();
+            net = mk_commands::connect::NetRunner::default();
         }
         let out = match req {
             Request::CreateProtected {
@@ -156,7 +156,7 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 "app",
                 &password,
                 recovery,
-                mc_commands::KdfParams::DEFAULT,
+                mk_commands::KdfParams::DEFAULT,
             )
             .map(|(s, key)| {
                 session = Some(s);
@@ -204,10 +204,10 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                             outcomes
                                 .iter()
                                 .map(|o| match o {
-                                    mc_watch::Outcome::Staged { file, .. } => {
+                                    mk_watch::Outcome::Staged { file, .. } => {
                                         format!("Imported {} for review.", file.display())
                                     }
-                                    mc_watch::Outcome::Failed { file, error } => {
+                                    mk_watch::Outcome::Failed { file, error } => {
                                         format!("Could not import {}: {error}", file.display())
                                     }
                                 })
@@ -448,7 +448,7 @@ impl Backend for WorkerBackend {
     }
 
     fn is_protected_file(&self, path: &str) -> Option<bool> {
-        mc_commands::book_kind(std::path::Path::new(path))
+        mk_commands::book_kind(std::path::Path::new(path))
             .ok()
             .map(|k| k == BookKind::Encrypted)
     }

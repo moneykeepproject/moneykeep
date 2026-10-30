@@ -1,0 +1,239 @@
+//! A book opened for one front end: the registry, the store and the acting user.
+//! Front ends that must not see the storage layer (the desktop UI) use this instead
+//! of holding a `Store` themselves.
+
+use std::path::Path;
+
+use mk_core::CommodityCode;
+use mk_store::{BookKind, KdfParams, Secret, Store};
+use serde_json::Value;
+
+use crate::{Actor, CommandError, CommandResult, FileReader, Registry};
+
+/// An open book plus the registry and actor that act on it.
+pub struct Session {
+    registry: Registry,
+    store: Store,
+    actor: Actor,
+    /// Key-derivation parameters for passwords set in this session.
+    kdf: KdfParams,
+}
+
+/// Whether the file at `path` is a plain or an encrypted book.
+pub fn book_kind(path: &Path) -> CommandResult<BookKind> {
+    Ok(mk_store::book_kind(path)?)
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("actor", &self.actor)
+            .finish()
+    }
+}
+
+impl Session {
+    /// Create a new book file.
+    pub fn create(path: &Path, name: &str, currency: &str, actor: &str) -> CommandResult<Self> {
+        let code = CommodityCode::new(currency.trim())?;
+        Ok(Self::wrap(Store::create(path, name, &code)?, actor))
+    }
+
+    /// Open an existing book file (a plain book; an encrypted one fails with
+    /// `password_required`).
+    pub fn open(path: &Path, actor: &str) -> CommandResult<Self> {
+        Ok(Self::wrap(Store::open(path)?, actor))
+    }
+
+    /// Open a book; the secret is used when the book is encrypted.
+    pub fn open_with(path: &Path, actor: &str, secret: Option<&Secret>) -> CommandResult<Self> {
+        Ok(Self::wrap(Store::open_with(path, secret)?, actor))
+    }
+
+    /// Create a new encrypted book. Returns the recovery key (display form) when one
+    /// was asked for. The creation is recorded as `book.encrypted`.
+    pub fn create_encrypted(
+        path: &Path,
+        name: &str,
+        currency: &str,
+        actor: &str,
+        password: &str,
+        recovery: bool,
+        kdf: KdfParams,
+    ) -> CommandResult<(Self, Option<String>)> {
+        let code = CommodityCode::new(currency.trim())?;
+        let (store, key) = Store::create_encrypted(path, name, &code, password, recovery, kdf)?;
+        let mut s = Self::wrap(store, actor);
+        s.kdf = kdf;
+        s.record(
+            "book.encrypted",
+            serde_json::json!({"recovery_key": recovery}),
+        )?;
+        Ok((s, key))
+    }
+
+    /// Use these key-derivation parameters for passwords set from now on (tests use
+    /// cheap ones; the default is [`KdfParams::DEFAULT`]).
+    pub fn set_kdf(&mut self, kdf: KdfParams) {
+        self.kdf = kdf;
+    }
+
+    fn record(&mut self, command: &str, args: Value) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        let command = command.to_owned();
+        self.store.write(|tx| -> CommandResult<()> {
+            tx.append_audit_record(&mk_store::AuditRecord {
+                actor: &actor,
+                command: &command,
+                args,
+                result: serde_json::json!({}),
+                before: None,
+                after: None,
+                undoes: None,
+                redoes: None,
+            })?;
+            Ok(())
+        })
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.store.is_encrypted()
+    }
+
+    pub fn has_recovery_key(&self) -> bool {
+        self.store.has_recovery_key()
+    }
+
+    /// Encrypt the open plain book in place; returns the recovery key once.
+    pub fn encrypt(&mut self, password: &str, recovery: bool) -> CommandResult<Option<String>> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.encrypt(password, recovery, self.kdf, &actor)?)
+    }
+
+    pub fn change_password(&mut self, current: &Secret, new: &str) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.change_password(current, new, self.kdf, &actor)?)
+    }
+
+    /// Replace (or add) the recovery key; returns the new key once.
+    pub fn new_recovery_key(&mut self, current: &Secret) -> CommandResult<String> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.new_recovery_key(current, &actor)?)
+    }
+
+    pub fn remove_recovery_key(&mut self, current: &Secret) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.remove_recovery_key(current, &actor)?)
+    }
+
+    /// Write a plain copy of the book to another path.
+    pub fn save_unencrypted_copy(&mut self, path: &Path) -> CommandResult<()> {
+        Ok(self.store.save_unencrypted_copy(path)?)
+    }
+
+    /// Turn the encrypted book back into a plain one in place.
+    pub fn remove_encryption(&mut self, current: &Secret) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        Ok(self.store.remove_encryption(current, &actor)?)
+    }
+
+    /// Check a password or recovery key against the open encrypted book.
+    pub fn verify_secret(&self, current: &Secret) -> CommandResult<()> {
+        Ok(self.store.verify(current)?)
+    }
+
+    /// Run `f` with the registry and store (front ends that drive a watcher pass on
+    /// the session's own book, e.g. an encrypted one that cannot be opened twice).
+    pub fn with_store<T>(&mut self, f: impl FnOnce(&Registry, &mut Store) -> T) -> T {
+        f(&self.registry, &mut self.store)
+    }
+
+    /// The book file's path.
+    pub fn path(&self) -> Option<&Path> {
+        self.store.path()
+    }
+
+    /// Make the next save of an encrypted book fail (tests).
+    pub fn fail_next_save_for_tests(&mut self) {
+        self.store.fail_next_save_for_tests();
+    }
+
+    /// A book held in memory (tests and previews).
+    pub fn in_memory(name: &str, currency: &str, actor: &str) -> CommandResult<Self> {
+        let code = CommodityCode::new(currency.trim())?;
+        Ok(Self::wrap(Store::in_memory(name, &code)?, actor))
+    }
+
+    fn wrap(store: Store, actor: &str) -> Self {
+        Self {
+            registry: Registry::with_builtins(),
+            store,
+            actor: Actor(actor.to_owned()),
+            kdf: KdfParams::DEFAULT,
+        }
+    }
+
+    /// Give bank-feed commands network and credential access.
+    pub fn set_connector(&mut self, c: crate::connect::Connector) {
+        self.registry.set_connector(c);
+    }
+
+    pub fn connector_mut(&mut self) -> Option<&mut crate::connect::Connector> {
+        self.registry.connector_mut()
+    }
+
+    /// Start a network command (see [`crate::connect::NetRunner`]).
+    pub fn net_start(
+        &mut self,
+        command: &str,
+        args: Value,
+    ) -> CommandResult<crate::connect::NetStep> {
+        self.registry
+            .net_start(&mut self.store, &self.actor, command, args)
+    }
+
+    /// Continue a network command with its answers.
+    pub fn net_resume(
+        &mut self,
+        fetched: crate::connect::Fetched,
+    ) -> CommandResult<crate::connect::NetStep> {
+        self.registry
+            .net_resume(&mut self.store, &self.actor, fetched)
+    }
+
+    /// Run a registry command as this session's actor.
+    pub fn invoke(&mut self, command: &str, args: Value) -> CommandResult<Value> {
+        self.registry
+            .invoke(&mut self.store, &self.actor, command, args)
+    }
+
+    /// Run a command with a file reader (for commands that accept a path).
+    pub fn invoke_with(
+        &mut self,
+        command: &str,
+        args: Value,
+        files: &dyn FileReader,
+    ) -> CommandResult<Value> {
+        self.registry
+            .invoke_with(&mut self.store, &self.actor, command, args, Some(files))
+    }
+
+    /// Hold this session's write lock while `f` runs (tests of the busy path).
+    pub fn hold_write_lock_for_tests(&mut self, f: impl FnOnce()) -> CommandResult<()> {
+        self.store.write(|_| -> CommandResult<()> {
+            f();
+            Ok(())
+        })
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor.0
+    }
+}
+
+/// `CommandError` is `Send`, so sessions can live on a worker thread.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<Session>();
+    assert_send::<CommandError>();
+};

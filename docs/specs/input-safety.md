@@ -46,7 +46,7 @@ outputs (CSV exports, terminal output, AI agent sessions, the UI).
   values are data. Profiles map fields to fields; rules compare strings and numbers.
 - No `eval`-like facility, scripting engine, dynamic library loading, or plug-in
   loading exists in the import or definition code paths (enforced by the `xtask`
-  layering check: the crates `mc-import` and the definitions module may not depend on
+  layering check: the crates `mk-import` and the definitions module may not depend on
   any scripting, dynamic-loading, process-spawning or HTTP crate; the check lists the
   denied crates).
 - The import and definition code paths perform **no file IO other than reading the
@@ -178,7 +178,7 @@ None of its own.
    payee is rejected at install (length limit).
 7. Committing a batch whose stored proposal was altered between review and commit
    (simulated) is aborted.
-8. The layering check fails if `mc-import` gains a dependency on a denied crate
+8. The layering check fails if `mk-import` gains a dependency on a denied crate
    (simulated in the check's own test).
 9. Migration v8 cleans an existing payee containing a bidi override and logs it.
 

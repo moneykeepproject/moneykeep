@@ -13,18 +13,18 @@ name = "moneykeep"
 path = "src/main.rs"
 
 [dependencies]
-mc-core.workspace = true
-mc-store.workspace = true
-mc-commands.workspace = true
-mc-connect.workspace = true
-mc-mcp.workspace = true
-mc-watch.workspace = true
+mk-core.workspace = true
+mk-store.workspace = true
+mk-commands.workspace = true
+mk-connect.workspace = true
+mk-mcp.workspace = true
+mk-watch.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 rpassword.workspace = true
 
 [dev-dependencies]
-mc-store.workspace = true
+mk-store.workspace = true
 tempfile.workspace = true
 
 [lints]

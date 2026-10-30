@@ -24,9 +24,9 @@ edit transactions quickly from the keyboard, review imports, and reconcile.
 
 ## Architecture
 
-- New crate `crates/mc-ui`: egui widgets and view logic. Depends on `mc-core` and
-  `mc-commands` only. No file or network IO.
-- New crate `crates/mc-watch`: the watched-folder loop moved out of the CLI so the app
+- New crate `crates/mk-ui`: egui widgets and view logic. Depends on `mk-core` and
+  `mk-commands` only. No file or network IO.
+- New crate `crates/mk-watch`: the watched-folder loop moved out of the CLI so the app
   and CLI share it. File IO allowed; no UI. The CLI's `watch` command uses it with
   unchanged behaviour.
 - New app `apps/moneykeep-app`: the `eframe` binary `moneykeep-app`. Owns file
@@ -42,7 +42,7 @@ edit transactions quickly from the keyboard, review imports, and reconcile.
   platform config directory as JSON, never inside the book and never containing
   financial data.
 - Layering rules in `xtask` are extended for the new crates; `rusqlite` stays in
-  `mc-store` only.
+  `mk-store` only.
 
 ## Visual design
 
@@ -183,7 +183,7 @@ Errors from commands are shown in the dialog.
   shown next to the switch. Turning a module off says it hides features without
   deleting data.
 - **Import**: match window (days), auto-commit, watched folder (folder picker) and
-  "Watch while MoneyKeep is open" (runs `mc-watch` on a background thread with actor
+  "Watch while MoneyKeep is open" (runs `mk-watch` on a background thread with actor
   `watch`; the Attention list updates when files arrive).
 - **Display** (per user, stored in app config): theme (system/light/dark), density.
 
@@ -242,8 +242,8 @@ and not required in CI.
 15. A busy book (another writer holds it) shows a clear "book is busy" message rather
     than failing silently.
 16. The app never calls SQLite directly: a layering test confirms `moneykeep-app` and
-    `mc-ui` do not depend on `rusqlite` (already enforced by xtask; add the rule).
-17. `moneykeep watch` (CLI) still passes its existing tests after moving to `mc-watch`.
+    `mk-ui` do not depend on `rusqlite` (already enforced by xtask; add the rule).
+17. `moneykeep watch` (CLI) still passes its existing tests after moving to `mk-watch`.
 
 ## Clean-room check
 
@@ -1441,7 +1441,7 @@ reading and writing it in F.
 ### Implementation notes (behaviour, not code)
 
 - One shared formatter/reader for all screens, so the rules above are identical
-  everywhere; pure date logic belongs below the UI (no IO), the widget in `mc-ui`.
+  everywhere; pure date logic belongs below the UI (no IO), the widget in `mk-ui`.
 - Fields keep the text the user typed until it is valid; commands always receive
   ISO dates.
 

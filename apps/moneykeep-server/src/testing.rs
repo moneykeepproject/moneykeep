@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use mc_capture_api::{NewExpense, PairResponse, PairingCode, ReceiptCreated};
+use mk_capture_api::{NewExpense, PairResponse, PairingCode, ReceiptCreated};
 
 use crate::{Clock, Config, KeyHome, Options, Running};
 

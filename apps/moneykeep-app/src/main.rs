@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
-use mc_ui::{App, AppEvent};
+use mk_ui::{App, AppEvent};
 
 struct DesktopApp {
     app: App,
@@ -33,7 +33,7 @@ struct DesktopApp {
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = config::load();
-        mc_ui::theme::apply(&cc.egui_ctx, config.theme);
+        mk_ui::theme::apply(&cc.egui_ctx, config.theme);
         let worker = backend::WorkerBackend::start();
         let watch_handle = worker.watch_handle();
         let mut app = App::new(Box::new(worker), config);
@@ -234,7 +234,7 @@ impl DesktopApp {
                     .add_filter("Receipt", &["png", "jpg", "jpeg", "pdf", "heic", "heif"])
                     .pick_files()
                     .unwrap_or_default();
-                let picked: Vec<mc_ui::PickedFile> = files
+                let picked: Vec<mk_ui::PickedFile> = files
                     .iter()
                     .map(|p| {
                         let name = p
@@ -244,13 +244,13 @@ impl DesktopApp {
                             .to_owned();
                         // Larger files are refused without reading them.
                         let too_big =
-                            std::fs::metadata(p).is_ok_and(|m| m.len() > mc_ui::MAX_RECEIPT_BYTES);
+                            std::fs::metadata(p).is_ok_and(|m| m.len() > mk_ui::MAX_RECEIPT_BYTES);
                         let bytes = if too_big {
-                            Err(mc_ui::TOO_BIG.to_owned())
+                            Err(mk_ui::TOO_BIG.to_owned())
                         } else {
                             std::fs::read(p).map_err(|e| format!("Cannot read the file: {e}"))
                         };
-                        mc_ui::PickedFile { name, bytes }
+                        mk_ui::PickedFile { name, bytes }
                     })
                     .collect();
                 if !picked.is_empty() {
@@ -349,16 +349,16 @@ impl DesktopApp {
         let spawned = std::thread::Builder::new()
             .name("moneykeep-watch".into())
             .spawn(move || {
-                let result = mc_watch::watch_book(
+                let result = mk_watch::watch_book(
                     std::path::Path::new(&path),
                     std::time::Duration::from_secs(2),
                     &flag,
                     |o| {
                         let text = match o {
-                            mc_watch::Outcome::Staged { file, .. } => {
+                            mk_watch::Outcome::Staged { file, .. } => {
                                 format!("Imported {} for review.", file.display())
                             }
-                            mc_watch::Outcome::Failed { file, error } => {
+                            mk_watch::Outcome::Failed { file, error } => {
                                 format!("Could not import {}: {error}", file.display())
                             }
                         };
@@ -448,12 +448,12 @@ impl eframe::App for DesktopApp {
 /// executable's file icon is not embedded: that needs a resource compiler at build
 /// time, rc.exe or windres, which the Linux CI build does not have.)
 fn base_viewport() -> egui::ViewportBuilder {
-    let side = mc_ui::APP_ICON_SIZE;
+    let side = mk_ui::APP_ICON_SIZE;
     egui::ViewportBuilder::default()
         .with_title("MoneyKeep")
         .with_drag_and_drop(true)
         .with_icon(egui::IconData {
-            rgba: mc_ui::app_icon_rgba(side),
+            rgba: mk_ui::app_icon_rgba(side),
             width: side,
             height: side,
         })
@@ -461,7 +461,7 @@ fn base_viewport() -> egui::ViewportBuilder {
 
 fn main() -> eframe::Result {
     let saved = config::load().window.unwrap_or(window::DEFAULT);
-    let screens: Arc<std::sync::Mutex<Option<Vec<mc_ui::ScreenRect>>>> =
+    let screens: Arc<std::sync::Mutex<Option<Vec<mk_ui::ScreenRect>>>> =
         Arc::new(std::sync::Mutex::new(None));
     let hook_screens = Arc::clone(&screens);
     let options = eframe::NativeOptions {

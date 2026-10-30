@@ -112,11 +112,11 @@ fn wasm_build() -> Result<(), String> {
 }
 
 /// mobile-capture.md revision 3: write the phone app's icons (the calculator
-/// drawing, crates/mc-ui) into apps/moneykeep-capture/web/icons.
+/// drawing, crates/mk-ui) into apps/moneykeep-capture/web/icons.
 fn capture_icons() -> Result<(), String> {
     println!("==> capture icons");
     let status = Command::new(env!("CARGO"))
-        .args(["test", "-p", "mc-ui", "--test", "capture_icons"])
+        .args(["test", "-p", "mk-ui", "--test", "capture_icons"])
         .env("MC_UPDATE_ICONS", "1")
         .status()
         .map_err(|e| format!("failed to start cargo: {e}"))?;

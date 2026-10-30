@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::UserEvent;
-use mc_ui::{ScreenRect, WindowState};
+use mk_ui::{ScreenRect, WindowState};
 use winit::application::ApplicationHandler;
 use winit::event_loop::ActiveEventLoop;
 
@@ -51,7 +51,7 @@ pub fn restore(
     saved: &WindowState,
     screens: &[ScreenRect],
 ) -> egui::ViewportBuilder {
-    let p = mc_ui::place_window(saved, screens);
+    let p = mk_ui::place_window(saved, screens);
     #[allow(clippy::cast_precision_loss)]
     let mut b = builder
         .with_inner_size([p.width as f32, p.height as f32])
@@ -82,16 +82,16 @@ pub fn current(ctx: &egui::Context, last: WindowState) -> WindowState {
     }
     s.maximized = false;
     if let Some(r) = info.inner_rect {
-        let w = mc_ui::to_pixels(r.width(), zoom);
-        let h = mc_ui::to_pixels(r.height(), zoom);
+        let w = mk_ui::to_pixels(r.width(), zoom);
+        let h = mk_ui::to_pixels(r.height(), zoom);
         if w > 0 && h > 0 {
             s.width = u32::try_from(w).unwrap_or(s.width);
             s.height = u32::try_from(h).unwrap_or(s.height);
         }
     }
     if let Some(r) = info.outer_rect {
-        s.x = Some(mc_ui::to_pixels(r.min.x, zoom));
-        s.y = Some(mc_ui::to_pixels(r.min.y, zoom));
+        s.x = Some(mk_ui::to_pixels(r.min.x, zoom));
+        s.y = Some(mk_ui::to_pixels(r.min.y, zoom));
     }
     s
 }

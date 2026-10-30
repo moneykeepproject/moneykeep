@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use mc_capture_api::{
+use mk_capture_api::{
     AUTH_BACKOFF_SECS, AUTH_FAILURES_PER_MINUTE, REQUESTS_PER_MINUTE, UPLOAD_BYTES_PER_DAY,
 };
 

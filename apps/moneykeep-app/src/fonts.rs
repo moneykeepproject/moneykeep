@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use mc_ui::{FontBytes, FontInfo, FontProvider};
+use mk_ui::{FontBytes, FontInfo, FontProvider};
 
 pub struct SystemFonts {
     db: fontdb::Database,

@@ -1,7 +1,7 @@
 # Spec: Phone capture — capture server, WASM client, Cloudflare Tunnel and Pages (Phase 6b)
 
 - **Area / module:** `expenses` (phone capture); new apps `moneykeep-server` and
-  `moneykeep-capture` (WASM); shared crate `mc-capture-api`
+  `moneykeep-capture` (WASM); shared crate `mk-capture-api`
 - **Spec writer:** Claude session 2026-10-23 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-23
 - **Status:** draft
@@ -50,14 +50,14 @@ Phone browser ──HTTPS──> Cloudflare Pages site (WASM client + /api/* Fun
 
 ### Crates and apps
 
-- `crates/mc-capture-api`: the request/response types (serde), limits and validation
+- `crates/mk-capture-api`: the request/response types (serde), limits and validation
   shared by server, desktop and client. No IO. Compiles for wasm32.
-- `apps/moneykeep-server`: headless binary. Only crate besides `mc-connect` and the
+- `apps/moneykeep-server`: headless binary. Only crate besides `mk-connect` and the
   apps allowed to do network IO (xtask layering/denied-crate rules extended). It does
-  not depend on `mc-store` or `mc-commands`.
+  not depend on `mk-store` or `mk-commands`.
 - `apps/moneykeep-capture`: eframe web app (wasm32-unknown-unknown) built with Trunk
   into `dist/`, plus `web/functions/api/[[path]].js` (the Pages Function) and
-  `web/_headers` (security headers). Depends on `mc-capture-api` only (and egui,
+  `web/_headers` (security headers). Depends on `mk-capture-api` only (and egui,
   eframe, wasm-bindgen, web-sys, js-sys).
 
 ## Behaviour
@@ -102,7 +102,7 @@ Phone browser ──HTTPS──> Cloudflare Pages site (WASM client + /api/* Fun
 | `POST /pair` {code, device_name} | Exchanges a one-time pairing code (see desktop) for a device token. Code: 8 characters from an unambiguous alphabet, valid 10 minutes, single use, 5 wrong tries invalidate it. No bearer token needed (Access JWT still required) |
 | `GET /lists` | Categories, paid-with choices, recent merchants (≤ 200), tag lists, base currency, book profile name |
 | `POST /receipts` (body: image bytes; `Content-Type` image/jpeg or image/png; ≤ max_receipt_mb) | Stores an uploaded receipt; returns `receipt_id`. The server decodes, auto-rotates, **strips all metadata incl. GPS**, limits to 2,400 px, re-encodes (as `expenses.md`); refuses anything else with a clear message |
-| `POST /expenses` {client_id (UUID), date, merchant, amount, category?, paid_with?, purpose?, tags?, receipt_ids[]} | Creates a submission; `client_id` makes retries idempotent. Fields validated by `mc-capture-api` (lengths, amount > 0 with ≤ 2 decimals, date within ±400 days of today) |
+| `POST /expenses` {client_id (UUID), date, merchant, amount, category?, paid_with?, purpose?, tags?, receipt_ids[]} | Creates a submission; `client_id` makes retries idempotent. Fields validated by `mk-capture-api` (lengths, amount > 0 with ≤ 2 decimals, date within ±400 days of today) |
 | `GET /expenses` | This device's submissions not yet collected, plus the last 50 collected (status `waiting` / `collected`, collected time) |
 | `PATCH /expenses/{id}`, `DELETE /expenses/{id}` | Only while `waiting` |
 | `DELETE /receipts/{id}` | Only while not part of a collected submission |

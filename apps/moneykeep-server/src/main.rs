@@ -41,7 +41,7 @@ enum Cmd {
         team_domain: String,
         #[arg(long)]
         aud: String,
-        #[arg(long, default_value = mc_capture_api::DEFAULT_LISTEN)]
+        #[arg(long, default_value = mk_capture_api::DEFAULT_LISTEN)]
         listen: String,
         #[arg(long)]
         client_url: Option<String>,

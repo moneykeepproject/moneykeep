@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use mc_capture_api::{
+use mk_capture_api::{
     ACK_RETENTION_SECS, COLLECTED_SHOWN, Device, ExpenseFields, InboxItem, ReceiptMeta, Submission,
     SubmissionStatus,
 };

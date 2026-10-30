@@ -7,7 +7,7 @@
 //! [`Storage`] trait (IndexedDB in the browser, a map in tests).
 
 use base64::Engine;
-use mc_capture_api::{ExpenseFields, ExpensePatch, NewExpense};
+use mk_capture_api::{ExpenseFields, ExpensePatch, NewExpense};
 use serde::{Deserialize, Serialize};
 
 /// First retry delay; it doubles per failure up to [`MAX_BACKOFF_MS`].
@@ -349,7 +349,7 @@ impl Outbox {
             Outcome::Unpaired => {
                 self.unpaired = true;
                 if let Some(item) = self.items.get_mut(pos) {
-                    item.last_error = Some(mc_capture_api::msg::DISCONNECTED.into());
+                    item.last_error = Some(mk_capture_api::msg::DISCONNECTED.into());
                 }
             }
         }
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(o.next_action(0, true), None);
         assert_eq!(
             o.items[1].last_error.as_deref(),
-            Some(mc_capture_api::msg::DISCONNECTED)
+            Some(mk_capture_api::msg::DISCONNECTED)
         );
         o.paired();
         let a = o.next_action(0, true).unwrap();
@@ -575,6 +575,6 @@ mod tests {
         assert_eq!(o.next_action(0, true), None);
         assert_eq!(backoff_ms(1), BASE_BACKOFF_MS);
         assert_eq!(backoff_ms(40), MAX_BACKOFF_MS);
-        assert!(mc_capture_api::is_uuid(&uuid_from([9; 16])));
+        assert!(mk_capture_api::is_uuid(&uuid_from([9; 16])));
     }
 }

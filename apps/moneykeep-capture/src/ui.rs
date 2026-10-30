@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use egui::{RichText, Ui};
-use mc_capture_api::{
+use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
     SubmissionStatus, Tags, msg,
 };

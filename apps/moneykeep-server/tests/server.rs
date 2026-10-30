@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use mc_capture_api::{ExpenseFields, NewExpense};
+use mk_capture_api::{ExpenseFields, NewExpense};
 use moneykeep_server::testing::call;
 use moneykeep_server::{Clock, Config, HttpCerts, KeyHome, Options, PhoneApp, Running};
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair, RsaPublicKeyComponents};
@@ -273,18 +273,18 @@ fn photo(w: u32, h: u32) -> Vec<u8> {
         x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
         data.push((x >> 16) as u8);
     }
-    let img = mc_import::image::Rgb {
+    let img = mk_import::image::Rgb {
         width: w,
         height: h,
         data,
     };
-    let jpeg = mc_import::jpeg::encode_jpeg(&img, 85).unwrap();
-    mc_import::receipt::with_test_exif(&jpeg, 6)
+    let jpeg = mk_import::jpeg::encode_jpeg(&img, 85).unwrap();
+    mk_import::receipt::with_test_exif(&jpeg, 6)
 }
 
 fn expense(client: &str, amount: &str, receipts: &[String]) -> Value {
-    json!({"client_id": client, "date": mc_capture_api::format_date(
-        mc_capture_api::today_from_unix(Clock::default().now(), 0)),
+    json!({"client_id": client, "date": mk_capture_api::format_date(
+        mk_capture_api::today_from_unix(Clock::default().now(), 0)),
         "merchant": "Zebra Stationers Unique", "amount": amount, "receipt_ids": receipts})
 }
 
@@ -445,7 +445,7 @@ fn at04_revoked_device() {
     assert_eq!(s, 401);
     let v: Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["error"]["code"], "not_paired");
-    assert_eq!(v["error"]["message"], mc_capture_api::msg::DISCONNECTED);
+    assert_eq!(v["error"]["message"], mk_capture_api::msg::DISCONNECTED);
     let (_, b) = t.desktop("GET", "/devices", None);
     assert!(b.windows(2).any(|w| w == b"[]"));
 }
@@ -483,7 +483,7 @@ fn png_bomb() -> Vec<u8> {
     chunk(&mut out, b"IHDR", &ihdr);
     let zeros = vec![0u8; 4 * 1024 * 1024];
     let mut z = vec![0x78, 0x9C];
-    z.extend(mc_import::image::deflate(&zeros));
+    z.extend(mk_import::image::deflate(&zeros));
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
     out
@@ -520,7 +520,7 @@ fn at05_uploads() {
     assert_eq!(t.upload(&token, "application/pdf", b"%PDF-1.4").0, 415);
     let (s, v) = t.upload(&token, "image/heic", b"\0\0\0\x18ftypheic");
     assert_eq!(s, 415);
-    assert_eq!(v["error"]["message"], mc_capture_api::msg::PHOTO_TYPE);
+    assert_eq!(v["error"]["message"], mk_capture_api::msg::PHOTO_TYPE);
 }
 
 /// AT6: the same `client_id` twice creates one submission.
@@ -547,7 +547,7 @@ fn at06_idempotent_submissions() {
 fn at07_field_validation() {
     let t = start();
     let token = t.pair();
-    let today = mc_capture_api::today_from_unix(t.clock.now(), 0);
+    let today = mk_capture_api::today_from_unix(t.clock.now(), 0);
     let cases = [
         (json!({"amount": "0"}), "The amount must be more than zero."),
         (
@@ -559,7 +559,7 @@ fn at07_field_validation() {
             "Purpose can be at most 500 characters.",
         ),
         (
-            json!({"date": mc_capture_api::format_date(today + 730)}),
+            json!({"date": mk_capture_api::format_date(today + 730)}),
             "The date must be within 400 days of today.",
         ),
     ];
@@ -681,7 +681,7 @@ fn inbox_full() {
         let (s, v) = t.upload(&token, "image/jpeg", &photo(1600, 1200));
         last = s;
         if s == 507 {
-            assert_eq!(v["error"]["message"], mc_capture_api::msg::STORAGE_FULL);
+            assert_eq!(v["error"]["message"], mk_capture_api::msg::STORAGE_FULL);
             break;
         }
     }

@@ -1,7 +1,7 @@
 # Spec: Connectivity, part 3 — OFX Direct Connect and SnapTrade brokerage feeds (Phase 5c)
 
 - **Area / module:** `bank-feeds` (OFX Direct Connect for bank and card accounts),
-  `investments` (OFX investment statements, SnapTrade); providers in `mc-connect`
+  `investments` (OFX investment statements, SnapTrade); providers in `mk-connect`
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
 - **Status:** draft

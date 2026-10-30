@@ -511,7 +511,7 @@ impl Probe for HttpProbe {
         let Ok(config) = crate::Config::parse(&text) else {
             return false;
         };
-        let url = format!("http://{}{}", config.listen, mc_capture_api::HEALTH_PATH);
+        let url = format!("http://{}{}", config.listen, mk_capture_api::HEALTH_PATH);
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .http_status_as_error(false)

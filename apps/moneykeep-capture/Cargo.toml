@@ -16,7 +16,7 @@ name = "moneykeep-capture"
 path = "src/main.rs"
 
 [dependencies]
-mc-capture-api.workspace = true
+mk-capture-api.workspace = true
 base64.workspace = true
 egui.workspace = true
 serde.workspace = true

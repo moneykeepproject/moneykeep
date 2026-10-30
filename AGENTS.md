@@ -29,13 +29,13 @@ version, which you must follow:
 
 ## 2. Architecture rules
 
-- **One command registry.** Every user-visible action is a command in `mc-commands`.
+- **One command registry.** Every user-visible action is a command in `mk-commands`.
   GUI, CLI, JSON control channel and MCP server all call the same commands. Do not add
   behaviour that only one front end can reach.
 - **Layering is enforced** by `cargo xtask layering` (see `xtask/src/layering.rs`):
-  `mc-core` depends on no other workspace crate and does no IO; storage, commands and
+  `mk-core` depends on no other workspace crate and does no IO; storage, commands and
   apps sit above it. Front ends never talk to SQLite directly.
-- **Money is exact.** Use `mc_core::Money` (backed by `rust_decimal`). Floating-point
+- **Money is exact.** Use `mk_core::Money` (backed by `rust_decimal`). Floating-point
   arithmetic is denied by clippy (`float_arithmetic`).
 - **No panics in shipped code.** `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`
   are denied. Return `Result`. Tests may opt out locally with
@@ -61,14 +61,14 @@ Run `cargo xtask ci` before every commit. It must pass.
 | Path | What |
 |---|---|
 | `apps/moneykeep-cli` | CLI front end, including the `mcp` subcommand |
-| `crates/mc-core` | Money, ids, dates, ledger types, errors. Pure data, no IO |
-| `crates/mc-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
-| `crates/mc-mcp` | MCP server over stdio (registry commands as tools) |
-| `crates/mc-watch` | Watched-folder importer shared by the CLI and the app (file IO, no UI) |
-| `crates/mc-ui` | egui views and widgets; talks to the book only through registry commands |
+| `crates/mk-core` | Money, ids, dates, ledger types, errors. Pure data, no IO |
+| `crates/mk-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
+| `crates/mk-mcp` | MCP server over stdio (registry commands as tools) |
+| `crates/mk-watch` | Watched-folder importer shared by the CLI and the app (file IO, no UI) |
+| `crates/mk-ui` | egui views and widgets; talks to the book only through registry commands |
 | `apps/moneykeep-app` | Desktop app (eframe): window, file dialogs, drag and drop, config, worker thread |
-| `crates/mc-store` | SQLite schema, migrations, audit log |
-| `crates/mc-commands` | Command registry and built-in commands |
+| `crates/mk-store` | SQLite schema, migrations, audit log |
+| `crates/mk-commands` | Command registry and built-in commands |
 | `xtask` | CI tasks and the layering check |
 | `docs/clean-room.md` | The protocol, role roster, contamination log |
 | `docs/specs/` | Behaviour specs (the only input for implementers) |

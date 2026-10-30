@@ -11,14 +11,14 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use mc_watch as watch;
+use mk_watch as watch;
 
 use clap::{Parser, Subcommand};
-use mc_commands::{
+use mk_commands::{
     Actor, BookKind, CommandError, FileReader, KdfParams, Registry, Secret, Session,
 };
-use mc_core::CommodityCode;
-use mc_store::Store;
+use mk_core::CommodityCode;
+use mk_store::Store;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -233,7 +233,7 @@ struct Secrets {
     new_password_file: Option<PathBuf>,
 }
 
-fn store_err(e: mc_store::StoreError) -> Value {
+fn store_err(e: mk_store::StoreError) -> Value {
     CommandError::from(e).to_json()
 }
 
@@ -270,7 +270,7 @@ impl Secrets {
                 .map_err(|e| error("io", e))?;
             return Ok(self.wrap(p));
         }
-        Err(store_err(mc_store::StoreError::PasswordRequired))
+        Err(store_err(mk_store::StoreError::PasswordRequired))
     }
 
     /// A new password: --new-password-file, or asked twice on a terminal.
@@ -296,7 +296,7 @@ impl Secrets {
 
     /// Open a book, asking for the secret only when it is encrypted.
     fn secret_for(&self, path: &Path) -> Result<Option<Secret>, Value> {
-        match mc_store::book_kind(path) {
+        match mk_store::book_kind(path) {
             Ok(BookKind::Encrypted) => Ok(Some(self.current(path)?)),
             _ => Ok(None),
         }
@@ -317,7 +317,7 @@ impl Secrets {
 /// The registry with network access for bank feeds (connectivity.md).
 fn networked() -> Registry {
     let mut r = Registry::with_builtins();
-    r.set_connector(mc_connect::connector());
+    r.set_connector(mk_connect::connector());
     r
 }
 
@@ -481,7 +481,7 @@ fn run(cli: Cli) -> Result<Value, Value> {
         }
         Cmd::Mcp { path, read_only } => {
             let store = s.store(&path)?;
-            let mut server = mc_mcp::Server::with_registry(networked(), store, read_only);
+            let mut server = mk_mcp::Server::with_registry(networked(), store, read_only);
             let stdin = std::io::stdin();
             server
                 .serve(stdin.lock(), std::io::stdout().lock())
@@ -583,7 +583,7 @@ fn run_watch(
                 Ok(v) => json!({ "feeds": v }),
                 Err(e) => json!({ "feeds": e.to_json() }),
             };
-            eprintln!("{}", mc_core::text::terminal_safe(&v.to_string()));
+            eprintln!("{}", mk_core::text::terminal_safe(&v.to_string()));
             all.push(v);
         }
         let outcomes = watcher
@@ -603,7 +603,7 @@ fn run_watch(
                 }
             };
             // Progress goes to stderr; stdout carries the final JSON only.
-            eprintln!("{}", mc_core::text::terminal_safe(&v.to_string()));
+            eprintln!("{}", mk_core::text::terminal_safe(&v.to_string()));
             all.push(v);
         }
         if once && watcher_idle(&watcher) {
@@ -625,7 +625,7 @@ fn error(code: &str, e: impl std::fmt::Display) -> Value {
 /// JSON for the terminal: text from the books is filtered so no control or
 /// bidirectional formatting character reaches it (input-safety.md R6).
 fn pretty(v: &Value) -> String {
-    mc_core::text::terminal_safe(&serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
+    mk_core::text::terminal_safe(&serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
 }
 
 #[cfg(test)]

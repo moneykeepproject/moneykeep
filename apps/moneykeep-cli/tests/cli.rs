@@ -196,13 +196,13 @@ fn second_writer_gets_a_clear_busy_error() {
     let book_s = book.to_str().unwrap();
     run_ok(&["init", book_s]);
     // Hold a write lock from another connection, as a running MCP server mid-write would.
-    let mut holder = mc_store::Store::open(&book).unwrap();
+    let mut holder = mk_store::Store::open(&book).unwrap();
     let out = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         scope.spawn(move || {
             holder
-                .write(|_| -> mc_store::StoreResult<()> {
+                .write(|_| -> mk_store::StoreResult<()> {
                     tx.send(()).unwrap();
                     done_rx.recv().unwrap();
                     Ok(())
@@ -309,14 +309,14 @@ fn import_subcommand_reads_a_path() {
 
 fn encrypted_book(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("locked.moneykeep");
-    let (mut s, _) = mc_commands::Session::create_encrypted(
+    let (mut s, _) = mk_commands::Session::create_encrypted(
         &path,
         "Locked",
         "USD",
         "test",
         "correct horse battery",
         false,
-        mc_store::KdfParams::TEST,
+        mk_store::KdfParams::TEST,
     )
     .unwrap();
     s.invoke(

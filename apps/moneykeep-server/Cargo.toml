@@ -16,10 +16,10 @@ name = "moneykeep-server"
 path = "src/main.rs"
 
 [dependencies]
-mc-capture-api.workspace = true
+mk-capture-api.workspace = true
 # Receipt pictures: safe decoding, upright turning, metadata removal and re-encoding
 # (pure code, no IO).
-mc-import.workspace = true
+mk-import.workspace = true
 base64.workspace = true
 chacha20poly1305.workspace = true
 clap.workspace = true
@@ -34,7 +34,7 @@ zeroize.workspace = true
 tiny_http = { version = "0.12", default-features = false }
 # RS256 signature checks of Cloudflare Access tokens.
 ring = { version = "0.17", default-features = false }
-# Fetching the Access certificates over HTTPS (same stack as mc-connect).
+# Fetching the Access certificates over HTTPS (same stack as mk-connect).
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
@@ -47,7 +47,7 @@ windows-service = "0.8"
 
 [dev-dependencies]
 tempfile.workspace = true
-mc-import.workspace = true
+mk-import.workspace = true
 
 [lints]
 workspace = true

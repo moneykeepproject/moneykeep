@@ -351,7 +351,7 @@ async fn prepare(file: web_sys::File) -> Result<PickedPhoto, String> {
         Err(_) => Vec::new(),
     };
     photo::check_type(&file.type_(), &file.name(), &head).map_err(str::to_owned)?;
-    let bad = || mc_capture_api::msg::PHOTO_TYPE.to_owned();
+    let bad = || mk_capture_api::msg::PHOTO_TYPE.to_owned();
     let doc = web_sys::window()
         .and_then(|w| w.document())
         .ok_or_else(bad)?;

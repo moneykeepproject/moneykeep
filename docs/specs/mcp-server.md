@@ -19,7 +19,7 @@
 | 8 | Standard | MCP 2026-07-28 stdio transport — https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio.md | Framing, no server-to-client requests, shutdown, backward-compatibility probe |
 | 9 | Standard | MCP 2025-11-25 and earlier lifecycle (`initialize` handshake) — https://modelcontextprotocol.io/specification/2025-11-25 | Legacy era support |
 | 10 | Standard | JSON Schema 2020-12 — https://json-schema.org/ | Tool input schemas |
-| 11 | Design | MoneyKeep plan ("one command registry"), Phase 0/1 `mc-commands` | |
+| 11 | Design | MoneyKeep plan ("one command registry"), Phase 0/1 `mk-commands` | |
 
 ## Purpose
 

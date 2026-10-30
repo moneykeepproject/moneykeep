@@ -4,7 +4,7 @@
 //! browser cannot draw are refused with a message. The canvas work itself is in the
 //! browser layer; the decisions are here so they can be tested natively.
 
-use mc_capture_api::{MAX_PHOTO_SIDE, fit_within, msg};
+use mk_capture_api::{MAX_PHOTO_SIDE, fit_within, msg};
 
 /// JPEG quality passed to `canvas.toBlob` (HTML Living Standard: 0.0–1.0).
 pub const JPEG_QUALITY: f64 = 0.85;

@@ -526,7 +526,11 @@ fn old_install() -> OldInstall {
     std::fs::create_dir_all(&old_install).unwrap();
     std::fs::write(old_install.join(services::program_name()), b"OLD").unwrap();
     std::fs::create_dir_all(old_data.join("inbox")).unwrap();
-    std::fs::write(old_data.join("server.toml"), b"listen = \"127.0.0.1:8787\"\n").unwrap();
+    std::fs::write(
+        old_data.join("server.toml"),
+        b"listen = \"127.0.0.1:8787\"\n",
+    )
+    .unwrap();
     std::fs::write(old_data.join("inbox.key"), b"KEY").unwrap();
     std::fs::write(old_data.join("inbox/receipt-1.jpg"), vec![7u8; 4096]).unwrap();
     std::fs::write(old_data.join("setup-plan.json"), b"{}").unwrap();
@@ -587,14 +591,20 @@ fn branding_at8_update_migrates_the_old_name_installation() {
     assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
     assert_eq!(sm.server_state(), State::Running);
     let installed = sm.log.borrow()[0].clone();
-    assert!(installed.contains(&format!("--data {}", o.new_data.display())), "{installed}");
+    assert!(
+        installed.contains(&format!("--data {}", o.new_data.display())),
+        "{installed}"
+    );
     assert!(installed.contains("--key-file --allow-lan"), "{installed}");
     assert_eq!(std::fs::read(o.new_data.join("inbox.key")).unwrap(), b"KEY");
     assert_eq!(
         std::fs::read(o.new_data.join("inbox/receipt-1.jpg")).unwrap(),
         vec![7u8; 4096]
     );
-    assert!(!o.new_data.join("setup-plan.json").exists(), "hand-over files stay behind");
+    assert!(
+        !o.new_data.join("setup-plan.json").exists(),
+        "hand-over files stay behind"
+    );
     // Old removed.
     assert_eq!(
         *o.old_sm.log.borrow(),
@@ -603,7 +613,10 @@ fn branding_at8_update_migrates_the_old_name_installation() {
     assert_eq!(o.old_sm.server_state(), State::NotInstalled);
     assert!(!o.old_data.exists());
     assert!(!o.old_install.exists());
-    assert!(!o.work.path().join("old-name").exists(), "empty parent removed");
+    assert!(
+        !o.work.path().join("old-name").exists(),
+        "empty parent removed"
+    );
     assert!(
         r.actions.iter().any(|a| a.contains("MoneyKeepCapture")),
         "{:?}",
@@ -612,7 +625,12 @@ fn branding_at8_update_migrates_the_old_name_installation() {
     // A later Update server is an ordinary update.
     let again = migrate(&o, &sm, &exe);
     assert!(again.ok, "{again:?}");
-    assert!(again.actions.iter().any(|a| a == "capture server updated and running"));
+    assert!(
+        again
+            .actions
+            .iter()
+            .any(|a| a == "capture server updated and running")
+    );
 }
 
 /// branding.md AT8: when the new server does not answer, the new service and the
@@ -629,7 +647,11 @@ fn branding_at8_failed_migration_restores_the_old_service() {
     let e = r.error.unwrap();
     assert!(e.contains("did not answer its health check"), "{e}");
     assert!(e.contains("started again"), "{e}");
-    assert_eq!(sm.server_state(), State::NotInstalled, "new service removed");
+    assert_eq!(
+        sm.server_state(),
+        State::NotInstalled,
+        "new service removed"
+    );
     assert_eq!(
         *o.old_sm.log.borrow(),
         ["stop_server".to_owned(), "start_server".to_owned()]

@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mk_core::{brand, legacy};
 use mk_core::text::{is_bidi, is_control, is_invisible, mixed_script, nfc};
+use mk_core::{brand, legacy};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -917,7 +917,9 @@ fn header_string(
 fn parse_header(root: &Map<String, Value>, p: &mut Problems) -> Header {
     // The format key; files made before the rename carry the old key (branding.md
     // step 4), with the same format versions.
-    let key = if root.contains_key(brand::DEFINITION_HEADER) || !root.contains_key(legacy::DEFINITION_HEADER) {
+    let key = if root.contains_key(brand::DEFINITION_HEADER)
+        || !root.contains_key(legacy::DEFINITION_HEADER)
+    {
         brand::DEFINITION_HEADER
     } else {
         legacy::DEFINITION_HEADER
@@ -1529,7 +1531,10 @@ pub fn write_definition(
     out.push_str(
         "# comments. Install it from Settings > Definitions; every install is reviewed.\n",
     );
-    out.push_str(&format!("{} = {FORMAT_VERSION}\n", brand::DEFINITION_HEADER));
+    out.push_str(&format!(
+        "{} = {FORMAT_VERSION}\n",
+        brand::DEFINITION_HEADER
+    ));
     out.push_str(&format!("id = {}\n", toml_string(&header.id)));
     out.push_str(&format!("version = {}\n", toml_string(&header.version)));
     out.push_str(&format!("name = {}\n", toml_string(&header.name)));
@@ -1662,18 +1667,25 @@ account = "Expenses:Food"
         let d = parse_definition(old.as_bytes()).unwrap();
         assert_eq!(d.items.len(), 2);
         let written = write_definition(&d.header, &d.items, &d.extensions);
-        assert!(written.contains("\nmoneykeep_definition = 1\n"), "{written}");
+        assert!(
+            written.contains("\nmoneykeep_definition = 1\n"),
+            "{written}"
+        );
         assert!(!written.contains(legacy::DEFINITION_HEADER));
         let newer = GOOD.replace(
             "moneykeep_definition = 1",
             &format!("{} = 2", legacy::DEFINITION_HEADER),
         );
         let e = parse_definition(newer.as_bytes()).unwrap_err();
-        assert!(e.iter().any(|m| m.contains("made for a newer MoneyKeep")), "{e:?}");
+        assert!(
+            e.iter().any(|m| m.contains("made for a newer MoneyKeep")),
+            "{e:?}"
+        );
         let none = GOOD.replace("moneykeep_definition = 1\n", "");
         let e = parse_definition(none.as_bytes()).unwrap_err();
         assert!(
-            e.iter().any(|m| m.contains("moneykeep_definition: required")),
+            e.iter()
+                .any(|m| m.contains("moneykeep_definition: required")),
             "{e:?}"
         );
     }

@@ -31,13 +31,8 @@ struct T {
 
 fn start(set_up: bool) -> T {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Session::create(
-        &dir.path().join("p.moneykeep"),
-        "Phone Books",
-        "USD",
-        "app",
-    )
-    .unwrap();
+    let mut s =
+        Session::create(&dir.path().join("p.moneykeep"), "Phone Books", "USD", "app").unwrap();
     let cf = FakeCloudflare::new();
     let host = FakeHost::windows();
     let secrets = MemorySecrets::new(true);

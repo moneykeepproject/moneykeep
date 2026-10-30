@@ -561,7 +561,10 @@ fn branding_at10_version_says_moneykeep() {
     );
     let help = bin().arg("--help").output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("MoneyKeep — Apps for Financial Management"), "{help}");
+    assert!(
+        help.contains("MoneyKeep — Apps for Financial Management"),
+        "{help}"
+    );
     assert!(help.contains("Usage: moneykeep"), "{help}");
 }
 

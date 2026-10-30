@@ -3,8 +3,8 @@
 //! This crate is pure data: it performs no IO and depends on no other workspace crate.
 //! The layering check in `xtask` enforces that.
 
-mod commodity;
 pub mod brand;
+mod commodity;
 pub mod currency;
 pub mod dashboard;
 mod date;

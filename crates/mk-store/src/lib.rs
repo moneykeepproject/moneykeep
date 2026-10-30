@@ -769,7 +769,10 @@ mod tests {
         std::fs::write(dir.path().join("Other.moneykeep"), b"x").unwrap();
         assert!(matches!(
             rename_book_file(&other),
-            Err(StoreError::Io { action: "rename", .. })
+            Err(StoreError::Io {
+                action: "rename",
+                ..
+            })
         ));
         assert!(other.exists());
         let junk = dir

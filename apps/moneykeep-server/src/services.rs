@@ -386,7 +386,12 @@ const HANDOVER: [&str; 2] = ["setup-plan.json", "setup-report.json"];
 /// Copy the folder `from` into `to` (files already in `to` are kept) and check each
 /// copy byte for byte. Returns the files and folders created, deepest last, so a
 /// failure can remove exactly them.
-fn copy_verified(from: &Path, to: &Path, created: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+fn copy_verified(
+    from: &Path,
+    to: &Path,
+    created: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), String> {
     if depth > 16 {
         return Err(format!("{} is nested too deeply", from.display()));
     }
@@ -394,7 +399,8 @@ fn copy_verified(from: &Path, to: &Path, created: &mut Vec<PathBuf>, depth: usiz
         std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
         created.push(to.to_path_buf());
     }
-    let entries = std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    let entries =
+        std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", from.display()))?;
         let name = entry.file_name();
@@ -416,7 +422,10 @@ fn copy_verified(from: &Path, to: &Path, created: &mut Vec<PathBuf>, depth: usiz
                 _ => false,
             };
             if !same {
-                return Err(format!("the copy of {} differs from the original", src.display()));
+                return Err(format!(
+                    "the copy of {} differs from the original",
+                    src.display()
+                ));
             }
         }
     }
@@ -480,27 +489,38 @@ fn migrate(
     };
     if sm.server_state() != State::NotInstalled {
         if let Err(e) = sm.stop_server(std::time::Duration::from_secs(30)) {
-            return restore(format!("The capture server could not be stopped: {e}."), &created);
+            return restore(
+                format!("The capture server could not be stopped: {e}."),
+                &created,
+            );
         }
     }
     if let Some(from) = old_data {
         if let Err(e) = copy_verified(from, &plan.data_dir, &mut created, 0) {
-            return restore(format!("The data folder could not be copied: {e}."), &created);
+            return restore(
+                format!("The data folder could not be copied: {e}."),
+                &created,
+            );
         }
-        report.actions.push(format!(
-            "data folder copied to {}",
-            plan.data_dir.display()
-        ));
+        report
+            .actions
+            .push(format!("data folder copied to {}", plan.data_dir.display()));
     }
     let target = match install_copy(exe, env.install_dir) {
         Ok(t) => t,
         Err(e) => return restore(format!("{e}."), &created),
     };
     if let Err(e) = sm.install_server(&target, &args) {
-        return restore(format!("The new server could not be started: {e}."), &created);
+        return restore(
+            format!("The new server could not be started: {e}."),
+            &created,
+        );
     }
     if !env.probe.healthy(&plan.data_dir) {
-        return restore("The new server did not answer its health check.".into(), &created);
+        return restore(
+            "The new server did not answer its health check.".into(),
+            &created,
+        );
     }
     // The new installation works: now the old one goes.
     if old_installed {
@@ -508,9 +528,9 @@ fn migrate(
             Ok(()) => report
                 .actions
                 .push("the service with the old name removed".into()),
-            Err(e) => report
-                .actions
-                .push(format!("the service with the old name could not be removed: {e}")),
+            Err(e) => report.actions.push(format!(
+                "the service with the old name could not be removed: {e}"
+            )),
         }
     }
     if let Some(from) = old_data {

@@ -117,7 +117,7 @@ impl DesktopApp {
             AppEvent::ChooseDefinitionFile => {
                 let file = rfd::FileDialog::new()
                     .add_filter(
-                        &format!("{} definition", brand::PRODUCT),
+                        format!("{} definition", brand::PRODUCT),
                         &brand::DEFINITION_EXTENSIONS,
                     )
                     .pick_file();
@@ -491,7 +491,10 @@ fn version_text() -> String {
 
 #[allow(clippy::print_stdout)]
 fn main() -> eframe::Result {
-    if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
         println!("{}", version_text());
         return Ok(());
     }
@@ -584,7 +587,10 @@ mod tests {
     #[test]
     fn branding_at10_title_and_version() {
         assert_eq!(base_viewport().title.as_deref(), Some("MoneyKeep"));
-        assert_eq!(version_text(), format!("MoneyKeep {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            version_text(),
+            format!("MoneyKeep {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     /// app-desktop.md AT158: the window builder carries an icon of at least 256×256.

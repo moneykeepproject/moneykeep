@@ -873,10 +873,7 @@ fn at28_service_token_identity() {
     );
     assert_eq!(s, 200);
     let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        v,
-        json!({"ok": true, "version": moneykeep_server::VERSION})
-    );
+    assert_eq!(v, json!({"ok": true, "version": moneykeep_server::VERSION}));
     // Health on the local address needs nothing.
     assert_eq!(get_full(&t.base(), "/api/v1/health", &[]).0, 200);
     // The desktop API with the desktop token.

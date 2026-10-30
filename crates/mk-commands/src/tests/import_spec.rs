@@ -613,7 +613,10 @@ fn import_csv_at10_profile_export_import_round_trip() {
     assert!(exported.get("moneykeep_csv_profile").is_some());
     let mut third = Book::new();
     third.run("csv.profile_import", json!({"document": old}));
-    assert_eq!(third.run("csv.profile_export", json!({"name": "FNB"})), exported);
+    assert_eq!(
+        third.run("csv.profile_export", json!({"name": "FNB"})),
+        exported
+    );
     other.run("csv.profile_delete", json!({"name": "FNB"}));
     assert_eq!(other.run("csv.profile_list", json!({})), json!([]));
     // Invalid profiles are refused.

@@ -14,10 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use mk_core::{brand, legacy};
 use mk_commands::connect::{
     Connector, FetchError, Fetcher, HttpMethod, HttpRequest, HttpResponse, SecretStore,
 };
+use mk_core::{brand, legacy};
 
 /// Redirects within the allowed host followed at most this many times.
 const MAX_REDIRECTS: usize = 3;
@@ -421,7 +421,10 @@ mod tests {
             s.store.get("MoneyKeep", "conn:1").unwrap().as_deref(),
             Some("s3cret")
         );
-        assert_eq!(s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(), None);
+        assert_eq!(
+            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(),
+            None
+        );
         // Read again: from the new service.
         assert_eq!(s.get("conn:1").unwrap().as_deref(), Some("s3cret"));
         // The new service wins over a stale old entry.
@@ -432,11 +435,20 @@ mod tests {
         // Deleting removes both.
         s.delete("conn:1").unwrap();
         assert_eq!(s.get("conn:1").unwrap(), None);
-        assert_eq!(s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(), None);
+        assert_eq!(
+            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(),
+            None
+        );
         // New secrets go under the new service only.
         s.put("conn:2", "x").unwrap();
-        assert_eq!(s.store.get("MoneyKeep", "conn:2").unwrap().as_deref(), Some("x"));
-        assert_eq!(s.store.get(legacy::CREDENTIAL_SERVICE, "conn:2").unwrap(), None);
+        assert_eq!(
+            s.store.get("MoneyKeep", "conn:2").unwrap().as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:2").unwrap(),
+            None
+        );
     }
 
     #[test]

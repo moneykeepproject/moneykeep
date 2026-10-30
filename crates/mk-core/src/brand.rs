@@ -103,7 +103,10 @@ mod tests {
         assert!(!is_book_file("/a/.moneykeep"));
         assert!(!is_book_file("/a/home.ofx"));
         assert!(is_definition_file("x.mkdef"));
-        assert!(is_definition_file(&format!("x.{}", legacy::DEFINITION_EXTENSION)));
+        assert!(is_definition_file(&format!(
+            "x.{}",
+            legacy::DEFINITION_EXTENSION
+        )));
         assert!(!is_definition_file("x.toml"));
     }
 
@@ -112,9 +115,15 @@ mod tests {
         let old = format!("/a/b/Home.{}", legacy::BOOK_EXTENSION);
         assert_eq!(renamed_book_path(&old).unwrap(), "/a/b/Home.moneykeep");
         let win = format!("C:\\b\\My.Books.{}", legacy::BOOK_EXTENSION);
-        assert_eq!(renamed_book_path(&win).unwrap(), "C:\\b\\My.Books.moneykeep");
+        assert_eq!(
+            renamed_book_path(&win).unwrap(),
+            "C:\\b\\My.Books.moneykeep"
+        );
         assert_eq!(renamed_book_path("/a/Home.moneykeep"), None);
-        assert_eq!(renamed_book_path(&format!("/a/.{}", legacy::BOOK_EXTENSION)), None);
+        assert_eq!(
+            renamed_book_path(&format!("/a/.{}", legacy::BOOK_EXTENSION)),
+            None
+        );
     }
 
     /// branding.md AT7: the old variable works when the new one is unset.
@@ -122,7 +131,11 @@ mod tests {
     fn at7_env_fallback() {
         let old = format!("{}VIEW", legacy::ENV_PREFIX);
         fn env(set: Vec<(String, &'static str)>) -> impl Fn(&str) -> Option<String> {
-            move |k: &str| set.iter().find(|(n, _)| n == k).map(|(_, v)| (*v).to_owned())
+            move |k: &str| {
+                set.iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
         }
         let only_old = env(vec![(old.clone(), "register:Cash")]);
         let v = env_var("VIEW", only_old).unwrap();

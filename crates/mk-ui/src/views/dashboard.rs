@@ -1040,10 +1040,7 @@ fn body_ui(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, height: f32) {
             ui.add(egui::Label::new(data.str("text")).wrap());
         }
         _ => {
-            ui.label(widgets::secondary(
-                ui,
-                "This block needs a newer MoneyKeep",
-            ));
+            ui.label(widgets::secondary(ui, "This block needs a newer MoneyKeep"));
         }
     }
 }

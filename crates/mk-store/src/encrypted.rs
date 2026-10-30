@@ -71,7 +71,11 @@ pub fn rename_book_file(path: &Path) -> StoreResult<PathBuf> {
         .map(|suffix| sibling(&target, &suffix))
         .find(|p| p.exists());
     if let Some(p) = taken {
-        return Err(io_err("rename", path, &format!("{} already exists", p.display())));
+        return Err(io_err(
+            "rename",
+            path,
+            &format!("{} already exists", p.display()),
+        ));
     }
     // The files beside the book first: the book itself moves last, so a failure
     // leaves the book under its old name with everything it needs.

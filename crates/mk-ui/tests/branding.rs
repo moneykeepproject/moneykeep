@@ -40,9 +40,7 @@ fn branding_at2_start_screen_name_and_tag_line() {
 #[test]
 fn branding_at3_old_extension_opens_and_renames() {
     let dir = tempfile::tempdir().unwrap();
-    let old = dir
-        .path()
-        .join(format!("Home.{}", legacy::BOOK_EXTENSION));
+    let old = dir.path().join(format!("Home.{}", legacy::BOOK_EXTENSION));
     let old_path = old.to_str().unwrap().to_owned();
     drop(Session::create(&old, "Home", "USD", "test").unwrap());
     let new_book = dir.path().join("Shop.moneykeep");
@@ -122,6 +120,9 @@ fn branding_at6_old_definition_files_install() {
     );
     assert_eq!(out["file_name"], "org.example.mine-1.0.0.mkdef");
     let content = out["content"].as_str().unwrap();
-    assert!(content.contains("\nmoneykeep_definition = 1\n"), "{content}");
+    assert!(
+        content.contains("\nmoneykeep_definition = 1\n"),
+        "{content}"
+    );
     assert!(!content.contains(legacy::DEFINITION_HEADER));
 }

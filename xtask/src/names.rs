@@ -218,7 +218,13 @@ pub fn findings(path: &str, content: &[u8]) -> Vec<Finding> {
 fn files(root: &Path) -> Result<Vec<String>, String> {
     let out = Command::new("git")
         .current_dir(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
@@ -263,7 +269,10 @@ pub fn check() -> Result<(), String> {
         all.extend(findings(path, &content));
     }
     if all.is_empty() {
-        println!("names: {} files checked, none names a removed name", list.len());
+        println!(
+            "names: {} files checked, none names a removed name",
+            list.len()
+        );
         return Ok(());
     }
     for f in &all {
@@ -309,7 +318,10 @@ mod tests {
     fn the_company_name_only_as_a_word() {
         let company = name(&["In", "tuit"]);
         assert!(findings("a.md", b"an intuitive layout").is_empty());
-        assert_eq!(findings("a.md", format!("by {company}.").as_bytes()).len(), 1);
+        assert_eq!(
+            findings("a.md", format!("by {company}.").as_bytes()).len(),
+            1
+        );
     }
 
     #[test]
@@ -320,11 +332,13 @@ mod tests {
         assert!(findings(".github/pull_request_template.md", line.as_bytes()).is_empty());
         assert_eq!(findings("README.md", line.as_bytes()).len(), 1);
         // AGENTS.md: section 1 only.
-        let agents = format!("# AGENTS\n## 1. Clean-room protocol\n- {line}### Sub\n{line}## 2. Architecture\n{line}");
+        let agents = format!(
+            "# AGENTS\n## 1. Clean-room protocol\n- {line}### Sub\n{line}## 2. Architecture\n{line}"
+        );
         let f = findings("AGENTS.md", agents.as_bytes());
         assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), [7]);
         // Specs: the Sources section only.
-        let spec = format!("# Spec\n## Sources\n| 1 | {line}\n## Behaviour\n{line}");
+        let spec = format!("# Spec\n## Sources\n| 1 | {line}## Behaviour\n{line}");
         let f = findings("docs/specs/x.md", spec.as_bytes());
         assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), [5]);
         // Never the old product name or the template there.
@@ -337,9 +351,15 @@ mod tests {
         let old = format!("pub const X: &str = \"{}\";\n", name(&["Money", "Craft"]));
         assert!(findings("crates/mk-core/src/legacy.rs", old.as_bytes()).is_empty());
         assert!(findings("docs/specs/branding.md", old.as_bytes()).is_empty());
-        assert_eq!(findings("crates/mk-core/src/brand.rs", old.as_bytes()).len(), 1);
+        assert_eq!(
+            findings("crates/mk-core/src/brand.rs", old.as_bytes()).len(),
+            1
+        );
         let template = format!("{}\n", name(&["Art", "Craft"]));
-        assert_eq!(findings("crates/mk-core/src/legacy.rs", template.as_bytes()).len(), 1);
+        assert_eq!(
+            findings("crates/mk-core/src/legacy.rs", template.as_bytes()).len(),
+            1
+        );
     }
 
     /// The whole repository passes (branding.md acceptance test 1).

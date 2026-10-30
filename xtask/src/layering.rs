@@ -56,7 +56,10 @@ const RULES: &[(&str, &[&str])] = &[
     // Phone capture server (mobile-capture.md): network IO allowed; never opens a
     // book (no mk-store, no mk-commands); reuses mk-import's receipt picture code and
     // mk-core's product names (old and new, for the migration in branding.md step 6).
-    ("moneykeep-server", &["mk-capture-api", "mk-core", "mk-import"]),
+    (
+        "moneykeep-server",
+        &["mk-capture-api", "mk-core", "mk-import"],
+    ),
     // Phone capture web client (wasm32): the shared API crate only.
     ("moneykeep-capture", &["mk-capture-api"]),
     ("xtask", &[]),

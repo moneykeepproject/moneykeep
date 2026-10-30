@@ -18,7 +18,7 @@
 
 No target product was observed. Names, layouts and wording are MoneyKeep's own. IIF
 is named only to identify the file format other software reads; MoneyKeep is not
-affiliated with Intuit.
+affiliated with any other software vendor.
 
 ## Part A — Dimensions: classes, locations, funds
 

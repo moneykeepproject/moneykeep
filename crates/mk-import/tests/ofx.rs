@@ -128,7 +128,7 @@ fn import_ofx_at10_status_error() {
 #[test]
 fn import_ofx_at12_qfx_extensions_ignored() {
     let mut a = parse("checking-v1.ofx");
-    let mut b = parse("intuit.qfx");
+    let mut b = parse("web-connect.qfx");
     for st in [&mut a, &mut b] {
         for r in &mut st.sections[0].rows {
             r.line = 0;

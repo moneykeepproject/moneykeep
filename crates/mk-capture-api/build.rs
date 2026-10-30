@@ -35,5 +35,5 @@ fn main() {
         (Some(time), Some(commit)) => format!("{pkg}+{time}.{commit}"),
         _ => pkg,
     };
-    println!("cargo:rustc-env=MC_BUILD_VERSION={version}");
+    println!("cargo:rustc-env=MK_BUILD_VERSION={version}");
 }

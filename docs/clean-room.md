@@ -140,7 +140,7 @@ only to `docs/specs/`.
 | Dashboards (`dashboards`, `app-desktop` rev. 31) | Claude session 2026-10-28 (spec-writer; sources: egui docs, WCAG 2.2; owner request; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
-the template project repository layouts and READMEs (the structural template, not a target
+the structural template project's repository layouts and READMEs (not a target
 product). It read no finance project's source code.
 
 ## Contamination log

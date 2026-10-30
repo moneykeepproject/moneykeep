@@ -20,6 +20,8 @@ use crate::ui::{PickedPhoto, Platform, Request, Response};
 
 const DB_NAME: &str = "moneykeep-capture";
 const STORE: &str = "kv";
+/// The `localStorage` marker that the phone was paired here before.
+const PAIRED_KEY: &str = "mk-paired";
 
 #[derive(Default)]
 struct Shared {
@@ -578,13 +580,16 @@ impl Platform for WebPlatform {
     fn paired_before(&self) -> bool {
         web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("mc-paired").ok().flatten())
-            .is_some()
+            .is_some_and(|s| {
+                [PAIRED_KEY, legacy::OLD_PAIRED_KEY]
+                    .iter()
+                    .any(|k| s.get_item(k).ok().flatten().is_some())
+            })
     }
 
     fn set_paired_before(&mut self) {
         if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.set_item("mc-paired", "1");
+            let _ = s.set_item(PAIRED_KEY, "1");
         }
     }
 

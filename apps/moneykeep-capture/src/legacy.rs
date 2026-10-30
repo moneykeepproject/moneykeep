@@ -12,6 +12,10 @@ use crate::outbox::Storage;
 /// The IndexedDB database name before the rename.
 pub const OLD_DB_NAME: &str = "moneykeep-capture";
 
+/// The `localStorage` marker "paired here before" from before the rename (still
+/// read).
+pub const OLD_PAIRED_KEY: &str = "mc-paired";
+
 /// Written into the new database once the old one was copied, so the copy happens
 /// only once (an unpaired phone is never paired again from the old database).
 pub const COPIED_KEY: &str = "copied_from_old_name";

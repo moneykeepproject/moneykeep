@@ -47,7 +47,7 @@ product or other project.
 | `fixtures/ofx/pending.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT8 |
 | `fixtures/ofx/correction-original.ofx`, `correction-replace.ofx`, `correction-delete.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT9 |
 | `fixtures/ofx/status-error.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT10 |
-| `fixtures/ofx/intuit.qfx` | created by the MoneyKeep implementer, synthetic | import-ofx AT12 |
+| `fixtures/ofx/web-connect.qfx` | created by the MoneyKeep implementer, synthetic | import-ofx AT12 |
 | `fixtures/ofx/doctype-xxe.ofx` | created by the MoneyKeep implementer, synthetic (hostile input) | import-ofx AT13 |
 | `fixtures/ofx/foreign-and-fee.ofx` | created by the MoneyKeep implementer, synthetic | import-ofx AT14, AT15 |
 | `fixtures/ofx/investment-v2.ofx` | created by the MoneyKeep implementer, synthetic, from the OFX 2.2 specification's element definitions | import-investments AT1–AT9, app-desktop AT79–AT80 |

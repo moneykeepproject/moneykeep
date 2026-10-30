@@ -24,7 +24,7 @@ pub use validate::{
 /// This build's version: `<package version>+<commit time>.<commit>` (revision 4;
 /// the package version alone outside a git checkout). The capture server reports
 /// it in `/api/v1/health`; the desktop compares it with its own.
-pub const BUILD_VERSION: &str = env!("MC_BUILD_VERSION");
+pub const BUILD_VERSION: &str = env!("MK_BUILD_VERSION");
 
 /// Which of two build versions is newer: the package versions first; then a version
 /// with build information is newer than one without (servers built before revision

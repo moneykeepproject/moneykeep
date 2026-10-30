@@ -257,7 +257,7 @@ fn import_ofx_at11_full_account_number_never_stored() {
 #[test]
 fn import_ofx_at12_qfx_by_extension() {
     let mut b = book();
-    let batch = stage(&mut b, "intuit.qfx", Some("Assets:Checking"));
+    let batch = stage(&mut b, "web-connect.qfx", Some("Assets:Checking"));
     assert_eq!(batch["format"], "ofx");
     assert_eq!(classes(&batch), ["new", "new", "new"]);
 }

@@ -9,7 +9,7 @@
 
 | # | Type | Reference | Notes |
 |---|---|---|---|
-| 1 | Library docs | egui / eframe — https://docs.rs/egui , https://docs.rs/eframe | Immediate-mode GUI used by the the template project template |
+| 1 | Library docs | egui / eframe — https://docs.rs/egui , https://docs.rs/eframe | Immediate-mode GUI library |
 | 2 | Library docs | egui_kittest — https://docs.rs/egui_kittest ; kittest — https://docs.rs/kittest | Headless UI tests driven through the accessibility tree |
 | 3 | Design | MoneyKeep plan ("thin, swappable egui UI", "keyboard-first register"), AGENTS.md (front ends only call registry commands) | |
 | 4 | Specs | `ledger-*.md`, `ledger-register.md`, `import-*.md`, `reconciliation.md`, `mcp-server.md` | Every screen action maps to an existing command |
@@ -202,8 +202,8 @@ Errors from commands are shown in the dialog.
 ## Out of scope for 2c
 
 Budgets, reports beyond balances, scheduled transactions, investments, business
-modules' screens, encryption, the web (wasm) build, and the the template project-style JSON
-control channel (MCP already gives agents full control).
+modules' screens, encryption, the web (wasm) build, and a JSON control channel
+(commands as JSON over a local socket) (MCP already gives agents full control).
 
 ## Acceptance tests
 

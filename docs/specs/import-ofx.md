@@ -10,7 +10,7 @@
 | # | Type | Reference | Notes |
 |---|---|---|---|
 | 1 | Standard | *Open Financial Exchange Specification 2.2* (dated 11/26/2017), published by Financial Data Exchange — https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-2.2.pdf (copy supplied by the project owner) | §2.8.1–2.8.3 header and end tags, §3.2.5 TRNAMT, §3.2.8 dates, §3.2.9 amounts and signs, FITID rules (§3.2, "A-255", unique per account), §11.3.1–11.3.2 account aggregates, §11.4.2.2 `<STMTRS>`, §11.4.3 credit card, §11.4.4.1 `<STMTTRN>`, §11.4.4.2 `<STMTTRNP>`, §11.4.4.3 `<TRNTYPE>`, §16.5 sample 1.x file |
-| 2 | Public documentation | "Open Financial Exchange", Wikipedia — https://en.wikipedia.org/wiki/Open_Financial_Exchange | QFX/QBO are Intuit variants of OFX used for Web Connect downloads |
+| 2 | Public documentation | "Open Financial Exchange", Wikipedia — https://en.wikipedia.org/wiki/Open_Financial_Exchange | QFX/QBO are vendor variants of OFX used for Web Connect downloads |
 | 3 | Spec | `import-pipeline.md` | Raw row, sections, fingerprints, statement capture |
 
 No product was run or observed, and no implementation source was read.

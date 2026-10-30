@@ -9,7 +9,7 @@
 
 | # | Type | Reference | Notes |
 |---|---|---|---|
-| 1 | Design | MoneyKeep plan: `mc-rules` crate, "rule: match conditions → payee/category/split template" | |
+| 1 | Design | MoneyKeep plan: `mk-rules` crate, "rule: match conditions → payee/category/split template" | |
 | 2 | Spec | `import-pipeline.md` | Where rules apply |
 
 The rule model is MoneyKeep's own design. No target product was observed.

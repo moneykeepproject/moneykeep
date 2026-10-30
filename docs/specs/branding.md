@@ -11,6 +11,13 @@
 |---|---|---|---|
 | 1 | Owner request | 2026-10-30: the product is renamed **MoneyKeep**, tag line **"Apps for Financial Management"**; remove all references to the earlier template project and to the reference products from the product; rename the folder `moneykeep`. Owner decisions: keep the reference-product names only in the internal clean-room / provenance records; rewrite the project history | |
 
+## Notation
+
+The previous names are written with a middle dot (Money·Craft, mc·def): read them
+without it. No file in the project spells the previous name in one piece, so a
+history rewrite that replaces it cannot change the compatibility values (the code
+builds them from parts).
+
 ## Name and tag line
 
 - Product name **MoneyKeep** everywhere a name is shown or written: window titles,
@@ -26,39 +33,39 @@
 | Old | New |
 |---|---|
 | crates `mc-core`, `mc-ledger`, `mc-store`, `mc-commands`, `mc-import`, `mc-mcp`, `mc-watch`, `mc-ui`, `mc-connect`, `mc-capture-api` | `mk-core`, `mk-ledger`, … `mk-capture-api` (Rust paths `mk_core`, …) |
-| apps `moneykeep-app`, `moneykeep-cli`, `moneykeep-server`, `moneykeep-capture` | `moneykeep-app`, `moneykeep-cli`, `moneykeep-server`, `moneykeep-capture` (programs `moneykeep`, `moneykeep-cli`/CLI name `moneykeep`, `moneykeep-server`) |
-| book file extension `.moneykeep` | `.moneykeep` |
-| definition files `.mcdef` | `.mkdef` |
-| environment variables `MONEYKEEP_*` | `MONEYKEEP_*` |
-| config/data folder (OS `ProjectDirs` "MoneyKeep") | "MoneyKeep" |
-| OS credential store service "MoneyKeep" | "MoneyKeep" |
-| Windows service `MoneyKeepCapture` ("MoneyKeep phone capture server") | `MoneyKeepCapture` ("MoneyKeep phone capture server") |
-| install folder `…\MoneyKeep\capture` (and Linux/macOS equivalents) | `…\MoneyKeep\capture` |
-| systemd unit / launchd agent names containing moneykeep | moneykeep |
+| apps `money·craft-app`, `money·craft-cli`, `money·craft-server`, `money·craft-capture` | `moneykeep-app`, `moneykeep-cli`, `moneykeep-server`, `moneykeep-capture` (programs `moneykeep`, `moneykeep-cli`/CLI name `moneykeep`, `moneykeep-server`) |
+| book file extension `.money·craft` | `.moneykeep` |
+| definition files `.mc·def` | `.mkdef` |
+| environment variables `MONEY·CRAFT_*` | `MONEYKEEP_*` |
+| config/data folder (OS `ProjectDirs` "Money·Craft") | "MoneyKeep" |
+| OS credential store service "Money·Craft" | "MoneyKeep" |
+| Windows service `Money·CraftCapture` ("Money·Craft phone capture server") | `MoneyKeepCapture` ("MoneyKeep phone capture server") |
+| install folder `…\Money·Craft\capture` (and Linux/macOS equivalents) | `…\MoneyKeep\capture` |
+| systemd unit / launchd agent names containing money·craft | moneykeep |
 | IndexedDB database name, service-worker cache names in the phone app | moneykeep… |
-| temp folder `moneykeep-receipts` | `moneykeep-receipts` |
+| temp folder `money·craft-receipts` | `moneykeep-receipts` |
 
 ## Compatibility and migration (no data loss)
 
-1. **Books:** `.moneykeep` files open exactly as before (same format). File dialogs
-   offer `*.moneykeep;*.moneykeep`; new books are saved as `.moneykeep`. Existing
+1. **Books:** `.money·craft` files open exactly as before (same format). File dialogs
+   offer `*.moneykeep;*.money·craft`; new books are saved as `.moneykeep`. Existing
    files are never renamed automatically; the start screen's tile menu gains **Rename
    file to .moneykeep** (renames on disk after closing it, updates the recent list).
 2. **Config:** on first start, if the new config folder has no config and the old
-   "MoneyKeep" folder has one, it is **copied** (not moved) — window state, display
+   "Money·Craft" folder has one, it is **copied** (not moved) — window state, display
    settings, recent books, tile cache, book icons. A note line is written to the log.
-3. **Secrets:** reading a secret tries service "MoneyKeep" first, then "MoneyKeep";
+3. **Secrets:** reading a secret tries service "MoneyKeep" first, then "Money·Craft";
    a secret found under the old service is re-saved under the new one and the old
    entry deleted. Encrypted-book secrets are unaffected.
-4. **Definition files:** `.mcdef` files are still accepted (dialogs, drag and drop);
+4. **Definition files:** `.mc·def` files are still accepted (dialogs, drag and drop);
    exports use `.mkdef`. The file format header (`format`) is unchanged.
-5. **Environment variables:** `MONEYKEEP_*` are still read when the `MONEYKEEP_*`
+5. **Environment variables:** `MONEY·CRAFT_*` are still read when the `MONEYKEEP_*`
    one is not set (with a deprecation note in the log).
 6. **Capture server:** **Update server** (mobile-capture revision 4) also migrates an
-   existing installation: stops and removes the `MoneyKeepCapture` service, installs
+   existing installation: stops and removes the `Money·CraftCapture` service, installs
    `MoneyKeepCapture` from the new install folder with the same data folder and
    arguments, starts it, checks health, and deletes the old install folder. The data
-   folder (inbox, key, `server.toml`, desktop token) moves from `…\MoneyKeep\…` to
+   folder (inbox, key, `server.toml`, desktop token) moves from `…\Money·Craft\…` to
    `…\MoneyKeep\…` in the same step (copy, verify, then delete). Cloudflare settings
    (tunnel, hostname, Access) are unchanged — the owner's hostname stays as chosen.
    The status light shows "The capture server uses the old name — press Update
@@ -101,14 +108,14 @@ the capture server has been migrated (step 6).
    template project's name or the reference-product names (a CI check,
    `cargo xtask names`, with an allow-list of the provenance files).
 2. The start screen shows "MoneyKeep" and "Apps for Financial Management".
-3. A `.moneykeep` book opens; new books are `.moneykeep`; Rename file to .moneykeep
+3. A `.money·craft` book opens; new books are `.moneykeep`; Rename file to .moneykeep
    works and updates the recent list.
 4. With only an old config folder present, first start copies it and shows the same
    recent books and window size.
 5. A secret stored under the old service is read, moved to the new service and the
    old entry deleted (fake credential store).
-6. `.mcdef` files install; exports are `.mkdef`.
-7. `MONEYKEEP_VIEW` still works when `MONEYKEEP_VIEW` is unset.
+6. `.mc·def` files install; exports are `.mkdef`.
+7. `MONEY·CRAFT_VIEW` still works when `MONEYKEEP_VIEW` is unset.
 8. Update server migrates an old-name capture installation (fake service manager and
    file system): new service, new folders, old removed, health ok; failure restores
    the old service.

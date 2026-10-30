@@ -12,10 +12,10 @@
 //!   `docs/clean-room.md`, the pull request checklist, the forbidden-source rule
 //!   (section 1 of `AGENTS.md`, and `CLAUDE.md`), and the **Sources** section of each
 //!   spec in `docs/specs/` (public documentation cited by its real title).
-//! - **The earlier product name** (and its definition file extension): only the
-//!   compatibility constants that keep old books, settings and installations
-//!   working (`mk_core::legacy`, the phone app's `legacy` module) and the rename
-//!   spec itself, which lists the old names it replaces.
+//! - **The earlier product name** (and its definition file extension): nowhere.
+//!   The compatibility constants (`mk_core::legacy`, the phone app's `legacy`
+//!   module) build it from parts, and the rename spec writes it with a middle dot,
+//!   so a history rewrite that replaces the name cannot change them.
 //! - **The template project's name**: nowhere.
 //!
 //! The names are assembled from parts at run time, so this file does not contain
@@ -90,14 +90,6 @@ const PROVENANCE_SECTIONS: &[(&str, &str)] = &[("AGENTS.md", "## 1. Clean-room p
 
 /// The heading of a spec's Sources section.
 const SOURCES: &str = "## Sources";
-
-/// Files that may name the product's earlier name: the compatibility constants and
-/// the rename spec.
-const LEGACY_FILES: &[&str] = &[
-    "crates/mk-core/src/legacy.rs",
-    "apps/moneykeep-capture/src/legacy.rs",
-    "docs/specs/branding.md",
-];
 
 /// One finding: where, and which kind of name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,20 +175,16 @@ fn reference_allowed(path: &str, lines: &[&str], index: usize) -> bool {
 /// The findings for one file: its path and content.
 pub fn findings(path: &str, content: &[u8]) -> Vec<Finding> {
     let mut out = Vec::new();
-    let legacy = LEGACY_FILES.contains(&path);
     let allowed = |kind: Kind, lines: &[&str], index: usize| match kind {
-        Kind::OldName => legacy,
-        Kind::Template => false,
+        Kind::OldName | Kind::Template => false,
         Kind::Reference => reference_allowed(path, lines, index),
     };
     for kind in kinds_in(path.as_bytes()) {
-        if !(kind == Kind::OldName && legacy) {
-            out.push(Finding {
-                path: path.to_owned(),
-                line: 0,
-                kind,
-            });
-        }
+        out.push(Finding {
+            path: path.to_owned(),
+            line: 0,
+            kind,
+        });
     }
     let text = String::from_utf8_lossy(content);
     let lines: Vec<&str> = text.lines().collect();
@@ -245,7 +233,9 @@ fn files(root: &Path) -> Result<Vec<String>, String> {
 
 fn describe(kind: Kind) -> &'static str {
     match kind {
-        Kind::OldName => "the product's earlier name (allowed only in the legacy constants)",
+        Kind::OldName => {
+            "the product's earlier name (build it from parts, or write it with a middle dot)"
+        }
         Kind::Template => "the earlier template project's name",
         Kind::Reference => {
             "a reference-product name (allowed only in the provenance records and spec Sources)"
@@ -347,14 +337,20 @@ mod tests {
     }
 
     #[test]
-    fn old_name_only_in_the_legacy_constants() {
+    fn old_name_nowhere_in_one_piece() {
         let old = format!("pub const X: &str = \"{}\";\n", name(&["Money", "Craft"]));
-        assert!(findings("crates/mk-core/src/legacy.rs", old.as_bytes()).is_empty());
-        assert!(findings("docs/specs/branding.md", old.as_bytes()).is_empty());
-        assert_eq!(
-            findings("crates/mk-core/src/brand.rs", old.as_bytes()).len(),
-            1
-        );
+        for path in [
+            "crates/mk-core/src/legacy.rs",
+            "apps/moneykeep-capture/src/legacy.rs",
+            "docs/specs/branding.md",
+            "crates/mk-core/src/brand.rs",
+        ] {
+            assert_eq!(findings(path, old.as_bytes()).len(), 1, "{path}");
+        }
+        // Built from parts, or written with a middle dot: passes.
+        let parts = "pub const X: &str = concat!(\"Money\", \"Craft\");\n";
+        assert!(findings("crates/mk-core/src/legacy.rs", parts.as_bytes()).is_empty());
+        assert!(findings("docs/specs/branding.md", "Money·Craft\n".as_bytes()).is_empty());
         let template = format!("{}\n", name(&["Art", "Craft"]));
         assert_eq!(
             findings("crates/mk-core/src/legacy.rs", template.as_bytes()).len(),

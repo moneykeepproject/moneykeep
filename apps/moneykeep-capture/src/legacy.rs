@@ -5,12 +5,13 @@
 //! database is read and its entries (pairing, outbox, sent list, lists) are copied,
 //! so the phone stays paired and nothing waiting to be sent is lost.
 //!
-//! This file is on the allow-list of `cargo xtask names`.
+//! The old name is built from parts so that no file spells it (see
+//! `mk_core::legacy`).
 
 use crate::outbox::Storage;
 
 /// The IndexedDB database name before the rename.
-pub const OLD_DB_NAME: &str = "moneykeep-capture";
+pub const OLD_DB_NAME: &str = concat!("money", "craft", "-capture");
 
 /// The `localStorage` marker "paired here before" from before the rename (still
 /// read).

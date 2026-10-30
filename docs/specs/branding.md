@@ -121,3 +121,18 @@ the capture server has been migrated (step 6).
    the old service.
 9. The phone app copies pairing and outbox from the old IndexedDB name (fake storage).
 10. `moneykeep --version` and the MCP server name say MoneyKeep.
+
+## Revision 2 (2026-10-30) — no carry-over of old books (owner decision)
+
+The owner will start over with new books, so compatibility with the previous name is
+removed where it concerns books and their settings:
+
+- Steps 1 (old book extension, "Rename file" action), 2 (config copy), 3 (credential
+  store fallback), 4 (old definition-file extension and header key, also the old CSV
+  profile key) and 5 (old environment variables) are **removed**, with their tests.
+  Only `.moneykeep` books and `.mkdef` definition files are recognised.
+- Kept: step 6 (migrating the running capture-server service, folders and data, since
+  it is installed on the owner's computer) and step 7 (the phone keeps its pairing).
+- QDF and QBW stay mentioned only as file formats MoneyKeep does **not** read (they are
+  proprietary, encrypted formats; reading them would need reverse engineering, which
+  the clean-room protocol forbids).

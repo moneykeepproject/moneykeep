@@ -13,7 +13,7 @@ use mk_capture_api::{
     ACK_RETENTION_SECS, COLLECTED_SHOWN, Device, ExpenseFields, InboxItem, ReceiptMeta, Submission,
     SubmissionStatus,
 };
-use mk_core::{brand, legacy};
+use mk_core::brand;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -140,18 +140,6 @@ pub fn load_key(dir: &Path, home: KeyHome) -> StoreResult<Zeroizing<[u8; 32]>> {
             Ok(text) => return decode_key(&Zeroizing::new(text)),
             Err(keyring::Error::NoEntry) => {}
             Err(_) => {}
-        }
-        // branding.md step 3: a key stored under the service from before the
-        // rename moves to the new service (the old entry is deleted once saved).
-        if let Ok(old) = keyring::Entry::new(legacy::CREDENTIAL_SERVICE, &keyring_id(dir)) {
-            if let Ok(text) = old.get_password() {
-                let text = Zeroizing::new(text);
-                let key = decode_key(&text)?;
-                if e.set_password(&text).is_ok() {
-                    let _ = old.delete_credential();
-                }
-                return Ok(key);
-            }
         }
     }
     let key = Zeroizing::new(random::<32>()?);

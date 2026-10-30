@@ -24,12 +24,6 @@ pub fn book_kind(path: &Path) -> CommandResult<BookKind> {
     Ok(mk_store::book_kind(path)?)
 }
 
-/// Rename a closed book with the old extension to `.moneykeep` (branding.md step 1);
-/// the new path.
-pub fn rename_book_file(path: &Path) -> CommandResult<std::path::PathBuf> {
-    Ok(mk_store::rename_book_file(path)?)
-}
-
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")

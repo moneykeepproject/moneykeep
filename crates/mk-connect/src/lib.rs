@@ -17,7 +17,7 @@ use base64::Engine;
 use mk_commands::connect::{
     Connector, FetchError, Fetcher, HttpMethod, HttpRequest, HttpResponse, SecretStore,
 };
-use mk_core::{brand, legacy};
+use mk_core::brand;
 
 /// Redirects within the allowed host followed at most this many times.
 const MAX_REDIRECTS: usize = 3;
@@ -280,83 +280,45 @@ fn describe(e: &ureq::Error) -> String {
     }
 }
 
-/// A credential store addressed by service and id: the operating system's store, or
-/// a map in tests.
-pub trait ServiceStore {
-    fn get(&self, service: &str, id: &str) -> Result<Option<String>, String>;
-    fn put(&self, service: &str, id: &str, secret: &str) -> Result<(), String>;
-    fn delete(&self, service: &str, id: &str) -> Result<(), String>;
-}
-
 /// The operating system's credential store (Keychain, Credential Manager, Secret
-/// Service).
+/// Service), under service `MoneyKeep`.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Keyring;
+pub struct OsSecrets;
 
-fn entry(service: &str, id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(service, id).map_err(|e| e.to_string())
+impl OsSecrets {
+    fn entry(id: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(brand::CREDENTIAL_SERVICE, id).map_err(|e| e.to_string())
+    }
 }
 
-impl ServiceStore for Keyring {
-    fn get(&self, service: &str, id: &str) -> Result<Option<String>, String> {
-        match entry(service, id)?.get_password() {
+impl SecretStore for OsSecrets {
+    fn available(&self) -> bool {
+        // A store is usable when an entry can be read (missing is fine).
+        match Self::entry("moneykeep-probe").and_then(|e| match e.get_password() {
+            Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }) {
+            Ok(()) => true,
+            Err(_) => false,
+        }
+    }
+    fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+        Self::entry(id)?
+            .set_password(secret)
+            .map_err(|e| e.to_string())
+    }
+    fn get(&self, id: &str) -> Result<Option<String>, String> {
+        match Self::entry(id)?.get_password() {
             Ok(s) => Ok(Some(s)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
-    fn put(&self, service: &str, id: &str, secret: &str) -> Result<(), String> {
-        entry(service, id)?
-            .set_password(secret)
-            .map_err(|e| e.to_string())
-    }
-    fn delete(&self, service: &str, id: &str) -> Result<(), String> {
-        match entry(service, id)?.delete_credential() {
+    fn delete(&self, id: &str) -> Result<(), String> {
+        match Self::entry(id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
-    }
-}
-
-/// The registry's secrets under service `MoneyKeep` (branding.md step 3): a secret
-/// still stored under the service from before the rename is read, saved under the
-/// new service and the old entry deleted.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MigratingSecrets<S> {
-    pub store: S,
-}
-
-/// The operating system's credential store for the registry's secrets.
-pub type OsSecrets = MigratingSecrets<Keyring>;
-
-impl<S: ServiceStore + Send + Sync> SecretStore for MigratingSecrets<S> {
-    fn available(&self) -> bool {
-        // A store is usable when an entry can be read (missing is fine).
-        self.store
-            .get(brand::CREDENTIAL_SERVICE, "moneykeep-probe")
-            .is_ok()
-    }
-    fn put(&self, id: &str, secret: &str) -> Result<(), String> {
-        self.store.put(brand::CREDENTIAL_SERVICE, id, secret)
-    }
-    fn get(&self, id: &str) -> Result<Option<String>, String> {
-        if let Some(s) = self.store.get(brand::CREDENTIAL_SERVICE, id)? {
-            return Ok(Some(s));
-        }
-        let Ok(Some(old)) = self.store.get(legacy::CREDENTIAL_SERVICE, id) else {
-            return Ok(None);
-        };
-        // Moved only once the new entry is saved; a failed save keeps the old one.
-        if self.store.put(brand::CREDENTIAL_SERVICE, id, &old).is_ok() {
-            let _ = self.store.delete(legacy::CREDENTIAL_SERVICE, id);
-        }
-        Ok(Some(old))
-    }
-    fn delete(&self, id: &str) -> Result<(), String> {
-        self.store.delete(brand::CREDENTIAL_SERVICE, id)?;
-        // A secret never read since the rename is deleted too.
-        let _ = self.store.delete(legacy::CREDENTIAL_SERVICE, id);
-        Ok(())
     }
 }
 
@@ -370,7 +332,7 @@ pub fn local_offset_secs() -> i32 {
 pub fn connector() -> Connector {
     Connector {
         fetcher: std::sync::Arc::new(HttpsFetcher::system()),
-        secrets: Box::new(OsSecrets::default()),
+        secrets: Box::new(OsSecrets),
         utc_offset_secs: local_offset_secs(),
         now: None,
         host: Some(std::sync::Arc::new(SystemHost::new())),
@@ -379,77 +341,7 @@ pub fn connector() -> Connector {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
     use super::*;
-    use std::collections::BTreeMap;
-    use std::sync::Mutex;
-
-    /// A credential store in memory.
-    #[derive(Default)]
-    struct FakeStore(Mutex<BTreeMap<(String, String), String>>);
-
-    impl ServiceStore for FakeStore {
-        fn get(&self, service: &str, id: &str) -> Result<Option<String>, String> {
-            let m = self.0.lock().map_err(|e| e.to_string())?;
-            Ok(m.get(&(service.to_owned(), id.to_owned())).cloned())
-        }
-        fn put(&self, service: &str, id: &str, secret: &str) -> Result<(), String> {
-            let mut m = self.0.lock().map_err(|e| e.to_string())?;
-            m.insert((service.to_owned(), id.to_owned()), secret.to_owned());
-            Ok(())
-        }
-        fn delete(&self, service: &str, id: &str) -> Result<(), String> {
-            let mut m = self.0.lock().map_err(|e| e.to_string())?;
-            m.remove(&(service.to_owned(), id.to_owned()));
-            Ok(())
-        }
-    }
-
-    /// branding.md AT5: a secret stored under the old service is read, moved to the
-    /// new service and the old entry deleted.
-    #[test]
-    fn at5_secret_moves_from_the_old_service() {
-        let s = MigratingSecrets {
-            store: FakeStore::default(),
-        };
-        s.store
-            .put(legacy::CREDENTIAL_SERVICE, "conn:1", "s3cret")
-            .unwrap();
-        assert!(s.available());
-        assert_eq!(s.get("conn:1").unwrap().as_deref(), Some("s3cret"));
-        assert_eq!(
-            s.store.get("MoneyKeep", "conn:1").unwrap().as_deref(),
-            Some("s3cret")
-        );
-        assert_eq!(
-            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(),
-            None
-        );
-        // Read again: from the new service.
-        assert_eq!(s.get("conn:1").unwrap().as_deref(), Some("s3cret"));
-        // The new service wins over a stale old entry.
-        s.store
-            .put(legacy::CREDENTIAL_SERVICE, "conn:1", "stale")
-            .unwrap();
-        assert_eq!(s.get("conn:1").unwrap().as_deref(), Some("s3cret"));
-        // Deleting removes both.
-        s.delete("conn:1").unwrap();
-        assert_eq!(s.get("conn:1").unwrap(), None);
-        assert_eq!(
-            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:1").unwrap(),
-            None
-        );
-        // New secrets go under the new service only.
-        s.put("conn:2", "x").unwrap();
-        assert_eq!(
-            s.store.get("MoneyKeep", "conn:2").unwrap().as_deref(),
-            Some("x")
-        );
-        assert_eq!(
-            s.store.get(legacy::CREDENTIAL_SERVICE, "conn:2").unwrap(),
-            None
-        );
-    }
 
     #[test]
     fn redirect_targets() {

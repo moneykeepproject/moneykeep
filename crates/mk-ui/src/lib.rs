@@ -203,12 +203,4 @@ pub trait Backend {
     fn load_tile_image(&self, _book_path: &str) -> Option<Vec<u8>> {
         None
     }
-    /// **Rename file to .moneykeep** (branding.md step 1): rename a closed book file
-    /// with the extension from before the rename; the new path.
-    fn rename_book_file(&mut self, _path: &str) -> Result<String, UiError> {
-        Err(UiError::new(
-            "unsupported",
-            "Renaming files is not available here.",
-        ))
-    }
 }

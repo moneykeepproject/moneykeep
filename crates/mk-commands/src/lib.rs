@@ -50,7 +50,7 @@ mod templates;
 mod txns;
 
 pub use mk_store::{BookKind, KdfParams, Secret, prev_path};
-pub use session::{Session, book_kind, rename_book_file};
+pub use session::{Session, book_kind};
 
 use std::cell::{Cell, RefCell};
 

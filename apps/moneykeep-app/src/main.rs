@@ -69,10 +69,8 @@ impl DesktopApp {
                 }
             }
             AppEvent::ChooseBookToOpen => {
-                // Books with the extension from before the rename open too
-                // (branding.md step 1).
                 let file = rfd::FileDialog::new()
-                    .add_filter(BOOK_FILTER, &brand::BOOK_EXTENSIONS)
+                    .add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION])
                     .pick_file();
                 if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
                     self.app.open_book(&p);
@@ -118,7 +116,7 @@ impl DesktopApp {
                 let file = rfd::FileDialog::new()
                     .add_filter(
                         format!("{} definition", brand::PRODUCT),
-                        &brand::DEFINITION_EXTENSIONS,
+                        &[brand::DEFINITION_EXTENSION],
                     )
                     .pick_file();
                 if let Some(p) = file {
@@ -401,29 +399,13 @@ impl DesktopApp {
     }
 }
 
-/// An environment variable `MONEYKEEP_<suffix>`, or the old one when it is unset
-/// (branding.md step 5, with a deprecation note in the log).
-fn env_var(suffix: &str) -> Option<String> {
-    let v = brand::env_var(suffix, |k| std::env::var(k).ok())?;
-    if let brand::EnvValue::Deprecated { note, .. } = &v {
-        log(note);
-    }
-    Some(v.value().to_owned())
-}
-
-/// The app's log: standard error.
-#[allow(clippy::print_stderr)]
-fn log(line: &str) {
-    eprintln!("moneykeep: {line}");
-}
-
 /// Review aid (no effect unless set): open a book and a view at start-up, e.g.
 /// `MONEYKEEP_OPEN=/path/book.moneykeep MONEYKEEP_VIEW=register:Assets:Checking`
 /// (or `import:/path/file.ofx`). Used for screenshots on a virtual display.
 fn review_start(app: &mut App) -> Option<String> {
-    let path = env_var("OPEN")?;
+    let path = std::env::var("MONEYKEEP_OPEN").ok()?;
     app.open_book(&path);
-    if let Some(view) = env_var("VIEW") {
+    if let Ok(view) = std::env::var("MONEYKEEP_VIEW") {
         match view.strip_prefix("import:") {
             Some(file) => {
                 let name = std::path::Path::new(file)
@@ -497,10 +479,6 @@ fn main() -> eframe::Result {
     {
         println!("{}", version_text());
         return Ok(());
-    }
-    // branding.md step 2: settings from before the rename, copied once.
-    if let Some(note) = config::copy_old_config() {
-        log(&note);
     }
     let saved = config::load().window.unwrap_or(window::DEFAULT);
     let screens: Arc<std::sync::Mutex<Option<Vec<mk_ui::ScreenRect>>>> =

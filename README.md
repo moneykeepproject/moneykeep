@@ -53,26 +53,18 @@ text instead of running it as a formula; numbers and dates are written as they a
 
 ## Coming from the earlier name
 
-The project was renamed MoneyKeep (see `docs/specs/branding.md`). Nothing has to be
-converted by hand:
+The project was renamed MoneyKeep (see `docs/specs/branding.md`). Books, settings,
+saved secrets, definition files and environment variables from before the rename are
+not carried over: start with new `.moneykeep` books. Two things are moved for you:
 
-- Books keep their file format. Files with the earlier extension still open, and the
-  start screen's tile menu offers **Rename file to .moneykeep**; new books are
-  `.moneykeep`.
-- On first start the app copies its settings (window, display, recent books, book
-  icons) from the earlier settings folder, and moves saved connection secrets to the
-  `MoneyKeep` entry of the operating system's credential store.
-- Definition files with the earlier extension and format key still install; exports
-  are `.mkdef`.
-- Environment variables are now `MONEYKEEP_*`; the earlier names are still read when
-  the new one is not set, with a deprecation note.
 - Phone capture: the status light says "The capture server uses the old name — press
   Update server" until **Update server** moves the service, its install folder and
-  its data folder to the new names. Cloudflare settings are unchanged, and the phone
-  stays paired.
-- **MCP and control-channel clients** configured with the earlier program name must
-  be updated to run `moneykeep mcp <book>` (the CLI program is now `moneykeep`, from
-  the `moneykeep-cli` package); the earlier program no longer exists.
+  its data folder to the new names. Cloudflare settings are unchanged.
+- The phone app keeps its pairing and anything waiting to be sent.
+
+**MCP and control-channel clients** configured with the earlier program name must be
+updated to run `moneykeep mcp <book>` (the CLI program is now `moneykeep`, from the
+`moneykeep-cli` package).
 
 ## Contributing
 

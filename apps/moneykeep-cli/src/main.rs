@@ -258,13 +258,8 @@ impl Secrets {
         if let Some(f) = &self.password_file {
             return Ok(self.wrap(first_line(f)?));
         }
-        // The old variable still works when the new one is unset (branding.md
-        // step 5), with a deprecation note.
-        if let Some(v) = mk_core::brand::env_var("PASSWORD", |k| std::env::var(k).ok()) {
-            if let mk_core::brand::EnvValue::Deprecated { note, .. } = &v {
-                eprintln!("moneykeep: {note}");
-            }
-            return Ok(self.wrap(v.value().to_owned()));
+        if let Ok(p) = std::env::var("MONEYKEEP_PASSWORD") {
+            return Ok(self.wrap(p));
         }
         if std::io::stdin().is_terminal() {
             let what = if self.recovery_key {

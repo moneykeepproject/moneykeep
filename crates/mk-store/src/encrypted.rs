@@ -55,53 +55,6 @@ pub fn book_kind(path: &Path) -> StoreResult<BookKind> {
     }
 }
 
-/// **Rename file to .moneykeep** (branding.md step 1): rename a closed book file
-/// with the extension from before the rename to the current one, together with the
-/// files beside it (`-wal`, `-shm`, `-journal`, `.prev`). Refused when the new name
-/// is taken or the file is not a book; returns the new path.
-pub fn rename_book_file(path: &Path) -> StoreResult<PathBuf> {
-    let text = path.to_str().ok_or(StoreError::NotABook)?;
-    let target = mk_core::brand::renamed_book_path(text)
-        .map(PathBuf::from)
-        .ok_or(StoreError::NotABook)?;
-    book_kind(path)?;
-    const BESIDE: [&str; 4] = ["-wal", "-shm", "-journal", ".prev"];
-    let taken = std::iter::once(String::new())
-        .chain(BESIDE.iter().map(|s| (*s).to_owned()))
-        .map(|suffix| sibling(&target, &suffix))
-        .find(|p| p.exists());
-    if let Some(p) = taken {
-        return Err(io_err(
-            "rename",
-            path,
-            &format!("{} already exists", p.display()),
-        ));
-    }
-    // The files beside the book first: the book itself moves last, so a failure
-    // leaves the book under its old name with everything it needs.
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in BESIDE {
-        let from = sibling(path, suffix);
-        if from.exists() {
-            let to = sibling(&target, suffix);
-            if let Err(e) = std::fs::rename(&from, &to) {
-                for (a, b) in moved.iter().rev() {
-                    let _ = std::fs::rename(b, a);
-                }
-                return Err(io_err("rename", &from, &e));
-            }
-            moved.push((from, to));
-        }
-    }
-    if let Err(e) = std::fs::rename(path, &target) {
-        for (a, b) in moved.iter().rev() {
-            let _ = std::fs::rename(b, a);
-        }
-        return Err(io_err("rename", path, &e));
-    }
-    Ok(target)
-}
-
 pub(crate) fn io_err(action: &'static str, path: &Path, e: &dyn std::fmt::Display) -> StoreError {
     StoreError::Io {
         action,

@@ -1,29 +1,15 @@
-//! The names used before the product was renamed (branding.md "Compatibility and
-//! migration"). They are kept only so existing books, settings, secrets, definition
-//! files, environment variables and capture server installations keep working; new
-//! files and installations use the names in [`crate::brand`].
+//! The names used before the product was renamed, kept only where an installation on
+//! the owner's computer has to be moved (branding.md revision 2): the capture
+//! server's service, install folder and data folder (step 6) and the DNS records
+//! phone capture setup made (Cloudflare settings stay unchanged). Books and their
+//! settings are not carried over.
 //!
-//! Every old-name string the programs need comes from here. The strings are built
-//! from parts so that no file spells the old name (`cargo xtask names` allows it
-//! nowhere, and a history rewrite that replaces it cannot change these values).
+//! The strings are built from parts so that no file spells the old name
+//! (`cargo xtask names` allows it nowhere, and a history rewrite that replaces it
+//! cannot change these values).
 
-/// The product name before the rename: the old config/data folder name and the old
-/// credential store service.
-pub const PRODUCT: &str = concat!("Money", "Craft");
-/// The old book file extension (still opened; never renamed automatically).
-pub const BOOK_EXTENSION: &str = concat!("money", "craft");
-/// The old definition file extension (still accepted).
-pub const DEFINITION_EXTENSION: &str = concat!("mc", "def");
-/// The old format key of definition files (still read).
-pub const DEFINITION_HEADER: &str = concat!("money", "craft", "_definition");
-/// The old key of bank CSV profile exports (still read).
-pub const CSV_PROFILE_HEADER: &str = concat!("money", "craft", "_csv_profile");
-/// The old environment variable prefix (read when the new variable is unset).
-pub const ENV_PREFIX: &str = concat!("MONEY", "CRAFT_");
-/// The old config/data folder name (`ProjectDirs`).
+/// The old per-user data folder name (`ProjectDirs`) and Windows install folder.
 pub const FOLDER: &str = concat!("Money", "Craft");
-/// The old credential store service.
-pub const CREDENTIAL_SERVICE: &str = concat!("Money", "Craft");
 /// The old lower-case folder name (Linux install folder).
 pub const FOLDER_LOWER: &str = concat!("money", "craft");
 /// The capture server's old Windows service name.

@@ -1,6 +1,6 @@
 //! CSV profile commands (spec: import-csv.md).
 
-use mk_core::{brand, legacy};
+use mk_core::brand;
 use mk_import::CsvProfile;
 use mk_store::{Doc, DocTable};
 use schemars::JsonSchema;
@@ -130,12 +130,7 @@ struct ImportArgs {
 }
 
 fn import(ctx: &Ctx<'_>, a: ImportArgs) -> CommandResult<Value> {
-    // Exports made before the rename carry the old key (branding.md).
-    let version = a
-        .document
-        .get(brand::CSV_PROFILE_HEADER)
-        .or_else(|| a.document.get(legacy::CSV_PROFILE_HEADER));
-    if version != Some(&json!(1)) {
+    if a.document.get(brand::CSV_PROFILE_HEADER) != Some(&json!(1)) {
         return Err(CommandError::InvalidArgs(
             "not a MoneyKeep CSV profile export (version 1)".into(),
         ));

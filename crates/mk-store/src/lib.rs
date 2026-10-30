@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub use crypt::{
     KdfParams, Secret, check_password_rules, format_recovery_key, parse_recovery_key, payload_nonce,
 };
-pub use encrypted::{BookKind, book_kind, prev_path, rename_book_file};
+pub use encrypted::{BookKind, book_kind, prev_path};
 
 use mk_core::{AccountId, AccountSubtype, AccountType, BookId, CommodityCode, Date};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -82,7 +82,7 @@ pub enum StoreError {
     /// folder, disk full, another program blocking access).
     #[error("cannot {action} the book file at {path}: {message}")]
     Io {
-        /// "create", "open" or "rename".
+        /// "create" or "open".
         action: &'static str,
         path: String,
         message: String,
@@ -736,51 +736,6 @@ mod tests {
             Err(StoreError::Io { action, .. }) => assert_eq!(action, "open"),
             other => panic!("expected an io error, got {other:?}"),
         }
-    }
-
-    /// branding.md step 1 / AT3: a book with the old extension opens as before and
-    /// is renamed with its side files; a taken name or a non-book is refused.
-    #[test]
-    fn old_extension_books_open_and_rename() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir
-            .path()
-            .join(format!("Home.{}", mk_core::legacy::BOOK_EXTENSION));
-        Store::create(&old, "Home", &usd()).unwrap();
-        assert_eq!(Store::open(&old).unwrap().info().unwrap().name, "Home");
-        let mut prev = old.as_os_str().to_owned();
-        prev.push(".prev");
-        std::fs::write(&prev, b"previous").unwrap();
-        let new = rename_book_file(&old).unwrap();
-        assert_eq!(new, dir.path().join("Home.moneykeep"));
-        assert!(!old.exists());
-        assert!(!std::path::Path::new(&prev).exists());
-        assert_eq!(
-            std::fs::read(dir.path().join("Home.moneykeep.prev")).unwrap(),
-            b"previous"
-        );
-        assert_eq!(Store::open(&new).unwrap().info().unwrap().name, "Home");
-        // Already the new extension, or the new name taken: refused, nothing moves.
-        assert!(rename_book_file(&new).is_err());
-        let other = dir
-            .path()
-            .join(format!("Other.{}", mk_core::legacy::BOOK_EXTENSION));
-        Store::create(&other, "Other", &usd()).unwrap();
-        std::fs::write(dir.path().join("Other.moneykeep"), b"x").unwrap();
-        assert!(matches!(
-            rename_book_file(&other),
-            Err(StoreError::Io {
-                action: "rename",
-                ..
-            })
-        ));
-        assert!(other.exists());
-        let junk = dir
-            .path()
-            .join(format!("Junk.{}", mk_core::legacy::BOOK_EXTENSION));
-        std::fs::write(&junk, b"not a book").unwrap();
-        assert!(matches!(rename_book_file(&junk), Err(StoreError::NotABook)));
-        assert!(junk.exists());
     }
 
     #[test]

@@ -607,16 +607,6 @@ fn import_csv_at10_profile_export_import_round_trip() {
         "csv.profile_import",
         json!({"document": exported, "replace": true}),
     );
-    // branding.md: an export made before the rename (old key) still imports.
-    let old_key = mk_core::legacy::CSV_PROFILE_HEADER;
-    let old = json!({ old_key: 1, "profile": exported["profile"].clone() });
-    assert!(exported.get("moneykeep_csv_profile").is_some());
-    let mut third = Book::new();
-    third.run("csv.profile_import", json!({"document": old}));
-    assert_eq!(
-        third.run("csv.profile_export", json!({"name": "FNB"})),
-        exported
-    );
     other.run("csv.profile_delete", json!({"name": "FNB"}));
     assert_eq!(other.run("csv.profile_list", json!({})), json!([]));
     // Invalid profiles are refused.

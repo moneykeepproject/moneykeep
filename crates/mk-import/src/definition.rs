@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mk_core::brand;
 use mk_core::text::{is_bidi, is_control, is_invisible, mixed_script, nfc};
-use mk_core::{brand, legacy};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -752,10 +752,8 @@ fn check_strings(v: &mut Value, path: &str, key: &str, op: Option<&str>, p: &mut
 
 // ----- header -------------------------------------------------------------------------
 
-const HEADER_KEYS: [&str; 12] = [
+const HEADER_KEYS: [&str; 11] = [
     brand::DEFINITION_HEADER,
-    // Files written before the rename (branding.md step 4).
-    legacy::DEFINITION_HEADER,
     "id",
     "version",
     "name",
@@ -915,15 +913,7 @@ fn header_string(
 }
 
 fn parse_header(root: &Map<String, Value>, p: &mut Problems) -> Header {
-    // The format key; files made before the rename carry the old key (branding.md
-    // step 4), with the same format versions.
-    let key = if root.contains_key(brand::DEFINITION_HEADER)
-        || !root.contains_key(legacy::DEFINITION_HEADER)
-    {
-        brand::DEFINITION_HEADER
-    } else {
-        legacy::DEFINITION_HEADER
-    };
+    let key = brand::DEFINITION_HEADER;
     let format = match root.get(key) {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
         Some(_) => {
@@ -1657,38 +1647,6 @@ value = "coffee"
 action = "set_account"
 account = "Expenses:Food"
 "#;
-
-    /// branding.md step 4: files made before the rename (old format key) are read
-    /// with the same format versions; writing uses the new key.
-    #[test]
-    fn old_format_key_is_read() {
-        let old = GOOD.replace(brand::DEFINITION_HEADER, legacy::DEFINITION_HEADER);
-        assert!(!old.contains(brand::DEFINITION_HEADER));
-        let d = parse_definition(old.as_bytes()).unwrap();
-        assert_eq!(d.items.len(), 2);
-        let written = write_definition(&d.header, &d.items, &d.extensions);
-        assert!(
-            written.contains("\nmoneykeep_definition = 1\n"),
-            "{written}"
-        );
-        assert!(!written.contains(legacy::DEFINITION_HEADER));
-        let newer = GOOD.replace(
-            "moneykeep_definition = 1",
-            &format!("{} = 2", legacy::DEFINITION_HEADER),
-        );
-        let e = parse_definition(newer.as_bytes()).unwrap_err();
-        assert!(
-            e.iter().any(|m| m.contains("made for a newer MoneyKeep")),
-            "{e:?}"
-        );
-        let none = GOOD.replace("moneykeep_definition = 1\n", "");
-        let e = parse_definition(none.as_bytes()).unwrap_err();
-        assert!(
-            e.iter()
-                .any(|m| m.contains("moneykeep_definition: required")),
-            "{e:?}"
-        );
-    }
 
     #[test]
     fn parses_and_round_trips() {

@@ -90,6 +90,8 @@ pub mod text {
     pub const OLDER: &str = "The capture server is older than this app";
     pub const NEWER: &str = "The capture server is newer than this app";
     pub const BUILD_FIRST: &str = "Build it first: cargo xtask dist-capture";
+    /// branding.md step 6.
+    pub const OLD_NAME: &str = "The capture server uses the old name — press Update server";
     pub const ALREADY_THIS_BUILD: &str = "The running server is already this build.";
     pub const RUNNING_IS_NEWER: &str = "The running server is newer than the built one.";
     pub const UPDATE_ANYWAY: &str =
@@ -144,6 +146,10 @@ pub struct HostReport {
     /// The program the server's service runs, when installed.
     #[serde(default)]
     pub server_path: Option<String>,
+    /// The server is still installed under the name from before the rename (its
+    /// service or its data folder; branding.md step 6): Update server moves it.
+    #[serde(default)]
+    pub old_name: bool,
 }
 
 /// Update server (revision 4).
@@ -1868,6 +1874,9 @@ impl Registry {
                     }
                     _ => None,
                 };
+                // An installation under the old name is always moved (branding.md
+                // step 6), whichever build it runs.
+                let running = running.filter(|_| !host.old_name);
                 if let Some(v) = &running {
                     // Revision 4a: newer goes ahead; equal or older is refused;
                     // undecidable asks first.
@@ -1963,9 +1972,26 @@ impl Registry {
                 if let Some(o) = v.as_object_mut() {
                     o.insert(
                         "can_start".into(),
-                        json!(host.server == ServiceState::Stopped),
+                        json!(host.server == ServiceState::Stopped && !host.old_name),
                     );
                     o.insert("server_service".into(), json!(host.server));
+                    o.insert("old_name".into(), json!(host.old_name));
+                    if host.old_name {
+                        // branding.md step 6: first among the problems; the light
+                        // is yellow unless the server is down.
+                        if let Some(Value::Array(p)) = o.get_mut("problems") {
+                            p.insert(0, json!(text::OLD_NAME));
+                        }
+                        if o.get("state").and_then(Value::as_str) != Some("red") {
+                            o.insert("state".into(), json!("yellow"));
+                            o.insert("text".into(), json!(text::OLD_NAME));
+                            o.insert(
+                                "accessible_name".into(),
+                                json!(format!("Phone capture status: {}", text::OLD_NAME)),
+                            );
+                        }
+                        o.insert("can_update".into(), json!(true));
+                    }
                 }
                 Ok(NetStep::Done(v))
             }
@@ -2573,7 +2599,17 @@ impl Registry {
                 status_json("yellow", &t, problems.clone(), extra)
             }
         };
-        Ok(NetStep::Done(v))
+        // This computer's services: an installation under the old name shows here
+        // (branding.md step 6).
+        match c.host {
+            Some(_) => job(
+                c,
+                Op::StatusHost { partial: v },
+                Vec::new(),
+                Some(HostOp::Inspect),
+            ),
+            None => Ok(NetStep::Done(v)),
+        }
     }
 }
 
@@ -2739,7 +2775,10 @@ fn plan_of(
             .map(|t| t.id.clone())
     });
     for r in &records {
-        let ours = str_of(r, "comment") == DNS_COMMENT
+        // Records made before the product was renamed are ours too (branding.md).
+        let comment = str_of(r, "comment");
+        let ours = comment == DNS_COMMENT
+            || comment == mk_core::legacy::DNS_COMMENT
             || st.dns_record.as_deref() == Some(str_of(r, "id"));
         let points = target_tunnel
             .as_ref()

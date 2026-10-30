@@ -157,6 +157,7 @@ fn run_apply(
             can_download,
             tmp,
             install_dir: install,
+            legacy: None,
         },
     )
 }
@@ -496,4 +497,159 @@ fn service_command_lines() {
         Some(PathBuf::from("/usr/bin/x"))
     );
     assert!(services::install_dir().ends_with("capture"));
+}
+
+/// Healthy when the new service runs and its data folder holds the server.
+struct DataProbe<'a>(&'a FakeSm);
+
+impl Probe for DataProbe<'_> {
+    fn healthy(&self, data_dir: &Path) -> bool {
+        *self.0.server.borrow() == State::Running && data_dir.join("server.toml").is_file()
+    }
+}
+
+/// An installation from before the rename: the old-name service running the old
+/// install folder's program with the old data folder.
+struct OldInstall {
+    work: tempfile::TempDir,
+    old_sm: FakeSm,
+    old_install: PathBuf,
+    old_data: PathBuf,
+    new_install: PathBuf,
+    new_data: PathBuf,
+}
+
+fn old_install() -> OldInstall {
+    let work = tempfile::tempdir().unwrap();
+    let old_install = work.path().join("old-name/capture");
+    let old_data = work.path().join("old-name-data/capture-server");
+    std::fs::create_dir_all(&old_install).unwrap();
+    std::fs::write(old_install.join(services::program_name()), b"OLD").unwrap();
+    std::fs::create_dir_all(old_data.join("inbox")).unwrap();
+    std::fs::write(old_data.join("server.toml"), b"listen = \"127.0.0.1:8787\"\n").unwrap();
+    std::fs::write(old_data.join("inbox.key"), b"KEY").unwrap();
+    std::fs::write(old_data.join("inbox/receipt-1.jpg"), vec![7u8; 4096]).unwrap();
+    std::fs::write(old_data.join("setup-plan.json"), b"{}").unwrap();
+    let old_sm = FakeSm::default();
+    *old_sm.server.borrow_mut() = State::Running;
+    *old_sm.path.borrow_mut() = Some(old_install.join(services::program_name()));
+    OldInstall {
+        new_install: work.path().join("new-name/capture"),
+        new_data: work.path().join("new-name-data/capture-server"),
+        work,
+        old_sm,
+        old_install,
+        old_data,
+    }
+}
+
+fn migrate(o: &OldInstall, sm: &FakeSm, exe: &Path) -> services::Report {
+    let plan = Plan {
+        data_dir: o.new_data.clone(),
+        update_server: true,
+        allow_lan: true,
+        legacy_data_dir: Some(o.old_data.clone()),
+        ..Plan::default()
+    };
+    services::apply(
+        &plan,
+        exe,
+        &Env {
+            sm,
+            sig: &FakeSig(Err("x".into())),
+            dl: &FakeDl::default(),
+            probe: &DataProbe(sm),
+            can_download: false,
+            tmp: o.work.path(),
+            install_dir: &o.new_install,
+            legacy: Some(services::Legacy {
+                sm: &o.old_sm,
+                install_dir: &o.old_install,
+            }),
+        },
+    )
+}
+
+/// branding.md AT8: Update server over an old-name installation: the old service is
+/// stopped, the data folder copied and checked, the new service installed from the
+/// new install folder with the new data folder and the same arguments, healthy; then
+/// the old service, data folder and install folder are removed.
+#[test]
+fn branding_at8_update_migrates_the_old_name_installation() {
+    let o = old_install();
+    let exe = built(o.work.path(), b"NEW");
+    let sm = FakeSm::default();
+    let r = migrate(&o, &sm, &exe);
+    assert!(r.ok, "{r:?}");
+    // New service, new folders.
+    let target = o.new_install.join(services::program_name());
+    assert_eq!(sm.server_path().unwrap(), target);
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+    assert_eq!(sm.server_state(), State::Running);
+    let installed = sm.log.borrow()[0].clone();
+    assert!(installed.contains(&format!("--data {}", o.new_data.display())), "{installed}");
+    assert!(installed.contains("--key-file --allow-lan"), "{installed}");
+    assert_eq!(std::fs::read(o.new_data.join("inbox.key")).unwrap(), b"KEY");
+    assert_eq!(
+        std::fs::read(o.new_data.join("inbox/receipt-1.jpg")).unwrap(),
+        vec![7u8; 4096]
+    );
+    assert!(!o.new_data.join("setup-plan.json").exists(), "hand-over files stay behind");
+    // Old removed.
+    assert_eq!(
+        *o.old_sm.log.borrow(),
+        ["stop_server".to_owned(), "uninstall_server".to_owned()]
+    );
+    assert_eq!(o.old_sm.server_state(), State::NotInstalled);
+    assert!(!o.old_data.exists());
+    assert!(!o.old_install.exists());
+    assert!(!o.work.path().join("old-name").exists(), "empty parent removed");
+    assert!(
+        r.actions.iter().any(|a| a.contains("MoneyKeepCapture")),
+        "{:?}",
+        r.actions
+    );
+    // A later Update server is an ordinary update.
+    let again = migrate(&o, &sm, &exe);
+    assert!(again.ok, "{again:?}");
+    assert!(again.actions.iter().any(|a| a == "capture server updated and running"));
+}
+
+/// branding.md AT8: when the new server does not answer, the new service and the
+/// copies are removed and the old service is started again; the old installation is
+/// untouched.
+#[test]
+fn branding_at8_failed_migration_restores_the_old_service() {
+    let o = old_install();
+    let broken = built(o.work.path(), b"BROKEN");
+    let sm = FakeSm::default();
+    *sm.fail_start.borrow_mut() = true;
+    let r = migrate(&o, &sm, &broken);
+    assert!(!r.ok);
+    let e = r.error.unwrap();
+    assert!(e.contains("did not answer its health check"), "{e}");
+    assert!(e.contains("started again"), "{e}");
+    assert_eq!(sm.server_state(), State::NotInstalled, "new service removed");
+    assert_eq!(
+        *o.old_sm.log.borrow(),
+        ["stop_server".to_owned(), "start_server".to_owned()]
+    );
+    assert!(!o.new_data.exists(), "copies removed");
+    assert_eq!(std::fs::read(o.old_data.join("inbox.key")).unwrap(), b"KEY");
+    assert!(o.old_data.join("inbox/receipt-1.jpg").is_file());
+    assert_eq!(
+        std::fs::read(o.old_install.join(services::program_name())).unwrap(),
+        b"OLD"
+    );
+}
+
+/// The status reports an old-name service, so the desktop's light can say so.
+#[test]
+fn status_reports_the_old_name() {
+    let sm = FakeSm::default();
+    let old = FakeSm::default();
+    assert!(!services::status(&sm, Some(&old)).old_name);
+    *old.server.borrow_mut() = State::Stopped;
+    assert!(services::status(&sm, Some(&old)).old_name);
+    assert!(!services::status(&sm, None).old_name);
 }

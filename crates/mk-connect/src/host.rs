@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use mk_commands::capture_setup::{
     CaptureHost, HostReport, InstallOutcome, InstallRequest, UninstallRequest, UpdateRequest,
 };
+use mk_core::{brand, legacy};
 use serde_json::{Value, json};
 
 /// The capture server program and the data folder.
@@ -23,6 +24,18 @@ use serde_json::{Value, json};
 pub struct SystemHost {
     exe: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The data folder from before the rename (branding.md step 6), moved by
+    /// Update server.
+    legacy_data_dir: Option<PathBuf>,
+}
+
+fn capture_data_dir(folder: &str) -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", folder)
+        .map(|d| d.data_local_dir().join("capture-server"))
+}
+
+fn has_server(dir: &Path) -> bool {
+    dir.join("server.toml").is_file()
 }
 
 impl Default for SystemHost {
@@ -94,8 +107,8 @@ impl SystemHost {
     pub fn new() -> Self {
         Self {
             exe: find_server(),
-            data_dir: directories::ProjectDirs::from("", "", "MoneyKeep")
-                .map(|d| d.data_local_dir().join("capture-server")),
+            data_dir: capture_data_dir(brand::FOLDER),
+            legacy_data_dir: capture_data_dir(legacy::FOLDER),
         }
     }
 
@@ -104,7 +117,26 @@ impl SystemHost {
         Self {
             exe,
             data_dir: Some(data_dir),
+            legacy_data_dir: None,
         }
+    }
+
+    /// A given program, data folder and data folder from before the rename (tests).
+    pub fn with_legacy(exe: Option<PathBuf>, data_dir: PathBuf, legacy_data_dir: PathBuf) -> Self {
+        Self {
+            exe,
+            data_dir: Some(data_dir),
+            legacy_data_dir: Some(legacy_data_dir),
+        }
+    }
+
+    /// The data folder from before the rename while it still holds the server and
+    /// the new one does not (until Update server moves it).
+    fn old_data(&self) -> Option<&Path> {
+        let new = self.data_dir.as_deref()?;
+        self.legacy_data_dir
+            .as_deref()
+            .filter(|old| has_server(old) && !has_server(new))
     }
 
     fn exe(&self) -> Result<&Path, String> {
@@ -114,10 +146,20 @@ impl SystemHost {
         })
     }
 
+    /// The data folder for the plan and report files (always the new one).
     fn dir(&self) -> Result<&Path, String> {
         self.data_dir
             .as_deref()
             .ok_or_else(|| "no application data folder on this computer".to_owned())
+    }
+
+    /// The data folder the server uses now: the one from before the rename until
+    /// it is moved.
+    pub fn active_dir(&self) -> Result<&Path, String> {
+        match self.old_data() {
+            Some(old) => Ok(old),
+            None => self.dir(),
+        }
     }
 
     fn command(&self, exe: &Path) -> std::process::Command {
@@ -235,11 +277,15 @@ impl CaptureHost for SystemHost {
                 ..HostReport::default()
             };
         }
+        let old_data = self.old_data().is_some();
         match self
             .output(&["services", "status"])
             .and_then(|s| serde_json::from_str::<HostReport>(&s).map_err(|e| e.to_string()))
         {
-            Ok(r) => r,
+            Ok(mut r) => {
+                r.old_name |= old_data;
+                r
+            }
             Err(e) => HostReport {
                 os,
                 server_program: true,
@@ -250,7 +296,7 @@ impl CaptureHost for SystemHost {
     }
 
     fn install(&self, req: &InstallRequest) -> Result<InstallOutcome, String> {
-        let dir = self.dir()?.to_path_buf();
+        let dir = self.active_dir()?.to_path_buf();
         let d = dir.display().to_string();
         let fresh = !dir.join("server.toml").is_file();
         let out = if fresh {
@@ -299,7 +345,7 @@ impl CaptureHost for SystemHost {
     }
 
     fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String> {
-        let dir = self.dir()?.to_path_buf();
+        let dir = self.active_dir()?.to_path_buf();
         let report = self.apply(&json!({
             "data_dir": dir,
             "remove_server": req.server,
@@ -311,17 +357,19 @@ impl CaptureHost for SystemHost {
     fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
         let dir = self.dir()?.to_path_buf();
         // The helper is the newly built program (next to MoneyKeep): it copies
-        // itself into the install folder.
+        // itself into the install folder, and moves an installation from before the
+        // rename, data folder included (branding.md step 6).
         let report = self.apply(&json!({
             "data_dir": dir,
             "update_server": true,
             "allow_lan": req.allow_lan,
+            "legacy_data_dir": self.old_data(),
         }))?;
         Ok(actions(&report))
     }
 
     fn start_server(&self) -> Result<(), String> {
-        let dir = self.dir()?.to_path_buf();
+        let dir = self.active_dir()?.to_path_buf();
         self.apply(&json!({"data_dir": dir, "start_server": true}))
             .map(|_| ())
     }
@@ -350,6 +398,25 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("-Verb RunAs -Wait -PassThru"));
+    }
+
+    /// branding.md step 6: until Update server moves it, the data folder from before
+    /// the rename is the one in use; the plan and report files go to the new one.
+    #[test]
+    fn old_data_folder_is_used_until_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let (new, old) = (root.path().join("new"), root.path().join("old"));
+        let h = SystemHost::with_legacy(None, new.clone(), old.clone());
+        assert_eq!(h.active_dir().unwrap(), new);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("server.toml"), "").unwrap();
+        assert_eq!(h.active_dir().unwrap(), old);
+        assert_eq!(h.old_data(), Some(old.as_path()));
+        assert_eq!(h.dir().unwrap(), new);
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("server.toml"), "").unwrap();
+        assert_eq!(h.active_dir().unwrap(), new);
+        assert_eq!(h.old_data(), None);
     }
 
     #[test]

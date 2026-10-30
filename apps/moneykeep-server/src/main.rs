@@ -162,6 +162,8 @@ fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let tmp = std::env::temp_dir();
     let sm = services::system();
+    let old_sm = services::legacy_system();
+    let old_install = services::legacy_install_dir();
     let sig = services::signature_checker();
     let install = services::install_dir();
     let report = services::apply(
@@ -175,6 +177,10 @@ fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
             can_download: cfg!(windows),
             tmp: &tmp,
             install_dir: &install,
+            legacy: Some(services::Legacy {
+                sm: old_sm.as_ref(),
+                install_dir: &old_install,
+            }),
         },
     );
     let json = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
@@ -268,7 +274,8 @@ fn main() -> ExitCode {
         Cmd::Services { action } => match action {
             ServicesCmd::Status => {
                 let sm = services::system();
-                serde_json::to_string(&services::status(sm.as_ref()))
+                let old = services::legacy_system();
+                serde_json::to_string(&services::status(sm.as_ref(), Some(old.as_ref())))
                     .map(|s| println!("{s}"))
                     .map_err(|e| e.to_string())
             }

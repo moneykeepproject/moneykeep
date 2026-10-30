@@ -810,3 +810,42 @@ fn at41_version_rules_for_update() {
         assert_eq!(status(&mut t)["text"], text::OLDER);
     }
 }
+
+/// branding.md step 6 (desktop): an installation under the old name turns the light
+/// yellow with "The capture server uses the old name — press Update server" and
+/// Update server, which moves it even when the running build equals the built one;
+/// afterwards the light is green.
+#[test]
+fn branding_old_name_light_and_update() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    assert_eq!(status(&mut t)["state"], "green");
+    t.host.with(|s| s.report.old_name = true);
+    let v = status(&mut t);
+    assert_eq!(v["state"], "yellow");
+    assert_eq!(v["text"], text::OLD_NAME);
+    assert_eq!(
+        v["text"],
+        "The capture server uses the old name — press Update server"
+    );
+    assert_eq!(v["problems"][0], text::OLD_NAME);
+    assert_eq!(v["can_update"], true);
+    assert_eq!(v["old_name"], true);
+    // Same build running: still moved.
+    let out = t.b.run("capture.update_server", json!({}));
+    assert_eq!(out["updated"], true);
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+    t.host.with(|s| s.report.old_name = false);
+    let v = status(&mut t);
+    assert_eq!(v["state"], "green");
+    assert_eq!(v["old_name"], false);
+    // Down and under the old name: red, with Update server offered.
+    t.host.with(|s| s.report.old_name = true);
+    t.cf.with(|s| s.local_health = false);
+    let v = status(&mut t);
+    assert_eq!(v["state"], "red");
+    assert_eq!(v["problems"][0], text::OLD_NAME);
+    assert_eq!(v["can_update"], true);
+    assert_eq!(v["can_start"], false);
+}

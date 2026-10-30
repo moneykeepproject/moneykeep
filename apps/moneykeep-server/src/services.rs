@@ -15,6 +15,9 @@
 //!   refused unless its Authenticode signature is valid and issued to Cloudflare;
 //! - an existing `cloudflared` service running a different tunnel is never replaced.
 //!
+//! Update server also moves an installation made before the product was renamed
+//! (branding.md step 6): the old-name service, install folder and data folder.
+//!
 //! Everything that touches the operating system sits behind [`ServiceManager`],
 //! [`SignatureChecker`] and [`Downloader`], so the rules are tested with fakes. The
 //! Windows, Linux and macOS service managers all compile on every system; only the
@@ -23,10 +26,17 @@
 
 use std::path::{Path, PathBuf};
 
+use mk_core::{brand, legacy};
 use serde::{Deserialize, Serialize};
 
-/// The server's service name (Windows service, systemd unit stem).
+/// The server's Windows service name.
 pub const SERVER_SERVICE: &str = "MoneyKeepCapture";
+/// The server's service display name.
+pub const SERVER_DISPLAY: &str = "MoneyKeep phone capture server";
+/// The server's systemd user unit.
+pub const SERVER_UNIT: &str = "moneykeep-capture.service";
+/// The server's launchd agent label.
+pub const SERVER_LABEL: &str = "com.moneykeep.capture-server";
 /// The official Windows installer (64-bit).
 pub const CLOUDFLARED_MSI_URL: &str = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.msi";
 /// Hosts the installer download may visit (GitHub redirects release downloads to
@@ -71,6 +81,10 @@ pub struct Status {
     /// The program the server's service runs, when installed.
     #[serde(default)]
     pub server_path: Option<String>,
+    /// The server is installed under its name from before the rename (branding.md
+    /// step 6): Update server moves it.
+    #[serde(default)]
+    pub old_name: bool,
 }
 
 /// The operating system's service control.
@@ -114,6 +128,21 @@ pub trait Probe {
     fn healthy(&self, data_dir: &Path) -> bool;
 }
 
+/// The installation from before the rename (branding.md step 6): the old-name
+/// service's controls and its install folder.
+pub struct Legacy<'a> {
+    pub sm: &'a dyn ServiceManager,
+    pub install_dir: &'a Path,
+}
+
+impl std::fmt::Debug for Legacy<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Legacy")
+            .field("install_dir", &self.install_dir)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What `apply` works with: the operating system's pieces (fakes in tests) and the
 /// install folder.
 pub struct Env<'a> {
@@ -125,6 +154,8 @@ pub struct Env<'a> {
     pub tmp: &'a Path,
     /// Where the server program is installed (the service runs it from here).
     pub install_dir: &'a Path,
+    /// The installation from before the rename, moved by Update server.
+    pub legacy: Option<Legacy<'a>>,
 }
 
 impl std::fmt::Debug for Env<'_> {
@@ -148,6 +179,15 @@ pub fn program_name() -> &'static str {
 /// `~/.local/share/moneykeep/capture` on Linux, `~/Library/Application
 /// Support/MoneyKeep/capture` on macOS.
 pub fn install_dir() -> PathBuf {
+    install_dir_named(brand::FOLDER, &brand::FOLDER.to_lowercase())
+}
+
+/// The install folder from before the rename (branding.md step 6).
+pub fn legacy_install_dir() -> PathBuf {
+    install_dir_named(legacy::FOLDER, legacy::FOLDER_LOWER)
+}
+
+fn install_dir_named(folder: &str, lower: &str) -> PathBuf {
     let home = || {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -157,15 +197,18 @@ pub fn install_dir() -> PathBuf {
         std::env::var_os("ProgramFiles")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("C:\\Program Files"))
-            .join("MoneyKeep")
+            .join(folder)
             .join("capture")
     } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/MoneyKeep/capture")
+        home()
+            .join("Library/Application Support")
+            .join(folder)
+            .join("capture")
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".local/share"))
-            .join("moneykeep")
+            .join(lower)
             .join("capture")
     }
 }
@@ -193,6 +236,10 @@ pub struct Plan {
     /// (revision 4, Update server).
     #[serde(default)]
     pub update_server: bool,
+    /// The data folder from before the rename (branding.md step 6): Update server
+    /// moves it to `data_dir` when `data_dir` has no server yet.
+    #[serde(default)]
+    pub legacy_data_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -271,6 +318,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// install-folder path, start it and check its health; on failure put the old
 /// program back and start it.
 fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    if let Some(old) = &env.legacy {
+        if old.sm.server_state() != State::NotInstalled || old_data(plan).is_some() {
+            return migrate(plan, exe, env, old, report);
+        }
+    }
     let sm = env.sm;
     let target = env.install_dir.join(program_name());
     let old = env.install_dir.join(format!("{}.old", program_name()));
@@ -315,6 +367,178 @@ fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result
     report
         .actions
         .push("capture server updated and running".into());
+    Ok(())
+}
+
+/// The data folder from before the rename, when it holds a server and the new data
+/// folder does not.
+fn old_data(plan: &Plan) -> Option<&Path> {
+    plan.legacy_data_dir.as_deref().filter(|old| {
+        *old != plan.data_dir
+            && old.join(crate::config::CONFIG_FILE).is_file()
+            && !plan.data_dir.join(crate::config::CONFIG_FILE).is_file()
+    })
+}
+
+/// Files of the desktop's hand-over with the helper, never moved with the data.
+const HANDOVER: [&str; 2] = ["setup-plan.json", "setup-report.json"];
+
+/// Copy the folder `from` into `to` (files already in `to` are kept) and check each
+/// copy byte for byte. Returns the files and folders created, deepest last, so a
+/// failure can remove exactly them.
+fn copy_verified(from: &Path, to: &Path, created: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+    if depth > 16 {
+        return Err(format!("{} is nested too deeply", from.display()));
+    }
+    if !to.exists() {
+        std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+        created.push(to.to_path_buf());
+    }
+    let entries = std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", from.display()))?;
+        let name = entry.file_name();
+        if depth == 0 && HANDOVER.iter().any(|h| name == *h) {
+            continue;
+        }
+        let (src, dst) = (entry.path(), to.join(&name));
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            copy_verified(&src, &dst, created, depth + 1)?;
+        } else if kind.is_file() {
+            if dst.exists() {
+                return Err(format!("{} already exists", dst.display()));
+            }
+            std::fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+            created.push(dst.clone());
+            let same = match (std::fs::read(&src), std::fs::read(&dst)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same {
+                return Err(format!("the copy of {} differs from the original", src.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove what [`copy_verified`] created (files first, then the folders it made).
+fn remove_created(created: &[PathBuf]) {
+    for p in created.iter().rev() {
+        if p.is_dir() {
+            let _ = std::fs::remove_dir(p);
+        } else {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Remove `dir` and then its parent folder when that is left empty.
+fn remove_with_empty_parent(dir: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir)?;
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+/// branding.md step 6: Update server over an installation from before the rename.
+/// The old-name service is stopped, the data folder copied and checked, the new
+/// service installed from the new install folder with the same arguments and the new
+/// data folder, started and health-checked; only then are the old service, data
+/// folder and install folder removed. On failure the new service and the copies are
+/// removed and the old service is started again.
+fn migrate(
+    plan: &Plan,
+    exe: &Path,
+    env: &Env<'_>,
+    old: &Legacy<'_>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let sm = env.sm;
+    let old_installed = old.sm.server_state() != State::NotInstalled;
+    let old_data = old_data(plan);
+    let args = server_args(&plan.data_dir, plan.allow_lan);
+    if old_installed {
+        old.sm.stop_server(std::time::Duration::from_secs(30))?;
+        report
+            .actions
+            .push("the capture server under its old name stopped".into());
+    }
+    let mut created = Vec::new();
+    let restore = |why: String, created: &[PathBuf]| -> Result<(), String> {
+        let _ = sm.uninstall_server();
+        remove_created(created);
+        if old_installed {
+            let _ = old.sm.start_server();
+            return Err(format!(
+                "{why} The capture server under its old name was started again."
+            ));
+        }
+        Err(why)
+    };
+    if sm.server_state() != State::NotInstalled {
+        if let Err(e) = sm.stop_server(std::time::Duration::from_secs(30)) {
+            return restore(format!("The capture server could not be stopped: {e}."), &created);
+        }
+    }
+    if let Some(from) = old_data {
+        if let Err(e) = copy_verified(from, &plan.data_dir, &mut created, 0) {
+            return restore(format!("The data folder could not be copied: {e}."), &created);
+        }
+        report.actions.push(format!(
+            "data folder copied to {}",
+            plan.data_dir.display()
+        ));
+    }
+    let target = match install_copy(exe, env.install_dir) {
+        Ok(t) => t,
+        Err(e) => return restore(format!("{e}."), &created),
+    };
+    if let Err(e) = sm.install_server(&target, &args) {
+        return restore(format!("The new server could not be started: {e}."), &created);
+    }
+    if !env.probe.healthy(&plan.data_dir) {
+        return restore("The new server did not answer its health check.".into(), &created);
+    }
+    // The new installation works: now the old one goes.
+    if old_installed {
+        match old.sm.uninstall_server() {
+            Ok(()) => report
+                .actions
+                .push("the service with the old name removed".into()),
+            Err(e) => report
+                .actions
+                .push(format!("the service with the old name could not be removed: {e}")),
+        }
+    }
+    if let Some(from) = old_data {
+        match remove_with_empty_parent(from) {
+            Ok(()) => report
+                .actions
+                .push(format!("old data folder {} deleted", from.display())),
+            Err(e) => report.actions.push(format!(
+                "old data folder {} could not be deleted: {e}",
+                from.display()
+            )),
+        }
+    }
+    if old.install_dir != env.install_dir && old.install_dir.exists() {
+        match remove_with_empty_parent(old.install_dir) {
+            Ok(()) => report.actions.push(format!(
+                "old install folder {} deleted",
+                old.install_dir.display()
+            )),
+            Err(e) => report.actions.push(format!(
+                "old install folder {} could not be deleted: {e}",
+                old.install_dir.display()
+            )),
+        }
+    }
+    report.actions.push(format!(
+        "capture server moved to the {SERVER_SERVICE} service and running"
+    ));
     Ok(())
 }
 
@@ -433,9 +657,11 @@ pub fn lan_addresses() -> Vec<String> {
     }
 }
 
-/// `services status` with these service controls.
-pub fn status(sm: &dyn ServiceManager) -> Status {
+/// `services status` with these service controls (`old`: the controls of the
+/// service from before the rename).
+pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Status {
     Status {
+        old_name: old.is_some_and(|o| o.server_state() != State::NotInstalled),
         program_version: crate::VERSION.to_owned(),
         program_has_app: crate::PhoneApp::embedded().is_some(),
         server_path: sm.server_path().map(|p| p.display().to_string()),
@@ -606,11 +832,25 @@ impl Downloader for HttpsDownloader {
 /// every system).
 pub fn system() -> Box<dyn ServiceManager> {
     if cfg!(windows) {
-        Box::new(windows::WindowsServices)
+        Box::new(windows::WindowsServices::CURRENT)
     } else if cfg!(target_os = "linux") {
-        Box::new(linux::SystemdUser)
+        Box::new(linux::SystemdUser::CURRENT)
     } else if cfg!(target_os = "macos") {
-        Box::new(macos::Launchd)
+        Box::new(macos::Launchd::CURRENT)
+    } else {
+        Box::new(Unsupported)
+    }
+}
+
+/// The controls of the server's service under its name from before the rename
+/// (branding.md step 6).
+pub fn legacy_system() -> Box<dyn ServiceManager> {
+    if cfg!(windows) {
+        Box::new(windows::WindowsServices::LEGACY)
+    } else if cfg!(target_os = "linux") {
+        Box::new(linux::SystemdUser::LEGACY)
+    } else if cfg!(target_os = "macos") {
+        Box::new(macos::Launchd::LEGACY)
     } else {
         Box::new(Unsupported)
     }
@@ -685,13 +925,11 @@ pub mod linux {
 
     use super::*;
 
-    const UNIT: &str = "moneykeep-capture.service";
-
-    fn unit_path() -> Option<PathBuf> {
+    fn unit_path(unit: &str) -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("systemd/user").join(UNIT))
+        Some(base.join("systemd/user").join(unit))
     }
 
     fn systemctl(args: &[&str]) -> Result<String, String> {
@@ -702,19 +940,32 @@ pub mod linux {
         format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
     }
 
+    /// The server's user unit (by name: the current one, or the one from before the
+    /// rename).
     #[derive(Debug, Clone, Copy)]
-    pub struct SystemdUser;
+    pub struct SystemdUser {
+        pub unit: &'static str,
+    }
+
+    impl SystemdUser {
+        pub const CURRENT: Self = Self { unit: SERVER_UNIT };
+        pub const LEGACY: Self = Self {
+            unit: legacy::CAPTURE_UNIT,
+        };
+    }
 
     impl ServiceManager for SystemdUser {
         fn server_state(&self) -> State {
-            match systemctl(&["--user", "is-active", UNIT]) {
+            let unit = self.unit;
+            match systemctl(&["--user", "is-active", unit]) {
                 Ok(s) if s.trim() == "active" => State::Running,
-                _ if unit_path().is_some_and(|p| p.is_file()) => State::Stopped,
+                _ if unit_path(unit).is_some_and(|p| p.is_file()) => State::Stopped,
                 _ => State::NotInstalled,
             }
         }
         fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            let path = unit_path().ok_or("HOME is not set")?;
+            let unit_name = self.unit;
+            let path = unit_path(unit_name).ok_or("HOME is not set")?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -723,39 +974,39 @@ pub mod linux {
                 .map(|a| quote(&a))
                 .collect();
             let unit = format!(
-                "[Unit]\nDescription=MoneyKeep phone capture server\nAfter=network-online.target\n\n\
+                "[Unit]\nDescription={SERVER_DISPLAY}\nAfter=network-online.target\n\n\
                  [Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
                 cmd.join(" ")
             );
             std::fs::write(&path, unit).map_err(|e| e.to_string())?;
             systemctl(&["--user", "daemon-reload"])?;
-            systemctl(&["--user", "enable", UNIT])?;
-            systemctl(&["--user", "restart", UNIT])?;
+            systemctl(&["--user", "enable", unit_name])?;
+            systemctl(&["--user", "restart", unit_name])?;
             // Start at boot rather than at login (allowed for the user by default on
             // most systems; harmless when refused).
             let _ = run(Path::new("loginctl"), &["enable-linger"]);
             Ok(())
         }
         fn uninstall_server(&self) -> Result<(), String> {
-            let _ = systemctl(&["--user", "disable", "--now", UNIT]);
-            if let Some(p) = unit_path() {
+            let _ = systemctl(&["--user", "disable", "--now", self.unit]);
+            if let Some(p) = unit_path(self.unit) {
                 let _ = std::fs::remove_file(p);
             }
             systemctl(&["--user", "daemon-reload"]).map(|_| ())
         }
         fn start_server(&self) -> Result<(), String> {
-            systemctl(&["--user", "start", UNIT]).map(|_| ())
+            systemctl(&["--user", "start", self.unit]).map(|_| ())
         }
         fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
             // `systemctl stop` waits for the process (and ends it after systemd's
             // own stop timeout).
             if self.server_state() == State::Running {
-                systemctl(&["--user", "stop", UNIT])?;
+                systemctl(&["--user", "stop", self.unit])?;
             }
             Ok(())
         }
         fn server_path(&self) -> Option<PathBuf> {
-            let unit = std::fs::read_to_string(unit_path()?).ok()?;
+            let unit = std::fs::read_to_string(unit_path(self.unit)?).ok()?;
             let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
             program_of(line)
         }
@@ -793,14 +1044,13 @@ pub mod macos {
 
     use super::*;
 
-    const LABEL: &str = "com.moneykeep.capture-server";
     const CF_PLIST: &str = "/Library/LaunchDaemons/com.cloudflare.cloudflared.plist";
 
-    fn plist_path() -> Option<PathBuf> {
+    fn plist_path(label: &str) -> Option<PathBuf> {
         std::env::var_os("HOME").map(|h| {
             PathBuf::from(h)
                 .join("Library/LaunchAgents")
-                .join(format!("{LABEL}.plist"))
+                .join(format!("{label}.plist"))
         })
     }
 
@@ -822,20 +1072,34 @@ pub mod macos {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
 
+    /// The server's launchd agent (by label: the current one, or the one from
+    /// before the rename).
     #[derive(Debug, Clone, Copy)]
-    pub struct Launchd;
+    pub struct Launchd {
+        pub label: &'static str,
+    }
+
+    impl Launchd {
+        pub const CURRENT: Self = Self {
+            label: SERVER_LABEL,
+        };
+        pub const LEGACY: Self = Self {
+            label: legacy::CAPTURE_LABEL,
+        };
+    }
 
     impl ServiceManager for Launchd {
         fn server_state(&self) -> State {
-            match run(Path::new("launchctl"), &["list", LABEL]) {
+            match run(Path::new("launchctl"), &["list", self.label]) {
                 Ok(out) if out.contains("\"PID\"") => State::Running,
                 Ok(_) => State::Stopped,
-                Err(_) if plist_path().is_some_and(|p| p.is_file()) => State::Stopped,
+                Err(_) if plist_path(self.label).is_some_and(|p| p.is_file()) => State::Stopped,
                 Err(_) => State::NotInstalled,
             }
         }
         fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            let path = plist_path().ok_or("HOME is not set")?;
+            let label = self.label;
+            let path = plist_path(label).ok_or("HOME is not set")?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -845,7 +1109,7 @@ pub mod macos {
                 .collect();
             let plist = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-                 <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{LABEL}</string>\n  <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n\
+                 <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{label}</string>\n  <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n\
                  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict>\n</plist>\n"
             );
             std::fs::write(&path, plist).map_err(|e| e.to_string())?;
@@ -854,7 +1118,7 @@ pub mod macos {
             run(Path::new("launchctl"), &["load", "-w", &p]).map(|_| ())
         }
         fn uninstall_server(&self) -> Result<(), String> {
-            if let Some(path) = plist_path() {
+            if let Some(path) = plist_path(self.label) {
                 let p = path.display().to_string();
                 let _ = run(Path::new("launchctl"), &["unload", "-w", &p]);
                 let _ = std::fs::remove_file(path);
@@ -862,18 +1126,18 @@ pub mod macos {
             Ok(())
         }
         fn start_server(&self) -> Result<(), String> {
-            run(Path::new("launchctl"), &["start", LABEL]).map(|_| ())
+            run(Path::new("launchctl"), &["start", self.label]).map(|_| ())
         }
         fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
             // Unloading stops it (KeepAlive would restart a plain stop).
-            if let Some(path) = plist_path().filter(|p| p.is_file()) {
+            if let Some(path) = plist_path(self.label).filter(|p| p.is_file()) {
                 let p = path.display().to_string();
                 let _ = run(Path::new("launchctl"), &["unload", &p]);
             }
             Ok(())
         }
         fn server_path(&self) -> Option<PathBuf> {
-            let text = std::fs::read_to_string(plist_path()?).ok()?;
+            let text = std::fs::read_to_string(plist_path(self.label)?).ok()?;
             let after = text.split("<key>ProgramArguments</key>").nth(1)?;
             let first = after.split("<string>").nth(1)?.split("</string>").next()?;
             Some(PathBuf::from(
@@ -933,7 +1197,6 @@ pub mod windows {
     use super::*;
 
     const CLOUDFLARED_SERVICE: &str = "Cloudflared";
-    const DISPLAY_NAME: &str = "MoneyKeep phone capture server";
     const DESCRIPTION: &str =
         "Keeps receipts and expenses sent from your phone until MoneyKeep collects them.";
 
@@ -988,52 +1251,70 @@ pub mod windows {
         }
     }
 
+    /// The server's Windows service (by name: the current one, or the one from
+    /// before the rename).
     #[derive(Debug, Clone, Copy)]
-    pub struct WindowsServices;
+    pub struct WindowsServices {
+        pub name: &'static str,
+    }
+
+    impl WindowsServices {
+        pub const CURRENT: Self = Self {
+            name: SERVER_SERVICE,
+        };
+        pub const LEGACY: Self = Self {
+            name: legacy::CAPTURE_SERVICE,
+        };
+    }
 
     impl ServiceManager for WindowsServices {
         fn server_state(&self) -> State {
-            Os::query(SERVER_SERVICE).map_or(State::NotInstalled, |q| q.state)
+            Os::query(self.name).map_or(State::NotInstalled, |q| q.state)
         }
         fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            Os::install(SERVER_SERVICE, DISPLAY_NAME, DESCRIPTION, exe, args)
+            // Only the current name is ever installed; the old name is only
+            // stopped, started again after a failed move, and removed.
+            if self.name != SERVER_SERVICE {
+                return Err("the service with the old name is not installed again".into());
+            }
+            Os::install(SERVER_SERVICE, SERVER_DISPLAY, DESCRIPTION, exe, args)
         }
         fn uninstall_server(&self) -> Result<(), String> {
-            if Os::query(SERVER_SERVICE).is_none() {
+            if Os::query(self.name).is_none() {
                 return Ok(());
             }
             self.stop_server(Duration::from_secs(30))?;
-            Os::delete(SERVER_SERVICE)
+            Os::delete(self.name)
         }
         fn start_server(&self) -> Result<(), String> {
-            Os::start(SERVER_SERVICE)
+            Os::start(self.name)
         }
         fn stop_server(&self, wait: Duration) -> Result<(), String> {
-            let Some(first) = Os::query(SERVER_SERVICE) else {
+            let Some(first) = Os::query(self.name) else {
                 return Ok(());
             };
             if first.state == State::Stopped {
                 return Ok(());
             }
             // A service already stopping refuses a second stop; the wait follows.
-            let _ = Os::stop(SERVER_SERVICE);
+            let _ = Os::stop(self.name);
             let started = std::time::Instant::now();
             while started.elapsed() < wait {
-                match Os::query(SERVER_SERVICE) {
+                match Os::query(self.name) {
                     Some(q) if q.state == State::Stopped => return Ok(()),
                     None => return Ok(()),
                     _ => std::thread::sleep(Duration::from_millis(500)),
                 }
             }
             // Still running after the wait: end its process.
-            let pid = Os::query(SERVER_SERVICE)
+            let pid = Os::query(self.name)
                 .and_then(|q| q.pid)
                 .or(first.pid)
                 .ok_or("the capture server did not stop and its process is unknown")?;
             hidden(Path::new("taskkill"), &["/F", "/PID", &pid.to_string()])
         }
         fn server_path(&self) -> Option<PathBuf> {
-            Os::query(SERVER_SERVICE).and_then(|q| program_of(&q.command))
+            Os::query(self.name).and_then(|q| program_of(&q.command))
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
             let extra: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
@@ -1345,8 +1626,12 @@ pub mod windows {
         #[cfg(not(windows))]
         #[test]
         fn stand_in_answers_windows_only() {
-            let w = WindowsServices;
+            let w = WindowsServices::CURRENT;
             assert_eq!(w.server_state(), State::NotInstalled);
+            let old = WindowsServices::LEGACY;
+            assert_eq!(old.server_state(), State::NotInstalled);
+            assert!(old.install_server(Path::new("x"), &[]).is_err());
+            assert!(old.uninstall_server().is_ok(), "nothing to remove");
             assert!(w.server_path().is_none());
             assert!(
                 w.stop_server(Duration::from_millis(1)).is_ok(),

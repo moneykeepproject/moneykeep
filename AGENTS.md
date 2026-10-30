@@ -51,7 +51,7 @@ version, which you must follow:
 ```sh
 cargo run -p moneykeep-cli -- --help   # the CLI
 cargo test --workspace                  # tests
-cargo xtask ci                          # fmt, clippy, tests, layering, licence policy
+cargo xtask ci                          # names, fmt, clippy, tests, layering, licence policy
 ```
 
 Run `cargo xtask ci` before every commit. It must pass.

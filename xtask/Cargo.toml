@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "MoneyKeep developer tasks: ci, layering check."
+description = "MoneyKeep developer tasks: ci, layering and names checks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

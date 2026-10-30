@@ -1,8 +1,9 @@
 //! `cargo xtask <task>`
 //!
-//! - `ci`           fmt check, clippy (warnings denied), tests, layering, wasm build of
-//!   the phone client, the service worker's Node test, licence policy
+//! - `ci`           names, fmt check, clippy (warnings denied), tests, layering, wasm
+//!   build of the phone client, the service worker's Node test, licence policy
 //! - `layering`     layering check only
+//! - `names`        no removed names outside the allow-listed files (branding.md)
 //! - `capture-icons` regenerate the phone app's icons from the calculator drawing
 //! - `dist-capture` build the phone app with Trunk and the capture server with it
 //!   embedded (mobile-capture.md revision 2, section D)
@@ -10,6 +11,7 @@
 #![allow(clippy::print_stdout)]
 
 mod layering;
+mod names;
 
 use std::process::{Command, ExitCode};
 
@@ -18,10 +20,11 @@ fn main() -> ExitCode {
     let result = match task.as_str() {
         "ci" => ci(),
         "layering" => step("layering", layering::check),
+        "names" => step("names", names::check),
         "dist-capture" => dist_capture(),
         "capture-icons" => capture_icons(),
         _ => {
-            eprintln!("usage: cargo xtask <ci|layering|dist-capture|capture-icons>");
+            eprintln!("usage: cargo xtask <ci|layering|names|dist-capture|capture-icons>");
             return ExitCode::FAILURE;
         }
     };
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
 }
 
 fn ci() -> Result<(), String> {
+    step("names", names::check)?;
     cargo("fmt", &["fmt", "--all", "--", "--check"])?;
     cargo(
         "clippy",

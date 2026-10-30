@@ -1,6 +1,6 @@
 //! The phone app's files, served at `/` on the same hostname as the API
 //! (mobile-capture.md revision 2, section A). They are embedded at build time when
-//! `MC_CAPTURE_DIST` names the built app (`cargo xtask dist-capture`); otherwise the
+//! `MK_CAPTURE_DIST` names the built app (`cargo xtask dist-capture`); otherwise the
 //! server answers every page with a short explanation.
 
 use std::borrow::Cow;

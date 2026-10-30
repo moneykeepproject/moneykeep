@@ -52,7 +52,7 @@ quick-xml = { version = "0.38.4", default-features = false }
 regex = { version = "1.12", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 sha2 = "0.10"
 hmac = "0.12"
-# Definition files (.mcdef): TOML parsing only; the default recursion limit stays on.
+# Definition files (.mkdef): TOML parsing only; the default recursion limit stays on.
 toml = { version = "1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 base64 = "0.22"
 # Logo images (business-dimensions.md Part C): pure-Rust decoders with limits, and

@@ -70,5 +70,5 @@ All created by the MoneyKeep implementer, synthetic.
 
 | File | Origin | Used by |
 |---|---|---|
-| `fixtures/definitions/starter.mcdef` | created by the MoneyKeep implementer, synthetic | definition-files AT1, app-desktop AT83–AT85, parser fuzzing seed |
+| `fixtures/definitions/starter.mkdef` | created by the MoneyKeep implementer, synthetic | definition-files AT1, app-desktop AT83–AT85, parser fuzzing seed |
 | `fixtures/adversarial/*` | created by the MoneyKeep implementer, synthetic hostile inputs (billion laughs, external and undeclared entities, 10,000-deep JSON/XML/OFX nesting, a 10,000-digit number, invalid UTF-8, a BOM mid-file, NUL and escape bytes, bidi/formula payees, duplicate JSON keys, a hostile definition) | input-safety AT4–AT5, parser fuzzing |

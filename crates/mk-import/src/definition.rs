@@ -1,4 +1,4 @@
-//! MoneyKeep Definition files (`.mcdef`, definition-files.md): TOML 1.0 documents
+//! MoneyKeep Definition files (`.mkdef`, definition-files.md): TOML 1.0 documents
 //! describing import layouts, categories, rules and securities. This module is pure:
 //! it parses and validates bytes into items, and writes items back as TOML. Nothing in
 //! a definition is ever executed; the only pattern language is the linear-time regex
@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mk_core::{brand, legacy};
 use mk_core::text::{is_bidi, is_control, is_invisible, mixed_script, nfc};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -751,8 +752,10 @@ fn check_strings(v: &mut Value, path: &str, key: &str, op: Option<&str>, p: &mut
 
 // ----- header -------------------------------------------------------------------------
 
-const HEADER_KEYS: [&str; 11] = [
-    "moneykeep_definition",
+const HEADER_KEYS: [&str; 12] = [
+    brand::DEFINITION_HEADER,
+    // Files written before the rename (branding.md step 4).
+    legacy::DEFINITION_HEADER,
     "id",
     "version",
     "name",
@@ -912,23 +915,34 @@ fn header_string(
 }
 
 fn parse_header(root: &Map<String, Value>, p: &mut Problems) -> Header {
-    let format = match root.get("moneykeep_definition") {
+    // The format key; files made before the rename carry the old key (branding.md
+    // step 4), with the same format versions.
+    let key = if root.contains_key(brand::DEFINITION_HEADER) || !root.contains_key(legacy::DEFINITION_HEADER) {
+        brand::DEFINITION_HEADER
+    } else {
+        legacy::DEFINITION_HEADER
+    };
+    let format = match root.get(key) {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
         Some(_) => {
-            p.error("moneykeep_definition: must be an integer");
+            p.error(format!("{key}: must be an integer"));
             0
         }
         None => {
-            p.error("moneykeep_definition: required (this is not a MoneyKeep definition file)");
+            p.error(format!(
+                "{key}: required (this is not a {} definition file)",
+                brand::PRODUCT
+            ));
             0
         }
     };
     if format > FORMAT_VERSION {
         p.error(format!(
-            "moneykeep_definition: this file was made for a newer MoneyKeep (format {format}; this version reads format {FORMAT_VERSION})"
+            "{key}: this file was made for a newer {} (format {format}; this version reads format {FORMAT_VERSION})",
+            brand::PRODUCT
         ));
-    } else if format < 1 && root.contains_key("moneykeep_definition") {
-        p.error("moneykeep_definition: must be 1 or more");
+    } else if format < 1 && root.contains_key(key) {
+        p.error(format!("{key}: must be 1 or more"));
     }
     let strict = |limit| TextClass::Strict {
         limit,
@@ -1515,7 +1529,7 @@ pub fn write_definition(
     out.push_str(
         "# comments. Install it from Settings > Definitions; every install is reviewed.\n",
     );
-    out.push_str(&format!("moneykeep_definition = {FORMAT_VERSION}\n"));
+    out.push_str(&format!("{} = {FORMAT_VERSION}\n", brand::DEFINITION_HEADER));
     out.push_str(&format!("id = {}\n", toml_string(&header.id)));
     out.push_str(&format!("version = {}\n", toml_string(&header.version)));
     out.push_str(&format!("name = {}\n", toml_string(&header.name)));
@@ -1638,6 +1652,31 @@ value = "coffee"
 action = "set_account"
 account = "Expenses:Food"
 "#;
+
+    /// branding.md step 4: files made before the rename (old format key) are read
+    /// with the same format versions; writing uses the new key.
+    #[test]
+    fn old_format_key_is_read() {
+        let old = GOOD.replace(brand::DEFINITION_HEADER, legacy::DEFINITION_HEADER);
+        assert!(!old.contains(brand::DEFINITION_HEADER));
+        let d = parse_definition(old.as_bytes()).unwrap();
+        assert_eq!(d.items.len(), 2);
+        let written = write_definition(&d.header, &d.items, &d.extensions);
+        assert!(written.contains("\nmoneykeep_definition = 1\n"), "{written}");
+        assert!(!written.contains(legacy::DEFINITION_HEADER));
+        let newer = GOOD.replace(
+            "moneykeep_definition = 1",
+            &format!("{} = 2", legacy::DEFINITION_HEADER),
+        );
+        let e = parse_definition(newer.as_bytes()).unwrap_err();
+        assert!(e.iter().any(|m| m.contains("made for a newer MoneyKeep")), "{e:?}");
+        let none = GOOD.replace("moneykeep_definition = 1\n", "");
+        let e = parse_definition(none.as_bytes()).unwrap_err();
+        assert!(
+            e.iter().any(|m| m.contains("moneykeep_definition: required")),
+            "{e:?}"
+        );
+    }
 
     #[test]
     fn parses_and_round_trips() {

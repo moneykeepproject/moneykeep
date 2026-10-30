@@ -10,6 +10,7 @@
 //! `web-check` feature for type checking.
 
 pub mod icons;
+pub mod legacy;
 pub mod outbox;
 pub mod photo;
 pub mod ui;

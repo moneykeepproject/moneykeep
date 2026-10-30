@@ -15,7 +15,7 @@ Broker layout, two categories and a rule.
 """
 authors = ["Jane Doe"]
 license = "CC0-1.0"
-homepage = "https://example.org/mcdef"
+homepage = "https://example.org/mkdef"
 created = 2026-10-20
 tags = ["broker", "usa"]
 
@@ -74,7 +74,7 @@ fn book() -> Book {
 fn inspect(b: &mut Book, content: &str) -> Value {
     b.run(
         "definition.inspect",
-        json!({"content": content, "name": "test.mcdef"}),
+        json!({"content": content, "name": "test.mkdef"}),
     )
 }
 
@@ -83,7 +83,7 @@ fn install(b: &mut Book, content: &str) -> Value {
     assert_eq!(i["valid"], true, "{i}");
     b.run(
         "definition.install",
-        json!({"content": content, "sha256": i["sha256"], "name": "test.mcdef"}),
+        json!({"content": content, "sha256": i["sha256"], "name": "test.mkdef"}),
     )
 }
 
@@ -114,7 +114,7 @@ fn definition_at1_inspect_install_undo() {
         i["summary"],
         "Adds 1 broker profile, 2 categories and 1 rule"
     );
-    assert_eq!(i["header"]["homepage"], "https://example.org/mcdef");
+    assert_eq!(i["header"]["homepage"], "https://example.org/mkdef");
     let out = install(&mut b, AT1);
     assert_eq!(out["installed"], 4, "{out}");
     let coffee = b.run("account.get", json!({"account": "Expenses:Food:Coffee"}));
@@ -178,7 +178,7 @@ fn definition_at2_export_validates_and_reinspects_unchanged() {
                "investment_profiles": ["Charles Schwab — CSV", "Charles Schwab — JSON", "Charles Schwab — XML"],
                "rules": ["Market"]}),
     );
-    assert_eq!(out["file_name"], "org.example.schwab-1.0.0.mcdef");
+    assert_eq!(out["file_name"], "org.example.schwab-1.0.0.mkdef");
     let content = out["content"].as_str().unwrap().to_owned();
     assert!(content.starts_with("# MoneyKeep Definition file"));
     let v = b.run("definition.validate", json!({"content": content}));

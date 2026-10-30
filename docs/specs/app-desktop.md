@@ -1036,8 +1036,8 @@ Screens for `definition-files.md` and the visible parts of `input-safety.md`.
   "N items edited since install". Row actions: **Details** (items, provenance, file
   SHA-256), **Export again…**, **Uninstall…** (lists what will be removed and what is
   kept because it was edited or holds transactions; confirm).
-- **Install from file…** (file dialog filtered to `.mcdef`; also by dropping a
-  `.mcdef` file on the window) opens the review below.
+- **Install from file…** (file dialog filtered to `.mkdef`; also by dropping a
+  `.mkdef` file on the window) opens the review below.
 - **Create definition file…** opens the export form below.
 
 ### Install review (modal)
@@ -1062,7 +1062,7 @@ Screens for `definition-files.md` and the visible parts of `input-safety.md`.
   securities — searchable checklists. Rules that point at non-category accounts are
   shown disabled with the reason.
 - **Validate** (shows any warnings) and **Save as…** (save dialog, suggested name
-  `<id>-<version>.mcdef`).
+  `<id>-<version>.mkdef`).
 
 ### Import review notes
 
@@ -1071,9 +1071,9 @@ a tooltip listing what was removed.
 
 ### Additional acceptance tests
 
-83. Dropping a valid `.mcdef` file opens the install review with the banner, items and
+83. Dropping a valid `.mkdef` file opens the install review with the banner, items and
     actions; installing shows the package under Settings → Definitions; Undo removes it.
-84. A `.mcdef` with an error shows the error with its key path and Install disabled.
+84. A `.mkdef` with an error shows the error with its key path and Install disabled.
 85. The homepage is not clickable (no link widget in the accessibility tree).
 86. Create definition file… with two rules and a category subtree saves a file that
     the install review then shows as all Unchanged for the same book.

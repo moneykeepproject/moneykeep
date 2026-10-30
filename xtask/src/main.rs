@@ -117,7 +117,7 @@ fn capture_icons() -> Result<(), String> {
     println!("==> capture icons");
     let status = Command::new(env!("CARGO"))
         .args(["test", "-p", "mk-ui", "--test", "capture_icons"])
-        .env("MC_UPDATE_ICONS", "1")
+        .env("MK_UPDATE_ICONS", "1")
         .status()
         .map_err(|e| format!("failed to start cargo: {e}"))?;
     if status.success() {
@@ -138,7 +138,7 @@ fn tool_runs(program: &str, arg: &str) -> bool {
 
 /// mobile-capture.md revision 2, section D: install the wasm32 target and Trunk when
 /// missing, build the phone app into `apps/moneykeep-capture/dist`, then build
-/// `moneykeep-server` (release) with `MC_CAPTURE_DIST` pointing at it so the app is
+/// `moneykeep-server` (release) with `MK_CAPTURE_DIST` pointing at it so the app is
 /// embedded. Each step that cannot run says why and what to do.
 fn dist_capture() -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -206,7 +206,7 @@ fn dist_capture() -> Result<(), String> {
             "--target-dir",
         ])
         .arg(&build_dir)
-        .env("MC_CAPTURE_DIST", &dist)
+        .env("MK_CAPTURE_DIST", &dist)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("failed to start cargo: {e}"))?;

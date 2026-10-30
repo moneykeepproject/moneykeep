@@ -94,14 +94,14 @@ test("the shell is served cache-first; other pages are left to the browser", asy
   assert.equal(fetchEvent(sw, "https://capture.example.com/other"), null);
 });
 
-test("activate deletes old caches", async () => {
+test("activate deletes old caches, the ones from before the rename too", async () => {
   const sw = load();
-  await (await caches_of(sw)).open("mc-capture-v0");
+  await (await caches_of(sw)).open("mc-capture-v1");
   await install(sw);
   let wait;
   sw.handlers.activate({ waitUntil: (p) => (wait = p) });
   await wait;
-  assert.deepEqual([...sw.cached.keys()], ["mc-capture-v1"]);
+  assert.deepEqual([...sw.cached.keys()], ["moneykeep-capture-v2"]);
 });
 
 async function caches_of(sw) {

@@ -1,5 +1,5 @@
 //! Definition file commands (definition-files.md): inspect, install, list, uninstall,
-//! export and validate `.mcdef` packages. A definition only supplies data; every
+//! export and validate `.mkdef` packages. A definition only supplies data; every
 //! item is installed through the same validated command code as user-made objects,
 //! and each install or uninstall is one audited, undoable command. This module reads
 //! files only through the front end's file reader and never touches the network.
@@ -1678,7 +1678,12 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     // The written file must read back cleanly.
     let check = parse_definition(content.as_bytes()).map_err(|e| invalid(e.join("\n")))?;
     Ok(json!({
-        "file_name": format!("{}-{}.mcdef", header.id, header.version),
+        "file_name": format!(
+            "{}-{}.{}",
+            header.id,
+            header.version,
+            mk_core::brand::DEFINITION_EXTENSION
+        ),
         "content": content,
         "warnings": check.warnings,
         "items": check.items.len(),

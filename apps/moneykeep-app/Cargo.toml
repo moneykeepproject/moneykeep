@@ -1,6 +1,6 @@
 [package]
 name = "moneykeep-app"
-description = "MoneyKeep desktop app (eframe): window, file dialogs, drag and drop, per-user config, worker thread."
+description = "MoneyKeep (Apps for Financial Management): desktop app (eframe): window, file dialogs, drag and drop, per-user config, worker thread."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

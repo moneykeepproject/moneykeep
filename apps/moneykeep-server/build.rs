@@ -1,7 +1,7 @@
 //! Embeds the phone app's built files (mobile-capture.md revision 2, section D).
 //!
 //! `cargo xtask dist-capture` builds the phone app with Trunk into
-//! `apps/moneykeep-capture/dist` and then builds this server with `MC_CAPTURE_DIST`
+//! `apps/moneykeep-capture/dist` and then builds this server with `MK_CAPTURE_DIST`
 //! pointing at that folder. Without the variable (ordinary builds and tests) nothing
 //! is embedded and the server serves a page explaining how to build it.
 
@@ -29,10 +29,10 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(),
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=MC_CAPTURE_DIST");
+    println!("cargo:rerun-if-env-changed=MK_CAPTURE_DIST");
     println!("cargo:rerun-if-changed=build.rs");
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(dir) = std::env::var_os("MC_CAPTURE_DIST").filter(|d| !d.is_empty()) {
+    if let Some(dir) = std::env::var_os("MK_CAPTURE_DIST").filter(|d| !d.is_empty()) {
         let dir = PathBuf::from(dir);
         if dir.join("index.html").is_file() {
             println!("cargo:rerun-if-changed={}", dir.display());
@@ -42,7 +42,7 @@ fn main() {
             }
         } else {
             println!(
-                "cargo:warning=MC_CAPTURE_DIST={} has no index.html; the phone app is not embedded",
+                "cargo:warning=MK_CAPTURE_DIST={} has no index.html; the phone app is not embedded",
                 dir.display()
             );
         }

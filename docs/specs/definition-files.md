@@ -1,4 +1,4 @@
-# Spec: MoneyKeep Definition files (`.mcdef`)
+# Spec: MoneyKeep Definition files (`.mkdef`)
 
 - **Area / module:** definitions (`core`)
 - **Spec writer:** Claude session 2026-10-20 (spec-writer role; no target or prior-art source read)
@@ -29,7 +29,7 @@ hand, installed, updated and removed safely.
 
 ## Design decisions
 
-- **TOML 1.0, UTF-8, extension `.mcdef`.** Chosen for hand editing (comments, no
+- **TOML 1.0, UTF-8, extension `.mkdef`.** Chosen for hand editing (comments, no
   brace or comma bookkeeping, clear types for dates, integers and strings), a strict
   and small specification, and the absence of anything executable: TOML has no
   references, anchors, tags, includes or expression syntax (unlike YAML), and allows
@@ -63,7 +63,7 @@ Reads Schwab CSV, JSON and XML transaction downloads.
 """                                   # optional, ≤ 4,000 chars
 authors = ["Jane Doe"]                # optional, ≤ 10 entries of ≤ 100 chars
 license = "CC0-1.0"                   # optional SPDX id or expression
-homepage = "https://example.org/mcdef" # optional, display-only text
+homepage = "https://example.org/mkdef" # optional, display-only text
 created = 2026-10-20                  # optional TOML date
 requires = []                         # optional feature names the reader must know
 tags = ["broker", "usa"]              # optional, ≤ 20 tags of ≤ 30 chars

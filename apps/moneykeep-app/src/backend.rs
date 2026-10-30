@@ -447,6 +447,11 @@ impl Backend for WorkerBackend {
         Ok(())
     }
 
+    fn rename_book_file(&mut self, path: &str) -> Result<String, UiError> {
+        mk_commands::rename_book_file(std::path::Path::new(path))
+            .map(|p| p.display().to_string())
+            .map_err(|e| UiError::new(e.code(), e.to_string()))
+    }
     fn is_protected_file(&self, path: &str) -> Option<bool> {
         mk_commands::book_kind(std::path::Path::new(path))
             .ok()

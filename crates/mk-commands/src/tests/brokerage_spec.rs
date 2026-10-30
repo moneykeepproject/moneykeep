@@ -389,12 +389,12 @@ fn def(version: &str, url: &str) -> String {
 fn install(b: &mut Book, content: &str) -> Value {
     let i = b.run(
         "definition.inspect",
-        json!({"content": content, "name": "banks.mcdef"}),
+        json!({"content": content, "name": "banks.mkdef"}),
     );
     assert_eq!(i["valid"], true, "{i}");
     b.run(
         "definition.install",
-        json!({"content": content, "sha256": i["sha256"], "name": "banks.mcdef"}),
+        json!({"content": content, "sha256": i["sha256"], "name": "banks.mkdef"}),
     )
 }
 
@@ -405,7 +405,7 @@ fn at8_definition_profiles_and_host_guard() {
     let v1 = def("1.0.0", "https://ofx.testbank.example/ofx");
     let i = p.b.run(
         "definition.inspect",
-        json!({"content": v1, "name": "banks.mcdef"}),
+        json!({"content": v1, "name": "banks.mkdef"}),
     );
     assert_eq!(i["bank_hosts"][0]["host"], "ofx.testbank.example", "{i}");
     assert!(i["warnings"][0].as_str().unwrap().contains(

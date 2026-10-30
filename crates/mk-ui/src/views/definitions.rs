@@ -103,7 +103,7 @@ pub(crate) fn provenance(app: &mut App) -> HashMap<(String, String), String> {
     out
 }
 
-/// Open the install review for a `.mcdef` file (dialog or drop).
+/// Open the install review for a `.mkdef` file (dialog or drop).
 pub(crate) fn open_file(app: &mut App, name: &str, bytes: &[u8]) {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     match app.run(
@@ -365,7 +365,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     });
     ui.label(widgets::secondary(
         ui,
-        "Definition files (.mcdef) share import layouts, rules, categories and securities. You can also drop one on the window.",
+        "Definition files (.mkdef) share import layouts, rules, categories and securities. You can also drop one on the window.",
     ));
     ui.separator();
     let list = app

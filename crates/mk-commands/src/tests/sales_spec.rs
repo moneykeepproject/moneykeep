@@ -519,6 +519,9 @@ fn at11_pdf() {
     assert!(version >= 4);
     assert!(bytes.ends_with(b"%%EOF\n"));
     let text: String = bytes.iter().map(|b| char::from(*b)).collect();
+    // branding.md: the document information names the producer.
+    assert!(text.contains("<< /Producer (MoneyKeep) >>"), "producer");
+    assert!(text.contains(" 0 R >>\nstartxref"));
     for s in [
         "INV-1001",
         "1,314.32",

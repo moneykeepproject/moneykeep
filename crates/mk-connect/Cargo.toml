@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 mk-commands.workspace = true
+mk-core.workspace = true
 # Phone capture setup: the capture server's data folder and the helper's JSON.
 directories.workspace = true
 serde_json.workspace = true

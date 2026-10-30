@@ -371,7 +371,7 @@ fn definition_one_mib_adversarial_file_validates_quickly() {
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     // Valid or over a limit, the answer comes quickly.
     let _ = r;
-    let errs = mk_import::definition::parse_definition(&adversarial("hostile.mcdef")).unwrap_err();
+    let errs = mk_import::definition::parse_definition(&adversarial("hostile.mkdef")).unwrap_err();
     let all = errs.join("\n");
     assert!(
         all.contains("U+202E") && all.contains("homepage") && all.contains("rule-condition-any"),

@@ -1,6 +1,6 @@
 [package]
 name = "moneykeep-cli"
-description = "MoneyKeep command-line interface."
+description = "MoneyKeep (Apps for Financial Management): command-line interface."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

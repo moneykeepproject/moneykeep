@@ -16,7 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
+use mk_core::brand;
 use mk_ui::{App, AppEvent};
+
+/// The file dialogs' name for books.
+const BOOK_FILTER: &str = "MoneyKeep book";
 
 struct DesktopApp {
     app: App,
@@ -56,8 +60,8 @@ impl DesktopApp {
         match ev {
             AppEvent::ChooseNewBookPath { name, currency } => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("MoneyKeep book", &["moneykeep"])
-                    .set_file_name(format!("{name}.moneykeep"))
+                    .add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION])
+                    .set_file_name(format!("{name}.{}", brand::BOOK_EXTENSION))
                     .save_file();
                 if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
                     self.app.create_book(&p, &name, &currency);
@@ -65,8 +69,10 @@ impl DesktopApp {
                 }
             }
             AppEvent::ChooseBookToOpen => {
+                // Books with the extension from before the rename open too
+                // (branding.md step 1).
                 let file = rfd::FileDialog::new()
-                    .add_filter("MoneyKeep book", &["moneykeep"])
+                    .add_filter(BOOK_FILTER, &brand::BOOK_EXTENSIONS)
                     .pick_file();
                 if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
                     self.app.open_book(&p);
@@ -110,13 +116,16 @@ impl DesktopApp {
             }
             AppEvent::ChooseDefinitionFile => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("MoneyKeep definition", &["mcdef"])
+                    .add_filter(
+                        &format!("{} definition", brand::PRODUCT),
+                        &brand::DEFINITION_EXTENSIONS,
+                    )
                     .pick_file();
                 if let Some(p) = file {
                     let name = p
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or("definition.mcdef")
+                        .unwrap_or("definition")
                         .to_owned();
                     match std::fs::read(&p) {
                         Ok(bytes) => self.app.open_definition(&name, &bytes),
@@ -154,7 +163,7 @@ impl DesktopApp {
             }
             AppEvent::ChooseUnencryptedCopyPath { file_name } => {
                 if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("MoneyKeep book", &["moneykeep"])
+                    .add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION])
                     .set_file_name(&file_name)
                     .save_file()
                     .and_then(|p| p.to_str().map(str::to_owned))
@@ -392,13 +401,29 @@ impl DesktopApp {
     }
 }
 
+/// An environment variable `MONEYKEEP_<suffix>`, or the old one when it is unset
+/// (branding.md step 5, with a deprecation note in the log).
+fn env_var(suffix: &str) -> Option<String> {
+    let v = brand::env_var(suffix, |k| std::env::var(k).ok())?;
+    if let brand::EnvValue::Deprecated { note, .. } = &v {
+        log(note);
+    }
+    Some(v.value().to_owned())
+}
+
+/// The app's log: standard error.
+#[allow(clippy::print_stderr)]
+fn log(line: &str) {
+    eprintln!("moneykeep: {line}");
+}
+
 /// Review aid (no effect unless set): open a book and a view at start-up, e.g.
 /// `MONEYKEEP_OPEN=/path/book.moneykeep MONEYKEEP_VIEW=register:Assets:Checking`
 /// (or `import:/path/file.ofx`). Used for screenshots on a virtual display.
 fn review_start(app: &mut App) -> Option<String> {
-    let path = std::env::var("MONEYKEEP_OPEN").ok()?;
+    let path = env_var("OPEN")?;
     app.open_book(&path);
-    if let Ok(view) = std::env::var("MONEYKEEP_VIEW") {
+    if let Some(view) = env_var("VIEW") {
         match view.strip_prefix("import:") {
             Some(file) => {
                 let name = std::path::Path::new(file)
@@ -450,7 +475,7 @@ impl eframe::App for DesktopApp {
 fn base_viewport() -> egui::ViewportBuilder {
     let side = mk_ui::APP_ICON_SIZE;
     egui::ViewportBuilder::default()
-        .with_title("MoneyKeep")
+        .with_title(brand::PRODUCT)
         .with_drag_and_drop(true)
         .with_icon(egui::IconData {
             rgba: mk_ui::app_icon_rgba(side),
@@ -459,7 +484,21 @@ fn base_viewport() -> egui::ViewportBuilder {
         })
 }
 
+/// `--version`: the product name and version.
+fn version_text() -> String {
+    format!("{} {}", brand::PRODUCT, env!("CARGO_PKG_VERSION"))
+}
+
+#[allow(clippy::print_stdout)]
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("{}", version_text());
+        return Ok(());
+    }
+    // branding.md step 2: settings from before the rename, copied once.
+    if let Some(note) = config::copy_old_config() {
+        log(&note);
+    }
     let saved = config::load().window.unwrap_or(window::DEFAULT);
     let screens: Arc<std::sync::Mutex<Option<Vec<mk_ui::ScreenRect>>>> =
         Arc::new(std::sync::Mutex::new(None));
@@ -481,7 +520,7 @@ fn main() -> eframe::Result {
         .build()
         .map_err(eframe::Error::WinitEventLoop)?;
     let inner = eframe::create_native(
-        "MoneyKeep",
+        brand::PRODUCT,
         options,
         Box::new(|cc| Ok(Box::new(DesktopApp::new(cc)))),
         &event_loop,
@@ -538,6 +577,14 @@ mod tests {
             .unwrap_or_default();
         assert!(winit.contains("\"arboard\""), "{winit}");
         assert!(winit.contains("\"smithay-clipboard\""), "{winit}");
+    }
+
+    /// branding.md AT10 (desktop part): the window title and `--version` say
+    /// MoneyKeep.
+    #[test]
+    fn branding_at10_title_and_version() {
+        assert_eq!(base_viewport().title.as_deref(), Some("MoneyKeep"));
+        assert_eq!(version_text(), format!("MoneyKeep {}", env!("CARGO_PKG_VERSION")));
     }
 
     /// app-desktop.md AT158: the window builder carries an icon of at least 256×256.

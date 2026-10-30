@@ -15,7 +15,7 @@ type H = egui_kittest::Harness<'static, App>;
 const BANNER: &str = "Definition files contain import layouts, rules, categories and securities. They cannot run programs or change your transactions. Review what will be added before installing.";
 
 fn starter() -> Vec<u8> {
-    fixture("definitions/starter.mcdef")
+    fixture("definitions/starter.mkdef")
 }
 
 fn open_definitions(h: &mut H) {
@@ -36,7 +36,7 @@ fn text_input(h: &mut H, label: &str, text: &str) {
 #[test]
 fn app_desktop_at83_drop_install_listed_undo() {
     let (mut h, _b) = harness_with_chart();
-    h.state_mut().import_file("starter.mcdef", &starter());
+    h.state_mut().import_file("starter.mkdef", &starter());
     h.run();
     assert!(has(&h, BANNER));
     assert!(has(&h, "Install Starter kit 1.0.0"));
@@ -77,8 +77,8 @@ fn app_desktop_at84_error_with_key_path_disables_install() {
     let (mut h, _b) = harness_with_chart();
     let bad = String::from_utf8(starter())
         .unwrap()
-        .replace("https://example.org/mcdef", "javascript:alert(1)");
-    h.state_mut().import_file("bad.mcdef", bad.as_bytes());
+        .replace("https://example.org/mkdef", "javascript:alert(1)");
+    h.state_mut().import_file("bad.mkdef", bad.as_bytes());
     h.run();
     assert!(
         has_contains(&h, "homepage: must be an https:// address"),
@@ -91,9 +91,9 @@ fn app_desktop_at84_error_with_key_path_disables_install() {
 #[test]
 fn app_desktop_at85_homepage_is_not_a_link() {
     let (mut h, _b) = harness_with_chart();
-    h.state_mut().import_file("starter.mcdef", &starter());
+    h.state_mut().import_file("starter.mkdef", &starter());
     h.run();
-    assert!(has(&h, "https://example.org/mcdef"));
+    assert!(has(&h, "https://example.org/mkdef"));
     assert_eq!(h.query_all_by_role(Role::Link).count(), 0);
 }
 
@@ -131,7 +131,7 @@ fn app_desktop_at86_create_file_reinstalls_as_unchanged() {
             _ => None,
         })
         .expect("a save dialog");
-    assert_eq!(saved.0, "org.example.mine-1.0.0.mcdef");
+    assert_eq!(saved.0, "org.example.mine-1.0.0.mkdef");
     h.state_mut().import_file(&saved.0, saved.1.as_bytes());
     h.run();
     assert!(has(&h, BANNER));

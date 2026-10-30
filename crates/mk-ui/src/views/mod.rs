@@ -129,7 +129,7 @@ pub enum AppEvent {
     ChooseUnencryptedCopyPath { file_name: String },
     /// Show an "open CSV" dialog for prices; the app calls [`App::import_prices`].
     ChoosePriceFile,
-    /// Show an "open definition file" dialog (`.mcdef`); the app calls
+    /// Show an "open definition file" dialog (`.mkdef`); the app calls
     /// [`App::open_definition`].
     ChooseDefinitionFile,
     /// Show a save dialog suggesting `file_name` and write the bytes (invoice PDFs).
@@ -837,6 +837,36 @@ impl App {
         self.emit(AppEvent::ConfigChanged);
     }
 
+    /// **Rename file to .moneykeep** on a start screen tile (branding.md step 1): the
+    /// book is closed (the start screen shows no open book); the file is renamed on
+    /// disk and the recent list, its tile and its cached picture follow.
+    pub(crate) fn rename_recent_file(&mut self, path: &str) {
+        if self.backend.book_name().is_some() {
+            self.backend.close_book();
+        }
+        match self.backend.rename_book_file(path) {
+            Ok(new) => {
+                for r in &mut self.config.recent {
+                    if r.path == path {
+                        r.path.clone_from(&new);
+                    }
+                }
+                if let Some(png) = self.backend.load_tile_image(path) {
+                    self.backend.save_tile_image(&new, Some(&png));
+                }
+                self.backend.save_tile_image(path, None);
+                self.start.forget_texture(path);
+                self.open_errors.retain(|(p, _)| p != path);
+                self.message = None;
+                self.emit(AppEvent::ConfigChanged);
+                self.notify(format!("Renamed to {new}"));
+            }
+            Err(e) => {
+                self.message = Some((format!("Couldn't rename {path}: {}", e.message), true));
+            }
+        }
+    }
+
     /// Set the open book's icon picture from an image file (after
     /// [`AppEvent::ChooseBookIconFile`]); a refusal shows under the field.
     pub fn set_book_icon(&mut self, bytes: &[u8]) {
@@ -1088,7 +1118,8 @@ impl App {
 
     /// Stage an import file the app read (dialog or drop) and open its review.
     pub fn import_file(&mut self, name: &str, bytes: &[u8]) {
-        if name.to_lowercase().ends_with(".mcdef") {
+        // Definition files with the old extension too (branding.md step 4).
+        if mk_core::brand::is_definition_file(name) {
             self.open_definition(name, bytes);
         } else {
             import::stage(self, name, bytes, None);

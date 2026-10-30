@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::legacy;
 use crate::outbox::Storage;
 use crate::photo;
 use crate::ui::{PickedPhoto, Platform, Request, Response};
@@ -225,15 +226,89 @@ fn read_all(shared: Rc<RefCell<Shared>>, db: web_sys::IdbDatabase) {
             }
         }
     };
+    let target = db.clone();
+    read_pairs(&db, move |pairs| {
+        if !legacy::should_copy(&pairs) {
+            finish(pairs);
+            return;
+        }
+        // First start under the new name (branding.md step 7): copy the pairing and
+        // the outbox from the database named before the rename, if there is one.
+        read_old(move |old| {
+            let mut writer = DbWriter(&target);
+            finish(legacy::copy_old(pairs, old, &mut writer));
+        });
+    });
+}
+
+/// Writes straight into an open database.
+struct DbWriter<'a>(&'a web_sys::IdbDatabase);
+
+impl Storage for DbWriter<'_> {
+    fn put(&mut self, key: &str, value: &str) {
+        write(self.0, key, Some(value));
+    }
+    fn delete(&mut self, key: &str) {
+        write(self.0, key, None);
+    }
+}
+
+/// The entries of the database named before the rename; none when it does not
+/// exist (it is not created: its creation is aborted) or cannot be read. The old
+/// database is left as it was.
+fn read_old(done: impl FnOnce(Vec<(String, String)>) + 'static) {
+    let done = Rc::new(RefCell::new(Some(done)));
+    let give = {
+        let done = done.clone();
+        move |pairs: Vec<(String, String)>| {
+            if let Some(f) = done.borrow_mut().take() {
+                f(pairs);
+            }
+        }
+    };
+    let Some(factory) = web_sys::window().and_then(|w| w.indexed_db().ok().flatten()) else {
+        give(Vec::new());
+        return;
+    };
+    let Ok(req) = factory.open_with_u32(legacy::OLD_DB_NAME, 1) else {
+        give(Vec::new());
+        return;
+    };
+    let upgrade_req = req.clone();
+    req.set_onupgradeneeded(Some(&on(move || {
+        // No such database: abort, so it is not created.
+        if let Some(tx) = upgrade_req.transaction() {
+            let _ = tx.abort();
+        }
+    })));
+    let ok_req = req.clone();
+    let ok_give = give.clone();
+    req.set_onsuccess(Some(&on(move || {
+        let Ok(db) = ok_req.result() else {
+            ok_give(Vec::new());
+            return;
+        };
+        let db: web_sys::IdbDatabase = db.unchecked_into();
+        let close = db.clone();
+        read_pairs(&db, move |pairs| {
+            close.close();
+            ok_give(pairs);
+        });
+    })));
+    req.set_onerror(Some(&on(move || give(Vec::new()))));
+}
+
+/// All key/value pairs of a database's store.
+fn read_pairs(db: &web_sys::IdbDatabase, done: impl FnOnce(Vec<(String, String)>) + 'static) {
     let store = db
         .transaction_with_str(STORE)
         .and_then(|tx| tx.object_store(STORE));
     let Ok(store) = store else {
-        finish(Vec::new());
+        done(Vec::new());
         return;
     };
     let (Ok(keys_req), Ok(vals_req)) = (store.get_all_keys(), store.get_all()) else {
-        finish(Vec::new());
+        done(Vec::new());
         return;
     };
     // Both requests complete in order within the transaction; the values arrive last.
@@ -255,7 +330,7 @@ fn read_all(shared: Rc<RefCell<Shared>>, db: web_sys::IdbDatabase) {
             .zip(vals.iter())
             .filter_map(|(k, v)| Some((k.as_string()?, v.as_string()?)))
             .collect();
-        finish(pairs);
+        done(pairs);
     })));
 }
 

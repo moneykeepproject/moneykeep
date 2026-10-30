@@ -2,7 +2,7 @@
 //! drawing (app-desktop.md revision 25) at the sizes browsers need to install it,
 //! written into apps/moneykeep-capture/web/icons. No third-party artwork.
 //!
-//! `cargo xtask capture-icons` regenerates the files (`MC_UPDATE_ICONS=1`); in CI
+//! `cargo xtask capture-icons` regenerates the files (`MK_UPDATE_ICONS=1`); in CI
 //! this test checks the committed files match the drawing.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -50,7 +50,7 @@ fn dir() -> PathBuf {
 
 #[test]
 fn capture_icons_match_the_drawing() {
-    let update = std::env::var_os("MC_UPDATE_ICONS").is_some();
+    let update = std::env::var_os("MK_UPDATE_ICONS").is_some();
     for (name, side, bytes) in icons() {
         let path = dir().join(name);
         if update {

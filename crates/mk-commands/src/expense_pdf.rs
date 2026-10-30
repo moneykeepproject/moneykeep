@@ -393,6 +393,12 @@ fn assemble(pages: &[(Page, Vec<usize>)], images: &[&Item]) -> Vec<u8> {
         body.extend_from_slice(b"\nendstream");
         obj(&mut out, &body);
     }
+    // The document information: who made it (branding.md).
+    obj(
+        &mut out,
+        format!("<< /Producer ({}) >>", mk_core::brand::PRODUCT).as_bytes(),
+    );
+    let info = offsets.len();
     let xref = out.len();
     let total = offsets.len() + 1;
     out.extend_from_slice(format!("xref\n0 {total}\n0000000000 65535 f \n").as_bytes());
@@ -400,7 +406,10 @@ fn assemble(pages: &[(Page, Vec<usize>)], images: &[&Item]) -> Vec<u8> {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {total} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        format!(
+            "trailer\n<< /Size {total} /Root 1 0 R /Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
     );
     out
 }

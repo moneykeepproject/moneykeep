@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(
     name = "moneykeep",
+    display_name = "MoneyKeep",
     version,
-    about = "MoneyKeep personal and business accounting"
+    about = "MoneyKeep — Apps for Financial Management: personal and business accounting"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -257,8 +258,13 @@ impl Secrets {
         if let Some(f) = &self.password_file {
             return Ok(self.wrap(first_line(f)?));
         }
-        if let Ok(p) = std::env::var("MONEYKEEP_PASSWORD") {
-            return Ok(self.wrap(p));
+        // The old variable still works when the new one is unset (branding.md
+        // step 5), with a deprecation note.
+        if let Some(v) = mk_core::brand::env_var("PASSWORD", |k| std::env::var(k).ok()) {
+            if let mk_core::brand::EnvValue::Deprecated { note, .. } = &v {
+                eprintln!("moneykeep: {note}");
+            }
+            return Ok(self.wrap(v.value().to_owned()));
         }
         if std::io::stdin().is_terminal() {
             let what = if self.recovery_key {

@@ -30,7 +30,7 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     // Connectivity: the only network-capable crate (connectivity.md); implements the
     // registry's fetcher and credential-store interfaces.
-    ("mk-connect", &["mk-commands"]),
+    ("mk-connect", &["mk-commands", "mk-core"]),
     // The MCP front end calls the registry; it opens a store but never runs SQL.
     ("mk-mcp", &["mk-commands", "mk-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
@@ -54,8 +54,9 @@ const RULES: &[(&str, &[&str])] = &[
         ],
     ),
     // Phone capture server (mobile-capture.md): network IO allowed; never opens a
-    // book (no mk-store, no mk-commands); reuses mk-import's receipt picture code.
-    ("moneykeep-server", &["mk-capture-api", "mk-import"]),
+    // book (no mk-store, no mk-commands); reuses mk-import's receipt picture code and
+    // mk-core's product names (old and new, for the migration in branding.md step 6).
+    ("moneykeep-server", &["mk-capture-api", "mk-core", "mk-import"]),
     // Phone capture web client (wasm32): the shared API crate only.
     ("moneykeep-capture", &["mk-capture-api"]),
     ("xtask", &[]),

@@ -4,6 +4,7 @@
 //! The layering check in `xtask` enforces that.
 
 mod commodity;
+pub mod brand;
 pub mod currency;
 pub mod dashboard;
 mod date;
@@ -11,6 +12,7 @@ pub mod datefmt;
 mod error;
 mod id;
 pub mod ledger;
+pub mod legacy;
 mod money;
 pub mod schedule;
 pub mod schema;

@@ -1,7 +1,9 @@
 // MoneyKeep capture service worker (mobile-capture.md revision 3; W3C Service
 // Workers). Caches the app shell so the app opens offline and its outbox keeps
-// working; never caches the API: /api/ requests always go to the network.
-const VERSION = "mc-capture-v1";
+// working; never caches the API: /api/ requests always go to the network. On
+// activation every other cache is deleted, including the caches of the app from
+// before the rename (branding.md step 7).
+const VERSION = "moneykeep-capture-v2";
 const SHELL = [
   "/",
   "/index.html",

@@ -104,7 +104,8 @@ struct TileRow {
 fn start_column(app: &mut App, ui: &mut Ui) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
-        ui.heading(RichText::new("MoneyKeep").size(28.0));
+        ui.heading(RichText::new(mk_core::brand::PRODUCT).size(28.0));
+        ui.label(widgets::secondary(ui, mk_core::brand::TAGLINE));
         if let Some((text, _)) = app.message.clone().filter(|_| !app.start.dialog) {
             widgets::error_text(ui, &text);
             if let Some(d) = app.message_details.clone() {
@@ -147,6 +148,7 @@ fn start_column(app: &mut App, ui: &mut Ui) {
         .collect();
     let mut open = None;
     let mut remove = None;
+    let mut rename = None;
     let mut create = false;
     let count = rows.len() + 1;
     // Tiles are in the tab order left to right, then down; arrow keys move between
@@ -206,6 +208,13 @@ fn start_column(app: &mut App, ui: &mut Ui) {
                 remove = Some(row.path.clone());
                 ui.close();
             }
+            // Books with the extension from before the rename (branding.md step 1).
+            if mk_core::brand::renamed_book_path(&row.path).is_some()
+                && ui.button(RENAME_FILE).clicked()
+            {
+                rename = Some(row.path.clone());
+                ui.close();
+            }
         });
         if let Some(err) = &row.error {
             widgets::error_text(ui, err);
@@ -234,7 +243,13 @@ fn start_column(app: &mut App, ui: &mut Ui) {
     if let Some(p) = remove {
         app.forget_recent(&p);
     }
+    if let Some(p) = rename {
+        app.rename_recent_file(&p);
+    }
 }
+
+/// The tile menu item for books with the old extension (branding.md step 1).
+pub(crate) const RENAME_FILE: &str = "Rename file to .moneykeep";
 
 /// The Create a new book dialog (revision 26): today's create form plus an
 /// optional description.

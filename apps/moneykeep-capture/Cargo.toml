@@ -1,6 +1,6 @@
 [package]
 name = "moneykeep-capture"
-description = "MoneyKeep phone capture client: an egui web app (wasm32) for photographing receipts and entering expenses on a phone (mobile-capture.md)."
+description = "MoneyKeep (Apps for Financial Management): phone capture client: an egui web app (wasm32) for photographing receipts and entering expenses on a phone (mobile-capture.md)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

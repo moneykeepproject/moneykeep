@@ -1,6 +1,6 @@
 [package]
 name = "moneykeep-server"
-description = "MoneyKeep phone capture server: an inbox of phone submissions behind Cloudflare Tunnel and Access (mobile-capture.md). Never opens a book."
+description = "MoneyKeep (Apps for Financial Management): phone capture server: an inbox of phone submissions behind Cloudflare Tunnel and Access (mobile-capture.md). Never opens a book."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 mk-capture-api.workspace = true
+# Product names, old and new (the migration in branding.md step 6).
+mk-core.workspace = true
 # Receipt pictures: safe decoding, upright turning, metadata removal and re-encoding
 # (pure code, no IO).
 mk-import.workspace = true

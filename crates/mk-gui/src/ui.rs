@@ -869,6 +869,27 @@ impl Ui {
         if item.kind == ItemKind::Label && item.a11y && (item.hover || item.click) {
             // A hover-only label inside a clickable row passes clicks to the row.
         }
+        // Widgets that take clicks take the keyboard focus too (Tab moves it).
+        let clickable = matches!(
+            item.kind,
+            ItemKind::Button
+                | ItemKind::Filled
+                | ItemKind::Link
+                | ItemKind::Checkbox
+                | ItemKind::Radio
+                | ItemKind::Combo
+                | ItemKind::Slider
+        ) || (item.kind == ItemKind::Hit && item.click && item.a11y)
+            || (item.kind == ItemKind::Label && item.click);
+        if clickable {
+            item.focusable = true;
+        }
+        let focused = self.ctx.memory(|m| m.focused() == Some(id));
+        if focused && clickable && item.enabled {
+            let accent = self.style.visuals.selection.stroke.color;
+            self.painter
+                .rect_stroke(rect.expand(1.0), 4.0, crate::style::Stroke::new(2.0, accent), crate::style::StrokeKind::Inside);
+        }
         let enabled = item.enabled;
         let index = self.ctx.add_item(self.layer.index, item);
         Response::new(

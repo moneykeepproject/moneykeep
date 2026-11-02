@@ -35,6 +35,8 @@ pub(crate) struct Renderer {
     pub(crate) last: FrameOut,
     /// Accessible widgets of the last frame with their handles, in paint order.
     pub(crate) nodes: Vec<(i32, ItemOut)>,
+    /// Handles whose slot got another widget in the last frame.
+    pub(crate) rebound: std::collections::HashSet<i32>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -69,6 +71,7 @@ impl Renderer {
             images: HashMap::new(),
             last: FrameOut::default(),
             nodes: Vec::new(),
+            rebound: Default::default(),
         };
         let [l0, l1, l2, l3] = &r.layers;
         window.set_shapes0(ModelRc::from(l0.shapes.clone()));
@@ -96,6 +99,7 @@ impl Renderer {
         let screen = ctx.screen_rect().expand(4.0);
         let mut handles = HashMap::new();
         let mut nodes = Vec::new();
+        let mut rebound = std::collections::HashSet::new();
         for (li, layer_out) in out.layers.iter().enumerate() {
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             let base = li as i32 * LAYER_SPAN;
@@ -176,6 +180,8 @@ impl Renderer {
                     && let Some(sid) = lm.slot_ids.get_mut(s)
                 {
                     *sid = Some(it.id);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                    rebound.insert(base + s as i32);
                 }
                 *slot = Some(s);
             }
@@ -223,6 +229,7 @@ impl Renderer {
         }
         self.last = out;
         self.nodes = nodes;
+        self.rebound = rebound;
         handles
     }
 

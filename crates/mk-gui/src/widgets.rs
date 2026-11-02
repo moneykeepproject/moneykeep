@@ -739,7 +739,11 @@ impl<'t> TextEdit<'t> {
             },
             rect,
             text: text.clone(),
-            value: text.clone(),
+            value: if self.password {
+                "•".repeat(text.chars().count())
+            } else {
+                text.clone()
+            },
             placeholder: self.hint.clone(),
             font: font.clone(),
             color,

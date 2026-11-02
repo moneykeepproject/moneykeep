@@ -75,15 +75,15 @@ component Hit inherits TouchArea {
         }
         reject
     }
-    clicked => { act(it.h, 0, 0, 0); }
-    double-clicked => { act(it.h, 2, 0, 0); }
+    clicked => { act(it.h, 0, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
+    double-clicked => { act(it.h, 2, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
     pointer-event(e) => {
-        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { act(it.h, 1, 0, 0); }
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { act(it.h, 1, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
         if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && it.drag { act(it.h, 5, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
         if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && it.drag { act(it.h, 7, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
     }
     moved => { if it.drag && self.pressed { act(it.h, 6, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); } }
-    changed has-hover => { if it.hover { act(it.h, self.has-hover ? 3 : 4, 0, 0); } }
+    changed has-hover => { act(it.h, self.has-hover ? 3 : 4, 0, 0); }
 }
 
 component Label inherits Rectangle {
@@ -194,6 +194,7 @@ component ItemView inherits Rectangle {
         changed model-focus => { if self.model-focus > 0 { self.focus(); } }
         changed model-select => { if self.model-select > 0 { self.select-all(); } }
         changed model-sync => { if self.text != self.model-text { self.text = self.model-text; } }
+        init => { if self.model-focus > 0 { self.focus(); } }
         changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
         edited(t) => { edited(it.h, t); }
         accepted(t) => { act(it.h, 11, 0, 0); }
@@ -217,6 +218,7 @@ component ItemView inherits Rectangle {
         accessible-label: it.label; accessible-id: it.wid; accessible-description: it.description;
         changed model-text => { if self.text != self.model-text { self.text = self.model-text; } }
         changed model-focus => { if self.model-focus > 0 { self.focus(); } }
+        init => { if self.model-focus > 0 { self.focus(); } }
         changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
         edited(t) => { edited(it.h, t); }
     }
@@ -457,6 +459,8 @@ export component GuiWindow inherits Window {
         fs.focus();
     }
     changed blur-req => { fs.focus(); }
+    // Rust gives the keyboard back to the window when no field has it.
+    public function focus-root() { fs.focus(); }
 
     m-one := Text {
         visible: false; accessible-role: none;

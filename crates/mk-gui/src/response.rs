@@ -213,6 +213,9 @@ impl Response {
             if !matches!(it.kind, ItemKind::LineEdit | ItemKind::TextEdit) {
                 it.role = info.typ;
                 it.a11y = true;
+                if it.click {
+                    it.focusable = true;
+                }
             }
             if let Some(l) = info.label {
                 it.label = l;

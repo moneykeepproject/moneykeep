@@ -616,6 +616,9 @@ pub(crate) struct Inner {
     pub out: FrameOut,
     /// Handle → widget id, from the frame last shown.
     pub handles: HashMap<i32, HandleInfo>,
+    /// Handles that changed widget in the frame last shown (a focus loss reported
+    /// for them belongs to the widget that left).
+    pub rebound: HashSet<i32>,
     pub events: WidgetEvents,
     pub hovered: HashSet<Id>,
     pub drag: Option<(Id, Pos2, Pos2)>,
@@ -702,6 +705,7 @@ impl Context {
             mem: Memory::default(),
             out: FrameOut::default(),
             handles: HashMap::new(),
+            rebound: HashSet::new(),
             events: WidgetEvents::default(),
             hovered: HashSet::new(),
             drag: None,
@@ -1334,7 +1338,18 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                 return;
             };
             let mut id = info.id;
+            let zoom = c.zoom;
+            let at = pos2(a / zoom, b / zoom);
             if matches!(what, 0..=2) {
+                // Where the click was (the middle of the widget when the window
+                // does not say).
+                let pos = if a == 0.0 && b == 0.0 {
+                    info.rect.center()
+                } else {
+                    at
+                };
+                c.input.pointer.pos = Some(pos);
+                c.input.pointer.pressed = true;
                 // A click on something that takes no clicks (a label with a
                 // tooltip) belongs to the clickable area under it.
                 if !info.click {
@@ -1353,8 +1368,6 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                     c.mem.popup = None;
                 }
             }
-            let zoom = c.zoom;
-            let at = pos2(a / zoom, b / zoom);
             match what {
                 0 => {
                     c.events.clicked.insert(id);
@@ -1410,6 +1423,7 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                         c.mem.focus = Some(id);
                     }
                 }
+                10 if c.rebound.contains(&handle) => {}
                 10 => {
                     if c.mem.focus == Some(id) {
                         c.mem.focus = None;
@@ -1486,6 +1500,14 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                     repeat: false,
                     modifiers,
                 });
+                // Enter or Space presses the focused button (not a text field).
+                if pressed && matches!(key, Key::Enter | Key::Space) && !modifiers.command {
+                    if let Some(f) = c.mem.focus
+                        && !c.mem.text_states.contains_key(&f)
+                    {
+                        c.events.clicked.insert(f);
+                    }
+                }
                 // Escape ends editing in a text field.
                 if pressed && key == Key::Escape {
                     if let Some(f) = c.mem.focus

@@ -8,6 +8,7 @@ members = [
     "crates/mk-capture-api",
     "crates/mk-core",
     "crates/mk-store",
+    "crates/mk-gui",
     "crates/mk-ui",
     "crates/mk-commands",
     "crates/mk-connect",
@@ -22,7 +23,7 @@ default-members = ["apps/moneykeep-cli"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 authors = ["MoneyKeep contributors"]
 repository = "https://github.com/OWNER/moneykeep"
@@ -37,6 +38,7 @@ mk-ledger = { path = "crates/mk-ledger" }
 mk-mcp = { path = "crates/mk-mcp" }
 mk-watch = { path = "crates/mk-watch" }
 mk-ui = { path = "crates/mk-ui" }
+mk-gui = { path = "crates/mk-gui" }
 mk-connect = { path = "crates/mk-connect" }
 mk-capture-api = { path = "crates/mk-capture-api" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }
@@ -63,6 +65,12 @@ miniz_oxide = { version = "0.8", default-features = false, features = ["with-all
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard"] }
 egui_kittest = "0.37"
+# The user interface (ui-slint.md): Slint under its Royalty-free License 2.0 (owner
+# decision 2026-11-02), Fluent style. The testing backend is preliminary and does
+# not follow semver, so every Slint crate is pinned to the same exact version.
+slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
+slint-build = "=1.18.1"
+i-slint-backend-testing = "=1.18.1"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 directories = "6"
 # Only to list the connected screens before the window opens (same version eframe uses).

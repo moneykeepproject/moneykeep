@@ -1,0 +1,472 @@
+// MoneyKeep's immediate-mode layer draws each frame through this window: Rust lays
+// out the frame and hands over flat lists of shapes (decoration) and items
+// (widgets), one set per layer. Items keep their slot while their widget lives, so
+// a focused field keeps its focus from frame to frame.
+
+import { Button, LineEdit, TextEdit, CheckBox, Spinner, ProgressIndicator, Slider, Palette, AboutSlint } from "std-widgets.slint";
+
+export struct GShape {
+    kind: int, // 0 none, 1 rect, 2 path, 3 text, 4 image
+    x: length, y: length, w: length, h: length,
+    cx: length, cy: length, cw: length, ch: length,
+    fill: color, stroke: color, stroke-w: length, radius: length,
+    commands: string,
+    text: string, size: length, mono: bool, bold: bool, italic: bool,
+    img: image,
+    rotation: angle,
+}
+
+export struct GItem {
+    kind: int,
+    role: int,
+    h: int,
+    wid: string,
+    x: length, y: length, w: length, h-px: length,
+    cx: length, cy: length, cw: length, ch: length,
+    text: string, label: string, value: string, description: string, placeholder: string,
+    size: length, mono: bool, bold: bool, italic: bool, strike: bool, underline: bool,
+    color: color, fill: color, hover-fill: color, stroke: color,
+    align: int, wrap: bool,
+    enabled: bool, checked: bool, selected: bool, password: bool, read-only: bool,
+    focus-req: int, select-req: int,
+    click: bool, drag: bool, hover: bool, wheel: bool,
+    minimum: float, maximum: float, number: float,
+    img: image,
+    radius: length,
+}
+
+component ShapeView inherits Rectangle {
+    in property <GShape> s;
+    in property <string> mono-family;
+    clip: true;
+    if s.kind == 1: Rectangle {
+        x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;
+        background: s.fill; border-color: s.stroke; border-width: s.stroke-w; border-radius: s.radius;
+    }
+    if s.kind == 2: Path {
+        x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: s.w / 1px; viewbox-height: s.h / 1px;
+        commands: s.commands; fill: s.fill; stroke: s.stroke; stroke-width: s.stroke-w;
+    }
+    if s.kind == 3: Text {
+        x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;
+        accessible-role: none;
+        text: s.text; color: s.fill; font-size: s.size; font-weight: s.bold ? 700 : 400; font-italic: s.italic;
+        font-family: s.mono ? mono-family : "";
+        vertical-alignment: center; wrap: no-wrap;
+    }
+    if s.kind == 4: Image {
+        x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;
+        accessible-role: none;
+        source: s.img; image-fit: fill; image-rendering: smooth;
+        transform-rotation: s.rotation;
+    }
+}
+
+component Hit inherits TouchArea {
+    in property <GItem> it;
+    callback act(int, int, float, float);
+    enabled: it.enabled && (it.click || it.drag || it.hover || it.wheel);
+    mouse-cursor: it.click ? pointer : default;
+    scroll-event(e) => {
+        if it.wheel {
+            act(it.h, 8, e.delta-x / 1px, e.delta-y / 1px);
+            return accept;
+        }
+        reject
+    }
+    clicked => { act(it.h, 0, 0, 0); }
+    double-clicked => { act(it.h, 2, 0, 0); }
+    pointer-event(e) => {
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { act(it.h, 1, 0, 0); }
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && it.drag { act(it.h, 5, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && it.drag { act(it.h, 7, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); }
+    }
+    moved => { if it.drag && self.pressed { act(it.h, 6, (it.x + self.mouse-x) / 1px, (it.y + self.mouse-y) / 1px); } }
+    changed has-hover => { if it.hover { act(it.h, self.has-hover ? 3 : 4, 0, 0); } }
+}
+
+component Label inherits Rectangle {
+    in property <GItem> it;
+    in property <string> mono-family;
+    background: it.fill;
+    border-radius: it.radius;
+    t := Text {
+        x: 0; width: parent.width; height: parent.height;
+        accessible-role: none;
+        text: it.text; color: it.color; font-size: it.size;
+        font-weight: it.bold ? 700 : 400; font-italic: it.italic;
+        font-family: it.mono ? mono-family : "";
+        horizontal-alignment: it.align == 2 ? right : it.align == 1 ? center : left;
+        vertical-alignment: it.wrap ? top : center;
+        wrap: it.wrap ? word-wrap : no-wrap;
+        overflow: elide;
+    }
+    if it.strike: Rectangle { y: parent.height / 2; height: 1px; background: it.color; }
+    if it.underline: Rectangle { y: parent.height - 3px; height: 1px; background: it.color; }
+}
+
+component ItemView inherits Rectangle {
+    in property <GItem> it;
+    in property <string> mono-family;
+    callback act(int, int, float, float);
+    callback edited(int, string);
+
+    // 1: label (accessible text) / 16: label without its own accessibility node
+    if it.kind == 1: Label {
+        width: parent.width; height: parent.height; it: it; mono-family: mono-family;
+        accessible-role: text; accessible-label: it.label; accessible-id: it.wid;
+        accessible-description: it.description;
+        if it.click || it.hover: Hit { it: it; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    if it.kind == 16: Label {
+        width: parent.width; height: parent.height; it: it; mono-family: mono-family;
+        if it.click || it.hover: Hit { it: it; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    // 2: standard button
+    if it.kind == 2: Rectangle {
+        width: parent.width; height: parent.height;
+        Button {
+            width: parent.width; height: parent.height;
+            text: it.text; enabled: it.enabled;
+            accessible-label: it.label; accessible-id: it.wid; accessible-description: it.description;
+            clicked => { act(it.h, 0, 0, 0); }
+        }
+        if it.hover: TouchArea {
+            enabled: it.enabled;
+            changed has-hover => { act(it.h, self.has-hover ? 3 : 4, 0, 0); }
+            clicked => { act(it.h, 0, 0, 0); }
+            pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { act(it.h, 1, 0, 0); } }
+        }
+    }
+    // 3: filled button (primary accent, toggles, selectable labels, custom fills)
+    if it.kind == 3: Rectangle {
+        property <bool> hovered: ta3.has-hover && it.enabled;
+        width: parent.width; height: parent.height;
+        background: hovered ? it.hover-fill : it.fill;
+        border-radius: it.radius; border-width: it.stroke.alpha > 0 ? 1px : 0; border-color: it.stroke;
+        opacity: it.enabled ? 1 : 0.5;
+        accessible-role: button; accessible-label: it.label; accessible-id: it.wid;
+        accessible-checkable: it.selected || it.checked; accessible-checked: it.selected;
+        accessible-item-selected: it.selected; accessible-enabled: it.enabled;
+        accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+        Label { width: parent.width - 8px; x: 4px; height: parent.height; it: { kind: it.kind, text: it.text, color: it.color, size: it.size, bold: it.bold, italic: it.italic, mono: it.mono, align: it.align, wrap: it.wrap, strike: it.strike, underline: it.underline }; mono-family: mono-family; }
+        ta3 := Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true, hover: true, drag: it.drag }; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    // 4: single-line text field
+    if it.kind == 4: LineEdit {
+        property <string> model-text: it.text;
+        property <int> model-focus: it.focus-req;
+        property <int> model-select: it.select-req;
+        width: parent.width; height: parent.height;
+        text: it.text; placeholder-text: it.placeholder; enabled: it.enabled; read-only: it.read-only;
+        input-type: it.password ? InputType.password : InputType.text;
+        font-size: it.size;
+        horizontal-alignment: it.align == 2 ? right : it.align == 1 ? center : left;
+        accessible-label: it.label; accessible-id: it.wid; accessible-description: it.description;
+        changed model-text => { if self.text != self.model-text { self.text = self.model-text; } }
+        changed model-focus => { if self.model-focus > 0 { self.focus(); } }
+        changed model-select => { if self.model-select > 0 { self.select-all(); } }
+        changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
+        edited(t) => { edited(it.h, t); }
+        accepted(t) => { act(it.h, 11, 0, 0); }
+    }
+    // 5: multi-line text field
+    if it.kind == 5: TextEdit {
+        property <string> model-text: it.text;
+        property <int> model-focus: it.focus-req;
+        width: parent.width; height: parent.height;
+        text: it.text; placeholder-text: it.placeholder; enabled: it.enabled; read-only: it.read-only;
+        font-size: it.size; wrap: word-wrap;
+        font-family: it.mono ? mono-family : "";
+        accessible-label: it.label; accessible-id: it.wid; accessible-description: it.description;
+        changed model-text => { if self.text != self.model-text { self.text = self.model-text; } }
+        changed model-focus => { if self.model-focus > 0 { self.focus(); } }
+        changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
+        edited(t) => { edited(it.h, t); }
+    }
+    // 6: check box
+    if it.kind == 6: CheckBox {
+        property <bool> model-checked: it.checked;
+        width: parent.width; height: parent.height;
+        text: it.text; checked: it.checked; enabled: it.enabled; font-size: it.size;
+        accessible-label: it.label; accessible-id: it.wid; accessible-description: it.description;
+        changed model-checked => { if self.checked != self.model-checked { self.checked = self.model-checked; } }
+        toggled => {
+            let wanted = self.checked;
+            self.checked = !wanted;
+            act(it.h, wanted ? 12 : 13, 0, 0);
+        }
+    }
+    // 7: radio button
+    if it.kind == 7: Rectangle {
+        width: parent.width; height: parent.height;
+        accessible-role: radio-button; accessible-label: it.label; accessible-id: it.wid;
+        accessible-checkable: true; accessible-checked: it.checked; accessible-enabled: it.enabled;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+        opacity: it.enabled ? 1 : 0.5;
+        Rectangle {
+            x: 2px; y: (parent.height - 16px) / 2; width: 16px; height: 16px; border-radius: 8px;
+            border-width: 1px; border-color: it.checked ? it.fill : it.stroke; background: transparent;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: it.checked ? it.fill : transparent; }
+        }
+        Label { x: 24px; width: parent.width - 24px; height: parent.height; it: { text: it.text, color: it.color, size: it.size }; }
+        Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true }; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    // 8: link
+    if it.kind == 8: Rectangle {
+        width: parent.width; height: parent.height;
+        accessible-role: button; accessible-label: it.label; accessible-id: it.wid;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+        Label { width: parent.width; height: parent.height; it: { text: it.text, color: it.color, size: it.size, underline: ta8.has-hover, align: it.align, bold: it.bold }; }
+        ta8 := Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true, hover: it.hover }; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    // 9: click / drag / hover area without accessibility, 10..: with a role
+    if it.kind == 9: Hit { width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); } }
+    if it.kind == 10 && it.role == 1: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: button; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-checkable: it.selected; accessible-checked: it.selected; accessible-item-selected: it.selected;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 2: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: image; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-item-selected: it.selected;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 3: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: text; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 4: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: tab; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-item-selected: it.selected; accessible-checkable: it.selected; accessible-checked: it.selected;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 5: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: checkbox; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-checkable: true; accessible-checked: it.checked;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 6: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: list-item; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-item-selectable: true; accessible-item-selected: it.selected;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 7: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: window-title-bar; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+    }
+    if it.kind == 10 && it.role == 8: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: progress-indicator; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+    }
+    if it.kind == 10 && it.role == 9: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: combobox; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-expandable: true; accessible-expanded: it.selected;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 10: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: radio-button; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-checkable: true; accessible-checked: it.checked;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 10 && it.role == 11: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: list; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+    }
+    if it.kind == 10 && it.role == 12: Hit {
+        width: parent.width; height: parent.height; it: it; act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: groupbox; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+    }
+    // 11: spinner, 12: progress bar, 13: slider
+    if it.kind == 11: Spinner { width: min(parent.width, parent.height); height: self.width; indeterminate: true; }
+    if it.kind == 12: ProgressIndicator { width: parent.width; height: parent.height; progress: it.number; }
+    if it.kind == 13: Slider {
+        property <float> model-value: it.number;
+        width: parent.width; height: parent.height;
+        minimum: it.minimum; maximum: it.maximum; value: it.number; enabled: it.enabled;
+        accessible-label: it.label; accessible-id: it.wid;
+        changed model-value => { if self.value != self.model-value { self.value = self.model-value; } }
+        changed(v) => { act(it.h, 14, v, 0); }
+    }
+    // 14: combo box button (the list opens in the popup layer)
+    if it.kind == 14: Rectangle {
+        width: parent.width; height: parent.height;
+        background: ta14.has-hover && it.enabled ? it.hover-fill : it.fill;
+        border-radius: 4px; border-width: 1px; border-color: it.stroke;
+        opacity: it.enabled ? 1 : 0.5;
+        accessible-role: combobox; accessible-label: it.label; accessible-id: it.wid; accessible-value: it.value;
+        accessible-enabled: it.enabled; accessible-expandable: true; accessible-expanded: it.selected;
+        accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+        Label { x: 8px; width: parent.width - 28px; height: parent.height; it: { text: it.text, color: it.color, size: it.size, bold: it.bold }; }
+        Path {
+            x: parent.width - 18px; y: (parent.height - 6px) / 2; width: 10px; height: 6px;
+            viewbox-width: 10; viewbox-height: 6;
+            commands: "M 0 0 L 5 6 L 10 0"; stroke: it.color; stroke-width: 1.5px;
+        }
+        ta14 := Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true, hover: true }; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    // 15: image with an accessible label
+    if it.kind == 15: Image {
+        width: parent.width; height: parent.height;
+        source: it.img; image-fit: contain; image-rendering: smooth;
+        accessible-role: image; accessible-label: it.label; accessible-id: it.wid;
+    }
+    // 17: Slint's About widget (licence attribution)
+    if it.kind == 17: Rectangle {
+        width: parent.width; height: parent.height;
+        accessible-role: groupbox; accessible-label: it.label; accessible-id: it.wid;
+        AboutSlint { }
+    }
+}
+
+component Layer inherits Rectangle {
+    in property <[GShape]> shapes;
+    in property <[GItem]> hits;
+    in property <[GItem]> items;
+    in property <string> mono-family;
+    callback act(int, int, float, float);
+    callback edited(int, string);
+    for s in shapes: ShapeView {
+        x: s.cx; y: s.cy; width: s.cw; height: s.ch; s: s; mono-family: mono-family;
+    }
+    for it in hits: Rectangle {
+        x: it.cx; y: it.cy; width: it.cw; height: it.ch; clip: true;
+        ItemView {
+            x: it.x - it.cx; y: it.y - it.cy; width: it.w; height: it.h-px; it: it; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+    }
+    for it in items: Rectangle {
+        x: it.cx; y: it.cy; width: it.cw; height: it.ch; clip: true;
+        ItemView {
+            x: it.x - it.cx; y: it.y - it.cy; width: it.w; height: it.h-px; it: it; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+    }
+}
+
+export component GuiWindow inherits Window {
+    in property <string> app-title: "MoneyKeep";
+    title: app-title;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 480px;
+
+    // 0 = follow the operating system, 1 = light, 2 = dark
+    in property <int> scheme: 0;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in property <string> ui-family;
+    in property <string> mono-family;
+    in property <length> base-size: 14px;
+    in property <color> clear-color;
+    default-font-family: ui-family;
+    default-font-size: base-size;
+    background: clear-color;
+
+    in property <[GShape]> shapes0; in property <[GItem]> hits0; in property <[GItem]> items0;
+    in property <[GShape]> shapes1; in property <[GItem]> hits1; in property <[GItem]> items1;
+    in property <[GShape]> shapes2; in property <[GItem]> hits2; in property <[GItem]> items2;
+    in property <[GShape]> shapes3; in property <[GItem]> hits3; in property <[GItem]> items3;
+
+    // Rust asks for the root to take the keyboard focus (a text field let it go).
+    in property <int> blur-req;
+
+    callback act(int, int, float, float);
+    callback edited(int, string);
+    callback key(string, bool, bool, bool, bool, bool);
+
+    // Text measurement for the Rust layout.
+    in property <string> m-text;
+    in property <length> m-size: 14px;
+    in property <bool> m-mono;
+    in property <bool> m-bold;
+    in property <length> m-wrap: 100px;
+    out property <length> m-width: m-one.preferred-width;
+    out property <length> m-height: m-one.preferred-height;
+    out property <length> m-wrapped-height: m-many.preferred-height;
+
+    changed scheme => {
+        Palette.color-scheme = scheme == 1 ? ColorScheme.light : scheme == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    init => {
+        Palette.color-scheme = scheme == 1 ? ColorScheme.light : scheme == 2 ? ColorScheme.dark : ColorScheme.unknown;
+        fs.focus();
+    }
+    changed blur-req => { fs.focus(); }
+
+    m-one := Text {
+        visible: false; accessible-role: none;
+        text: m-text; font-size: m-size; font-weight: m-bold ? 700 : 400;
+        font-family: m-mono ? mono-family : ui-family;
+        wrap: no-wrap;
+    }
+    m-many := Text {
+        visible: false; accessible-role: none;
+        width: m-wrap;
+        text: m-text; font-size: m-size; font-weight: m-bold ? 700 : 400;
+        font-family: m-mono ? mono-family : ui-family;
+        wrap: word-wrap;
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta, true);
+            accept
+        }
+        key-released(e) => {
+            key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta, false);
+            accept
+        }
+        Layer {
+            width: root.width; height: root.height;
+            shapes: shapes0; hits: hits0; items: items0; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+        Layer {
+            width: root.width; height: root.height;
+            shapes: shapes1; hits: hits1; items: items1; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+        Layer {
+            width: root.width; height: root.height;
+            shapes: shapes2; hits: hits2; items: items2; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+        Layer {
+            width: root.width; height: root.height;
+            shapes: shapes3; hits: hits3; items: items3; mono-family: mono-family;
+            act(h, w, a, b) => { act(h, w, a, b); }
+            edited(h, t) => { edited(h, t); }
+        }
+    }
+}

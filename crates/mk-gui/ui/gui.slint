@@ -28,7 +28,7 @@ export struct GItem {
     color: color, fill: color, hover-fill: color, stroke: color,
     align: int, wrap: bool,
     enabled: bool, checked: bool, selected: bool, password: bool, read-only: bool,
-    focus-req: int, select-req: int,
+    focus-req: int, select-req: int, sync-req: int,
     click: bool, drag: bool, hover: bool, wheel: bool,
     minimum: float, maximum: float, number: float,
     img: image,
@@ -123,6 +123,7 @@ component ItemView inherits Rectangle {
     in property <string> mono-family;
     callback act(int, int, float, float);
     callback edited(int, string);
+    callback key(string, bool, bool, bool, bool, bool);
 
     // 1: label (accessible text) / 16: label without its own accessibility node
     if it.kind == 1: Label {
@@ -182,6 +183,7 @@ component ItemView inherits Rectangle {
         property <string> model-text: it.text;
         property <int> model-focus: it.focus-req;
         property <int> model-select: it.select-req;
+        property <int> model-sync: it.sync-req;
         width: parent.width; height: parent.height;
         text: it.text; placeholder-text: it.placeholder; enabled: it.enabled; read-only: it.read-only;
         input-type: it.password ? InputType.password : InputType.text;
@@ -191,9 +193,18 @@ component ItemView inherits Rectangle {
         changed model-text => { if self.text != self.model-text { self.text = self.model-text; } }
         changed model-focus => { if self.model-focus > 0 { self.focus(); } }
         changed model-select => { if self.model-select > 0 { self.select-all(); } }
+        changed model-sync => { if self.text != self.model-text { self.text = self.model-text; } }
         changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
         edited(t) => { edited(it.h, t); }
         accepted(t) => { act(it.h, 11, 0, 0); }
+        key-pressed(e) => {
+            if e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.Escape
+                || e.text == Key.PageUp || e.text == Key.PageDown || e.text == Key.Tab || e.text == Key.Backtab {
+                key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta, true);
+                return accept;
+            }
+            reject
+        }
     }
     // 5: multi-line text field
     if it.kind == 5: TextEdit {
@@ -373,6 +384,7 @@ component Layer inherits Rectangle {
     in property <string> mono-family;
     callback act(int, int, float, float);
     callback edited(int, string);
+    callback key(string, bool, bool, bool, bool, bool);
     for s in shapes: ShapeView {
         x: s.cx; y: s.cy; width: s.cw; height: s.ch; s: s; mono-family: mono-family;
     }
@@ -382,6 +394,7 @@ component Layer inherits Rectangle {
             x: it.x - it.cx; y: it.y - it.cy; width: it.w; height: it.h-px; it: it; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
     }
     for it in items: Rectangle {
@@ -390,6 +403,7 @@ component Layer inherits Rectangle {
             x: it.x - it.cx; y: it.y - it.cy; width: it.w; height: it.h-px; it: it; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
     }
 }
@@ -472,24 +486,28 @@ export component GuiWindow inherits Window {
             shapes: shapes0; hits: hits0; items: items0; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
         Layer {
             width: root.width; height: root.height;
             shapes: shapes1; hits: hits1; items: items1; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
         Layer {
             width: root.width; height: root.height;
             shapes: shapes2; hits: hits2; items: items2; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
         Layer {
             width: root.width; height: root.height;
             shapes: shapes3; hits: hits3; items: items3; mono-family: mono-family;
             act(h, w, a, b) => { act(h, w, a, b); }
             edited(h, t) => { edited(h, t); }
+            key(t, c, s, a, m, p) => { key(t, c, s, a, m, p); }
         }
     }
 }

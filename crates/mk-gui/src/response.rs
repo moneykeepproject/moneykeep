@@ -219,6 +219,7 @@ impl Response {
             }
             if let Some(s) = info.selected {
                 it.selected = s;
+                it.checkable = true;
                 if matches!(info.typ, Role::CheckBox | Role::MenuItemCheckBox) {
                     it.checked = s;
                 }

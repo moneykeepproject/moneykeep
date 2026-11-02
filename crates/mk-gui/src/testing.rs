@@ -477,6 +477,7 @@ impl<'a, S> Harness<'a, S> {
                     enabled: it.enabled,
                     checked: it.checked,
                     selected: it.selected,
+                    checkable: it.checkable,
                     description: it.description.clone(),
                     placeholder: it.placeholder.clone(),
                 }
@@ -591,6 +592,7 @@ pub struct Node<'h> {
     enabled: bool,
     checked: bool,
     selected: bool,
+    checkable: bool,
     description: String,
     placeholder: String,
 }
@@ -639,8 +641,8 @@ impl Node<'_> {
     pub fn toggled(&self) -> Option<crate::accesskit::Toggled> {
         use crate::accesskit::Toggled;
         let on = match self.role {
-            Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => Some(self.checked),
-            _ if self.selected => Some(true),
+            Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => Some(self.checked || self.selected),
+            _ if self.checkable => Some(self.selected),
             _ => None,
         };
         on.map(|b| if b { Toggled::True } else { Toggled::False })
@@ -738,10 +740,8 @@ impl Node<'_> {
                 handle: self.handle,
                 text: new,
             });
-        } else {
-            for el in &self.els {
-                el.set_accessible_value(new.clone());
-            }
+        } else if let Some(el) = self.els.first() {
+            el.set_accessible_value(new);
         }
     }
     /// Move the pointer over the widget.

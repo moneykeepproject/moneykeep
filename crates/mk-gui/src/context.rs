@@ -369,6 +369,9 @@ pub(crate) struct ItemOut {
     pub tooltip: Option<String>,
     pub focus_req: i32,
     pub select_req: i32,
+    pub sync_req: i32,
+    /// Has an on/off state (toggle buttons, tabs, selectable list entries).
+    pub checkable: bool,
 }
 
 impl ItemOut {
@@ -482,6 +485,11 @@ pub struct Memory {
     pub(crate) open: HashMap<Id, bool>,
     pub(crate) blur_serial: i32,
     pub(crate) tab_order: Vec<Id>,
+    /// The text each field showed last frame (typing at its end becomes text
+    /// input the UI code sees first).
+    pub(crate) texts: HashMap<Id, String>,
+    /// Bumped to make the window show a field's text again.
+    pub(crate) text_sync: HashMap<Id, i32>,
 }
 
 impl Memory {
@@ -1433,6 +1441,26 @@ fn resolve(c: &mut Inner, e: RawEvent) {
         }
         RawEvent::Edited { handle, text } => {
             if let Some(id) = c.handles.get(&handle).map(|h| h.id) {
+                let old = c.mem.texts.get(&id).cloned().unwrap_or_default();
+                if old == text {
+                    return;
+                }
+                if let Some(typed) = text.strip_prefix(old.as_str()).filter(|t| !t.is_empty())
+                    && !c.events.edits.contains_key(&id)
+                {
+                    // Typed at the end: the UI sees it as text input first (a date
+                    // field turns "+" into the next day); the field takes the rest.
+                    if c.mem.focus != Some(id) {
+                        c.mem.focus = Some(id);
+                    }
+                    c.input.events.push(Event::Text(typed.to_owned()));
+                    c.mem.serial += 1;
+                    let serial = c.mem.serial;
+                    c.mem.text_sync.insert(id, serial);
+                    c.mem.texts.insert(id, text);
+                    return;
+                }
+                c.mem.texts.insert(id, text.clone());
                 c.events.edits.insert(id, text);
                 if let Some(s) = c.mem.text_states.get_mut(&id) {
                     s.cursor.range = None;
@@ -1458,6 +1486,15 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                     repeat: false,
                     modifiers,
                 });
+                // Escape ends editing in a text field.
+                if pressed && key == Key::Escape {
+                    if let Some(f) = c.mem.focus
+                        && c.mem.text_states.contains_key(&f)
+                    {
+                        c.mem.focus = None;
+                        c.mem.blur_serial += 1;
+                    }
+                }
                 // Tab moves the focus between text fields (in layout order).
                 if pressed && key == Key::Tab && !modifiers.command {
                     let order = &c.mem.tab_order;

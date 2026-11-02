@@ -292,6 +292,7 @@ impl Widget for Button {
             radius: self.radius.unwrap_or(4.0),
             align: Align::Center,
             selected,
+            checkable: self.selected.is_some(),
             enabled: true,
             click: true,
             a11y: true,
@@ -379,11 +380,16 @@ impl Widget for Checkbox<'_> {
         let rect = ui.place(vec2(w, ui.style.spacing.interact_size.y));
         let id = ui.next_auto_id();
         let mut changed = false;
-        if let Some(v) = ui.ctx.take_toggle(id)
+        let toggle = ui.ctx.take_toggle(id);
+        if let Some(v) = toggle
             && ui.enabled
             && *self.checked != v
         {
             *self.checked = v;
+            changed = true;
+        } else if toggle.is_none() && ui.enabled && ui.ctx.clicked(id) {
+            // Clicked without the window's toggle (an action sent directly).
+            *self.checked = !*self.checked;
             changed = true;
         }
         let item = ItemOut {
@@ -656,6 +662,33 @@ impl<'t> TextEdit<'t> {
                 changed = true;
             }
         }
+        // Text typed into the focused field that the UI code left alone.
+        if self.interactive
+            && ui.enabled
+            && self.text.is_mutable()
+            && ui.ctx.memory(|m| m.focused() == Some(id))
+        {
+            let typed = ui.ctx.input_mut(|i| {
+                let mut t = String::new();
+                i.events.retain(|e| match e {
+                    crate::input::Event::Text(s) => {
+                        t.push_str(s);
+                        false
+                    }
+                    _ => true,
+                });
+                t
+            });
+            if !typed.is_empty() {
+                let mut new = self.text.as_str().to_owned();
+                new.push_str(&typed);
+                let limited: String = new.chars().take(self.char_limit).collect();
+                if limited != self.text.as_str() {
+                    self.text.replace_with(&limited);
+                    changed = true;
+                }
+            }
+        }
         let font = self
             .font
             .clone()
@@ -675,15 +708,17 @@ impl<'t> TextEdit<'t> {
             None => ui.style.spacing.text_edit_width.min(avail.max(40.0)),
         };
         let rect = ui.place(vec2(w.max(24.0), h));
-        let (focus, serial, select) = ui.ctx.with(|c| {
+        let text = self.text.as_str().to_owned();
+        let (focus, serial, select, sync) = ui.ctx.with(|c| {
             c.mem.text_states.entry(id).or_default();
+            c.mem.texts.insert(id, text.clone());
             (
                 c.mem.focus,
                 c.mem.focus_serial.get(&id).copied().unwrap_or(0),
                 c.mem.select_serial.get(&id).copied().unwrap_or(0),
+                c.mem.text_sync.get(&id).copied().unwrap_or(0),
             )
         });
-        let text = self.text.as_str().to_owned();
         let color = self
             .text_color
             .unwrap_or_else(|| ui.style.visuals.text_color());
@@ -716,6 +751,7 @@ impl<'t> TextEdit<'t> {
             a11y: true,
             focus_req: if focus == Some(id) { serial } else { 0 },
             select_req: select,
+            sync_req: sync,
             ..Default::default()
         };
         let mut response = ui.emit(item, Sense::click());

@@ -409,6 +409,7 @@ fn convert(it: &ItemOut, handle: i32, zoom: f32, screen: Rect, img: Option<slint
         read_only: it.read_only,
         focus_req: it.focus_req,
         select_req: it.select_req,
+        sync_req: it.sync_req,
         click: it.click,
         drag: it.drag,
         hover: it.hover,

@@ -408,10 +408,10 @@ fn template_canonical(t: &crate::templates::Template) -> Value {
 /// An item's fields as compared with the book (category codes are not compared).
 fn comparable(item: &DefItem) -> Value {
     let mut v = item.fields.clone();
-    if item.kind == ItemKind::Category {
-        if let Some(o) = v.as_object_mut() {
-            o.remove("code");
-        }
+    if item.kind == ItemKind::Category
+        && let Some(o) = v.as_object_mut()
+    {
+        o.remove("code");
     }
     v
 }
@@ -538,16 +538,15 @@ fn plan<'a>(book: &Book, def: &'a Definition, installed: Option<&Package>) -> Ve
                     None => (Proposal::Add, None, false),
                 },
             };
-            if item.kind == ItemKind::Category && proposal == Proposal::Conflict {
-                if let Some(a) = book.category(&item.name) {
-                    if type_word(a.account_type) != item.fields.get("type").and_then(Value::as_str)
-                    {
-                        notes.push(format!(
-                            "{} already exists as a different type of account",
-                            book.chart.full_name(a.id)
-                        ));
-                    }
-                }
+            if item.kind == ItemKind::Category
+                && proposal == Proposal::Conflict
+                && let Some(a) = book.category(&item.name)
+                && type_word(a.account_type) != item.fields.get("type").and_then(Value::as_str)
+            {
+                notes.push(format!(
+                    "{} already exists as a different type of account",
+                    book.chart.full_name(a.id)
+                ));
             }
             if item.kind == ItemKind::Rule {
                 for p in rule_paths(item) {
@@ -936,10 +935,10 @@ fn install(ctx: &Ctx<'_>, a: InstallArgs) -> CommandResult<Value> {
         extensions: def.extensions.clone(),
     };
     save_package(ctx, &pkg)?;
-    if let Some(i) = pos {
-        if let Some(slot) = packages.get_mut(i) {
-            *slot = pkg;
-        }
+    if let Some(i) = pos
+        && let Some(slot) = packages.get_mut(i)
+    {
+        *slot = pkg;
     }
     Ok(json!({
         "installed": done,
@@ -989,10 +988,10 @@ fn apply(
                 inst.name = n;
             }
             inst.check().map_err(|e| invalid(e.to_string()))?;
-            if let (Op::Replace, Some(obj)) = (op, &p.existing) {
-                if !obj.eq_ignore_ascii_case(&inst.name) {
-                    crate::ofx_conn::delete_institution(ctx, obj)?;
-                }
+            if let (Op::Replace, Some(obj)) = (op, &p.existing)
+                && !obj.eq_ignore_ascii_case(&inst.name)
+            {
+                crate::ofx_conn::delete_institution(ctx, obj)?;
             }
             // Installing never connects anything; existing connections keep their copy.
             crate::ofx_conn::save_institution(ctx, &inst)?;
@@ -1076,10 +1075,10 @@ fn apply(
             if let Some(o) = prof.as_object_mut() {
                 o.insert("name".into(), json!(name));
             }
-            if let (Op::Replace, Some(obj)) = (op, &p.existing) {
-                if !obj.eq_ignore_ascii_case(&name) {
-                    crate::profiles::delete_json(ctx, json!({"name": obj}))?;
-                }
+            if let (Op::Replace, Some(obj)) = (op, &p.existing)
+                && !obj.eq_ignore_ascii_case(&name)
+            {
+                crate::profiles::delete_json(ctx, json!({"name": obj}))?;
             }
             crate::profiles::save_json(ctx, json!({"profile": prof}))?;
             Ok((name, None))
@@ -1143,39 +1142,39 @@ fn apply(
                     missing_tags.join(", ")
                 ));
             }
-            if let Some(o) = args.as_object_mut() {
-                if !missing.is_empty() {
-                    // Leave the actions out of reach until the categories exist.
-                    o.insert("enabled".into(), json!(false));
-                    let keep: Vec<Value> = o
-                        .get("actions")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter(|x| {
-                                    !matches!(
-                                        x.get("action").and_then(Value::as_str),
-                                        Some("set_account" | "split")
-                                    )
-                                })
-                                .cloned()
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    o.insert(
-                        "actions".into(),
-                        if keep.is_empty() {
-                            json!([{"action": "skip"}])
-                        } else {
-                            Value::Array(keep)
-                        },
-                    );
-                    note = Some(format!(
-                        "rule {} installed turned off: the category {} does not exist",
-                        item.name,
-                        missing.join(", ")
-                    ));
-                }
+            if let Some(o) = args.as_object_mut()
+                && !missing.is_empty()
+            {
+                // Leave the actions out of reach until the categories exist.
+                o.insert("enabled".into(), json!(false));
+                let keep: Vec<Value> = o
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter(|x| {
+                                !matches!(
+                                    x.get("action").and_then(Value::as_str),
+                                    Some("set_account" | "split")
+                                )
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                o.insert(
+                    "actions".into(),
+                    if keep.is_empty() {
+                        json!([{"action": "skip"}])
+                    } else {
+                        Value::Array(keep)
+                    },
+                );
+                note = Some(format!(
+                    "rule {} installed turned off: the category {} does not exist",
+                    item.name,
+                    missing.join(", ")
+                ));
             }
             if let (Op::Replace, Some(obj)) = (op, &p.existing) {
                 if let Some(o) = args.as_object_mut() {

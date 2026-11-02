@@ -542,10 +542,10 @@ fn parse_with_profile(text: &str, profile: &CsvProfile) -> ImportResult<Statemen
         if profile.negate {
             amount = -amount;
         }
-        if profile.columns.contains_key("balance") {
-            if let Some(b) = amt("balance")? {
-                balances.push((date, b, rows.len()));
-            }
+        if profile.columns.contains_key("balance")
+            && let Some(b) = amt("balance")?
+        {
+            balances.push((date, b, rows.len()));
         }
         let ext = cols.get("external_id", rec);
         rows.push(RawRow {

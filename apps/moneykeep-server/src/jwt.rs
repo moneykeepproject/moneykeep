@@ -169,10 +169,10 @@ impl Verifier {
             serde_json::from_slice(&body).map_err(|e| JwtError::Certs(e.to_string()))?;
         let mut keys = BTreeMap::new();
         for k in set.keys.into_iter().filter(|k| k.kty == "RSA") {
-            if let (Some(kid), Some(n), Some(e)) = (k.kid, k.n, k.e) {
-                if let (Ok(n), Ok(e)) = (b64(&n), b64(&e)) {
-                    keys.insert(kid, (n, e));
-                }
+            if let (Some(kid), Some(n), Some(e)) = (k.kid, k.n, k.e)
+                && let (Ok(n), Ok(e)) = (b64(&n), b64(&e))
+            {
+                keys.insert(kid, (n, e));
             }
         }
         let mut c = self.cache.lock().map_err(|_| JwtError::UnknownKey)?;

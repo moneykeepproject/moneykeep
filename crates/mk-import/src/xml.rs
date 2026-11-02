@@ -144,12 +144,12 @@ pub(crate) fn parse(text: &str) -> ImportResult<Element> {
                 }
             }
             Event::End(_) => {
-                if stack.len() > 1 {
-                    if let Some(mut el) = stack.pop() {
-                        el.text = el.text.trim().to_owned();
-                        if let Some(top) = stack.last_mut() {
-                            top.children.push(el);
-                        }
+                if stack.len() > 1
+                    && let Some(mut el) = stack.pop()
+                {
+                    el.text = el.text.trim().to_owned();
+                    if let Some(top) = stack.last_mut() {
+                        top.children.push(el);
                     }
                 }
             }

@@ -336,11 +336,11 @@ fn date_keys(ui: &Ui, p: &mut Popup) {
         });
         step
     });
-    if step != 0 {
-        if let Some(d) = fmt::shift_date(&p.entry.date, step) {
-            p.entry.date = d;
-            p.entry.dirty = true;
-        }
+    if step != 0
+        && let Some(d) = fmt::shift_date(&p.entry.date, step)
+    {
+        p.entry.date = d;
+        p.entry.dirty = true;
     }
 }
 
@@ -419,20 +419,19 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         ];
                         for (f, label) in rows {
                             ui.label(label);
-                            if f == Field::Category {
-                                if let Some(lines) = &p.lines {
-                                    let n = lines.len();
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!("Split ({n})"));
-                                        if p.splits_editable()
-                                            && ui.button("Edit splits…").clicked()
-                                        {
-                                            act.open_split = true;
-                                        }
-                                    });
-                                    ui.end_row();
-                                    continue;
-                                }
+                            if f == Field::Category
+                                && let Some(lines) = &p.lines
+                            {
+                                let n = lines.len();
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("Split ({n})"));
+                                    if p.splits_editable() && ui.button("Edit splits…").clicked()
+                                    {
+                                        act.open_split = true;
+                                    }
+                                });
+                                ui.end_row();
+                                continue;
                             }
                             let editable = p.editable(f);
                             let id = popup_field_id(f);
@@ -506,12 +505,12 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                                 );
                             }
                             ui.end_row();
-                            if p.entry.error_field == Some(f) {
-                                if let Some(err) = p.entry.error.clone() {
-                                    ui.label("");
-                                    widgets::error_text(ui, &err).on_hover_text("Edit error");
-                                    ui.end_row();
-                                }
+                            if p.entry.error_field == Some(f)
+                                && let Some(err) = p.entry.error.clone()
+                            {
+                                ui.label("");
+                                widgets::error_text(ui, &err).on_hover_text("Edit error");
+                                ui.end_row();
                             }
                         }
                         if p.lines.is_none() {
@@ -541,10 +540,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         }
                     });
             });
-        if p.entry.error_field.is_none() {
-            if let Some(err) = p.entry.error.clone() {
-                widgets::error_text(ui, &err).on_hover_text("Edit error");
-            }
+        if p.entry.error_field.is_none()
+            && let Some(err) = p.entry.error.clone()
+        {
+            widgets::error_text(ui, &err).on_hover_text("Edit error");
         }
         confirmations(ui, &mut p, &mut act);
         ui.separator();
@@ -955,14 +954,14 @@ fn save(
                 )
             })
     });
-    if let Some((idx, state)) = mine {
-        if state.as_deref() != Some(wanted) {
-            run(
-                app,
-                "txn.set_reconcile",
-                json!({"splits": [{"id": id, "split": idx, "state": wanted}]}),
-            )?;
-        }
+    if let Some((idx, state)) = mine
+        && state.as_deref() != Some(wanted)
+    {
+        run(
+            app,
+            "txn.set_reconcile",
+            json!({"splits": [{"id": id, "split": idx, "state": wanted}]}),
+        )?;
     }
     Ok(())
 }

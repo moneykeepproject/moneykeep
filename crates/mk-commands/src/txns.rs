@@ -227,11 +227,11 @@ pub(crate) fn validate_change(
     new: Option<&Transaction>,
 ) -> CommandResult<()> {
     check_closing(ctx.tx.closing_date()?, old, new)?;
-    if let (Some(o), Some(n)) = (old, new) {
-        if reconcile_only(o, n) {
-            // Same rules as txn.set_reconcile: allowed outside the closed period.
-            return Ok(());
-        }
+    if let (Some(o), Some(n)) = (old, new)
+        && reconcile_only(o, n)
+    {
+        // Same rules as txn.set_reconcile: allowed outside the closed period.
+        return Ok(());
     }
     let chart = Chart::load(ctx)?;
     let facts = facts(&chart);
@@ -289,10 +289,10 @@ fn respond(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<Value> {
             }
         }
     }
-    if let Some(expense) = crate::dimensions::release_of(ctx, t.id)? {
-        if let Some(o) = v.as_object_mut() {
-            o.insert("release_for".into(), json!(expense));
-        }
+    if let Some(expense) = crate::dimensions::release_of(ctx, t.id)?
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert("release_for".into(), json!(expense));
     }
     Ok(v)
 }

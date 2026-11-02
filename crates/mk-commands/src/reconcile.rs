@@ -583,12 +583,12 @@ fn undo_last(ctx: &Ctx<'_>, a: UndoArgs) -> CommandResult<Value> {
     let latest = latest_finished(ctx, account)?.ok_or_else(|| {
         CommandError::Rejected("this account has no finished reconciliation to undo".into())
     })?;
-    if let Some(want) = &a.reconciliation {
-        if *want != latest.id {
-            return Err(CommandError::Rejected(
-                "only the most recent reconciliation of an account can be undone".into(),
-            ));
-        }
+    if let Some(want) = &a.reconciliation
+        && *want != latest.id
+    {
+        return Err(CommandError::Rejected(
+            "only the most recent reconciliation of an account can be undone".into(),
+        ));
     }
     let entry = ctx
         .tx

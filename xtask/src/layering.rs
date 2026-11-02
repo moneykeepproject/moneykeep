@@ -362,13 +362,14 @@ pub fn check() -> Result<(), String> {
         for dep in deps {
             let dep_name = field(dep, "name").as_str().unwrap_or("?");
             let is_dev = field(dep, "kind").as_str() == Some("dev");
-            if let Some(allowed) = pure {
-                if !is_dev && !allowed.contains(&dep_name) {
-                    errors.push(format!(
-                        "{name} must stay pure: it may depend only on {} (not {dep_name})",
-                        allowed.join(", ")
-                    ));
-                }
+            if let Some(allowed) = pure
+                && !is_dev
+                && !allowed.contains(&dep_name)
+            {
+                errors.push(format!(
+                    "{name} must stay pure: it may depend only on {} (not {dep_name})",
+                    allowed.join(", ")
+                ));
             }
             if workspace.contains(&dep_name) && !is_dev && !allowed.contains(&dep_name) {
                 errors.push(format!("{name} must not depend on {dep_name}"));

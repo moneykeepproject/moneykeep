@@ -126,10 +126,10 @@ impl Chart {
     /// Resolve a reference: id, full name (case-insensitive) or code.
     pub fn resolve(&self, reference: &str) -> CommandResult<&Account> {
         let r = reference.trim();
-        if let Ok(id) = r.parse::<AccountId>() {
-            if let Some(a) = self.get(id) {
-                return Ok(a);
-            }
+        if let Ok(id) = r.parse::<AccountId>()
+            && let Some(a) = self.get(id)
+        {
+            return Ok(a);
         }
         let lower = r.to_lowercase();
         if let Some(a) = self
@@ -303,12 +303,12 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
     };
     check_commodity(ctx, subtype, &commodity)?;
     let code = a.code.as_deref().map(check_code).transpose()?;
-    if let Some(c) = &code {
-        if chart.code_clash(c, None) {
-            return Err(CommandError::Rejected(format!(
-                "account code {c:?} is already used"
-            )));
-        }
+    if let Some(c) = &code
+        && chart.code_clash(c, None)
+    {
+        return Err(CommandError::Rejected(format!(
+            "account code {c:?} is already used"
+        )));
     }
     let description = clean_opt(a.description);
     if let Some(d) = &description {
@@ -384,12 +384,12 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if let Some(code) = a.code.0 {
         new.code = code.as_deref().map(check_code).transpose()?;
-        if let Some(c) = &new.code {
-            if chart.code_clash(c, Some(old.id)) {
-                return Err(CommandError::Rejected(format!(
-                    "account code {c:?} is already used"
-                )));
-            }
+        if let Some(c) = &new.code
+            && chart.code_clash(c, Some(old.id))
+        {
+            return Err(CommandError::Rejected(format!(
+                "account code {c:?} is already used"
+            )));
         }
     }
     if let Some(d) = a.description.0 {
@@ -453,12 +453,12 @@ fn move_account(ctx: &Ctx<'_>, a: MoveArgs) -> CommandResult<Value> {
         .map(|p| chart.resolve(p).map(|acc| acc.id))
         .transpose()?;
     check_parent(&chart, parent, old.account_type)?;
-    if let Some(p) = parent {
-        if would_create_cycle(old.id, p, &chart.parents()) {
-            return Err(CommandError::Rejected(
-                "an account cannot be moved under itself or one of its descendants".into(),
-            ));
-        }
+    if let Some(p) = parent
+        && would_create_cycle(old.id, p, &chart.parents())
+    {
+        return Err(CommandError::Rejected(
+            "an account cannot be moved under itself or one of its descendants".into(),
+        ));
     }
     if chart.sibling_clash(parent, &old.name, Some(old.id)) {
         return Err(CommandError::Rejected(format!(
@@ -629,12 +629,13 @@ pub(crate) fn check_account_transition(
             }
             check_subtype(t.account_type, t.subtype)?;
             check_parent(&chart, t.parent, t.account_type)?;
-            if let Some(p) = t.parent {
-                if cur.is_some() && would_create_cycle(t.id, p, &chart.parents()) {
-                    return Err(CommandError::Rejected(
-                        "an account cannot be under itself or one of its descendants".into(),
-                    ));
-                }
+            if let Some(p) = t.parent
+                && cur.is_some()
+                && would_create_cycle(t.id, p, &chart.parents())
+            {
+                return Err(CommandError::Rejected(
+                    "an account cannot be under itself or one of its descendants".into(),
+                ));
             }
             if chart.sibling_clash(t.parent, &t.name, Some(t.id)) {
                 return Err(CommandError::Rejected(format!(
@@ -642,12 +643,12 @@ pub(crate) fn check_account_transition(
                     t.name
                 )));
             }
-            if let Some(c) = &t.code {
-                if chart.code_clash(c, Some(t.id)) {
-                    return Err(CommandError::Rejected(format!(
-                        "account code {c:?} is already used"
-                    )));
-                }
+            if let Some(c) = &t.code
+                && chart.code_clash(c, Some(t.id))
+            {
+                return Err(CommandError::Rejected(format!(
+                    "account code {c:?} is already used"
+                )));
             }
             let used = cur.is_some() && ctx.tx.account_ever_used(t.id)?;
             let live = cur.is_some() && ctx.tx.account_has_live_splits(t.id)?;

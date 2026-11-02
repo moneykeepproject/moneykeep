@@ -857,10 +857,9 @@ pub(crate) fn profiles_settings(app: &mut App, ui: &mut Ui) {
                 .small_button("Delete")
                 .on_hover_text("Delete this profile")
                 .clicked()
+                && let Err(e) = app.run("inv_profile.delete", json!({"name": p.str("name")}))
             {
-                if let Err(e) = app.run("inv_profile.delete", json!({"name": p.str("name")})) {
-                    app.notify_error(&e);
-                }
+                app.notify_error(&e);
             }
         });
     }

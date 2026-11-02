@@ -53,10 +53,10 @@ pub const MAX_QUANTITY_DP: u32 = 9;
 /// zeros are removed and nothing is padded.
 pub fn format_amount(d: Decimal, scale: Option<u32>) -> String {
     let mut n = d.normalize();
-    if let Some(dp) = scale {
-        if n.scale() < dp {
-            n.rescale(dp);
-        }
+    if let Some(dp) = scale
+        && n.scale() < dp
+    {
+        n.rescale(dp);
     }
     n.to_string()
 }

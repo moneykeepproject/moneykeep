@@ -75,10 +75,11 @@ pub(crate) fn stage(app: &mut App, name: &str, bytes: &[u8], profile: Option<&st
 }
 
 fn load(app: &mut App, batch: &str) -> Option<Value> {
-    if let Some((g, b, v)) = &app.import.cache {
-        if *g == app.generation && b == batch {
-            return Some(v.clone());
-        }
+    if let Some((g, b, v)) = &app.import.cache
+        && *g == app.generation
+        && b == batch
+    {
+        return Some(v.clone());
     }
     let v = app.read("import.get", json!({"batch": batch}))?;
     app.import.accounts = app
@@ -154,12 +155,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
         ));
         let sections: Vec<Value> = b.list("sections").to_vec();
         for s in sections {
-            if !s.at("statement").is_null() {
-                if let Some(acc) = s.at("account").as_str() {
-                    if ui.button("Reconcile now").clicked() {
-                        app.reconcile_start_statement(acc, s.str("statement"));
-                    }
-                }
+            if !s.at("statement").is_null()
+                && let Some(acc) = s.at("account").as_str()
+                && ui.button("Reconcile now").clicked()
+            {
+                app.reconcile_start_statement(acc, s.str("statement"));
             }
         }
         return;
@@ -690,10 +690,11 @@ fn csv_editor(app: &mut App, ui: &mut Ui) {
             done = true;
         }
     });
-    if !done && resp.changed() {
-        if let Some(c) = app.import.csv.as_mut() {
-            c.2 = text;
-        }
+    if !done
+        && resp.changed()
+        && let Some(c) = app.import.csv.as_mut()
+    {
+        c.2 = text;
     }
 }
 

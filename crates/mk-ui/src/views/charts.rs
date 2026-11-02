@@ -220,16 +220,17 @@ fn x_labels(ui: &Ui, painter: &gui::Painter, plot: Rect, labels: &[String], cent
     // The last point (often today) is always labelled: drop earlier labels it would
     // overlap.
     let last = heads.len().saturating_sub(1);
-    if !heads.is_empty() && chosen.last() != Some(&last) {
-        if let (Some((_, short)), Some(x)) = (heads.get(last), centers.get(last)) {
-            let (r, _) = place(short, *x, plot.bottom() + 3.0);
-            while rects.last().is_some_and(|p| p.right() + gap > r.left()) {
-                rects.pop();
-                chosen.pop();
-            }
-            chosen.push(last);
-            rects.push(r);
+    if !heads.is_empty()
+        && chosen.last() != Some(&last)
+        && let (Some((_, short)), Some(x)) = (heads.get(last), centers.get(last))
+    {
+        let (r, _) = place(short, *x, plot.bottom() + 3.0);
+        while rects.last().is_some_and(|p| p.right() + gap > r.left()) {
+            rects.pop();
+            chosen.pop();
         }
+        chosen.push(last);
+        rects.push(r);
     }
     let mut year_rects: Vec<Rect> = Vec::new();
     for (n, i) in chosen.iter().enumerate() {

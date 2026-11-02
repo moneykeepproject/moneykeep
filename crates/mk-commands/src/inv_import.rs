@@ -398,26 +398,26 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             }
             None => {}
         }
-        if let Some(id) = mapped_security(ctx, &r.source.key)? {
-            if all.iter().any(|s| s.id == id) {
-                r.security = Some(id);
-                r.how = "mapping".into();
-                continue;
-            }
+        if let Some(id) = mapped_security(ctx, &r.source.key)?
+            && all.iter().any(|s| s.id == id)
+        {
+            r.security = Some(id);
+            r.how = "mapping".into();
+            continue;
         }
-        if let Some(c) = &r.source.cusip {
-            if let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str())) {
-                r.security = Some(s.id.clone());
-                r.how = "cusip".into();
-                continue;
-            }
+        if let Some(c) = &r.source.cusip
+            && let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str()))
+        {
+            r.security = Some(s.id.clone());
+            r.how = "cusip".into();
+            continue;
         }
-        if let Some(f) = &r.source.figi {
-            if let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str())) {
-                r.security = Some(s.id.clone());
-                r.how = "figi".into();
-                continue;
-            }
+        if let Some(f) = &r.source.figi
+            && let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str()))
+        {
+            r.security = Some(s.id.clone());
+            r.how = "figi".into();
+            continue;
         }
         if let Some(t) = &r.source.ticker {
             // The current symbol first, then an earlier one (symbol changes).
@@ -437,12 +437,11 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             .cusip
             .as_ref()
             .filter(|_| r.source.ticker.is_none())
+            && let Some(s) = all.iter().find(|s| s.symbol.eq_ignore_ascii_case(c))
         {
-            if let Some(s) = all.iter().find(|s| s.symbol.eq_ignore_ascii_case(c)) {
-                r.security = Some(s.id.clone());
-                r.how = "ticker".into();
-                continue;
-            }
+            r.security = Some(s.id.clone());
+            r.how = "ticker".into();
+            continue;
         }
         let name = r
             .source
@@ -494,10 +493,10 @@ fn res_of<'a>(sec: &'a SectionDoc, key: Option<&str>) -> Option<&'a SecRes> {
 }
 
 fn kind_of_res(r: &SecRes, all: &[Security]) -> SecurityKind {
-    if let Some(id) = &r.security {
-        if let Some(s) = all.iter().find(|s| s.id == *id) {
-            return s.kind;
-        }
+    if let Some(id) = &r.security
+        && let Some(s) = all.iter().find(|s| s.id == *id)
+    {
+        return s.kind;
     }
     r.proposed
         .as_ref()
@@ -727,10 +726,10 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
             "create".into()
         };
         for n in &r.row.notes {
-            if let Some(text) = n.strip_prefix(UNVERIFIED) {
-                if !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text)) {
-                    r.needs_review = true;
-                }
+            if let Some(text) = n.strip_prefix(UNVERIFIED)
+                && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
+            {
+                r.needs_review = true;
             }
         }
         if r.row.action == InvAction::SharesIn
@@ -796,27 +795,27 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
                 }
             }
         }
-        if r.action == "create" {
-            if let Some(key) = &r.row.security {
-                let q = r.row.quantity.unwrap_or_default();
-                let slot = batch_delta.entry((r.section, key.clone())).or_default();
-                match r.row.action {
-                    InvAction::Buy | InvAction::Reinvest | InvAction::SharesIn => {
-                        *slot = slot.checked_add(q).unwrap_or(*slot);
-                    }
-                    InvAction::Sell | InvAction::SharesOut => {
-                        let moved_in = if r.overrides.move_in == Some(true) {
-                            r.proposal.as_ref().map_or(Decimal::ZERO, |p| p.quantity)
-                        } else {
-                            Decimal::ZERO
-                        };
-                        *slot = slot
-                            .checked_add(moved_in)
-                            .and_then(|x| x.checked_sub(q))
-                            .unwrap_or(*slot);
-                    }
-                    _ => {}
+        if r.action == "create"
+            && let Some(key) = &r.row.security
+        {
+            let q = r.row.quantity.unwrap_or_default();
+            let slot = batch_delta.entry((r.section, key.clone())).or_default();
+            match r.row.action {
+                InvAction::Buy | InvAction::Reinvest | InvAction::SharesIn => {
+                    *slot = slot.checked_add(q).unwrap_or(*slot);
                 }
+                InvAction::Sell | InvAction::SharesOut => {
+                    let moved_in = if r.overrides.move_in == Some(true) {
+                        r.proposal.as_ref().map_or(Decimal::ZERO, |p| p.quantity)
+                    } else {
+                        Decimal::ZERO
+                    };
+                    *slot = slot
+                        .checked_add(moved_in)
+                        .and_then(|x| x.checked_sub(q))
+                        .unwrap_or(*slot);
+                }
+                _ => {}
             }
         }
     }
@@ -1323,49 +1322,49 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                     None => None,
                 };
                 // Move shares in first.
-                if r.overrides.move_in == Some(true) {
-                    if let (Some(p), Some(sid)) = (r.proposal.clone(), &sec_id) {
-                        let basis = r.overrides.move_in_basis.or(p.basis).ok_or_else(|| {
-                            row_error(invalid("enter the basis of the shares moved in"), r)
-                        })?;
-                        let s = find_security(ctx, sid)?;
-                        let acquired = match r.overrides.move_in_acquired {
-                            Some(d) => d,
-                            None => first_date(ctx, &chart, target, &s)?
-                                .unwrap_or(r.row.date)
-                                .previous_day()
-                                .unwrap_or(r.row.date),
-                        };
-                        let args = ActionArgs {
-                            account: Some(target.to_string()),
-                            security: Some(sid.clone()),
-                            date: Some(acquired.min(r.row.date)),
-                            quantity: Some(p.quantity),
-                            lots: Some(vec![LotArg {
-                                lot: None,
-                                acquired: Some(acquired),
-                                quantity: p.quantity,
-                                basis: Some(basis),
-                            }]),
-                            memo: Some(
-                                "Moved in before an imported sale (acquired date assumed)".into(),
-                            ),
-                            ..ActionArgs::default()
-                        };
-                        post(ctx, Action::SharesIn, args, None).map_err(|e| row_error(e, r))?;
-                    }
+                if r.overrides.move_in == Some(true)
+                    && let (Some(p), Some(sid)) = (r.proposal.clone(), &sec_id)
+                {
+                    let basis = r.overrides.move_in_basis.or(p.basis).ok_or_else(|| {
+                        row_error(invalid("enter the basis of the shares moved in"), r)
+                    })?;
+                    let s = find_security(ctx, sid)?;
+                    let acquired = match r.overrides.move_in_acquired {
+                        Some(d) => d,
+                        None => first_date(ctx, &chart, target, &s)?
+                            .unwrap_or(r.row.date)
+                            .previous_day()
+                            .unwrap_or(r.row.date),
+                    };
+                    let args = ActionArgs {
+                        account: Some(target.to_string()),
+                        security: Some(sid.clone()),
+                        date: Some(acquired.min(r.row.date)),
+                        quantity: Some(p.quantity),
+                        lots: Some(vec![LotArg {
+                            lot: None,
+                            acquired: Some(acquired),
+                            quantity: p.quantity,
+                            basis: Some(basis),
+                        }]),
+                        memo: Some(
+                            "Moved in before an imported sale (acquired date assumed)".into(),
+                        ),
+                        ..ActionArgs::default()
+                    };
+                    post(ctx, Action::SharesIn, args, None).map_err(|e| row_error(e, r))?;
                 }
                 let args = action_args(ctx, r, target, sec_id.clone())?;
                 let v = post(ctx, action, args, None).map_err(|e| row_error(e, r))?;
                 // The trade price as that day's price, unless one exists (revision 4).
-                if store_prices && matches!(action, Action::Buy | Action::Sell | Action::Reinvest) {
-                    if let (Some(p), Some(sid)) =
+                if store_prices
+                    && matches!(action, Action::Buy | Action::Sell | Action::Reinvest)
+                    && let (Some(p), Some(sid)) =
                         (r.row.price.filter(|p| *p > Decimal::ZERO), &sec_id)
-                    {
-                        let s = find_security(ctx, sid)?;
-                        if !prices_of(ctx, &s.id)?.contains_key(&r.row.date) {
-                            store_price(ctx, &s, r.row.date, p.normalize())?;
-                        }
+                {
+                    let s = find_security(ctx, sid)?;
+                    if !prices_of(ctx, &s.id)?.contains_key(&r.row.date) {
+                        store_price(ctx, &s, r.row.date, p.normalize())?;
                     }
                 }
                 let id: TransactionId = v
@@ -1379,10 +1378,10 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                 let chart = Chart::load(ctx)?;
                 cleared_fingerprint(ctx, id, &chart, target, &fp)?;
                 for n in &r.row.notes {
-                    if let Some(text) = n.strip_prefix(UNVERIFIED) {
-                        if !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text)) {
-                            confirmed.push(text.to_owned());
-                        }
+                    if let Some(text) = n.strip_prefix(UNVERIFIED)
+                        && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
+                    {
+                        confirmed.push(text.to_owned());
                     }
                 }
                 out.created += 1;
@@ -1525,21 +1524,21 @@ fn existing_security(
     key: &str,
     src: Option<&SourceSecurity>,
 ) -> CommandResult<Option<Security>> {
-    if let Some(id) = mapped_security(ctx, key)? {
-        if let Some(s) = all.iter().find(|s| s.id == id) {
-            return Ok(Some(s.clone()));
-        }
+    if let Some(id) = mapped_security(ctx, key)?
+        && let Some(s) = all.iter().find(|s| s.id == id)
+    {
+        return Ok(Some(s.clone()));
     }
     if let Some(src) = src {
-        if let Some(c) = &src.cusip {
-            if let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str())) {
-                return Ok(Some(s.clone()));
-            }
+        if let Some(c) = &src.cusip
+            && let Some(s) = all.iter().find(|s| s.cusip.as_deref() == Some(c.as_str()))
+        {
+            return Ok(Some(s.clone()));
         }
-        if let Some(f) = &src.figi {
-            if let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str())) {
-                return Ok(Some(s.clone()));
-            }
+        if let Some(f) = &src.figi
+            && let Some(s) = all.iter().find(|s| s.figi.as_deref() == Some(f.as_str()))
+        {
+            return Ok(Some(s.clone()));
         }
     }
     let ticker = src
@@ -1667,10 +1666,10 @@ pub(crate) fn feed_holdings(
         };
         let mut keys: Vec<String> = sec.positions.iter().map(|p| p.security.clone()).collect();
         for r in &mine {
-            if let Some(k) = &r.row.security {
-                if !keys.contains(k) {
-                    keys.push(k.clone());
-                }
+            if let Some(k) = &r.row.security
+                && !keys.contains(k)
+            {
+                keys.push(k.clone());
             }
         }
         // Securities the book holds in the account that the provider does not list.

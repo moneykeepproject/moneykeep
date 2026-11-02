@@ -889,10 +889,10 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
         } else {
             "Make active"
         };
-        if ui.button(label).clicked() {
-            if let Err(e) = app.run("party.set_active", json!({"party": id, "active": !active})) {
-                app.notify_error(&e);
-            }
+        if ui.button(label).clicked()
+            && let Err(e) = app.run("party.set_active", json!({"party": id, "active": !active}))
+        {
+            app.notify_error(&e);
         }
     });
     ui.separator();
@@ -1290,15 +1290,15 @@ fn editor(app: &mut App, ui: &mut Ui) {
                         .iter()
                         .position(|s| s.0 == e.status)
                         .unwrap_or(0);
-                    if choice(ui, "Estimate status", &mut i, &labels) {
-                        if let Some((s, _)) = ESTIMATE_STATUSES.get(i) {
-                            match app.run(
-                                "estimate.set_status",
-                                json!({"estimate": e.id, "status": s}),
-                            ) {
-                                Ok(v) => e.status = v.str("status").to_owned(),
-                                Err(err) => e.error = Some(err.display()),
-                            }
+                    if choice(ui, "Estimate status", &mut i, &labels)
+                        && let Some((s, _)) = ESTIMATE_STATUSES.get(i)
+                    {
+                        match app.run(
+                            "estimate.set_status",
+                            json!({"estimate": e.id, "status": s}),
+                        ) {
+                            Ok(v) => e.status = v.str("status").to_owned(),
+                            Err(err) => e.error = Some(err.display()),
                         }
                     }
                 } else {
@@ -1519,10 +1519,11 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
     if let Some((a, b)) = swap {
         e.lines.swap(a, b);
     }
-    if let Some(i) = remove {
-        if i < e.lines.len() && e.lines.len() > 1 {
-            e.lines.remove(i);
-        }
+    if let Some(i) = remove
+        && i < e.lines.len()
+        && e.lines.len() > 1
+    {
+        e.lines.remove(i);
     }
     ui.horizontal(|ui| {
         if ui.button("Add line").clicked() {
@@ -1771,10 +1772,8 @@ fn confirm_dialog(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if cancel {
-        if let Some(e) = app.sales.editor.as_mut() {
-            e.confirm = None;
-        }
+    if cancel && let Some(e) = app.sales.editor.as_mut() {
+        e.confirm = None;
     }
     if go {
         let cmd = format!("{kind}.{what}");
@@ -2191,10 +2190,10 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
         match app.run(cmd, a) {
             Ok(v) => {
                 app.notify_with(format!("{} saved", v.str("name")), MessageAction::Undo);
-                if f.for_editor {
-                    if let Some(e) = app.sales.editor.as_mut() {
-                        e.customer = v.str("name").to_owned();
-                    }
+                if f.for_editor
+                    && let Some(e) = app.sales.editor.as_mut()
+                {
+                    e.customer = v.str("name").to_owned();
                 }
                 return;
             }

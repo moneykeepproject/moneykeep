@@ -438,12 +438,11 @@ fn build_tree(tokens: &[Token], xml: bool) -> ImportResult<Node> {
         ..Node::default()
     }];
     let close_top = |stack: &mut Vec<Node>| {
-        if stack.len() > 1 {
-            if let Some(n) = stack.pop() {
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(n);
-                }
-            }
+        if stack.len() > 1
+            && let Some(n) = stack.pop()
+            && let Some(parent) = stack.last_mut()
+        {
+            parent.children.push(n);
         }
     };
     for t in tokens {
@@ -488,11 +487,11 @@ fn build_tree(tokens: &[Token], xml: bool) -> ImportResult<Node> {
             }
             Token::End(name) => {
                 // Close up to the matching open tag; ignore stray end tags.
-                if let Some(pos) = stack.iter().rposition(|n| n.name == *name) {
-                    if pos > 0 {
-                        while stack.len() > pos {
-                            close_top(&mut stack);
-                        }
+                if let Some(pos) = stack.iter().rposition(|n| n.name == *name)
+                    && pos > 0
+                {
+                    while stack.len() > pos {
+                        close_top(&mut stack);
                     }
                 }
             }

@@ -376,10 +376,10 @@ pub(crate) fn wash_dialog(app: &mut App, ui: &mut Ui) {
             close = true;
         }
     });
-    if let Some(id) = unlink {
-        if let Err(e) = app.run("security.unlink_wash_group", json!({"securities": [id]})) {
-            w.error = Some(e.display());
-        }
+    if let Some(id) = unlink
+        && let Err(e) = app.run("security.unlink_wash_group", json!({"securities": [id]}))
+    {
+        w.error = Some(e.display());
     }
     if link {
         match app.run(

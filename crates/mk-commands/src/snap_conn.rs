@@ -456,19 +456,18 @@ pub(crate) fn apply(
         let listed: std::collections::HashSet<String> = acts.iter().map(|a| a.id.clone()).collect();
         for a in &mut acts {
             let hash = a.content_hash();
-            if let Some((old_id, old_date)) = earlier.get(&hash).cloned() {
-                if old_id != a.id
-                    && !listed.contains(&old_id)
-                    && a.date
-                        .is_some_and(|dt| old_date.days_until(dt).abs() <= SAME_WITHIN)
-                {
-                    notes.insert(
-                        old_id.clone(),
-                        "Same as an earlier transaction (the provider changed its id)".into(),
-                    );
-                    a.id = old_id;
-                    continue;
-                }
+            if let Some((old_id, old_date)) = earlier.get(&hash).cloned()
+                && old_id != a.id
+                && !listed.contains(&old_id)
+                && a.date
+                    .is_some_and(|dt| old_date.days_until(dt).abs() <= SAME_WITHIN)
+            {
+                notes.insert(
+                    old_id.clone(),
+                    "Same as an earlier transaction (the provider changed its id)".into(),
+                );
+                a.id = old_id;
+                continue;
             }
             if let Some(dt) = a.date {
                 r.seen.insert(hash, (a.id.clone(), dt));

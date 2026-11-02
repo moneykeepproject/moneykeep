@@ -304,17 +304,18 @@ pub(crate) fn scheduled(app: &mut App, now: f64) {
         app.capture.lists_gen = app.generation;
         app.capture.lists_dirty_since = Some(now);
     }
-    if let Some(since) = app.capture.lists_dirty_since {
-        if crate::layout::elapsed(now, since, 60.0) && !busy(app, Kind::Publish) {
-            app.capture.lists_dirty_since = None;
-            let s = settings_json(app);
-            if s.at("configured").as_bool() == Some(true) {
-                let args = match &app.capture.lists_hash {
-                    Some(h) => json!({"known_hash": h}),
-                    None => json!({}),
-                };
-                start(app, "capture.publish_lists", args, Kind::Publish);
-            }
+    if let Some(since) = app.capture.lists_dirty_since
+        && crate::layout::elapsed(now, since, 60.0)
+        && !busy(app, Kind::Publish)
+    {
+        app.capture.lists_dirty_since = None;
+        let s = settings_json(app);
+        if s.at("configured").as_bool() == Some(true) {
+            let args = match &app.capture.lists_hash {
+                Some(h) => json!({"known_hash": h}),
+                None => json!({}),
+            };
+            start(app, "capture.publish_lists", args, Kind::Publish);
         }
     }
 }
@@ -482,13 +483,13 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
 
     // Collecting.
     let mut auto = s.at("auto_collect").as_bool().unwrap_or(true);
-    if ui.checkbox(&mut auto, "Collect automatically").changed() {
-        if let Err(e) = app.run(
+    if ui.checkbox(&mut auto, "Collect automatically").changed()
+        && let Err(e) = app.run(
             "module.set_setting",
             json!({"key": "capture.auto_collect", "value": auto}),
-        ) {
-            app.notify_error(&e);
-        }
+        )
+    {
+        app.notify_error(&e);
     }
     ui.label(widgets::secondary(
         ui,

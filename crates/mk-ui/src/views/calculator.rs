@@ -262,10 +262,8 @@ impl App {
                 _ => true,
             });
         });
-        if copy {
-            if let Some(text) = self.calc.calc.copy_text() {
-                ctx.copy_text(text);
-            }
+        if copy && let Some(text) = self.calc.calc.copy_text() {
+            ctx.copy_text(text);
         }
         if escape {
             // Esc clears the entry first; on an empty entry it closes (unpinned).

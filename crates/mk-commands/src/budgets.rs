@@ -496,11 +496,11 @@ struct RefArgs {
 fn delete(ctx: &Ctx<'_>, a: RefArgs) -> CommandResult<Value> {
     let b = find(ctx, a.budget.as_deref())?;
     ctx.save_doc(DocTable::Budget, &b.id, None)?;
-    if b.default {
-        if let Some(mut next) = load_all(ctx)?.into_iter().next() {
-            next.default = true;
-            save(ctx, &next)?;
-        }
+    if b.default
+        && let Some(mut next) = load_all(ctx)?.into_iter().next()
+    {
+        next.default = true;
+        save(ctx, &next)?;
     }
     Ok(json!({"deleted": b.id, "name": b.name}))
 }

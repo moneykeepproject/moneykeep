@@ -1046,10 +1046,10 @@ pub(crate) fn account_or_create(
     subtype: AccountSubtype,
 ) -> CommandResult<mk_core::AccountId> {
     let chart = Chart::load(ctx)?;
-    if let Some(id) = get(ctx, key)?.as_str() {
-        if let Ok(a) = chart.resolve(id) {
-            return Ok(a.id);
-        }
+    if let Some(id) = get(ctx, key)?.as_str()
+        && let Ok(a) = chart.resolve(id)
+    {
+        return Ok(a.id);
     }
     // An existing top-level account of that name and subtype, else a new one.
     if let Some(a) = chart

@@ -451,8 +451,8 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
                     .map(|ps| ps.iter().any(|p| p.name.eq_ignore_ascii_case(n.trim())))
                     .unwrap_or(false)
             });
-            if !named_bank {
-                if let crate::inv_import::ProfileParse::Parsed(st, name) =
+            if !named_bank
+                && let crate::inv_import::ProfileParse::Parsed(st, name) =
                     crate::inv_import::parse_broker_file(
                         ctx,
                         bytes,
@@ -460,9 +460,8 @@ fn parse_input(ctx: &Ctx<'_>, a: &StageArgs, format: &str, bytes: &[u8]) -> Comm
                         a.profile.as_deref(),
                         a.name.as_deref(),
                     )?
-                {
-                    return Ok(Parsed::Broker(st, name));
-                }
+            {
+                return Ok(Parsed::Broker(st, name));
             }
             let profiles = load_profiles(ctx)?;
             let text = mk_import::decode_text(bytes);
@@ -591,10 +590,10 @@ pub(crate) fn stage_statement_with(
     let id = mk_core::Id::<()>::new().to_string();
     let mut sections = Vec::new();
     for (i, s) in statement.sections.iter_mut().enumerate() {
-        if s.account_key.is_none() {
-            if let Some(p) = profile {
-                s.account_key = Some(format!("csv:{}", p.name));
-            }
+        if s.account_key.is_none()
+            && let Some(p) = profile
+        {
+            s.account_key = Some(format!("csv:{}", p.name));
         }
         let mapped = match &s.account_key {
             Some(k) => mapped_account(ctx, k)?,
@@ -703,15 +702,15 @@ pub(crate) fn check_section_account(
             chart.full_name(acc.id)
         )));
     }
-    if let Some(cur) = &sec.currency {
-        if *cur != acc.commodity {
-            return Err(CommandError::Rejected(format!(
-                "section {} is in {cur}, but {} is in {}; pick an account in {cur}",
-                sec.index,
-                chart.full_name(acc.id),
-                acc.commodity
-            )));
-        }
+    if let Some(cur) = &sec.currency
+        && *cur != acc.commodity
+    {
+        return Err(CommandError::Rejected(format!(
+            "section {} is in {cur}, but {} is in {}; pick an account in {cur}",
+            sec.index,
+            chart.full_name(acc.id),
+            acc.commodity
+        )));
     }
     Ok(())
 }
@@ -1043,31 +1042,30 @@ fn classify_row(
     if let (Some(old_id), Some(action)) = (
         row.raw.correct_fitid.clone(),
         row.raw.correct_action.clone(),
-    ) {
-        if let Some(done) = classify_correction(env, &mut row, target, &old_id, &action)? {
-            return Ok(done);
-        }
+    ) && let Some(done) = classify_correction(env, &mut row, target, &old_id, &action)?
+    {
+        return Ok(done);
     }
     // User-chosen match.
-    if row.overrides.action == Some(RowAction::Match) {
-        if let Some(txn) = row.overrides.match_txn {
-            let split = user_match_split(ctx, txn, target, amount)?;
-            used.insert((txn, split));
-            row.class = Class::Match;
-            row.action = RowAction::Match;
-            row.link = Some(Link::Split { txn, split });
-            return Ok(row);
-        }
+    if row.overrides.action == Some(RowAction::Match)
+        && let Some(txn) = row.overrides.match_txn
+    {
+        let split = user_match_split(ctx, txn, target, amount)?;
+        used.insert((txn, split));
+        row.class = Class::Match;
+        row.action = RowAction::Match;
+        row.link = Some(Link::Split { txn, split });
+        return Ok(row);
     }
     // 2. Match to an existing unfingerprinted split.
-    if row.overrides.action.is_none() {
-        if let Some((txn, split)) = find_match(env, target, &row, used)? {
-            used.insert((txn, split));
-            row.class = Class::Match;
-            row.action = RowAction::Match;
-            row.link = Some(Link::Split { txn, split });
-            return Ok(row);
-        }
+    if row.overrides.action.is_none()
+        && let Some((txn, split)) = find_match(env, target, &row, used)?
+    {
+        used.insert((txn, split));
+        row.class = Class::Match;
+        row.action = RowAction::Match;
+        row.link = Some(Link::Split { txn, split });
+        return Ok(row);
     }
     // 3. New: propose the other side.
     row.class = Class::New;
@@ -1335,18 +1333,17 @@ fn propose_other(
     }
     // A deposit equal to a processor payout waiting in its clearing account
     // (connectivity-processors.md): a transfer from that account.
-    if row.raw.splits.is_empty() {
-        if let Some((acc, when)) =
+    if row.raw.splits.is_empty()
+        && let Some((acc, when)) =
             crate::processors::deposit_source(ctx, target, amount, row.raw.date, env.window)?
-        {
-            row.other = vec![single(Other::Account(acc))];
-            row.other_source = Some("transfer".into());
-            row.warnings.push(format!(
-                "matches the payout of {when} waiting in {}",
-                chart.full_name(acc)
-            ));
-            return Ok(());
-        }
+    {
+        row.other = vec![single(Other::Account(acc))];
+        row.other_source = Some("transfer".into());
+        row.warnings.push(format!(
+            "matches the payout of {when} waiting in {}",
+            chart.full_name(acc)
+        ));
+        return Ok(());
     }
     // 1. Source splits.
     if !row.raw.splits.is_empty() {
@@ -1422,15 +1419,15 @@ fn propose_other(
                 slot.clone_from(v);
             }
         }
-        if row.overrides.payee.is_none() {
-            if let Some(p) = &out.payee {
-                row.payee = p.clone();
-            }
+        if row.overrides.payee.is_none()
+            && let Some(p) = &out.payee
+        {
+            row.payee = p.clone();
         }
-        if row.overrides.memo.is_none() {
-            if let Some(m) = &out.memo {
-                row.memo = m.clone();
-            }
+        if row.overrides.memo.is_none()
+            && let Some(m) = &out.memo
+        {
+            row.memo = m.clone();
         }
         if out.skip {
             row.action = RowAction::Skip;
@@ -2038,13 +2035,13 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
     if let Some(p) = crate::inv_import::securities_ready(&batch) {
         return Err(CommandError::Rejected(p));
     }
-    if let Some(sealed) = &batch.proposal {
-        if *sealed != proposal_digest(ctx, &batch)? {
-            return Err(CommandError::Rejected(
-                "the batch changed after it was reviewed; open the review again before adding it"
-                    .into(),
-            ));
-        }
+    if let Some(sealed) = &batch.proposal
+        && *sealed != proposal_digest(ctx, &batch)?
+    {
+        return Err(CommandError::Rejected(
+            "the batch changed after it was reviewed; open the review again before adding it"
+                .into(),
+        ));
     }
     let mut rows = load_rows(ctx, &batch.id)?;
     rows.sort_by_key(row_ord);
@@ -2245,23 +2242,22 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                     others.retain(|p| !p.value.is_zero());
                 }
                 // Nothing left beyond the payment: it carries the row's fingerprint.
-                if own.is_zero() && others.is_empty() {
-                    if let Some(txn) = paid_txn {
-                        let t = ctx.tx.transaction(txn)?.ok_or_else(|| {
-                            CommandError::Integrity("payment transaction missing".into())
-                        })?;
-                        let split = t
-                            .splits
-                            .iter()
-                            .position(|s| s.account == target)
-                            .ok_or_else(|| {
-                                CommandError::Integrity("payment split missing".into())
-                            })?;
-                        attach(ctx, txn, split, &fp, None)?;
-                        created += 1;
-                        row.result = Some(json!({ "created": txn }));
-                        continue;
-                    }
+                if own.is_zero()
+                    && others.is_empty()
+                    && let Some(txn) = paid_txn
+                {
+                    let t = ctx.tx.transaction(txn)?.ok_or_else(|| {
+                        CommandError::Integrity("payment transaction missing".into())
+                    })?;
+                    let split = t
+                        .splits
+                        .iter()
+                        .position(|s| s.account == target)
+                        .ok_or_else(|| CommandError::Integrity("payment split missing".into()))?;
+                    attach(ctx, txn, split, &fp, None)?;
+                    created += 1;
+                    row.result = Some(json!({ "created": txn }));
+                    continue;
                 }
                 let mut splits = vec![Split {
                     account: target,

@@ -399,11 +399,10 @@ pub(crate) fn extract_investments(
                             sec.rows.push(row);
                         }
                     }
-                } else if INV_AGGREGATES.contains(&child.name.as_str()) {
-                    if let Some(row) = inv_row(child, curdef.as_deref(), div_kind, &mut st.warnings)
-                    {
-                        sec.inv_rows.push(row);
-                    }
+                } else if INV_AGGREGATES.contains(&child.name.as_str())
+                    && let Some(row) = inv_row(child, curdef.as_deref(), div_kind, &mut st.warnings)
+                {
+                    sec.inv_rows.push(row);
                 }
             }
         }
@@ -432,16 +431,15 @@ pub(crate) fn extract_investments(
                 });
             }
         }
-        if let Some(bal) = rs.child("INVBAL") {
-            if let Some(cash) = amount(bal, "AVAILCASH") {
-                sec.cash_balance = Some(ClosingBalance {
-                    date: as_of.or(sec.period.map(|p| p.1)).unwrap_or(
-                        Date::from_ymd(1970, 1, 1)
-                            .map_err(|e| ImportError::Invalid(e.to_string()))?,
-                    ),
-                    amount: cash,
-                });
-            }
+        if let Some(bal) = rs.child("INVBAL")
+            && let Some(cash) = amount(bal, "AVAILCASH")
+        {
+            sec.cash_balance = Some(ClosingBalance {
+                date: as_of.or(sec.period.map(|p| p.1)).unwrap_or(
+                    Date::from_ymd(1970, 1, 1).map_err(|e| ImportError::Invalid(e.to_string()))?,
+                ),
+                amount: cash,
+            });
         }
         if !noted_401k && (rs.child("INV401K").is_some() || rs.child("INV401KBAL").is_some()) {
             noted_401k = true;

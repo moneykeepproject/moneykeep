@@ -597,11 +597,11 @@ fn preview_corporate(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         if let Some(m) = metas.get(&id) {
             accounts.extend(m.sec_account);
             accounts.extend(m.sec_account2);
-            if let Some(g) = m.other_account {
-                if let Some(tx) = ctx.tx.transaction(id)? {
-                    for s in tx.splits.iter().filter(|s| s.account == g) {
-                        gain = plus(gain, crate::investments::neg(s.value))?;
-                    }
+            if let Some(g) = m.other_account
+                && let Some(tx) = ctx.tx.transaction(id)?
+            {
+                for s in tx.splits.iter().filter(|s| s.account == g) {
+                    gain = plus(gain, crate::investments::neg(s.value))?;
                 }
             }
         }

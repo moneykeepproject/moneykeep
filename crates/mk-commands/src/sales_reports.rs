@@ -104,10 +104,10 @@ fn ar_ledger(ctx: &Ctx<'_>, as_of: Date) -> CommandResult<Option<Decimal>> {
 /// The receivable account if it exists (never created by a report).
 fn receivable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
     let chart = Chart::load(ctx)?;
-    if let Some(id) = crate::module_settings::get(ctx, "invoicing.receivable_account")?.as_str() {
-        if let Ok(a) = chart.resolve(id) {
-            return Ok(Some(a.id));
-        }
+    if let Some(id) = crate::module_settings::get(ctx, "invoicing.receivable_account")?.as_str()
+        && let Ok(a) = chart.resolve(id)
+    {
+        return Ok(Some(a.id));
     }
     Ok(chart
         .accounts
@@ -243,10 +243,10 @@ fn ar_aging(ctx: &Ctx<'_>, a: AgingArgs) -> CommandResult<Value> {
             "credits": money(-credit),
             "total": money(total),
         });
-        if a.detail {
-            if let Some(o) = row.as_object_mut() {
-                o.insert("invoices".into(), Value::Array(detail));
-            }
+        if a.detail
+            && let Some(o) = row.as_object_mut()
+        {
+            o.insert("invoices".into(), Value::Array(detail));
         }
         out.push(row);
     }
@@ -636,13 +636,13 @@ pub(crate) fn export(
         "balance_sheet" => None,
         _ => return Ok(None),
     };
-    if let Some(m) = module {
-        if !module_on(ctx, m)? {
-            return Err(CommandError::ModuleDisabled {
-                command: format!("report.{name}"),
-                module: m.into(),
-            });
-        }
+    if let Some(m) = module
+        && !module_on(ctx, m)?
+    {
+        return Err(CommandError::ModuleDisabled {
+            command: format!("report.{name}"),
+            module: m.into(),
+        });
     }
     Ok(Some(match name {
         "ar_aging" => {

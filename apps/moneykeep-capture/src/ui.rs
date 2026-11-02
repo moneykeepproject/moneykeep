@@ -365,10 +365,10 @@ impl<P: Platform> CaptureApp<P> {
             self.answer(what, resp);
         }
         for (id, result) in self.p.poll_saved() {
-            if self.saving.as_ref().is_some_and(|(w, _)| *w == id) {
-                if let Some((_, token)) = self.saving.take() {
-                    self.saved(token, result);
-                }
+            if self.saving.as_ref().is_some_and(|(w, _)| *w == id)
+                && let Some((_, token)) = self.saving.take()
+            {
+                self.saved(token, result);
             }
         }
         let online = self.p.online();
@@ -383,11 +383,12 @@ impl<P: Platform> CaptureApp<P> {
             self.outbox.retry_now();
             self.refresh();
         }
-        if self.token.is_some() && self.action.is_none() {
-            if let Some(a) = self.outbox.next_action(now, online) {
-                self.send_action(&a);
-                self.action = Some(a);
-            }
+        if self.token.is_some()
+            && self.action.is_none()
+            && let Some(a) = self.outbox.next_action(now, online)
+        {
+            self.send_action(&a);
+            self.action = Some(a);
         }
         for r in self.p.poll_photos() {
             match r {
@@ -1121,11 +1122,11 @@ impl<P: Platform> CaptureApp<P> {
                 }
             }
         });
-        if let Some(n) = remove {
-            if n < f.photos.len() {
-                f.photos.remove(n);
-                self.thumbs.retain(|k, _| !k.starts_with(&f.client_id));
-            }
+        if let Some(n) = remove
+            && n < f.photos.len()
+        {
+            f.photos.remove(n);
+            self.thumbs.retain(|k, _| !k.starts_with(&f.client_id));
         }
         let full = ui.available_width();
         ui.label("Date");

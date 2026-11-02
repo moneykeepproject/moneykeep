@@ -348,11 +348,11 @@ impl Store {
         tx.commit().map_err(StoreError::from)?;
         // An encrypted book is saved before the change reports success; if saving
         // fails the in-memory book goes back to the last saved state.
-        if self.enc.is_some() {
-            if let Err(e) = self.save() {
-                let _ = self.roll_back();
-                return Err(e.into());
-            }
+        if self.enc.is_some()
+            && let Err(e) = self.save()
+        {
+            let _ = self.roll_back();
+            return Err(e.into());
         }
         Ok(value)
     }

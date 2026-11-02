@@ -155,11 +155,9 @@ fn statement_dialog(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if pdf {
-        if let Some((_, d)) = f.data.as_ref().filter(|(_, d)| !d.is_null()) {
-            let d = d.clone();
-            save_pdf(app, &d);
-        }
+    if pdf && let Some((_, d)) = f.data.as_ref().filter(|(_, d)| !d.is_null()) {
+        let d = d.clone();
+        save_pdf(app, &d);
     }
     if !close {
         app.statements.statement = Some(f);

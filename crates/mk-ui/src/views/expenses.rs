@@ -135,10 +135,11 @@ fn rows(app: &mut App) -> Vec<Value> {
         widgets::set(&mut args, "text", json!(st.text.trim()));
     }
     let key = args.to_string();
-    if let Some((g, k, v)) = &app.expenses.cache {
-        if *g == app.generation && *k == key {
-            return v.clone();
-        }
+    if let Some((g, k, v)) = &app.expenses.cache
+        && *g == app.generation
+        && *k == key
+    {
+        return v.clone();
     }
     let list = app
         .read("expense.list", args)
@@ -150,10 +151,10 @@ fn rows(app: &mut App) -> Vec<Value> {
 
 /// Receipts in the inbox (cached per generation).
 pub(crate) fn inbox(app: &mut App) -> Vec<Value> {
-    if let Some((g, v)) = &app.expenses.inbox {
-        if *g == app.generation {
-            return v.clone();
-        }
+    if let Some((g, v)) = &app.expenses.inbox
+        && *g == app.generation
+    {
+        return v.clone();
     }
     let list = app
         .backend

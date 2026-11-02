@@ -234,10 +234,10 @@ pub fn validate_lists(l: &Lists) -> Result<Lists, String> {
         }
         let mut out = Vec::with_capacity(v.len());
         for s in v {
-            if let Some(c) = clean_text(s, max_len, what)? {
-                if !out.contains(&c) {
-                    out.push(c);
-                }
+            if let Some(c) = clean_text(s, max_len, what)?
+                && !out.contains(&c)
+            {
+                out.push(c);
             }
         }
         Ok(out)

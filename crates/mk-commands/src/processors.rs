@@ -606,10 +606,10 @@ fn fees_account(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
 
 /// The account a category posts to; `None` leaves it uncategorized for review.
 fn account_for(ctx: &Ctx<'_>, s: &ProcSettings, c: Category) -> CommandResult<Option<AccountId>> {
-    if let Some(a) = s.accounts.get(c.key()).and_then(|x| account_id(x)) {
-        if ctx.tx.account(a)?.is_some() {
-            return Ok(Some(a));
-        }
+    if let Some(a) = s.accounts.get(c.key()).and_then(|x| account_id(x))
+        && ctx.tx.account(a)?.is_some()
+    {
+        return Ok(Some(a));
     }
     Ok(match c {
         Category::Sale | Category::Refund | Category::Dispute | Category::DisputeReversal => {
@@ -1028,10 +1028,10 @@ fn deposit_account(
         if sp.quantity != -net {
             continue;
         }
-        if let Some(t) = ctx.tx.transaction(sp.txn_id)? {
-            if let Some(o) = t.splits.iter().find(|x| x.account != clearing) {
-                return Ok(Some(o.account));
-            }
+        if let Some(t) = ctx.tx.transaction(sp.txn_id)?
+            && let Some(o) = t.splits.iter().find(|x| x.account != clearing)
+        {
+            return Ok(Some(o.account));
         }
     }
     Ok(None)
@@ -1240,47 +1240,47 @@ fn build(
             detailed,
             reversed: false,
         };
-        if let Some(old) = s.posted.get(&po.id).cloned() {
-            if old.net != posted_now.net || old.totals != posted_now.totals {
-                let old_net: Decimal = old.net.parse().unwrap_or_default();
-                let diff = sub(po.net, old_net);
-                let mut row = base_row(
-                    format!("{ext}#{}", old.changes + 1),
-                    date,
-                    diff,
-                    format!("{} payout change", p.title()),
-                    po.id.clone(),
-                    raw.clone(),
-                );
-                for c2 in MAPPED {
-                    let new_v = t.get(&c2).copied().unwrap_or_default();
-                    let old_v: Decimal = old
-                        .totals
-                        .get(c2.key())
-                        .and_then(|x| x.parse().ok())
-                        .unwrap_or_default();
-                    let d = sub(new_v, old_v);
-                    if !d.is_zero() {
-                        row.splits.push(split_for(ctx, &chart, s, c2, d)?.0);
-                    }
+        if let Some(old) = s.posted.get(&po.id).cloned()
+            && (old.net != posted_now.net || old.totals != posted_now.totals)
+        {
+            let old_net: Decimal = old.net.parse().unwrap_or_default();
+            let diff = sub(po.net, old_net);
+            let mut row = base_row(
+                format!("{ext}#{}", old.changes + 1),
+                date,
+                diff,
+                format!("{} payout change", p.title()),
+                po.id.clone(),
+                raw.clone(),
+            );
+            for c2 in MAPPED {
+                let new_v = t.get(&c2).copied().unwrap_or_default();
+                let old_v: Decimal = old
+                    .totals
+                    .get(c2.key())
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or_default();
+                let d = sub(new_v, old_v);
+                if !d.is_zero() {
+                    row.splits.push(split_for(ctx, &chart, s, c2, d)?.0);
                 }
-                row.review = Some(format!(
-                    "this payout changed after it was posted: it was {old_net}, now {} (difference {diff})",
-                    po.net
-                ));
-                line += 1;
-                row.line = line;
-                section.rows.push(row);
-                s.posted.insert(
-                    po.id.clone(),
-                    Posted {
-                        changes: old.changes + 1,
-                        detailed: old.detailed,
-                        ..posted_now
-                    },
-                );
-                continue;
             }
+            row.review = Some(format!(
+                "this payout changed after it was posted: it was {old_net}, now {} (difference {diff})",
+                po.net
+            ));
+            line += 1;
+            row.line = line;
+            section.rows.push(row);
+            s.posted.insert(
+                po.id.clone(),
+                Posted {
+                    changes: old.changes + 1,
+                    detailed: old.detailed,
+                    ..posted_now
+                },
+            );
+            continue;
         }
         s.posted.insert(po.id.clone(), posted_now);
         let mut notes: Vec<String> = po.entries.iter().filter_map(|e| e.note.clone()).collect();
@@ -1460,13 +1460,14 @@ fn entry_row(
         needs |= r2;
         row.splits.push(f);
     }
-    if e.category == Category::Sale && s.match_invoices {
-        if let Some(n) = invoice_in(ctx, &e.description)? {
-            row.invoices.push(InvoiceApply {
-                number: n,
-                amount: e.gross,
-            });
-        }
+    if e.category == Category::Sale
+        && s.match_invoices
+        && let Some(n) = invoice_in(ctx, &e.description)?
+    {
+        row.invoices.push(InvoiceApply {
+            number: n,
+            amount: e.gross,
+        });
     }
     let mut notes = Vec::new();
     if payout.is_none() {
@@ -1789,16 +1790,15 @@ fn percent_decode(v: &str) -> String {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(&c) = b.get(i) {
-        if c == b'%' {
-            if let Some(h) = b
+        if c == b'%'
+            && let Some(h) = b
                 .get(i + 1..i + 3)
                 .and_then(|h| std::str::from_utf8(h).ok())
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                out.push(h);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(h);
+            i += 3;
+            continue;
         }
         out.push(c);
         i += 1;

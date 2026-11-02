@@ -380,15 +380,14 @@ fn transaction(t: &Value) -> ImportResult<SfTransaction> {
         decimal(t, "amount", &what)?.ok_or_else(|| invalid(format!("{what} has no amount")))?;
     let pending = t.get("pending").and_then(Value::as_bool) == Some(true) || posted == 0;
     let mut kept = t.clone();
-    if let Some(o) = kept.as_object_mut() {
-        if let Some(extra) = o.get("extra") {
-            if extra.to_string().len() > MAX_EXTRA_BYTES {
-                o.insert(
-                    "extra".into(),
-                    Value::String("(left out: larger than 4 KB)".into()),
-                );
-            }
-        }
+    if let Some(o) = kept.as_object_mut()
+        && let Some(extra) = o.get("extra")
+        && extra.to_string().len() > MAX_EXTRA_BYTES
+    {
+        o.insert(
+            "extra".into(),
+            Value::String("(left out: larger than 4 KB)".into()),
+        );
     }
     Ok(SfTransaction {
         id,

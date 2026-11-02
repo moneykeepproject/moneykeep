@@ -336,10 +336,8 @@ fn duplicate_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     app.receipts.dup = None;
-    if attach {
-        if let Err(e) = add_one(app, p.target, &p.name, &p.bytes, true) {
-            app.notify_error(&e);
-        }
+    if attach && let Err(e) = add_one(app, p.target, &p.name, &p.bytes, true) {
+        app.notify_error(&e);
     }
     if !p.rest.is_empty() {
         add_files(app, p.target, p.rest);
@@ -387,10 +385,10 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 fn large(app: &mut App, ctx: &gui::Context, id: &str) -> Option<gui::TextureHandle> {
-    if let Some((cached, t)) = &app.receipts.large {
-        if cached == id {
-            return t.clone();
-        }
+    if let Some((cached, t)) = &app.receipts.large
+        && cached == id
+    {
+        return t.clone();
     }
     let tex = app
         .backend

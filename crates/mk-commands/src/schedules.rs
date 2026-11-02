@@ -457,12 +457,12 @@ fn check(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
             "end after needs at least 1 occurrence".into(),
         ));
     }
-    if let EndRule::On(d) = s.end {
-        if d < s.start {
-            return Err(CommandError::InvalidArgs(
-                "the end date is before the start date".into(),
-            ));
-        }
+    if let EndRule::On(d) = s.end
+        && d < s.start
+    {
+        return Err(CommandError::InvalidArgs(
+            "the end date is before the start date".into(),
+        ));
     }
     if s.remind_days > 60 {
         return Err(CommandError::InvalidArgs("remind_days must be 0–60".into()));

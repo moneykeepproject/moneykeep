@@ -155,19 +155,20 @@ impl Ctx2<'_, '_> {
         match &key {
             RowKey::Accounts(list) => {
                 for (acc, parent, _) in &chart_children {
-                    if list.contains(parent) {
-                        if let Some(v) = snap.vals.get(acc) {
-                            take(v)?;
-                        }
+                    if list.contains(parent)
+                        && let Some(v) = snap.vals.get(acc)
+                    {
+                        take(v)?;
                     }
                 }
             }
             RowKey::Security(symbol) => {
                 for (acc, parent, sym) in &chart_children {
-                    if brokers.contains(parent) && sym == symbol {
-                        if let Some(v) = snap.vals.get(acc) {
-                            take(v)?;
-                        }
+                    if brokers.contains(parent)
+                        && sym == symbol
+                        && let Some(v) = snap.vals.get(acc)
+                    {
+                        take(v)?;
                     }
                 }
             }

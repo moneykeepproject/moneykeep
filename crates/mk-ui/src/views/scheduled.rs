@@ -446,10 +446,9 @@ fn schedule_row(app: &mut App, ui: &mut Ui, s: &Value, spans: &[(f32, f32)]) {
                 .small_button(label)
                 .accessible_name(format!("{label} {name}"))
                 .clicked()
+                && let Err(e) = app.run(cmd, json!({"schedule": id}))
             {
-                if let Err(e) = app.run(cmd, json!({"schedule": id})) {
-                    app.scheduled.error = Some(e.display());
-                }
+                app.scheduled.error = Some(e.display());
             }
             if ui
                 .small_button("Edit")
@@ -1086,10 +1085,10 @@ fn unchanged_template(f: &ScheduleForm) -> bool {
 
 fn save_form(app: &mut App, f: &ScheduleForm) -> Result<String, String> {
     let mut args = schedule_args(app, f)?;
-    if f.name.trim().is_empty() {
-        if let Some(o) = args.as_object_mut() {
-            o.remove("name");
-        }
+    if f.name.trim().is_empty()
+        && let Some(o) = args.as_object_mut()
+    {
+        o.remove("name");
     }
     let result = match (&f.editing, &f.from_txn) {
         (Some(id), _) => {

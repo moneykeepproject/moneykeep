@@ -862,12 +862,12 @@ fn select(ctx: &Ctx<'_>, chart: &Chart, a: &ListArgs) -> CommandResult<Vec<Expen
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all");
-    if let Some(s) = status {
-        if !matches!(s, "draft" | "ready" | "posted" | "matched" | "reported") {
-            return Err(invalid(format!(
-                "status is draft, ready, posted, matched or reported, not {s}"
-            )));
-        }
+    if let Some(s) = status
+        && !matches!(s, "draft" | "ready" | "posted" | "matched" | "reported")
+    {
+        return Err(invalid(format!(
+            "status is draft, ready, posted, matched or reported, not {s}"
+        )));
     }
     let text = a
         .text
@@ -943,10 +943,10 @@ fn candidates(ctx: &Ctx<'_>, e: &ExpenseDoc) -> CommandResult<Vec<Transaction>> 
         if s.quantity != -amount || linked.contains(&s.txn_id) || !seen.insert(s.txn_id) {
             continue;
         }
-        if let Some(t) = ctx.tx.transaction(s.txn_id)? {
-            if t.status == TxnStatus::Posted {
-                out.push(t);
-            }
+        if let Some(t) = ctx.tx.transaction(s.txn_id)?
+            && t.status == TxnStatus::Posted
+        {
+            out.push(t);
         }
     }
     out.sort_by_key(|t| (e.date.days_until(t.date).abs(), t.date));
@@ -1283,24 +1283,24 @@ fn clean_file_name(name: &str) -> String {
 
 /// Where a receipt is attached, in words.
 fn attached_to(ctx: &Ctx<'_>, chart: &Chart, r: &ReceiptDoc) -> CommandResult<String> {
-    if let Some(t) = r.transaction {
-        if let Some(txn) = ctx.tx.transaction(t)? {
-            let _ = chart;
-            return Ok(format!(
-                "the transaction {} on {}",
-                txn.payee.as_deref().unwrap_or("(no payee)"),
-                txn.date
-            ));
-        }
+    if let Some(t) = r.transaction
+        && let Some(txn) = ctx.tx.transaction(t)?
+    {
+        let _ = chart;
+        return Ok(format!(
+            "the transaction {} on {}",
+            txn.payee.as_deref().unwrap_or("(no payee)"),
+            txn.date
+        ));
     }
-    if let Some(e) = &r.expense {
-        if let Ok(x) = load_expense(ctx, e) {
-            return Ok(format!(
-                "the expense {} on {}",
-                x.merchant.as_deref().unwrap_or("(no merchant)"),
-                x.date
-            ));
-        }
+    if let Some(e) = &r.expense
+        && let Ok(x) = load_expense(ctx, e)
+    {
+        return Ok(format!(
+            "the expense {} on {}",
+            x.merchant.as_deref().unwrap_or("(no merchant)"),
+            x.date
+        ));
     }
     Ok("a receipt in the inbox".into())
 }
@@ -1383,17 +1383,17 @@ fn receipt_add(ctx: &Ctx<'_>, a: AddArgs) -> CommandResult<Value> {
         "expense": a.expense, "transaction": a.transaction,
     }));
     let (expense, transaction) = target(ctx, a.expense.as_deref(), a.transaction.as_deref())?;
-    if !a.allow_duplicate {
-        if let Some(dup) = all_receipts(ctx)?.into_iter().find(|r| r.sha256 == sha) {
-            let chart = Chart::load(ctx)?;
-            return Err(CommandError::Coded {
-                code: "duplicate_receipt",
-                message: format!(
-                    "This receipt is already attached to {}.",
-                    attached_to(ctx, &chart, &dup)?
-                ),
-            });
-        }
+    if !a.allow_duplicate
+        && let Some(dup) = all_receipts(ctx)?.into_iter().find(|r| r.sha256 == sha)
+    {
+        let chart = Chart::load(ctx)?;
+        return Err(CommandError::Coded {
+            code: "duplicate_receipt",
+            message: format!(
+                "This receipt is already attached to {}.",
+                attached_to(ctx, &chart, &dup)?
+            ),
+        });
     }
     let r = store_receipt(ctx, &bytes, sha, file_name, source, expense, transaction)?;
     Ok(receipt_json(&r))
@@ -1608,10 +1608,10 @@ pub(crate) fn recent_merchants(ctx: &Ctx<'_>, max: usize) -> CommandResult<Vec<S
     });
     let mut out: Vec<String> = Vec::new();
     for e in all {
-        if let Some(m) = e.merchant {
-            if !out.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
-                out.push(m);
-            }
+        if let Some(m) = e.merchant
+            && !out.iter().any(|x| x.eq_ignore_ascii_case(&m))
+        {
+            out.push(m);
         }
         if out.len() >= max {
             break;
@@ -1794,10 +1794,10 @@ fn receipt_find_transactions(ctx: &Ctx<'_>, a: FindArgs) -> CommandResult<Value>
     list.reverse();
     let mut out = Vec::new();
     for t in list {
-        if let Some(x) = amount {
-            if !t.splits.iter().any(|s| s.value.abs() == x) {
-                continue;
-            }
+        if let Some(x) = amount
+            && !t.splits.iter().any(|s| s.value.abs() == x)
+        {
+            continue;
         }
         if let Some(q) = &text {
             let hit = [&t.payee, &t.memo]
@@ -1883,12 +1883,11 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
             ..ListArgs::default()
         },
     )?;
-    if reimbursable {
-        if let Some(p) = a.paid_with.as_deref().filter(|p| !p.trim().is_empty()) {
-            if paid_with_ref(ctx, p)? != PERSONAL {
-                list.clear();
-            }
-        }
+    if reimbursable
+        && let Some(p) = a.paid_with.as_deref().filter(|p| !p.trim().is_empty())
+        && paid_with_ref(ctx, p)? != PERSONAL
+    {
+        list.clear();
     }
     list.sort_by(|x, y| {
         x.date

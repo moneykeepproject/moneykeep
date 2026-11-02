@@ -283,10 +283,10 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
     let now = state.clock.now();
     if now - state.last_purge.load(Ordering::SeqCst) >= 60 {
         state.last_purge.store(now, Ordering::SeqCst);
-        if let Ok(s) = state.store.lock() {
-            if let Err(e) = s.purge(now) {
-                (state.log)(&format!("housekeeping failed: {e}"));
-            }
+        if let Ok(s) = state.store.lock()
+            && let Err(e) = s.purge(now)
+        {
+            (state.log)(&format!("housekeeping failed: {e}"));
         }
         if let Ok(mut l) = state.limits.lock() {
             l.tidy(now);
@@ -383,10 +383,10 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
         {
             return error(429, "too_many_requests", msg::TOO_MANY_REQUESTS);
         }
-        if t.kind == "device" {
-            if let Ok(s) = state.store.lock() {
-                let _ = s.touch(&t.id, now);
-            }
+        if t.kind == "device"
+            && let Ok(s) = state.store.lock()
+        {
+            let _ = s.touch(&t.id, now);
         }
     }
     if *r == Route::NotFound {

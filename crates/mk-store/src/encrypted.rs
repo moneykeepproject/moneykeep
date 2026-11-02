@@ -382,10 +382,10 @@ impl Store {
             .map(|e| std::mem::replace(&mut e.header, header))
             .ok_or(StoreError::NotEncrypted)?;
         let r = self.write(|tx| session_audit(tx, actor, command, serde_json::json!({})));
-        if r.is_err() {
-            if let Some(e) = self.enc.as_mut() {
-                e.header = old;
-            }
+        if r.is_err()
+            && let Some(e) = self.enc.as_mut()
+        {
+            e.header = old;
         }
         r
     }
@@ -522,10 +522,10 @@ impl Store {
             Ok(f) => f,
             Err(e) => {
                 // Back to the plain file, unchanged.
-                if let Ok(c) = Connection::open(&path) {
-                    if let Ok(s) = Self::configure(c) {
-                        self.conn = s.conn;
-                    }
+                if let Ok(c) = Connection::open(&path)
+                    && let Ok(s) = Self::configure(c)
+                {
+                    self.conn = s.conn;
                 }
                 return Err(e);
             }

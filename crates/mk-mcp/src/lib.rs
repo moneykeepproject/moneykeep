@@ -212,10 +212,10 @@ impl Server {
     }
 
     fn handle_notification(&mut self, method: &str, params: &Value) {
-        if method == "notifications/cancelled" {
-            if let Some(request_id) = params.get("requestId") {
-                self.subscriptions.retain(|s| &s.id != request_id);
-            }
+        if method == "notifications/cancelled"
+            && let Some(request_id) = params.get("requestId")
+        {
+            self.subscriptions.retain(|s| &s.id != request_id);
         }
         // `notifications/initialized` and anything else need no action.
     }
@@ -476,10 +476,10 @@ impl Server {
             None
         };
         let outcome = self.registry.invoke(&mut self.store, actor, command, args);
-        if let Some(before) = before {
-            if self.tool_names()? != before {
-                out.extend(self.list_changed_notifications());
-            }
+        if let Some(before) = before
+            && self.tool_names()? != before
+        {
+            out.extend(self.list_changed_notifications());
         }
         Ok(match outcome {
             Ok(value) => json!({

@@ -111,21 +111,21 @@ fn auto_map(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()> {
         if n.mapped.is_some() {
             continue;
         }
-        if n.kind == "account" {
-            if let Some(d) = ctx.tx.get_doc(
+        if n.kind == "account"
+            && let Some(d) = ctx.tx.get_doc(
                 mk_store::DocTable::ImportAccountMap,
                 &format!("iif:{}", n.name),
-            )? {
-                let remembered = d
-                    .json
-                    .get("account")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<AccountId>().ok())
-                    .filter(|a| chart.get(*a).is_some());
-                if let Some(a) = remembered {
-                    n.mapped = Some(a.to_string());
-                    continue;
-                }
+            )?
+        {
+            let remembered = d
+                .json
+                .get("account")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<AccountId>().ok())
+                .filter(|a| chart.get(*a).is_some());
+            if let Some(a) = remembered {
+                n.mapped = Some(a.to_string());
+                continue;
             }
         }
         n.mapped = match n.kind.as_str() {
@@ -154,10 +154,10 @@ fn apply_sections(ctx: &Ctx<'_>, chart: &Chart, batch: &mut BatchDoc) -> Command
         let Some(name) = &sec.account_name else {
             continue;
         };
-        if let Some(acc) = map.get(&name.to_lowercase()) {
-            if check_section_account(chart, sec, *acc).is_ok() {
-                sec.account = Some(*acc);
-            }
+        if let Some(acc) = map.get(&name.to_lowercase())
+            && check_section_account(chart, sec, *acc).is_ok()
+        {
+            sec.account = Some(*acc);
         }
     }
     let _ = ctx;
@@ -343,10 +343,10 @@ fn map_name(ctx: &Ctx<'_>, a: MapNameArgs) -> CommandResult<Value> {
 }
 
 fn ctx_run_class(ctx: &Ctx<'_>, name: &str) -> CommandResult<String> {
-    if let Ok(t) = crate::dimensions::resolve_tags(ctx, Some(name), None, None) {
-        if let Some(c) = t.class {
-            return Ok(c);
-        }
+    if let Ok(t) = crate::dimensions::resolve_tags(ctx, Some(name), None, None)
+        && let Some(c) = t.class
+    {
+        return Ok(c);
     }
     let v = crate::dimensions::create_class(ctx, name)?;
     v.get("id")

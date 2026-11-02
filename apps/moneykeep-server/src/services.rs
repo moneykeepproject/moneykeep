@@ -318,10 +318,10 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// install-folder path, start it and check its health; on failure put the old
 /// program back and start it.
 fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
-    if let Some(old) = &env.legacy {
-        if old.sm.server_state() != State::NotInstalled || old_data(plan).is_some() {
-            return migrate(plan, exe, env, old, report);
-        }
+    if let Some(old) = &env.legacy
+        && (old.sm.server_state() != State::NotInstalled || old_data(plan).is_some())
+    {
+        return migrate(plan, exe, env, old, report);
     }
     let sm = env.sm;
     let target = env.install_dir.join(program_name());
@@ -487,13 +487,13 @@ fn migrate(
         }
         Err(why)
     };
-    if sm.server_state() != State::NotInstalled {
-        if let Err(e) = sm.stop_server(std::time::Duration::from_secs(30)) {
-            return restore(
-                format!("The capture server could not be stopped: {e}."),
-                &created,
-            );
-        }
+    if sm.server_state() != State::NotInstalled
+        && let Err(e) = sm.stop_server(std::time::Duration::from_secs(30))
+    {
+        return restore(
+            format!("The capture server could not be stopped: {e}."),
+            &created,
+        );
     }
     if let Some(from) = old_data {
         if let Err(e) = copy_verified(from, &plan.data_dir, &mut created, 0) {
@@ -567,11 +567,11 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if plan.update_server {
         update(plan, exe, env, report)?;
     }
-    if plan.remove_cloudflared {
-        if let Some(cf) = sm.cloudflared_path() {
-            sm.uninstall_cloudflared_service(&cf)?;
-            report.actions.push("cloudflared service removed".into());
-        }
+    if plan.remove_cloudflared
+        && let Some(cf) = sm.cloudflared_path()
+    {
+        sm.uninstall_cloudflared_service(&cf)?;
+        report.actions.push("cloudflared service removed".into());
     }
     if plan.remove_server && sm.server_state() != State::NotInstalled {
         sm.uninstall_server()?;

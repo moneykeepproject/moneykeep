@@ -226,10 +226,10 @@ fn open_session(app: &mut App, ui: &mut Ui, account: &str, s: &Value) {
         if !balanced && ui.button("Finish with an adjustment…").clicked() {
             app.reconcile.adjust = Some(String::new());
         }
-        if ui.button("Cancel reconciliation").clicked() {
-            if let Err(e) = app.run("reconcile.cancel", json!({"account": account})) {
-                app.reconcile.error = Some(e.display());
-            }
+        if ui.button("Cancel reconciliation").clicked()
+            && let Err(e) = app.run("reconcile.cancel", json!({"account": account}))
+        {
+            app.reconcile.error = Some(e.display());
         }
     });
     if let Some(mut acc) = app.reconcile.adjust.clone() {
@@ -270,9 +270,9 @@ fn history(app: &mut App, ui: &mut Ui, account: &str) {
             fmt::group(p.str("statement_balance"))
         ));
     }
-    if ui.button("Undo last reconciliation").clicked() {
-        if let Err(e) = app.run("reconcile.undo_last", json!({"account": account})) {
-            app.reconcile.error = Some(e.display());
-        }
+    if ui.button("Undo last reconciliation").clicked()
+        && let Err(e) = app.run("reconcile.undo_last", json!({"account": account}))
+    {
+        app.reconcile.error = Some(e.display());
     }
 }

@@ -171,13 +171,13 @@ fn default_picker(app: &mut App, ui: &mut Ui, list: &[Value]) {
             .response
             .accessible_name("Default template");
     });
-    if let Some(v) = picked {
-        if let Err(e) = app.run(
+    if let Some(v) = picked
+        && let Err(e) = app.run(
             "module.set_setting",
             json!({"key": "invoicing.default_template", "value": v}),
-        ) {
-            app.notify_error(&e);
-        }
+        )
+    {
+        app.notify_error(&e);
     }
 }
 

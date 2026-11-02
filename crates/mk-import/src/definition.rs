@@ -288,16 +288,16 @@ fn check_template(m: &Map<String, Value>, path: &str, p: &mut Problems) -> Optio
             p.error(format!("{path}.accent_color: #RRGGBB"));
         }
     }
-    if let Some(f) = m.get("font") {
-        if !matches!(f.as_str(), Some("helvetica" | "times")) {
-            p.error(format!("{path}.font: \"helvetica\" or \"times\""));
-        }
+    if let Some(f) = m.get("font")
+        && !matches!(f.as_str(), Some("helvetica" | "times"))
+    {
+        p.error(format!("{path}.font: \"helvetica\" or \"times\""));
     }
     for (k, max) in [("payment_instructions", 1000), ("footer", 500)] {
-        if let Some(v) = m.get(k) {
-            if v.as_str().is_none_or(|s| s.chars().count() > max) {
-                p.error(format!("{path}.{k}: text of at most {max} characters"));
-            }
+        if let Some(v) = m.get(k)
+            && v.as_str().is_none_or(|s| s.chars().count() > max)
+        {
+            p.error(format!("{path}.{k}: text of at most {max} characters"));
         }
     }
     if let Some(s) = m.get("show") {
@@ -425,10 +425,10 @@ fn check_dashboard(m: &Map<String, Value>, path: &str, p: &mut Problems) -> Opti
                 "{bp}: block type `{kind}` is not known to this version; it is kept and shows that it needs a newer MoneyKeep"
             ));
         }
-        if let Some(t) = o.get("title") {
-            if t.as_str().is_none_or(|t| t.chars().count() > 60) {
-                p.error(format!("{bp}.title: text of at most 60 characters"));
-            }
+        if let Some(t) = o.get("title")
+            && t.as_str().is_none_or(|t| t.chars().count() > 60)
+        {
+            p.error(format!("{bp}.title: text of at most 60 characters"));
         }
         if o.get("settings").is_some_and(|s| !s.is_object()) {
             p.error(format!("{bp}.settings: must be a table"));
@@ -966,24 +966,24 @@ fn parse_header(root: &Map<String, Value>, p: &mut Problems) -> Header {
     }
     let description = header_string(root, "description", TextClass::Long(4000), false, p);
     let license = header_string(root, "license", strict(200), false, p);
-    if let Some(l) = &license {
-        if !valid_spdx(l) {
-            p.error(format!(
-                "license: {l:?} is not an SPDX license id or expression"
-            ));
-        }
+    if let Some(l) = &license
+        && !valid_spdx(l)
+    {
+        p.error(format!(
+            "license: {l:?} is not an SPDX license id or expression"
+        ));
     }
     let homepage = header_string(root, "homepage", strict(200), false, p);
-    if let Some(h) = &homepage {
-        if !valid_homepage(h) {
-            p.error("homepage: must be an https:// address of at most 200 characters (it is shown as text only)");
-        }
+    if let Some(h) = &homepage
+        && !valid_homepage(h)
+    {
+        p.error("homepage: must be an https:// address of at most 200 characters (it is shown as text only)");
     }
     let created = header_string(root, "created", strict(10), false, p);
-    if let Some(c) = &created {
-        if c.parse::<mk_core::Date>().is_err() {
-            p.error("created: must be a date (YYYY-MM-DD)");
-        }
+    if let Some(c) = &created
+        && c.parse::<mk_core::Date>().is_err()
+    {
+        p.error("created: must be a date (YYYY-MM-DD)");
     }
     let authors = string_list(root.get("authors"), "authors", 10, 100, p);
     let tags = string_list(root.get("tags"), "tags", 20, 30, p);

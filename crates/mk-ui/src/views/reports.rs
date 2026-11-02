@@ -297,10 +297,10 @@ fn data(app: &mut App) -> Option<Value> {
     let command = format!("report.{}", name(app));
     let a = args(app);
     let key = format!("{}|{command}|{a}", app.generation);
-    if let Some((k, v)) = &app.reports.cache {
-        if *k == key {
-            return Some(v.clone());
-        }
+    if let Some((k, v)) = &app.reports.cache
+        && *k == key
+    {
+        return Some(v.clone());
     }
     let v = app.read(&command, a)?;
     app.reports.cache = Some((key, v.clone()));
@@ -862,11 +862,10 @@ fn income_expense(app: &mut App, ui: &mut Ui, d: &Value) {
         &labels,
         &rows,
         Some("Total"),
-    ) {
-        if let (Some(Some(id)), Some(row)) = (ids.get(i), rows.get(i)) {
-            let name = row.name.clone();
-            drill_account(app, id, &name, d);
-        }
+    ) && let (Some(Some(id)), Some(row)) = (ids.get(i), rows.get(i))
+    {
+        let name = row.name.clone();
+        drill_account(app, id, &name, d);
     }
     excluded(ui, d);
 }

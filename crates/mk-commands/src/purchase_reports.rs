@@ -195,10 +195,10 @@ fn ap_aging(ctx: &Ctx<'_>, a: AgingArgs) -> CommandResult<Value> {
             "buckets": bk.iter().map(|x| money(*x)).collect::<Vec<_>>(),
             "credits": money(-credit), "total": money(total),
         });
-        if a.detail {
-            if let Some(o) = row.as_object_mut() {
-                o.insert("bills".into(), Value::Array(detail));
-            }
+        if a.detail
+            && let Some(o) = row.as_object_mut()
+        {
+            o.insert("bills".into(), Value::Array(detail));
         }
         out.push(row);
     }

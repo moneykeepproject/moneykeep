@@ -1501,21 +1501,22 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                     modifiers,
                 });
                 // Enter or Space presses the focused button (not a text field).
-                if pressed && matches!(key, Key::Enter | Key::Space) && !modifiers.command {
-                    if let Some(f) = c.mem.focus
-                        && !c.mem.text_states.contains_key(&f)
-                    {
-                        c.events.clicked.insert(f);
-                    }
+                if pressed
+                    && matches!(key, Key::Enter | Key::Space)
+                    && !modifiers.command
+                    && let Some(f) = c.mem.focus
+                    && !c.mem.text_states.contains_key(&f)
+                {
+                    c.events.clicked.insert(f);
                 }
                 // Escape ends editing in a text field.
-                if pressed && key == Key::Escape {
-                    if let Some(f) = c.mem.focus
-                        && c.mem.text_states.contains_key(&f)
-                    {
-                        c.mem.focus = None;
-                        c.mem.blur_serial += 1;
-                    }
+                if pressed
+                    && key == Key::Escape
+                    && let Some(f) = c.mem.focus
+                    && c.mem.text_states.contains_key(&f)
+                {
+                    c.mem.focus = None;
+                    c.mem.blur_serial += 1;
                 }
                 // Tab moves the focus between text fields (in layout order).
                 if pressed && key == Key::Tab && !modifiers.command {

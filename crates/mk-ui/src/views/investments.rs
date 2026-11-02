@@ -179,10 +179,10 @@ pub(crate) fn sidebar_holdings(app: &mut App) -> Option<Value> {
     if !enabled(app) {
         return None;
     }
-    if let Some((g, v)) = &app.inv.sidebar {
-        if *g == app.generation {
-            return Some(v.clone());
-        }
+    if let Some((g, v)) = &app.inv.sidebar
+        && *g == app.generation
+    {
+        return Some(v.clone());
     }
     let today = app.today();
     let v = app
@@ -941,10 +941,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     };
     if !f.preselected && f.editing.is_none() && f.security.trim().is_empty() {
         let qualifying = if held_only { items.len() } else { 0 };
-        if qualifying == 1 {
-            if let Some((sym, _)) = items.first() {
-                f.security = sym.clone();
-            }
+        if qualifying == 1
+            && let Some((sym, _)) = items.first()
+        {
+            f.security = sym.clone();
         }
     }
     f.preselected = true;
@@ -1200,20 +1200,18 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     if ui.input(|i| i.key_pressed(gui::Key::Escape)) {
         cancel = true;
     }
-    if create_security {
-        if let Some(ns) = f.new_security.clone() {
-            let kind = SEC_KINDS.get(f.new_kind).map_or("stock", |k| k.0);
-            match app.run(
-                "security.create",
-                json!({"symbol": ns[0].trim(), "name": ns[1].trim(), "kind": kind}),
-            ) {
-                Ok(s) => {
-                    f.security = s.str("symbol").to_owned();
-                    f.new_security = None;
-                    f.error = None;
-                }
-                Err(e) => f.error = Some(plain_error(&e, &f)),
+    if create_security && let Some(ns) = f.new_security.clone() {
+        let kind = SEC_KINDS.get(f.new_kind).map_or("stock", |k| k.0);
+        match app.run(
+            "security.create",
+            json!({"symbol": ns[0].trim(), "name": ns[1].trim(), "kind": kind}),
+        ) {
+            Ok(s) => {
+                f.security = s.str("symbol").to_owned();
+                f.new_security = None;
+                f.error = None;
             }
+            Err(e) => f.error = Some(plain_error(&e, &f)),
         }
     }
     if save {
@@ -1476,18 +1474,17 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         if ui
             .add_enabled(sel.is_some(), gui::Button::new("Edit…"))
             .clicked()
+            && let Some(s) = list.iter().find(|s| Some(s.str("id").to_owned()) == sel)
         {
-            if let Some(s) = list.iter().find(|s| Some(s.str("id").to_owned()) == sel) {
-                app.inv.sec_form = Some(SecForm {
-                    editing: Some(s.str("id").to_owned()),
-                    symbol: s.str("symbol").to_owned(),
-                    name: s.str("name").to_owned(),
-                    kind: index_of(&SEC_KINDS, s.str("kind")),
-                    method: index_of(&METHODS, s.str("basis_method")),
-                    cusip: s.str("cusip").to_owned(),
-                    error: None,
-                });
-            }
+            app.inv.sec_form = Some(SecForm {
+                editing: Some(s.str("id").to_owned()),
+                symbol: s.str("symbol").to_owned(),
+                name: s.str("name").to_owned(),
+                kind: index_of(&SEC_KINDS, s.str("kind")),
+                method: index_of(&METHODS, s.str("basis_method")),
+                cusip: s.str("cusip").to_owned(),
+                error: None,
+            });
         }
         if ui.button("Update prices…").clicked() {
             let today = fmt::date(&app.today());
@@ -1557,27 +1554,27 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
             app.inv.selected_security = Some(id);
         }
     }
-    if let Some(sel) = app.inv.selected_security.clone() {
-        if let Some(s) = list.iter().find(|s| s.str("id") == sel) {
-            ui.separator();
-            ui.label(RichText::new(format!("Price history: {}", s.str("symbol"))).strong());
-            let prices = app
-                .read("price.list", json!({"security": sel}))
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            gui::ScrollArea::vertical()
-                .id_salt("price-history")
-                .max_height(200.0)
-                .show(ui, |ui| {
-                    for p in prices.iter().rev() {
-                        ui.label(mono(format!(
-                            "{}  {}",
-                            fmt::date(p.str("date")),
-                            fmt::group(p.str("price"))
-                        )));
-                    }
-                });
-        }
+    if let Some(sel) = app.inv.selected_security.clone()
+        && let Some(s) = list.iter().find(|s| s.str("id") == sel)
+    {
+        ui.separator();
+        ui.label(RichText::new(format!("Price history: {}", s.str("symbol"))).strong());
+        let prices = app
+            .read("price.list", json!({"security": sel}))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        gui::ScrollArea::vertical()
+            .id_salt("price-history")
+            .max_height(200.0)
+            .show(ui, |ui| {
+                for p in prices.iter().rev() {
+                    ui.label(mono(format!(
+                        "{}  {}",
+                        fmt::date(p.str("date")),
+                        fmt::group(p.str("price"))
+                    )));
+                }
+            });
     }
     security_form(app, ui);
     prices_dialog(app, ui);

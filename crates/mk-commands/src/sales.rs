@@ -544,11 +544,11 @@ pub(crate) fn post_txn_numbered(
 }
 
 pub(crate) fn remove_txn(ctx: &Ctx<'_>, id: Option<TransactionId>) -> CommandResult<()> {
-    if let Some(id) = id {
-        if let Some(t) = ctx.tx.transaction(id)? {
-            validate_change(ctx, Some(&t), None)?;
-            ctx.remove_txn(&t)?;
-        }
+    if let Some(id) = id
+        && let Some(t) = ctx.tx.transaction(id)?
+    {
+        validate_change(ctx, Some(&t), None)?;
+        ctx.remove_txn(&t)?;
     }
     Ok(())
 }
@@ -759,10 +759,10 @@ fn apply_party(ctx: &Ctx<'_>, p: &mut Party, a: PartyArgs) -> CommandResult<()> 
     }
     if a.email.is_some() {
         p.email = text(a.email, 254, "email")?;
-        if let Some(e) = &p.email {
-            if e.matches('@').count() != 1 {
-                return Err(invalid("email: must contain one @"));
-            }
+        if let Some(e) = &p.email
+            && e.matches('@').count() != 1
+        {
+            return Err(invalid("email: must contain one @"));
         }
     }
     if a.phone.is_some() {
@@ -1128,12 +1128,12 @@ fn apply_item(ctx: &Ctx<'_>, it: &mut Item, a: ItemArgs) -> CommandResult<()> {
     }
     if a.sku.is_some() {
         it.sku = text(a.sku, 40, "sku")?;
-        if let Some(s) = &it.sku {
-            if all.iter().any(|x| {
+        if let Some(s) = &it.sku
+            && all.iter().any(|x| {
                 x.id != it.id && x.sku.as_deref().is_some_and(|y| y.eq_ignore_ascii_case(s))
-            }) {
-                return Err(rejected(format!("SKU {s:?} is already used")));
-            }
+            })
+        {
+            return Err(rejected(format!("SKU {s:?} is already used")));
         }
     }
     if let Some(p) = a.percent {
@@ -2464,14 +2464,14 @@ fn invoice_void(ctx: &Ctx<'_>, a: InvoiceRef) -> CommandResult<Value> {
             "payments or credits are applied to this invoice; remove them first",
         ));
     }
-    if let Some(id) = d.txn {
-        if let Some(old) = ctx.tx.transaction(id)? {
-            let mut new = old.clone();
-            new.status = TxnStatus::Voided;
-            new.void_reason = Some(format!("Invoice {} voided", d.number));
-            validate_change(ctx, Some(&old), Some(&new))?;
-            ctx.save_txn(Some(&old), &new)?;
-        }
+    if let Some(id) = d.txn
+        && let Some(old) = ctx.tx.transaction(id)?
+    {
+        let mut new = old.clone();
+        new.status = TxnStatus::Voided;
+        new.void_reason = Some(format!("Invoice {} voided", d.number));
+        validate_change(ctx, Some(&old), Some(&new))?;
+        ctx.save_txn(Some(&old), &new)?;
     }
     d.status = "void".into();
     save_doc(ctx, &d)?;
@@ -2488,12 +2488,12 @@ fn invoice_delete(ctx: &Ctx<'_>, a: InvoiceRef) -> CommandResult<Value> {
     }
     remove_txn(ctx, d.txn)?;
     ctx.save_doc(DocTable::SalesDoc, &d.id, None)?;
-    if let Some(e) = &d.linked {
-        if let Ok(mut est) = find_doc(ctx, "estimate", e) {
-            est.status = "accepted".into();
-            est.linked = None;
-            save_doc(ctx, &est)?;
-        }
+    if let Some(e) = &d.linked
+        && let Ok(mut est) = find_doc(ctx, "estimate", e)
+    {
+        est.status = "accepted".into();
+        est.linked = None;
+        save_doc(ctx, &est)?;
     }
     Ok(json!({"deleted": d.id, "number": d.number}))
 }
@@ -2702,10 +2702,10 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc, template: Option<&str>) -> CommandResult<
         }
         _ => {}
     }
-    if show.terms {
-        if let Some(t) = &d.terms {
-            facts.push(("Terms".into(), terms_label(t)));
-        }
+    if show.terms
+        && let Some(t) = &d.terms
+    {
+        facts.push(("Terms".into(), terms_label(t)));
     }
     let skus: BTreeMap<String, String> = if show.sku && module_on(ctx, ITEMS)? {
         items(ctx)?
@@ -2717,10 +2717,11 @@ fn render(ctx: &Ctx<'_>, d: &SalesDoc, template: Option<&str>) -> CommandResult<
     };
     let (business_name, business_lines) = business_header(ctx);
     let mut notes = Vec::new();
-    if show.payment_instructions && d.kind == "invoice" {
-        if let Some(p) = tpl.as_ref().and_then(|t| t.payment_instructions.clone()) {
-            notes.push(p);
-        }
+    if show.payment_instructions
+        && d.kind == "invoice"
+        && let Some(p) = tpl.as_ref().and_then(|t| t.payment_instructions.clone())
+    {
+        notes.push(p);
     }
     let doc = crate::pdf::SalesPdf {
         title,

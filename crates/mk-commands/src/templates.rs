@@ -338,10 +338,10 @@ fn get(ctx: &Ctx<'_>, a: TemplateRef) -> CommandResult<Value> {
     let mut v = template_json(&t);
     // A small preview of the stored raster for the editor: RGB, at most 240 pixels
     // wide or 120 high.
-    if let (Some(l), Some(o)) = (&t.logo, v.as_object_mut()) {
-        if let Some(p) = logo_preview(l, 240, 120) {
-            o.insert("logo_preview".into(), p);
-        }
+    if let (Some(l), Some(o)) = (&t.logo, v.as_object_mut())
+        && let Some(p) = logo_preview(l, 240, 120)
+    {
+        o.insert("logo_preview".into(), p);
     }
     Ok(v)
 }

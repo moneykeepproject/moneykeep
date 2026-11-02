@@ -467,10 +467,10 @@ pub(crate) fn payable(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
 /// The payable account if it exists (reports never create it).
 pub(crate) fn payable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
     let chart = Chart::load(ctx)?;
-    if let Some(id) = ms::get(ctx, "bills.payable_account")?.as_str() {
-        if let Ok(a) = chart.resolve(id) {
-            return Ok(Some(a.id));
-        }
+    if let Some(id) = ms::get(ctx, "bills.payable_account")?.as_str()
+        && let Ok(a) = chart.resolve(id)
+    {
+        return Ok(Some(a.id));
     }
     Ok(chart
         .accounts
@@ -1100,14 +1100,14 @@ struct BillRef {
 }
 
 fn void_txn(ctx: &Ctx<'_>, id: Option<TransactionId>, reason: String) -> CommandResult<()> {
-    if let Some(id) = id {
-        if let Some(old) = ctx.tx.transaction(id)? {
-            let mut new = old.clone();
-            new.status = TxnStatus::Voided;
-            new.void_reason = Some(reason);
-            validate_change(ctx, Some(&old), Some(&new))?;
-            ctx.save_txn(Some(&old), &new)?;
-        }
+    if let Some(id) = id
+        && let Some(old) = ctx.tx.transaction(id)?
+    {
+        let mut new = old.clone();
+        new.status = TxnStatus::Voided;
+        new.void_reason = Some(reason);
+        validate_change(ctx, Some(&old), Some(&new))?;
+        ctx.save_txn(Some(&old), &new)?;
     }
     Ok(())
 }
@@ -1201,10 +1201,10 @@ fn list(ctx: &Ctx<'_>, kind: &str, a: BillListArgs) -> CommandResult<Value> {
         if a.overdue && !overdue {
             continue;
         }
-        if let Some(due) = a.due_before {
-            if !(unpaid && d.due_date.is_some_and(|x| x <= due)) {
-                continue;
-            }
+        if let Some(due) = a.due_before
+            && !(unpaid && d.due_date.is_some_and(|x| x <= due))
+        {
+            continue;
         }
         out.push(json!({
             "id": d.id, "number": d.number, "vendor": d.vendor,

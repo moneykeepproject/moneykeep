@@ -229,13 +229,13 @@ fn build_huff(freq: &[u32; 256]) -> Huff {
     let mut it = vals.iter();
     for (len, n) in out_bits.iter().enumerate() {
         for _ in 0..*n {
-            if let Some(v) = it.next() {
-                if let Some(c) = codes.get_mut(usize::from(*v)) {
-                    *c = (
-                        u16::try_from(code).unwrap_or(0),
-                        u8::try_from(len + 1).unwrap_or(16),
-                    );
-                }
+            if let Some(v) = it.next()
+                && let Some(c) = codes.get_mut(usize::from(*v))
+            {
+                *c = (
+                    u16::try_from(code).unwrap_or(0),
+                    u8::try_from(len + 1).unwrap_or(16),
+                );
             }
             code += 1;
         }
@@ -359,10 +359,10 @@ pub fn encode_jpeg(img: &Rgb, quality: u8) -> ImportResult<Vec<u8>> {
                 for dx in 0..16 {
                     let (yv, cbv, crv) = ycc(x0 + dx, y0 + dy);
                     let blk = (dy / 8) * 2 + dx / 8;
-                    if let Some(b) = ys.get_mut(blk) {
-                        if let Some(s) = b.get_mut((dy % 8) * 8 + dx % 8) {
-                            *s = yv - 128;
-                        }
+                    if let Some(b) = ys.get_mut(blk)
+                        && let Some(s) = b.get_mut((dy % 8) * 8 + dx % 8)
+                    {
+                        *s = yv - 128;
                     }
                     if let Some(s) = sums.get_mut((dy / 2) * 8 + dx / 2) {
                         s[0] += cbv;

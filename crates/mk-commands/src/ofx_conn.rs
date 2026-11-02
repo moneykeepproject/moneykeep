@@ -174,10 +174,10 @@ fn new_uid() -> String {
 pub(crate) fn client_uid(book: &str, c: &Connector) -> String {
     let key = format!("{book}:ofx-client-uid");
     if c.secrets.available() {
-        if let Ok(Some(v)) = c.secrets.get(&key) {
-            if !v.is_empty() {
-                return v;
-            }
+        if let Ok(Some(v)) = c.secrets.get(&key)
+            && !v.is_empty()
+        {
+            return v;
         }
         let uid = new_uid();
         if c.secrets.put(&key, &uid).is_ok() {
@@ -636,15 +636,15 @@ pub(crate) fn resume_add(
             let reply = reply_of(first, &host)?;
             let info = reply.profile.clone().unwrap_or_default();
             let mut needs = Vec::new();
-            if let Some(l) = &info.cred1_label {
-                if st.secret.cred1.is_none() {
-                    needs.push(json!({"field": "cred1", "label": l}));
-                }
+            if let Some(l) = &info.cred1_label
+                && st.secret.cred1.is_none()
+            {
+                needs.push(json!({"field": "cred1", "label": l}));
             }
-            if let Some(l) = &info.cred2_label {
-                if st.secret.cred2.is_none() {
-                    needs.push(json!({"field": "cred2", "label": l}));
-                }
+            if let Some(l) = &info.cred2_label
+                && st.secret.cred2.is_none()
+            {
+                needs.push(json!({"field": "cred2", "label": l}));
             }
             if !needs.is_empty() {
                 return Ok(AddNext::Done(json!({
@@ -1138,10 +1138,10 @@ pub(crate) fn apply(
             if l.account.is_none() || !l.active {
                 continue;
             }
-            if let Some(r) = l.remote.as_mut() {
-                if let Some(d) = info.dtend.as_deref().and_then(date_of_ofx) {
-                    r.last_dtend = Some(d);
-                }
+            if let Some(r) = l.remote.as_mut()
+                && let Some(d) = info.dtend.as_deref().and_then(date_of_ofx)
+            {
+                r.last_dtend = Some(d);
             }
             if let Some(cl) = &sec.closing {
                 l.balance = Some(cl.amount.to_string());

@@ -113,10 +113,10 @@ pub(crate) struct DashState {
 
 /// The dashboards in list order (cached per book change).
 pub(crate) fn list(app: &mut App) -> Vec<Value> {
-    if let Some((g, l)) = &app.dash.list {
-        if *g == app.generation {
-            return l.clone();
-        }
+    if let Some((g, l)) = &app.dash.list
+        && *g == app.generation
+    {
+        return l.clone();
     }
     let l = app
         .backend
@@ -158,10 +158,11 @@ fn current_id(app: &mut App) -> String {
 }
 
 fn get(app: &mut App, id: &str) -> Option<Value> {
-    if let Some((g, i, v)) = &app.dash.current {
-        if *g == app.generation && i == id {
-            return Some(v.clone());
-        }
+    if let Some((g, i, v)) = &app.dash.current
+        && *g == app.generation
+        && i == id
+    {
+        return Some(v.clone());
     }
     let v = app
         .backend
@@ -174,10 +175,10 @@ fn get(app: &mut App, id: &str) -> Option<Value> {
 fn block_data(app: &mut App, dash: &str, block: &str) -> Value {
     let key = (dash.to_owned(), block.to_owned());
     let stamp = format!("{}|{}", app.generation, app.today());
-    if let Some((s, v)) = app.dash.data.get(&key) {
-        if *s == stamp {
-            return v.clone();
-        }
+    if let Some((s, v)) = app.dash.data.get(&key)
+        && *s == stamp
+    {
+        return v.clone();
     }
     let v = match app.backend.invoke(
         "dashboard.block_data",
@@ -574,12 +575,12 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         .edit
         .as_ref()
         .and_then(|e| e.drag.clone().or_else(|| e.resize.clone()));
-    if let (Some(m), true) = (&moving, edit) {
-        if let Some(i) = cells.iter().position(|(b, _)| *b == m.block) {
-            let all: Vec<Cell> = cells.iter().map(|x| x.1).collect();
-            for (slot, c) in cells.iter_mut().zip(grid::drop_at(&all, i, m.target)) {
-                slot.1 = c;
-            }
+    if let (Some(m), true) = (&moving, edit)
+        && let Some(i) = cells.iter().position(|(b, _)| *b == m.block)
+    {
+        let all: Vec<Cell> = cells.iter().map(|x| x.1).collect();
+        for (slot, c) in cells.iter_mut().zip(grid::drop_at(&all, i, m.target)) {
+            slot.1 = c;
         }
     }
     if d.list("blocks").is_empty() {
@@ -825,28 +826,27 @@ fn drag(app: &mut App, ui: &Ui, resp: &gui::Response, bid: &str, rect: Rect, g: 
         return;
     };
     let pointer = ui.ctx().pointer_interact_pos();
-    if resp.drag_started() {
-        if let Some(p) = pointer {
-            e.drag = Some(Drag {
-                block: bid.to_owned(),
-                grab: p - rect.min,
-                target: cur,
-            });
-        }
+    if resp.drag_started()
+        && let Some(p) = pointer
+    {
+        e.drag = Some(Drag {
+            block: bid.to_owned(),
+            grab: p - rect.min,
+            target: cur,
+        });
     }
-    if let (Some(dr), Some(p)) = (e.drag.as_mut().filter(|d| d.block == bid), pointer) {
-        if resp.dragged() || resp.drag_stopped() {
-            dr.target = snap(g.origin, g.col, g.row, p - dr.grab, cur.w, cur.h);
-        }
+    if let (Some(dr), Some(p)) = (e.drag.as_mut().filter(|d| d.block == bid), pointer)
+        && (resp.dragged() || resp.drag_stopped())
+    {
+        dr.target = snap(g.origin, g.col, g.row, p - dr.grab, cur.w, cur.h);
     }
-    if resp.drag_stopped() {
-        if let Some(dr) = e.drag.take().filter(|d| d.block == bid) {
-            if let Some(i) = e.cells.iter().position(|(b, _)| b == bid) {
-                let all: Vec<Cell> = e.cells.iter().map(|x| x.1).collect();
-                for (slot, c) in e.cells.iter_mut().zip(grid::drop_at(&all, i, dr.target)) {
-                    slot.1 = c;
-                }
-            }
+    if resp.drag_stopped()
+        && let Some(dr) = e.drag.take().filter(|d| d.block == bid)
+        && let Some(i) = e.cells.iter().position(|(b, _)| b == bid)
+    {
+        let all: Vec<Cell> = e.cells.iter().map(|x| x.1).collect();
+        for (slot, c) in e.cells.iter_mut().zip(grid::drop_at(&all, i, dr.target)) {
+            slot.1 = c;
         }
     }
 }
@@ -871,29 +871,28 @@ fn resize(app: &mut App, ui: &Ui, resp: &gui::Response, bid: &str, rect: Rect, g
         let h = ((p.y - rect.top() + GAP) / (g.row + GAP)).round().max(1.0) as u32;
         r.target = Cell::new(cur.x, cur.y, w, h);
     }
-    if resp.drag_stopped() {
-        if let Some(r) = e.resize.take().filter(|d| d.block == bid) {
-            if let Some(i) = e.cells.iter().position(|(b, _)| b == bid) {
-                let all: Vec<Cell> = e.cells.iter().map(|x| x.1).collect();
-                // Sizes respect the type's minimum.
-                let (min_w, min_h) = app
-                    .dash
-                    .current
-                    .as_ref()
-                    .map_or((grid::MIN_W, grid::MIN_H), |(_, _, d)| min_of(d, bid));
-                let t = Cell::new(
-                    r.target.x,
-                    r.target.y,
-                    r.target
-                        .w
-                        .max(min_w)
-                        .min(grid::COLUMNS - r.target.x.min(grid::COLUMNS - 1)),
-                    r.target.h.max(min_h),
-                );
-                for (slot, c) in e.cells.iter_mut().zip(grid::drop_at(&all, i, t)) {
-                    slot.1 = c;
-                }
-            }
+    if resp.drag_stopped()
+        && let Some(r) = e.resize.take().filter(|d| d.block == bid)
+        && let Some(i) = e.cells.iter().position(|(b, _)| b == bid)
+    {
+        let all: Vec<Cell> = e.cells.iter().map(|x| x.1).collect();
+        // Sizes respect the type's minimum.
+        let (min_w, min_h) = app
+            .dash
+            .current
+            .as_ref()
+            .map_or((grid::MIN_W, grid::MIN_H), |(_, _, d)| min_of(d, bid));
+        let t = Cell::new(
+            r.target.x,
+            r.target.y,
+            r.target
+                .w
+                .max(min_w)
+                .min(grid::COLUMNS - r.target.x.min(grid::COLUMNS - 1)),
+            r.target.h.max(min_h),
+        );
+        for (slot, c) in e.cells.iter_mut().zip(grid::drop_at(&all, i, t)) {
+            slot.1 = c;
         }
     }
 }

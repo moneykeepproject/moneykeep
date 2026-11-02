@@ -425,10 +425,10 @@ fn check_cusip(c: Option<String>) -> CommandResult<Option<String>> {
     let c = c
         .map(|c| c.trim().to_ascii_uppercase())
         .filter(|c| !c.is_empty());
-    if let Some(c) = &c {
-        if c.chars().count() != 9 || !c.chars().all(|x| x.is_ascii_alphanumeric()) {
-            return Err(invalid("a CUSIP is 9 letters or digits"));
-        }
+    if let Some(c) = &c
+        && (c.chars().count() != 9 || !c.chars().all(|x| x.is_ascii_alphanumeric()))
+    {
+        return Err(invalid("a CUSIP is 9 letters or digits"));
     }
     Ok(c)
 }
@@ -566,18 +566,18 @@ fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value>
     if let Some(k) = a.kind {
         s.kind = k;
     }
-    if let Some(m) = a.basis_method {
-        if m != s.basis_method {
-            let since = match a.method_from {
-                Some(d) => d,
-                None => today_utc()?,
-            };
-            s.methods.push(MethodChange {
-                since: Some(since),
-                method: m,
-            });
-            s.basis_method = m;
-        }
+    if let Some(m) = a.basis_method
+        && m != s.basis_method
+    {
+        let since = match a.method_from {
+            Some(d) => d,
+            None => today_utc()?,
+        };
+        s.methods.push(MethodChange {
+            since: Some(since),
+            method: m,
+        });
+        s.basis_method = m;
     }
     check_method(s.kind, s.basis_method)?;
     if a.cusip.is_some() {
@@ -651,11 +651,11 @@ pub(crate) fn held_by_symbol(
 ) -> CommandResult<HashMap<String, Decimal>> {
     let mut out: HashMap<String, Decimal> = HashMap::new();
     for row in ctx.tx.posted_splits(as_of)? {
-        if let Some(a) = chart.get(row.account) {
-            if a.subtype == AccountSubtype::Security {
-                let slot = out.entry(a.commodity.to_string()).or_default();
-                *slot = slot.checked_add(row.quantity).unwrap_or(*slot);
-            }
+        if let Some(a) = chart.get(row.account)
+            && a.subtype == AccountSubtype::Security
+        {
+            let slot = out.entry(a.commodity.to_string()).or_default();
+            *slot = slot.checked_add(row.quantity).unwrap_or(*slot);
         }
     }
     Ok(out)
@@ -1828,14 +1828,13 @@ pub(crate) fn respond(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<Value> 
         "transaction": txn_json(&chart, &t)?,
         "investment": meta.as_ref().map(meta_json),
     });
-    if let (Some(m), Some(o)) = (&meta, out.as_object_mut()) {
-        if matches!(m.action, Action::Sell | Action::SharesOut) {
-            if let Some(acc) = m.sec_account {
-                let r = replay(ctx, acc, None)?;
-                if let Some(d) = r.disposals.iter().find(|d| d.txn == id) {
-                    o.insert("disposal".into(), disposal_json(ctx, &d.disposal, &chart)?);
-                }
-            }
+    if let (Some(m), Some(o)) = (&meta, out.as_object_mut())
+        && matches!(m.action, Action::Sell | Action::SharesOut)
+        && let Some(acc) = m.sec_account
+    {
+        let r = replay(ctx, acc, None)?;
+        if let Some(d) = r.disposals.iter().find(|d| d.txn == id) {
+            o.insert("disposal".into(), disposal_json(ctx, &d.disposal, &chart)?);
         }
     }
     Ok(out)

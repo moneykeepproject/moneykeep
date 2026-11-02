@@ -81,10 +81,10 @@ pub fn validate_recurrence(r: &Recurrence) -> LedgerResult<()> {
             }
         }
         Frequency::Yearly => {
-            if let Some(m) = r.month {
-                if !(1..=12).contains(&m) {
-                    return Err(invalid(format!("month must be 1–12, not {m}")));
-                }
+            if let Some(m) = r.month
+                && !(1..=12).contains(&m)
+            {
+                return Err(invalid(format!("month must be 1–12, not {m}")));
             }
             if let Some(d) = r.day {
                 check_day(d, "day", 31)?;

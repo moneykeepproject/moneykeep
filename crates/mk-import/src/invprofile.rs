@@ -227,10 +227,11 @@ pub fn parse_money(text: &str, nf: &NumberFormat) -> ImportResult<Option<Decimal
         negative = !negative;
         t = rest.to_owned();
     }
-    if let Some(th) = &nf.thousands {
-        if !th.is_empty() && th != &nf.decimal {
-            t = t.replace(th.as_str(), "");
-        }
+    if let Some(th) = &nf.thousands
+        && !th.is_empty()
+        && th != &nf.decimal
+    {
+        t = t.replace(th.as_str(), "");
     }
     if nf.decimal != "." {
         t = t.replace(nf.decimal.as_str(), ".");
@@ -1003,50 +1004,50 @@ pub fn parse_with_profile(
         st.sections.push(sec);
     }
     // Positions.
-    if let Some(ps) = &p.positions {
-        if let Ok(l) = load(bytes, p.format, &ps.records, p.skip_rows) {
-            for rec in &l.records {
-                let f = |n: &str| {
-                    ps.fields
-                        .get(n)
-                        .map(|k| rec.get(k).trim().to_owned())
-                        .unwrap_or_default()
+    if let Some(ps) = &p.positions
+        && let Ok(l) = load(bytes, p.format, &ps.records, p.skip_rows)
+    {
+        for rec in &l.records {
+            let f = |n: &str| {
+                ps.fields
+                    .get(n)
+                    .map(|k| rec.get(k).trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let sym = f("symbol").to_ascii_uppercase();
+            let Ok(Some(q)) = parse_money(&f("quantity"), nf) else {
+                continue;
+            };
+            if let Some(sec) = st.sections.first_mut() {
+                let (id_type, _) = security_kind(p, &sym, &f("description"));
+                let key = if id_type == "CUSIP" {
+                    format!("CUSIP:{sym}")
+                } else {
+                    format!("TICKER:{sym}")
                 };
-                let sym = f("symbol").to_ascii_uppercase();
-                let Ok(Some(q)) = parse_money(&f("quantity"), nf) else {
-                    continue;
-                };
-                if let Some(sec) = st.sections.first_mut() {
-                    let (id_type, _) = security_kind(p, &sym, &f("description"));
-                    let key = if id_type == "CUSIP" {
-                        format!("CUSIP:{sym}")
-                    } else {
-                        format!("TICKER:{sym}")
-                    };
-                    sec.positions.push(Position {
-                        security: key,
-                        quantity: q,
-                        price: parse_money(&f("price"), nf).ok().flatten(),
-                        market_value: parse_money(&f("market_value"), nf).ok().flatten(),
-                        as_of: p.date_format.parse(&f("date")),
-                    });
-                }
+                sec.positions.push(Position {
+                    security: key,
+                    quantity: q,
+                    price: parse_money(&f("price"), nf).ok().flatten(),
+                    market_value: parse_money(&f("market_value"), nf).ok().flatten(),
+                    as_of: p.date_format.parse(&f("date")),
+                });
             }
         }
     }
     // File total.
-    if let Some(tf) = &p.total_field {
-        if let Some(total) = total_of(&loaded, tf) {
-            match parse_money(&total, nf) {
-                Ok(Some(t)) if t != amount_sum => st.warnings.push(format!(
-                    "the file's total {} differs from the sum of its amounts {}",
-                    t, amount_sum
-                )),
-                Ok(_) => {}
-                Err(_) => st
-                    .warnings
-                    .push(format!("the file's total {total:?} is not a number")),
-            }
+    if let Some(tf) = &p.total_field
+        && let Some(total) = total_of(&loaded, tf)
+    {
+        match parse_money(&total, nf) {
+            Ok(Some(t)) if t != amount_sum => st.warnings.push(format!(
+                "the file's total {} differs from the sum of its amounts {}",
+                t, amount_sum
+            )),
+            Ok(_) => {}
+            Err(_) => st
+                .warnings
+                .push(format!("the file's total {total:?} is not a number")),
         }
     }
     if st.sections.is_empty() {
@@ -1210,10 +1211,10 @@ pub fn suggest(bytes: &[u8], file_name: Option<&str>) -> ImportResult<Suggestion
     }
     if format == ProfileFormat::Csv {
         // Keep the header order.
-        if let Ok(recs) = parse_records(&text, ',') {
-            if let Some(h) = recs.first() {
-                keys = h.fields.iter().map(|f| f.trim().to_owned()).collect();
-            }
+        if let Ok(recs) = parse_records(&text, ',')
+            && let Some(h) = recs.first()
+        {
+            keys = h.fields.iter().map(|f| f.trim().to_owned()).collect();
         }
     }
     let mut fields = BTreeMap::new();
@@ -1223,10 +1224,10 @@ pub fn suggest(bytes: &[u8], file_name: Option<&str>) -> ImportResult<Suggestion
             let n = norm(base);
             names.contains(&n.as_str())
         });
-        if let Some(k) = hit {
-            if !fields.values().any(|v| v == k) {
-                fields.insert(neutral.to_owned(), k.clone());
-            }
+        if let Some(k) = hit
+            && !fields.values().any(|v| v == k)
+        {
+            fields.insert(neutral.to_owned(), k.clone());
         }
     }
     let date_format = fields.get("date").and_then(|f| {

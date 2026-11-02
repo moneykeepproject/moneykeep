@@ -824,11 +824,11 @@ impl App {
         };
         self.backend.save_tile_image(&path, image.as_deref());
         self.start.forget_texture(&path);
-        if let Some(entry) = self.config.recent.iter_mut().find(|r| r.path == path) {
-            if entry.tile.as_ref() != Some(&tile) {
-                entry.tile = Some(tile);
-                self.emit(AppEvent::ConfigChanged);
-            }
+        if let Some(entry) = self.config.recent.iter_mut().find(|r| r.path == path)
+            && entry.tile.as_ref() != Some(&tile)
+        {
+            entry.tile = Some(tile);
+            self.emit(AppEvent::ConfigChanged);
         }
     }
 
@@ -1033,23 +1033,24 @@ impl App {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         // Receipts (revision 28): onto an open expense or transaction pop-up, or
         // the Expenses screen.
-        if !dropped.is_empty() && self.screen == Screen::Main {
-            if let Some(target) = self.receipt_drop_target() {
-                let files = dropped
-                    .iter()
-                    .map(|f| PickedFile {
-                        name: f
-                            .path()
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("receipt")
-                            .to_owned(),
-                        bytes: f.bytes(),
-                    })
-                    .collect();
-                receipts::add_files(self, target, files);
-                return;
-            }
+        if !dropped.is_empty()
+            && self.screen == Screen::Main
+            && let Some(target) = self.receipt_drop_target()
+        {
+            let files = dropped
+                .iter()
+                .map(|f| PickedFile {
+                    name: f
+                        .path()
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("receipt")
+                        .to_owned(),
+                    bytes: f.bytes(),
+                })
+                .collect();
+            receipts::add_files(self, target, files);
+            return;
         }
         for f in dropped {
             if self.screen != Screen::Main {
@@ -1285,10 +1286,10 @@ impl App {
             if ui.button("Import…").clicked() {
                 self.emit(AppEvent::ChooseImportFile);
             }
-            if let View::Register { account } = self.view.clone() {
-                if ui.button("Reconcile…").clicked() {
-                    self.navigate(View::Reconcile { account });
-                }
+            if let View::Register { account } = self.view.clone()
+                && ui.button("Reconcile…").clicked()
+            {
+                self.navigate(View::Reconcile { account });
             }
             ui.separator();
             // Navigation: the current view is highlighted (rule 5). The module

@@ -404,15 +404,15 @@ fn pane(
         );
     }
     app.pane.resizing = resp.dragged();
-    if resp.dragged() {
-        if let Some(p) = ui.ctx().pointer_interact_pos() {
-            let max = (ui.ctx().content_rect().width() / 2.0).max(MIN_WIDTH);
-            let w = crate::layout::whole_width((p.x - rail.right()).clamp(MIN_WIDTH, max));
-            if app.config.panels.sidebar != Some(w) {
-                app.config.panels.sidebar = Some(w);
-                let now = ui.input(|i| i.time);
-                app.config_dirty_since.get_or_insert(now);
-            }
+    if resp.dragged()
+        && let Some(p) = ui.ctx().pointer_interact_pos()
+    {
+        let max = (ui.ctx().content_rect().width() / 2.0).max(MIN_WIDTH);
+        let w = crate::layout::whole_width((p.x - rail.right()).clamp(MIN_WIDTH, max));
+        if app.config.panels.sidebar != Some(w) {
+            app.config.panels.sidebar = Some(w);
+            let now = ui.input(|i| i.time);
+            app.config_dirty_since.get_or_insert(now);
         }
     }
 }

@@ -1043,15 +1043,15 @@ fn link_account(ctx: &Ctx<'_>, a: LinkArgs) -> CommandResult<Value> {
                     chart.full_name(acc.id)
                 )));
             }
-            if let Some(cur) = l.currency.as_deref().filter(|c| c.len() == 3) {
-                if acc.commodity.as_str() != cur {
-                    return Err(rejected(format!(
-                        "{} is in {cur}, but {} is in {}; pick an account in {cur}",
-                        l.name,
-                        chart.full_name(acc.id),
-                        acc.commodity
-                    )));
-                }
+            if let Some(cur) = l.currency.as_deref().filter(|c| c.len() == 3)
+                && acc.commodity.as_str() != cur
+            {
+                return Err(rejected(format!(
+                    "{} is in {cur}, but {} is in {}; pick an account in {cur}",
+                    l.name,
+                    chart.full_name(acc.id),
+                    acc.commodity
+                )));
             }
             l.account = Some(acc.id.to_string());
             // The import pipeline maps the feed's sections by this key.

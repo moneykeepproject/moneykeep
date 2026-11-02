@@ -227,10 +227,10 @@ pub(crate) fn linked_accounts(app: &mut App) -> Vec<Linked> {
     if !module_on(app) {
         return Vec::new();
     }
-    if let Some((g, v)) = &app.conn.linked {
-        if *g == app.generation {
-            return v.clone();
-        }
+    if let Some((g, v)) = &app.conn.linked
+        && *g == app.generation
+    {
+        return v.clone();
     }
     let mut out = Vec::new();
     for c in conns(app) {

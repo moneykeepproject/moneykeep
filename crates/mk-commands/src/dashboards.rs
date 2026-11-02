@@ -650,10 +650,10 @@ pub(crate) fn check_settings(ctx: &Ctx<'_>, kind: &str, v: &Value) -> CommandRes
                         .unwrap_or(false)
                 ),
             );
-            if let Some(m) = v.get("missing_account").and_then(Value::as_str) {
-                if s(v, "account").is_empty() {
-                    o.insert("missing_account".into(), json!(clean(m)));
-                }
+            if let Some(m) = v.get("missing_account").and_then(Value::as_str)
+                && s(v, "account").is_empty()
+            {
+                o.insert("missing_account".into(), json!(clean(m)));
             }
         }
         "scheduled" => {
@@ -1493,13 +1493,12 @@ fn balances(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
         None
     };
     let balance = |a: &Value| -> CommandResult<String> {
-        if let Some(h) = &holdings {
-            if let Some(x) = arr(h.get("accounts").unwrap_or(&Value::Null))
+        if let Some(h) = &holdings
+            && let Some(x) = arr(h.get("accounts").unwrap_or(&Value::Null))
                 .iter()
                 .find(|x| s(x, "account") == s(a, "id"))
-            {
-                return Ok(s(x, "total").to_owned());
-            }
+        {
+            return Ok(s(x, "total").to_owned());
         }
         let b = call(
             ctx,
@@ -1666,10 +1665,10 @@ fn strings(v: &Value) -> Vec<String> {
 
 fn chart(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
     let kind = s(st, "chart");
-    if let Some(Some(m)) = CHART_KINDS.iter().find(|k| k.0 == kind).map(|k| k.2) {
-        if !is_module_enabled(ctx.tx, m)? {
-            return Ok(module_off(m));
-        }
+    if let Some(Some(m)) = CHART_KINDS.iter().find(|k| k.0 == kind).map(|k| k.2)
+        && !is_module_enabled(ctx.tx, m)?
+    {
+        return Ok(module_off(m));
     }
     let args = period_args(st, today);
     let null = Value::Null;
@@ -1827,10 +1826,10 @@ fn summary(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
             "This block needs a newer MoneyKeep".into(),
         ));
     };
-    if let Some(m) = module {
-        if !is_module_enabled(ctx.tx, m)? {
-            return Ok(module_off(m));
-        }
+    if let Some(m) = module
+        && !is_module_enabled(ctx.tx, m)?
+    {
+        return Ok(module_off(m));
     }
     // The period's dates, from a report that resolves presets.
     let span = call(ctx, "report.spending", period_args(st, today))?;
@@ -2226,11 +2225,11 @@ pub(crate) fn portable(ctx: &Ctx<'_>, d: &Dashboard) -> CommandResult<Value> {
                     }
                     // Files keep the target's fields in the button itself (the
                     // format's nesting limit).
-                    if let Some(o) = btn.as_object_mut() {
-                        if let Some(Value::Object(t)) = o.remove("target") {
-                            for (k, v) in t {
-                                o.insert(k, v);
-                            }
+                    if let Some(o) = btn.as_object_mut()
+                        && let Some(Value::Object(t)) = o.remove("target")
+                    {
+                        for (k, v) in t {
+                            o.insert(k, v);
                         }
                     }
                 }
@@ -2305,18 +2304,19 @@ pub(crate) fn from_portable(
             if let Some(buttons) = o.get_mut("buttons").and_then(Value::as_array_mut) {
                 for btn in buttons.iter_mut() {
                     // A file's button holds its target's fields; the book nests them.
-                    if let Some(o) = btn.as_object_mut() {
-                        if !o.contains_key("target") {
-                            let mut t = Map::new();
-                            for k in o.keys().cloned().collect::<Vec<_>>() {
-                                if k != "label" && k != "icon" {
-                                    if let Some(v) = o.remove(&k) {
-                                        t.insert(k, v);
-                                    }
-                                }
+                    if let Some(o) = btn.as_object_mut()
+                        && !o.contains_key("target")
+                    {
+                        let mut t = Map::new();
+                        for k in o.keys().cloned().collect::<Vec<_>>() {
+                            if k != "label"
+                                && k != "icon"
+                                && let Some(v) = o.remove(&k)
+                            {
+                                t.insert(k, v);
                             }
-                            o.insert("target".into(), Value::Object(t));
                         }
+                        o.insert("target".into(), Value::Object(t));
                     }
                     if let Some(t) = btn.get_mut("target").and_then(Value::as_object_mut) {
                         if let Some(n) = t.get("account").and_then(Value::as_str).map(str::to_owned)

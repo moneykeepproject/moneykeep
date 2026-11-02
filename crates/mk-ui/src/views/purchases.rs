@@ -761,16 +761,16 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
         return;
     };
     ui.label(widgets::secondary(ui, r.str("note")));
-    if ui.button("Export CSV…").clicked() {
-        if let Some(e) = app.read(
+    if ui.button("Export CSV…").clicked()
+        && let Some(e) = app.read(
             "report.export",
             json!({"report": "1099", "args": args, "format": "csv"}),
-        ) {
-            app.emit(AppEvent::SaveFile {
-                file_name: e.str("file_name").to_owned(),
-                content: e.str("content").to_owned(),
-            });
-        }
+        )
+    {
+        app.emit(AppEvent::SaveFile {
+            file_name: e.str("file_name").to_owned(),
+            content: e.str("content").to_owned(),
+        });
     }
     gui::Grid::new("ten99-table")
         .num_columns(7)
@@ -1066,12 +1066,12 @@ fn editor(app: &mut App, ui: &mut Ui) {
                     let mut i = vals.iter().position(|v| *v == e.status).unwrap_or(0);
                     let before = i;
                     choice(ui, "Order status", &mut i, &opts);
-                    if i != before {
-                        if let Some(s) = vals.get(i) {
-                            match app.run("po.set_status", json!({"po": e.id, "status": s})) {
-                                Ok(v) => e.status = v.str("status").to_owned(),
-                                Err(err) => e.error = Some(err.display()),
-                            }
+                    if i != before
+                        && let Some(s) = vals.get(i)
+                    {
+                        match app.run("po.set_status", json!({"po": e.id, "status": s})) {
+                            Ok(v) => e.status = v.str("status").to_owned(),
+                            Err(err) => e.error = Some(err.display()),
                         }
                     }
                 }
@@ -1233,10 +1233,11 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                 ui.end_row();
             }
         });
-    if let Some(i) = remove {
-        if i < e.lines.len() && e.lines.len() > 1 {
-            e.lines.remove(i);
-        }
+    if let Some(i) = remove
+        && i < e.lines.len()
+        && e.lines.len() > 1
+    {
+        e.lines.remove(i);
     }
     ui.horizontal(|ui| {
         if ui.button("Add expense line").clicked() {
@@ -1438,10 +1439,8 @@ fn confirm_dialog(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if cancel {
-        if let Some(e) = app.purchases.editor.as_mut() {
-            e.confirm = None;
-        }
+    if cancel && let Some(e) = app.purchases.editor.as_mut() {
+        e.confirm = None;
     }
     if go {
         match app.run(&format!("{key}.{what}"), json!({key: id})) {
@@ -1587,10 +1586,10 @@ fn pay_dialog(app: &mut App, ui: &mut Ui) {
         if let Some((m, _)) = METHODS.get(f.method) {
             widgets::set(&mut a, "method", json!(m));
         }
-        if f.method == 0 {
-            if let Ok(n) = f.check.trim().parse::<i64>() {
-                widgets::set(&mut a, "check_number", json!(n));
-            }
+        if f.method == 0
+            && let Ok(n) = f.check.trim().parse::<i64>()
+        {
+            widgets::set(&mut a, "check_number", json!(n));
         }
         if let Some((bill, _)) = &f.bill {
             widgets::set(
@@ -1751,10 +1750,10 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
         if let Some((m, _)) = METHODS.get(f.method) {
             widgets::set(&mut a, "method", json!(m));
         }
-        if f.method == 0 {
-            if let Ok(n) = f.check.trim().parse::<i64>() {
-                widgets::set(&mut a, "first_check_number", json!(n));
-            }
+        if f.method == 0
+            && let Ok(n) = f.check.trim().parse::<i64>()
+        {
+            widgets::set(&mut a, "first_check_number", json!(n));
         }
         match app.run("bill.pay_many", a) {
             Ok(v) => {
@@ -1941,10 +1940,10 @@ fn vendor_dialog(app: &mut App, ui: &mut Ui) {
                 "form_1099",
                 json!(if f.misc { "misc" } else { "nec" }),
             );
-            if f.misc {
-                if let Some((b, _)) = MISC_BOXES.get(f.misc_box) {
-                    widgets::set(&mut a, "misc_box", json!(b));
-                }
+            if f.misc
+                && let Some((b, _)) = MISC_BOXES.get(f.misc_box)
+            {
+                widgets::set(&mut a, "misc_box", json!(b));
             }
             widgets::set(&mut a, "tin_on_file", json!(f.tin));
         }
@@ -1961,10 +1960,10 @@ fn vendor_dialog(app: &mut App, ui: &mut Ui) {
         match app.run(cmd, a) {
             Ok(v) => {
                 app.notify_with(format!("{} saved", v.str("name")), MessageAction::Undo);
-                if f.for_editor {
-                    if let Some(e) = app.purchases.editor.as_mut() {
-                        e.vendor = v.str("name").to_owned();
-                    }
+                if f.for_editor
+                    && let Some(e) = app.purchases.editor.as_mut()
+                {
+                    e.vendor = v.str("name").to_owned();
                 }
                 return;
             }

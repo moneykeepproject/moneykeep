@@ -525,12 +525,10 @@ fn settings_dialog(app: &mut App, ui: &mut Ui) {
     }
     if go {
         let needs_new = matches!(d.kind, DialogKind::Protect | DialogKind::ChangePassword);
-        if needs_new {
-            if let Some(p) = new_password_problem(&d.new, &d.confirm) {
-                d.error = Some(p);
-                app.security.dialog = Some(d);
-                return;
-            }
+        if needs_new && let Some(p) = new_password_problem(&d.new, &d.confirm) {
+            d.error = Some(p);
+            app.security.dialog = Some(d);
+            return;
         }
         let op = match d.kind {
             DialogKind::Protect => SecurityOp::Encrypt {

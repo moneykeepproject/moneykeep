@@ -215,13 +215,11 @@ pub(crate) fn holdings_data(
             "total": money(total_market),
             "unpriced": unpriced,
         });
-        if unpriced {
-            if let Some(o) = acc.as_object_mut() {
-                o.insert(
-                    "note".into(),
-                    json!("Holdings without a price are left out of the market totals."),
-                );
-            }
+        if unpriced && let Some(o) = acc.as_object_mut() {
+            o.insert(
+                "note".into(),
+                json!("Holdings without a price are left out of the market totals."),
+            );
         }
         accounts.push(acc);
     }
@@ -497,10 +495,10 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
         .map(|(k, _)| (*k, vec![Decimal::ZERO; n]))
         .collect();
     let mut put = |key: &str, d: Date, v: Decimal| {
-        if let (Some(i), Some(row)) = (idx(d), grid.get_mut(key)) {
-            if let Some(slot) = row.get_mut(i) {
-                add(slot, v);
-            }
+        if let (Some(i), Some(row)) = (idx(d), grid.get_mut(key))
+            && let Some(slot) = row.get_mut(i)
+        {
+            add(slot, v);
         }
     };
     let metas = all_metas(ctx)?;

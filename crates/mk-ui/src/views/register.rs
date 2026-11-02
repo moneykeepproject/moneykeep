@@ -848,11 +848,11 @@ fn row_menu(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
         popup::open(app, i, r, 2);
         ui.close();
     }
-    if let Some(expense) = r.at("release_for").as_str() {
-        if ui.button("Show expense").clicked() {
-            show_expense(app, expense);
-            ui.close();
-        }
+    if let Some(expense) = r.at("release_for").as_str()
+        && ui.button("Show expense").clicked()
+    {
+        show_expense(app, expense);
+        ui.close();
     }
     if ui.button("Split…").clicked() {
         popup::open(app, i, r, 2);
@@ -1259,44 +1259,46 @@ fn suggestions(
     let rect_of = |f: Field| rects.iter().find(|(x, _)| *x == f).map(|(_, r)| *r);
     let mut picked_payee = None;
     let mut picked_cat = None;
-    if payee_focused && !e.payee_sugg.is_empty() {
-        if let Some(r) = rect_of(Field::Payee) {
-            let items: Vec<String> = e
-                .payee_sugg
-                .iter()
-                .map(|s| s.str("payee").to_owned())
-                .collect();
-            if let Some(i) = dropdown(
-                ui,
-                order,
-                "payee-suggestions",
-                r,
-                &items,
-                e.payee_hl,
-                "Payee suggestion",
-            ) {
-                picked_payee = e.payee_sugg.get(i).cloned();
-            }
+    if payee_focused
+        && !e.payee_sugg.is_empty()
+        && let Some(r) = rect_of(Field::Payee)
+    {
+        let items: Vec<String> = e
+            .payee_sugg
+            .iter()
+            .map(|s| s.str("payee").to_owned())
+            .collect();
+        if let Some(i) = dropdown(
+            ui,
+            order,
+            "payee-suggestions",
+            r,
+            &items,
+            e.payee_hl,
+            "Payee suggestion",
+        ) {
+            picked_payee = e.payee_sugg.get(i).cloned();
         }
     }
-    if cat_focused && !e.cat_sugg.is_empty() {
-        if let Some(r) = rect_of(Field::Category) {
-            let items: Vec<String> = e
-                .cat_sugg
-                .iter()
-                .map(|s| s.str("full_name").to_owned())
-                .collect();
-            if let Some(i) = dropdown(
-                ui,
-                order,
-                "category-suggestions",
-                r,
-                &items,
-                e.cat_hl,
-                "Category suggestion",
-            ) {
-                picked_cat = items.get(i).cloned();
-            }
+    if cat_focused
+        && !e.cat_sugg.is_empty()
+        && let Some(r) = rect_of(Field::Category)
+    {
+        let items: Vec<String> = e
+            .cat_sugg
+            .iter()
+            .map(|s| s.str("full_name").to_owned())
+            .collect();
+        if let Some(i) = dropdown(
+            ui,
+            order,
+            "category-suggestions",
+            r,
+            &items,
+            e.cat_hl,
+            "Category suggestion",
+        ) {
+            picked_cat = items.get(i).cloned();
         }
     }
     if let Some(s) = picked_payee {

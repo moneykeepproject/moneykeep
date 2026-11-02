@@ -157,10 +157,11 @@ pub(crate) fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiEr
             d.token.clear();
             d.error = None;
             d.done[1] = v.at("ok").as_bool() == Some(true);
-            if d.tunnel.is_empty() && v.str("suggest") == "existing" {
-                if let Some(t) = v.list("tunnels").first() {
-                    d.tunnel = t.str("id").to_owned();
-                }
+            if d.tunnel.is_empty()
+                && v.str("suggest") == "existing"
+                && let Some(t) = v.list("tunnels").first()
+            {
+                d.tunnel = t.str("id").to_owned();
             }
             if d.lan.is_empty() {
                 d.lan = v
@@ -741,11 +742,9 @@ fn finish(app: &mut App, ui: &mut Ui) {
             ));
             if ui.add(crate::theme::primary("Finish")).clicked() {
                 let erase = app.capture.setup.delete_token;
-                if erase {
-                    if let Err(e) = app.run("capture.forget_cloudflare_token", json!({})) {
-                        app.capture.setup.error = Some(e.display());
-                        return;
-                    }
+                if erase && let Err(e) = app.run("capture.forget_cloudflare_token", json!({})) {
+                    app.capture.setup.error = Some(e.display());
+                    return;
                 }
                 app.capture.setup.done[7] = true;
                 app.capture.setup.finished = Some(erase);

@@ -1646,21 +1646,21 @@ impl Registry {
                 call,
             } => {
                 let answer = call.as_ref().map(|_| cf_answer(responses.first()));
-                if let (Some(a), Some(call)) = (&answer, &call) {
-                    if !a.ok {
-                        let d = a.detail(call);
-                        self.setup_write(
-                            store,
-                            actor,
-                            "capture.setup_apply",
-                            json!({"step": format!("{step:?}"), "failed": true}),
-                            &|_, st| {
-                                st.detail(d.clone());
-                                Ok(())
-                            },
-                        )?;
-                        return Err(a.error(call));
-                    }
+                if let (Some(a), Some(call)) = (&answer, &call)
+                    && !a.ok
+                {
+                    let d = a.detail(call);
+                    self.setup_write(
+                        store,
+                        actor,
+                        "capture.setup_apply",
+                        json!({"step": format!("{step:?}"), "failed": true}),
+                        &|_, st| {
+                            st.detail(d.clone());
+                            Ok(())
+                        },
+                    )?;
+                    return Err(a.error(call));
                 }
                 let detail = match (&answer, &call) {
                     (Some(a), Some(call)) => Some(a.detail(call)),

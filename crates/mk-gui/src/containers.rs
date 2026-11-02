@@ -1519,7 +1519,7 @@ pub(crate) fn show_tooltip(ctx: &Context, rect: Rect, text: &str) {
                         .y
                         + 1.0,
                 enabled: true,
-                a11y: false,
+                a11y: true,
                 ..Default::default()
             },
             Sense::hover(),

@@ -987,6 +987,10 @@ impl Context {
             crate::Response::new(self, layer, id, rect, clip, Sense::hover(), enabled, None)
         })
     }
+    /// Widgets under the pointer (debugging aid).
+    pub fn with_hovered(&self) -> Vec<Id> {
+        self.with(|c| c.hovered.iter().copied().collect())
+    }
     pub fn frame_nr(&self) -> u64 {
         self.with(|c| c.frame)
     }

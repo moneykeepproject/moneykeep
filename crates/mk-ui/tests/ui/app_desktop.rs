@@ -594,7 +594,8 @@ fn app_desktop_at16_no_direct_sqlite() {
     .unwrap();
     // mobile-capture.md: mk-ui may also use the pure capture API crate; the capture
     // server's own inbox file is its only other SQLite user (never a book).
-    assert!(layering.contains("(\"mk-ui\", &[\"mk-capture-api\", \"mk-core\"])"));
+    // ui-slint.md: and the UI layer over Slint.
+    assert!(layering.contains("(\"mk-ui\", &[\"mk-capture-api\", \"mk-core\", \"mk-gui\"])"));
     assert!(layering.contains("(\"rusqlite\", &[\"mk-store\", \"moneykeep-server\"])"));
 }
 

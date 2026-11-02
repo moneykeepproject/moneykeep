@@ -1,10 +1,13 @@
 //! `moneykeep-app`: the MoneyKeep desktop app.
 //!
-//! This crate owns everything platform-specific: the window, native file dialogs,
+//! This crate owns everything platform-specific: the Slint window, native file dialogs,
 //! dropped files, the per-user config file and threads. All book logic is in
 //! registry commands, run on the backend's worker thread.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+// The immediate-mode UI layer over Slint, under a short name.
+extern crate mk_gui as gui;
 
 mod backend;
 mod config;
@@ -12,6 +15,8 @@ mod fonts;
 mod receipt_viewer;
 mod window;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -35,15 +40,15 @@ struct DesktopApp {
 }
 
 impl DesktopApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(ctx: &gui::Context) -> Self {
         let config = config::load();
-        mk_ui::theme::apply(&cc.egui_ctx, config.theme);
+        mk_ui::theme::apply(ctx, config.theme);
         let worker = backend::WorkerBackend::start();
         let watch_handle = worker.watch_handle();
         let mut app = App::new(Box::new(worker), config);
         app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
         // Text size and fonts before the first frame (no visible jump).
-        app.apply_startup_display(&cc.egui_ctx);
+        app.apply_startup_display(ctx);
         let book_path = review_start(&mut app);
         Self {
             app,
@@ -386,9 +391,9 @@ impl DesktopApp {
 impl DesktopApp {
     /// Remember the window's size, position and maximised state (saved at most
     /// once a second; also on exit).
-    fn track_window(&mut self, ctx: &egui::Context) {
+    fn track_window(&mut self, win: &slint::Window, ctx: &gui::Context) {
         let last = self.app.config.window.unwrap_or(window::DEFAULT);
-        let now = window::current(ctx, last);
+        let now = window::current(win, last);
         if self.app.config.window != Some(now) {
             self.app.config.window = Some(now);
             self.window_save.touch();
@@ -423,8 +428,10 @@ fn review_start(app: &mut App) -> Option<String> {
     Some(path)
 }
 
-impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl DesktopApp {
+    /// One frame: watched-folder reports, the UI, its requests, the window state,
+    /// and text copied to the clipboard.
+    fn frame(&mut self, ui: &mut gui::Ui, win: &slint::Window) {
         if let Some(rx) = &self.watch_rx {
             let msgs: Vec<String> = rx.try_iter().collect();
             for m in msgs {
@@ -437,10 +444,18 @@ impl eframe::App for DesktopApp {
         for ev in self.app.take_events() {
             self.handle(ev);
         }
-        self.track_window(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.track_window(win, &ctx);
+        for text in ctx.take_copied() {
+            if let Ok(mut c) = arboard::Clipboard::new() {
+                let _ = c.set_text(text);
+            }
+        }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    /// The window is closing: stop watching, save the config, remove temporary
+    /// copies.
+    fn exit(&mut self) {
         if let Some(stop) = self.watch_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -449,21 +464,30 @@ impl eframe::App for DesktopApp {
     }
 }
 
-/// The window as built before the saved size and position are applied: title, drag
-/// and drop, and MoneyKeep's own calculator icon for the window and taskbar
-/// (app-desktop.md revision 25), drawn by the UI crate at start-up. (The Windows
-/// executable's file icon is not embedded: that needs a resource compiler at build
-/// time, rc.exe or windres, which the Linux CI build does not have.)
-fn base_viewport() -> egui::ViewportBuilder {
+/// Largest file read when dropped onto the window.
+const MAX_DROPPED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A file dropped onto the window, read for the UI.
+fn dropped(path: std::path::PathBuf) -> gui::DroppedFile {
+    let bytes = match std::fs::metadata(&path) {
+        Ok(m) if m.len() > MAX_DROPPED_BYTES => Err("the file is too large".to_owned()),
+        Ok(_) => std::fs::read(&path).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    gui::DroppedFile { path, bytes }
+}
+
+/// The window title.
+const TITLE: &str = brand::PRODUCT;
+
+/// MoneyKeep's own calculator icon for the window and taskbar (app-desktop.md
+/// revision 25), drawn by the UI crate at start-up: RGBA pixels and the side
+/// length. (The Windows executable's file icon is not embedded: that needs a
+/// resource compiler at build time, rc.exe or windres, which the Linux CI build
+/// does not have.)
+fn window_icon() -> (Vec<u8>, u32) {
     let side = mk_ui::APP_ICON_SIZE;
-    egui::ViewportBuilder::default()
-        .with_title(brand::PRODUCT)
-        .with_drag_and_drop(true)
-        .with_icon(egui::IconData {
-            rgba: mk_ui::app_icon_rgba(side),
-            width: side,
-            height: side,
-        })
+    (mk_ui::app_icon_rgba(side), side)
 }
 
 /// `--version`: the product name and version.
@@ -472,7 +496,7 @@ fn version_text() -> String {
 }
 
 #[allow(clippy::print_stdout)]
-fn main() -> eframe::Result {
+fn main() -> Result<(), slint::PlatformError> {
     if std::env::args()
         .nth(1)
         .is_some_and(|a| a == "--version" || a == "-V")
@@ -480,36 +504,42 @@ fn main() -> eframe::Result {
         println!("{}", version_text());
         return Ok(());
     }
+    use slint::winit_030::{WinitWindowAccessor, winit};
+    let host = gui::Host::new()?;
+    host.ctx().set_title(TITLE);
     let saved = config::load().window.unwrap_or(window::DEFAULT);
-    let screens: Arc<std::sync::Mutex<Option<Vec<mk_ui::ScreenRect>>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let hook_screens = Arc::clone(&screens);
-    let options = eframe::NativeOptions {
-        viewport: base_viewport(),
-        // Runs as the window is created, once the screens are known.
-        window_builder: Some(Box::new(move |builder| {
-            let known = hook_screens
-                .lock()
-                .ok()
-                .and_then(|s| s.clone())
-                .unwrap_or_default();
-            window::restore(builder, &saved, &known)
-        })),
-        ..Default::default()
-    };
-    let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event()
-        .build()
-        .map_err(eframe::Error::WinitEventLoop)?;
-    let inner = eframe::create_native(
-        brand::PRODUCT,
-        options,
-        Box::new(|cc| Ok(Box::new(DesktopApp::new(cc)))),
-        &event_loop,
-    );
-    let mut app = window::WithScreens { inner, screens };
-    event_loop
-        .run_app(&mut app)
-        .map_err(eframe::Error::WinitEventLoop)
+    // The saved size now; position, minimum size and the off-screen fallback once
+    // the window exists and the screens are known.
+    window::apply(host.window(), &window::restore(&saved, &[]));
+    let app = Rc::new(RefCell::new(DesktopApp::new(host.ctx())));
+    let frame_app = Rc::clone(&app);
+    let frame_host = host.clone();
+    host.set_app(move |ui| frame_app.borrow_mut().frame(ui, frame_host.window()));
+    let exit_app = Rc::clone(&app);
+    host.window().on_close_requested(move || {
+        exit_app.borrow_mut().exit();
+        slint::CloseRequestResponse::HideWindow
+    });
+    let setup_host = host.clone();
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        let win = setup_host.window();
+        let known = window::screens(win);
+        window::apply(win, &window::restore(&saved, &known));
+        let (rgba, side) = window_icon();
+        win.with_winit_window(|w| {
+            w.set_window_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
+        });
+        // Files dropped onto the window go to the UI.
+        let drop_host = setup_host.clone();
+        win.on_winit_window_event(move |_, event| {
+            if let winit::event::WindowEvent::DroppedFile(path) = event {
+                drop_host.ctx().drop_file(dropped(path.clone()));
+                drop_host.schedule();
+            }
+            slint::winit_030::EventResult::Propagate
+        });
+    });
+    host.run()
 }
 
 /// Open a Cloudflare page in the default browser (phone capture setup,
@@ -538,52 +568,36 @@ fn open_link(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// app-desktop.md revision 30 test 182 (platform part): the desktop build has the
-    /// windowing layer's system clipboard (eframe `clipboard`, so egui-winit talks to
-    /// the OS clipboard through arboard, and smithay-clipboard on Wayland). Checked on
-    /// the workspace manifest and the lock file, as a headless test cannot reach the
-    /// operating system clipboard.
+    /// app-desktop.md revision 30 test 182 (platform part): the desktop build puts
+    /// copied text on the system clipboard through arboard (with Wayland support),
+    /// and Slint's text fields use the system clipboard themselves. Checked on the
+    /// manifests, as a headless test cannot reach the operating system clipboard.
     #[test]
     fn app_desktop_at182_system_clipboard_is_built_in() {
-        let manifest = include_str!("../../../Cargo.toml");
-        let eframe = manifest
+        let manifest = include_str!("../Cargo.toml");
+        let arboard = manifest
             .lines()
-            .find(|l| l.starts_with("eframe ="))
+            .find(|l| l.starts_with("arboard"))
             .unwrap_or_default();
-        assert!(eframe.contains("\"clipboard\""), "{eframe}");
-        let lock = include_str!("../../../Cargo.lock");
-        let winit = lock
-            .split("[[package]]")
-            .find(|p| p.contains("name = \"egui-winit\""))
-            .unwrap_or_default();
-        assert!(winit.contains("\"arboard\""), "{winit}");
-        assert!(winit.contains("\"smithay-clipboard\""), "{winit}");
+        assert!(arboard.contains("wayland-data-control"), "{arboard}");
     }
 
     /// branding.md AT10 (desktop part): the window title and `--version` say
     /// MoneyKeep.
     #[test]
     fn branding_at10_title_and_version() {
-        assert_eq!(base_viewport().title.as_deref(), Some("MoneyKeep"));
+        assert_eq!(TITLE, "MoneyKeep");
         assert_eq!(
             version_text(),
             format!("MoneyKeep {}", env!("CARGO_PKG_VERSION"))
         );
     }
 
-    /// app-desktop.md AT158: the window builder carries an icon of at least 256×256.
+    /// app-desktop.md AT158: the window gets an icon of at least 256×256.
     #[test]
     fn app_desktop_at158_window_icon_is_set() {
-        let builder = base_viewport();
-        let icon = builder.icon.as_ref();
-        assert!(icon.is_some(), "no window icon");
-        let icon = icon.map(|i| (i.width, i.height, i.rgba.len()));
-        assert!(
-            icon.is_some_and(|(w, h, n)| w >= 256 && h >= 256 && n == (w * h * 4) as usize),
-            "{icon:?}"
-        );
-        // The saved window state is applied on top and keeps the icon.
-        let restored = window::restore(builder, &window::DEFAULT, &[]);
-        assert!(restored.icon.is_some());
+        let (rgba, side) = window_icon();
+        assert!(side >= 256, "{side}");
+        assert_eq!(rgba.len(), (side * side * 4) as usize);
     }
 }

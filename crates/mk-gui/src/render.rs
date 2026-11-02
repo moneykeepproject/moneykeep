@@ -193,7 +193,11 @@ impl Renderer {
                 let clicks = it.click
                     || matches!(
                         it.kind,
-                        ItemKind::Button | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::Checkbox | ItemKind::Slider
+                        ItemKind::Button
+                            | ItemKind::LineEdit
+                            | ItemKind::TextEdit
+                            | ItemKind::Checkbox
+                            | ItemKind::Slider
                     );
                 handles.insert(
                     h,

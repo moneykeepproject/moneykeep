@@ -231,7 +231,12 @@ impl Host {
                     ..Default::default()
                 },
             );
-            let mut ui = Ui::new(self.ctx.clone(), Id::new("root"), LayerId::background(), screen);
+            let mut ui = Ui::new(
+                self.ctx.clone(),
+                Id::new("root"),
+                LayerId::background(),
+                screen,
+            );
             f(&mut ui);
             out = Some(self.ctx.end_frame());
             if !self.ctx.with(|c| c.discard) {
@@ -244,9 +249,11 @@ impl Host {
             self.ctx.set_handles(handles);
             self.ctx.with(|c| c.rebound = rebound);
             // Keys go to the window unless a text field has the focus.
-            let text_focus = self
-                .ctx
-                .with(|c| c.mem.focus.is_some_and(|f| c.mem.text_states.contains_key(&f)));
+            let text_focus = self.ctx.with(|c| {
+                c.mem
+                    .focus
+                    .is_some_and(|f| c.mem.text_states.contains_key(&f))
+            });
             if !text_focus {
                 self.window.invoke_focus_root();
             }

@@ -641,7 +641,9 @@ impl Node<'_> {
     pub fn toggled(&self) -> Option<crate::accesskit::Toggled> {
         use crate::accesskit::Toggled;
         let on = match self.role {
-            Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => Some(self.checked || self.selected),
+            Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => {
+                Some(self.checked || self.selected)
+            }
             _ if self.checkable => Some(self.selected),
             _ => None,
         };

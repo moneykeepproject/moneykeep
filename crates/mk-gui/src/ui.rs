@@ -887,8 +887,12 @@ impl Ui {
         let focused = self.ctx.memory(|m| m.focused() == Some(id));
         if focused && clickable && item.enabled {
             let accent = self.style.visuals.selection.stroke.color;
-            self.painter
-                .rect_stroke(rect.expand(1.0), 4.0, crate::style::Stroke::new(2.0, accent), crate::style::StrokeKind::Inside);
+            self.painter.rect_stroke(
+                rect.expand(1.0),
+                4.0,
+                crate::style::Stroke::new(2.0, accent),
+                crate::style::StrokeKind::Inside,
+            );
         }
         let enabled = item.enabled;
         let index = self.ctx.add_item(self.layer.index, item);

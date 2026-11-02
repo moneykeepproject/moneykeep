@@ -128,7 +128,12 @@ impl Widget for Label {
             underline: rich.underline,
             color,
             fill: rich.background.unwrap_or(Color32::TRANSPARENT),
-            align: Align::Min,
+            // Text in a justified layout follows its alignment (centred tile names).
+            align: if ui.layout.cross_justify || ui.layout.main_justify {
+                ui.layout.horizontal_align()
+            } else {
+                Align::Min
+            },
             wrap: wrapped,
             enabled: true,
             click: sense.click,

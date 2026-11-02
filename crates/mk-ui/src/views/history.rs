@@ -1,6 +1,6 @@
 //! History: the audit log in plain words, with Undo and Redo.
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::json;
 
 use super::widgets::Json;
@@ -20,8 +20,8 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         .read("history.list", json!({"limit": 200}))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("history").striped(true).show(ui, |ui| {
+    gui::ScrollArea::vertical().show(ui, |ui| {
+        gui::Grid::new("history").striped(true).show(ui, |ui| {
             for t in ["When", "Who", "What"] {
                 ui.label(RichText::new(t).strong());
             }

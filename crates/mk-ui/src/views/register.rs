@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use egui::{Id, Key, Modifiers, RichText, Sense, Ui};
+use gui::{Id, Key, Modifiers, RichText, Sense, Ui};
 use mk_core::{Date, Decimal};
 use serde_json::{Value, json};
 
@@ -376,16 +376,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     // The header line: + New at its far right (revision 24), the rest wrapping in
     // the width left of it.
     let mut new_clicked = false;
-    let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+    let line = gui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(line, gui::Layout::right_to_left(gui::Align::Min), |ui| {
         new_clicked = ui
             .add(crate::theme::primary("+ New"))
             .on_hover_text("Add a transaction (Ctrl+N)")
             .clicked();
-        let rest = egui::vec2(ui.available_width(), line.y);
+        let rest = gui::vec2(ui.available_width(), line.y);
         ui.allocate_ui_with_layout(
             rest,
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            gui::Layout::left_to_right(gui::Align::Center).with_main_wrap(true),
             |ui| header_controls(app, ui, &header),
         );
     });
@@ -434,9 +434,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     );
     // The bar is always there (solid, revision 27), so its gutter is reserved from
     // the first frame (revision 9).
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = gui::ScrollArea::vertical()
         .id_salt(("register", account))
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .scroll_bar_visibility(gui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .max_height(max_h)
         .auto_shrink([false, false]);
     if let Some(to) = app.register.scroll_to.take() {
@@ -493,7 +493,7 @@ fn header_controls(app: &mut App, ui: &mut Ui, header: &Value) {
     ui.separator();
     let f = ui
         .add(
-            egui::TextEdit::singleline(&mut app.register.filter)
+            gui::TextEdit::singleline(&mut app.register.filter)
                 .desired_width(160.0)
                 .hint_text("Filter"),
         )
@@ -556,7 +556,7 @@ fn load_vendors(app: &mut App) {
 }
 
 /// The Vendor picker of an expense row.
-fn vendor_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, i: usize, r: &Value) {
+fn vendor_cell(app: &mut App, ui: &mut Ui, rect: gui::Rect, i: usize, r: &Value) {
     let other = r.at("other");
     let expense = other.str("kind") == "split"
         || account_type(&app.register.accounts, other.str("account")) == "expense";
@@ -573,7 +573,7 @@ fn vendor_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, i: usize, r: &Value
     let mut picked: Option<String> = None;
     let vendors = app.register.vendors.clone();
     crate::layout::put(ui, rect, Align::Left, |ui| {
-        egui::ComboBox::from_id_salt(("register-vendor", txn.as_str()))
+        gui::ComboBox::from_id_salt(("register-vendor", txn.as_str()))
             .selected_text(if current.is_empty() {
                 "—"
             } else {
@@ -658,20 +658,20 @@ fn amount_widths(ui: &Ui, st: &RegisterState) -> (f32, f32) {
 }
 
 fn header_row(ui: &mut Ui, cols: &[Col], spans: &[(f32, f32)]) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(gui::vec2(ui.available_width(), 22.0), Sense::hover());
     for (c, span) in cols.iter().zip(spans) {
         let cell = crate::layout::cell(rect, *span);
         crate::layout::put(ui, cell, c.align, |ui| {
-            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+            ui.add(gui::Label::new(RichText::new(c.title).strong()).truncate())
         });
     }
 }
 
 /// A truncating text cell with the full text as a tooltip.
-fn text_cell(ui: &mut Ui, rect: egui::Rect, align: Align, text: RichText, full: &str) {
+fn text_cell(ui: &mut Ui, rect: gui::Rect, align: Align, text: RichText, full: &str) {
     // Not selectable: a click anywhere on a row belongs to the row.
     let resp = crate::layout::put(ui, rect, align, |ui| {
-        ui.add(egui::Label::new(text).truncate().selectable(false))
+        ui.add(gui::Label::new(text).truncate().selectable(false))
     });
     if !full.is_empty() {
         resp.on_hover_text(full);
@@ -703,7 +703,7 @@ fn row_ui(
     let amount = r.str("amount").to_owned();
     let increase = r.at("increase").as_bool() == Some(true);
     let selected = app.register.selected == Some(i);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(ui.available_width(), h), Sense::click());
     if selected {
         ui.painter()
             .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
@@ -744,13 +744,13 @@ fn row_ui(
     // Rows with receipts carry a small paperclip at the payee's right (revision 28).
     let receipts = r.at("receipts").as_u64().unwrap_or(0) > 0;
     let payee_rect = cell(2);
-    let clip = ui.text_style_height(&egui::TextStyle::Body);
+    let clip = ui.text_style_height(&gui::TextStyle::Body);
     let (text_rect, at) = crate::views::receipts::clip_rects(payee_rect, clip, receipts);
     text_cell(ui, text_rect, Align::Left, style(&payee_text), &tip);
     if receipts {
         let id = ui.scope_id().with(("has-receipts", i));
         let hint = ui.interact(at, id, Sense::hover());
-        hint.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Has receipts"));
+        hint.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, "Has receipts"));
         crate::views::icons::paint(
             ui.painter(),
             at,
@@ -800,7 +800,7 @@ fn row_ui(
         r.str("balance"),
         if receipts { ", has receipts" } else { "" }
     );
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &summary));
+    resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Button, true, selected, &summary));
     // A click (or double-click) on any row opens it in the pop-up (revision 24),
     // starting in the field of the clicked column.
     if (resp.clicked() || resp.double_clicked()) && app.register.popup.is_none() {
@@ -1083,7 +1083,7 @@ fn after_field(
     e: &mut Entry,
     ui: &Ui,
     f: Field,
-    resp: &egui::Response,
+    resp: &gui::Response,
     save: &mut bool,
     cancel: &mut bool,
 ) {
@@ -1220,8 +1220,8 @@ fn suggestions(
     app: &mut App,
     e: &mut Entry,
     ui: &mut Ui,
-    rects: &[(Field, egui::Rect)],
-    order: egui::Order,
+    rects: &[(Field, gui::Rect)],
+    order: gui::Order,
 ) {
     let account = app.register.account.clone();
     let last = e.last_focus;
@@ -1313,19 +1313,19 @@ fn suggestions(
 /// A list floating directly under `anchor`; returns the clicked index.
 fn dropdown(
     ui: &Ui,
-    order: egui::Order,
+    order: gui::Order,
     id: &str,
-    anchor: egui::Rect,
+    anchor: gui::Rect,
     items: &[String],
     hl: Option<usize>,
     name: &str,
 ) -> Option<usize> {
     let mut picked = None;
-    egui::Area::new(egui::Id::unique(("dropdown", id)))
+    gui::Area::new(gui::Id::unique(("dropdown", id)))
         .order(order)
         .fixed_pos(anchor.left_bottom())
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            gui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(anchor.width());
                 for (i, text) in items.iter().take(8).enumerate() {
                     let resp = ui
@@ -1410,7 +1410,7 @@ fn error_field(msg: &str) -> Option<Field> {
 
 fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
     if let Some(txn) = app.register.confirm_delete.clone() {
-        egui::Modal::new(Id::unique("confirm-delete")).show(ui.ctx(), |ui| {
+        gui::Modal::new(Id::unique("confirm-delete")).show(ui.ctx(), |ui| {
             ui.label("Delete this transaction? You can undo it afterwards.");
             ui.horizontal(|ui| {
                 if ui.button("Delete transaction").clicked() {
@@ -1428,7 +1428,7 @@ fn confirm_dialogs(app: &mut App, ui: &mut Ui) {
     }
     if let Some((txn, mut date)) = app.register.reverse.clone() {
         let mut close = false;
-        egui::Modal::new(Id::unique("reverse")).show(ui.ctx(), |ui| {
+        gui::Modal::new(Id::unique("reverse")).show(ui.ctx(), |ui| {
             ui.label("Create a reversing transaction dated:");
             let w = widgets::date_width(ui);
             widgets::date_field(ui, "Reversal date", &mut date, w);
@@ -1509,7 +1509,7 @@ fn load_scheduled(app: &mut App, account: &str) {
 }
 
 fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans: &[(f32, f32)]) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(ui.available_width(), h), Sense::click());
     if app.register.scheduled_selected == Some(k) {
         ui.painter()
             .rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
@@ -1579,7 +1579,7 @@ fn scheduled_row(app: &mut App, ui: &mut Ui, k: usize, o: &Value, h: f32, spans:
         },
         o.str("balance")
     );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Row, true, label.clone()));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Row, true, label.clone()));
     if resp.clicked() {
         app.register.scheduled_selected = Some(k);
         app.register.selected = None;

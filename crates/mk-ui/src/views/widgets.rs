@@ -1,6 +1,6 @@
 //! Small shared widgets and helpers.
 
-use egui::{Align, Color32, Layout, RichText, Sense, Ui};
+use gui::{Align, Color32, Layout, RichText, Sense, Ui};
 use serde_json::Value;
 
 use crate::fmt;
@@ -37,9 +37,9 @@ impl Json for Value {
 }
 
 /// A labelled single-line text field whose accessible name is `name`.
-pub(crate) fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> egui::Response {
+pub(crate) fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> gui::Response {
     ui.add(
-        egui::TextEdit::singleline(text)
+        gui::TextEdit::singleline(text)
             .desired_width(width)
             .hint_text(name),
     )
@@ -47,10 +47,10 @@ pub(crate) fn field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> e
 }
 
 /// A label for a form row followed by its field.
-pub(crate) fn form_row(ui: &mut Ui, name: &str, text: &mut String) -> egui::Response {
+pub(crate) fn form_row(ui: &mut Ui, name: &str, text: &mut String) -> gui::Response {
     ui.horizontal(|ui| {
         let l = ui.label(name);
-        ui.add(egui::TextEdit::singleline(text).desired_width(220.0))
+        ui.add(gui::TextEdit::singleline(text).desired_width(220.0))
             .labelled_by(l.id)
     })
     .inner
@@ -69,34 +69,34 @@ fn amount_text(ui: &Ui, text: &str, voided: bool) -> RichText {
 }
 
 /// A right-aligned amount in its own right-to-left area.
-pub(crate) fn amount(ui: &mut Ui, text: &str) -> egui::Response {
+pub(crate) fn amount(ui: &mut Ui, text: &str) -> gui::Response {
     let rich = amount_text(ui, text, false);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(rich))
         .inner
 }
 
 /// An amount label for a cell that already lays out right to left.
-pub(crate) fn amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Response {
+pub(crate) fn amount_label(ui: &mut Ui, text: &str, voided: bool) -> gui::Response {
     let rich = amount_text(ui, text, voided);
-    ui.add(egui::Label::new(rich).truncate().selectable(false))
+    ui.add(gui::Label::new(rich).truncate().selectable(false))
 }
 
 /// An unsigned amount in a direction column (Spent, Charge, …): no colour,
 /// struck through and muted when voided.
-pub(crate) fn plain_amount_label(ui: &mut Ui, text: &str, voided: bool) -> egui::Response {
+pub(crate) fn plain_amount_label(ui: &mut Ui, text: &str, voided: bool) -> gui::Response {
     let mut rich = RichText::new(fmt::group(text)).monospace();
     if voided {
         rich = rich.strikethrough().color(muted(ui));
     }
-    ui.add(egui::Label::new(rich).truncate().selectable(false))
+    ui.add(gui::Label::new(rich).truncate().selectable(false))
 }
 
 /// The reconcile status mark: empty, half-filled or filled circle, with an
 /// accessible label.
-pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
+pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> gui::Response {
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(16.0, 16.0), Sense::hover());
     let color = ui.visuals().text_color();
-    let stroke = egui::Stroke::new(1.5, color);
+    let stroke = gui::Stroke::new(1.5, color);
     let c = rect.center();
     let p = ui.painter();
     match state {
@@ -105,7 +105,7 @@ pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> egui::Response {
         }
         "c" => {
             p.circle_stroke(c, 5.0, stroke);
-            let half = egui::Rect::from_min_max(rect.left_top(), egui::pos2(c.x, rect.bottom()));
+            let half = gui::Rect::from_min_max(rect.left_top(), gui::pos2(c.x, rect.bottom()));
             p.with_clip_rect(half).circle_filled(c, 5.0, color);
         }
         _ => {
@@ -113,21 +113,21 @@ pub(crate) fn status_mark(ui: &mut Ui, state: &str) -> egui::Response {
         }
     }
     let label = status_word(state);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, label));
     resp
 }
 
 /// A small clock marking a scheduled (not yet entered) row.
-pub(crate) fn clock_mark(ui: &mut Ui) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
+pub(crate) fn clock_mark(ui: &mut Ui) -> gui::Response {
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(16.0, 16.0), Sense::hover());
     let color = muted(ui);
-    let stroke = egui::Stroke::new(1.3, color);
+    let stroke = gui::Stroke::new(1.3, color);
     let c = rect.center();
     let p = ui.painter();
     p.circle_stroke(c, 6.0, stroke);
-    p.line_segment([c, c + egui::vec2(0.0, -4.0)], stroke);
-    p.line_segment([c, c + egui::vec2(3.0, 0.0)], stroke);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "scheduled"));
+    p.line_segment([c, c + gui::vec2(0.0, -4.0)], stroke);
+    p.line_segment([c, c + gui::vec2(3.0, 0.0)], stroke);
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, "scheduled"));
     resp
 }
 
@@ -142,18 +142,18 @@ pub(crate) fn status_word(state: &str) -> &'static str {
 /// An invisible accessibility note: a summary for screen readers (and tests) where
 /// the visible layout spreads the information over several widgets.
 pub(crate) fn a11y_note(ui: &mut Ui, text: &str) {
-    let (_, resp) = ui.allocate_exact_size(egui::vec2(0.0, 0.0), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, text));
+    let (_, resp) = ui.allocate_exact_size(gui::vec2(0.0, 0.0), Sense::hover());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, text));
 }
 
 /// A short error line in muted red.
-pub(crate) fn error_text(ui: &mut Ui, text: &str) -> egui::Response {
+pub(crate) fn error_text(ui: &mut Ui, text: &str) -> gui::Response {
     ui.label(RichText::new(text).color(theme::decrease_color(ui.visuals().dark_mode)))
 }
 
 /// A chip (rounded tag) at the normal text size with a subtle background, one
 /// colour per kind.
-pub(crate) fn chip(ui: &mut Ui, text: &str) -> egui::Response {
+pub(crate) fn chip(ui: &mut Ui, text: &str) -> gui::Response {
     let dark = ui.visuals().dark_mode;
     let (light_bg, dark_bg) = match text {
         "New" => (
@@ -181,11 +181,11 @@ pub(crate) fn chip(ui: &mut Ui, text: &str) -> egui::Response {
             Color32::from_rgb(0x30, 0x2D, 0x2A),
         ),
     };
-    egui::Frame::new()
+    gui::Frame::new()
         .fill(if dark { dark_bg } else { light_bg })
         .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(6, 0))
-        .show(ui, |ui| ui.add(egui::Label::new(text).truncate()))
+        .inner_margin(gui::Margin::symmetric(6, 0))
+        .show(ui, |ui| ui.add(gui::Label::new(text).truncate()))
         .inner
 }
 
@@ -201,31 +201,31 @@ pub(crate) fn muted(ui: &Ui) -> Color32 {
 
 /// A table header row: each column's title in bold, aligned like its cells.
 pub(crate) fn header_row(ui: &mut Ui, cols: &[crate::layout::Col], spans: &[(f32, f32)]) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(gui::vec2(ui.available_width(), 22.0), Sense::hover());
     for (c, span) in cols.iter().zip(spans) {
         crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
-            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+            ui.add(gui::Label::new(RichText::new(c.title).strong()).truncate())
         });
     }
 }
 
 /// Allocate one table row of height `h` across the full width.
-pub(crate) fn row_rect(ui: &mut Ui, h: f32, sense: Sense) -> (egui::Rect, egui::Response) {
-    ui.allocate_exact_size(egui::vec2(ui.available_width(), h), sense)
+pub(crate) fn row_rect(ui: &mut Ui, h: f32, sense: Sense) -> (gui::Rect, gui::Response) {
+    ui.allocate_exact_size(gui::vec2(ui.available_width(), h), sense)
 }
 
 /// A truncating text cell; the full text is the tooltip.
 pub(crate) fn text_cell(
     ui: &mut Ui,
-    rect: egui::Rect,
+    rect: gui::Rect,
     align: crate::layout::Align,
     text: impl Into<RichText>,
     full: &str,
-) -> egui::Response {
+) -> gui::Response {
     let text: RichText = text.into();
     // Not selectable: a click on a cell belongs to its row.
     let resp = crate::layout::put(ui, rect, align, |ui| {
-        ui.add(egui::Label::new(text).truncate().selectable(false))
+        ui.add(gui::Label::new(text).truncate().selectable(false))
     });
     if full.is_empty() {
         resp
@@ -235,7 +235,7 @@ pub(crate) fn text_cell(
 }
 
 /// The cell rect of column `k` in a row.
-pub(crate) fn cell_of(row: egui::Rect, spans: &[(f32, f32)], k: usize) -> egui::Rect {
+pub(crate) fn cell_of(row: gui::Rect, spans: &[(f32, f32)], k: usize) -> gui::Rect {
     crate::layout::cell(row, spans.get(k).copied().unwrap_or((0.0, 0.0)))
 }
 
@@ -246,7 +246,7 @@ pub(crate) fn cleaned_marker(ui: &mut Ui, notes: &[Value]) {
     if lines.is_empty() {
         return;
     }
-    ui.add(egui::Label::new(RichText::new("cleaned").small().color(muted(ui))).selectable(false))
+    ui.add(gui::Label::new(RichText::new("cleaned").small().color(muted(ui))).selectable(false))
         .on_hover_text(lines.join("\n"));
 }
 
@@ -254,7 +254,7 @@ pub(crate) fn cleaned_marker(ui: &mut Ui, notes: &[Value]) {
 /// the same name, so screen readers (and tests) find one node per field.
 pub(crate) fn form_label(ui: &mut Ui, text: &str) {
     let color = ui.visuals().text_color();
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = gui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
@@ -265,7 +265,7 @@ pub(crate) const GUIDE_KEY: &str = "mk-date-guide";
 
 /// Where the last painted date-format guide is kept (tests read it; it is never part of
 /// a field's value).
-pub(crate) fn guide_id(field: egui::Id) -> egui::Id {
+pub(crate) fn guide_id(field: gui::Id) -> gui::Id {
     field.with("date-guide")
 }
 
@@ -278,8 +278,8 @@ pub(crate) fn date_edit(
     ui: &mut Ui,
     text: &mut String,
     width: f32,
-    id: Option<egui::Id>,
-) -> egui::Response {
+    id: Option<gui::Id>,
+) -> gui::Response {
     date_edit_with(ui, text, width, id, true, |e| e)
 }
 
@@ -289,12 +289,12 @@ pub(crate) fn date_edit_with(
     ui: &mut Ui,
     text: &mut String,
     width: f32,
-    id: Option<egui::Id>,
+    id: Option<gui::Id>,
     own_error: bool,
-    tweak: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
-) -> egui::Response {
+    tweak: impl FnOnce(gui::TextEdit<'_>) -> gui::TextEdit<'_>,
+) -> gui::Response {
     let style = fmt::date_style();
-    let mut edit = egui::TextEdit::singleline(text)
+    let mut edit = gui::TextEdit::singleline(text)
         .desired_width(width)
         .hint_text(style.pattern());
     if let Some(id) = id {
@@ -309,13 +309,13 @@ pub(crate) fn date_edit_with(
         .filter(|g| !g.is_empty());
     let mut shown = String::new();
     if let Some(rest) = guide {
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = gui::TextStyle::Body.resolve(ui.style());
         let color = muted(ui);
         let galley = ui.painter().layout_no_wrap(rest.to_owned(), font, color);
-        let pos = out.galley_pos + egui::vec2(out.galley.size().x, 0.0);
+        let pos = out.galley_pos + gui::vec2(out.galley.size().x, 0.0);
         // Inside the field's text area (the edit's default margin is 4 points).
-        let area = resp.rect.shrink2(egui::vec2(4.0, 0.0));
-        if egui::Rect::from_min_size(pos, galley.size()).max.x <= area.max.x {
+        let area = resp.rect.shrink2(gui::vec2(4.0, 0.0));
+        if gui::Rect::from_min_size(pos, galley.size()).max.x <= area.max.x {
             ui.painter().with_clip_rect(area).galley(pos, galley, color);
             rest.clone_into(&mut shown);
         }
@@ -323,7 +323,7 @@ pub(crate) fn date_edit_with(
     let gid = guide_id(resp.id);
     if resp.has_focus() {
         // The focused field's guide, under a fixed key (tests read it).
-        let last = egui::Id::unique(GUIDE_KEY);
+        let last = gui::Id::unique(GUIDE_KEY);
         let s = shown.clone();
         ui.data_mut(|d| d.insert_temp(last, s));
     }
@@ -357,7 +357,7 @@ pub(crate) fn date_edit_with(
 
 /// A labelled date field whose accessible name is `name` (the date counterpart of
 /// [`field`]).
-pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> egui::Response {
+pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String, width: f32) -> gui::Response {
     date_edit(ui, text, width, None).accessible_name(name)
 }
 

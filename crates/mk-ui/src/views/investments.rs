@@ -4,7 +4,7 @@
 //! Shown only while the `investments` module is on. Every number comes from a
 //! command; the UI only collects text.
 
-use egui::{Id, RichText, Sense, Ui};
+use gui::{Id, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -237,7 +237,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         for (i, t) in ["Holdings", "Activity"].iter().enumerate() {
             let selected = app.inv.tab == i;
             let resp = ui.selectable_label(selected, *t);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *t));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, *t));
             if resp.clicked() {
                 app.inv.tab = i;
             }
@@ -340,7 +340,7 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
             row.str("quantity"),
             row.str("market_value")
         );
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &summary));
         if resp.clicked() {
             app.inv.lots_modal = Some((account.to_owned(), row.str("symbol").to_owned()));
         }
@@ -398,7 +398,7 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
     if newest_first {
         rows.reverse();
     }
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt(("activity", account, newest_first))
         .auto_shrink([false, true])
         .stick_to_bottom(!newest_first)
@@ -460,7 +460,7 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                     r.str("shares"),
                     r.str("cash")
                 );
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+                resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &summary));
                 // A click opens the edit form (revision 24: always, as if the
                 // old Edit with Pop-Up setting were on).
                 if resp.clicked()
@@ -674,14 +674,14 @@ const FIELD_W: f32 = 300.0;
 
 /// A form input: plain hint, accessible name, numbers right-aligned in the number
 /// font.
-fn input(ui: &mut Ui, name: &str, hint: &str, text: &mut String, numeric: bool) -> egui::Response {
-    let mut e = egui::TextEdit::singleline(text)
+fn input(ui: &mut Ui, name: &str, hint: &str, text: &mut String, numeric: bool) -> gui::Response {
+    let mut e = gui::TextEdit::singleline(text)
         .hint_text(hint)
         .desired_width(FIELD_W);
     if numeric {
         e = e
-            .align(egui::Align2::RIGHT_CENTER)
-            .font(egui::TextStyle::Monospace);
+            .align(gui::Align2::RIGHT_CENTER)
+            .font(gui::TextStyle::Monospace);
     }
     ui.add(e).accessible_name(name)
 }
@@ -693,7 +693,7 @@ fn mono(text: impl Into<String>) -> RichText {
 
 /// A number in a grid cell: number font, right-aligned.
 fn num_label(ui: &mut Ui, text: &str) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
         ui.label(RichText::new(text).monospace());
     });
 }
@@ -962,18 +962,18 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     let max_h = crate::layout::form_max_height(screen_h);
     let ready = f.preview.is_some();
     // Anchored by its top edge: the form does not move as its content grows.
-    let area = egui::Modal::default_area(Id::unique("inv-action-form"))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
-    egui::Modal::new(Id::unique("inv-action-form"))
+    let area = gui::Modal::default_area(Id::unique("inv-action-form"))
+        .anchor(gui::Align2::CENTER_TOP, gui::vec2(0.0, top));
+    gui::Modal::new(Id::unique("inv-action-form"))
         .area(area)
         .show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             ui.heading(title);
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt("inv-form-scroll")
                 .max_height(max_h)
                 .show(ui, |ui| {
-                    egui::Grid::new("inv-form-grid")
+                    gui::Grid::new("inv-form-grid")
                         .num_columns(2)
                         .spacing([12.0, 6.0])
                         .show(ui, |ui| {
@@ -996,7 +996,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                                                 || "Choose a security".to_owned(),
                                                 |(_, l)| l.clone(),
                                             );
-                                        egui::ComboBox::from_id_salt("inv-form-security")
+                                        gui::ComboBox::from_id_salt("inv-form-security")
                                             .width(FIELD_W)
                                             .selected_text(chosen)
                                             .show_ui(ui, |ui| {
@@ -1187,7 +1187,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         void = true;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
@@ -1197,7 +1197,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 });
             });
         });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ui.input(|i| i.key_pressed(gui::Key::Escape)) {
         cancel = true;
     }
     if create_security {
@@ -1259,7 +1259,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 fn combo(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) {
-    egui::ComboBox::from_id_salt(("inv", label))
+    gui::ComboBox::from_id_salt(("inv", label))
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, t) in items.iter().enumerate() {
@@ -1292,14 +1292,14 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
         }
     });
     if f.choose {
-        egui::Grid::new("inv-lot-choice")
+        gui::Grid::new("inv-lot-choice")
             .min_col_width(LOT_COL_W)
             .spacing([LOT_COL_GAP, 4.0])
             .num_columns(4)
             .show(ui, |ui| {
                 ui.label(RichText::new("Acquired").strong());
                 for t in ["Shares", "Basis", "Shares to sell"] {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                         ui.label(RichText::new(t).strong());
                     });
                 }
@@ -1309,11 +1309,11 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
                     num_label(ui, &r.2);
                     num_label(ui, &fmt::group(&r.3));
                     ui.add(
-                        egui::TextEdit::singleline(&mut r.4)
+                        gui::TextEdit::singleline(&mut r.4)
                             .hint_text("0")
                             .desired_width(100.0)
-                            .align(egui::Align2::RIGHT_CENTER)
-                            .font(egui::TextStyle::Monospace),
+                            .align(gui::Align2::RIGHT_CENTER)
+                            .font(gui::TextStyle::Monospace),
                     )
                     .accessible_name(format!("Sell from lot {}", r.1));
                     ui.end_row();
@@ -1327,19 +1327,19 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
     if d.is_null() {
         return;
     }
-    egui::Grid::new("inv-lot-preview")
+    gui::Grid::new("inv-lot-preview")
         .min_col_width(LOT_COL_W)
         .spacing([LOT_COL_GAP, 4.0])
         .num_columns(5)
         .show(ui, |ui| {
             ui.label(RichText::new("Acquired").strong());
             for t in ["Shares", "Basis"] {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                     ui.label(RichText::new(t).strong());
                 });
             }
             ui.label(RichText::new("Term").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                 ui.label(RichText::new("Gain").strong());
             });
             ui.end_row();
@@ -1402,10 +1402,10 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
         json!({"account": account, "security": symbol, "as_of": as_of}),
     );
     let mut close = false;
-    egui::Modal::new(Id::unique("inv-lots")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("inv-lots")).show(ui.ctx(), |ui| {
         ui.heading(format!("Lots of {symbol}"));
         if let Some(d) = &data {
-            egui::Grid::new("inv-lots-grid")
+            gui::Grid::new("inv-lots-grid")
                 .min_col_width(LOT_COL_W)
                 .spacing([LOT_COL_GAP, 4.0])
                 .num_columns(6)
@@ -1440,7 +1440,7 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
             close = true;
         }
     });
-    if close || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || ui.input(|i| i.key_pressed(gui::Key::Escape)) {
         app.inv.lots_modal = None;
     }
 }
@@ -1474,7 +1474,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         }
         let sel = app.inv.selected_security.clone();
         if ui
-            .add_enabled(sel.is_some(), egui::Button::new("Edit…"))
+            .add_enabled(sel.is_some(), gui::Button::new("Edit…"))
             .clicked()
         {
             if let Some(s) = list.iter().find(|s| Some(s.str("id").to_owned()) == sel) {
@@ -1552,7 +1552,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         widgets::text_cell(ui, cell(4), Align::Right, mono(lp.as_str()), "");
         widgets::text_cell(ui, cell(5), Align::Right, mono(s.str("shares")), "");
         let summary = format!("Security {} {}", s.str("symbol"), s.str("name"));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &summary));
         if resp.clicked() {
             app.inv.selected_security = Some(id);
         }
@@ -1565,7 +1565,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
                 .read("price.list", json!({"security": sel}))
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default();
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt("price-history")
                 .max_height(200.0)
                 .show(ui, |ui| {
@@ -1590,13 +1590,13 @@ fn security_form(app: &mut App, ui: &mut Ui) {
     };
     let mut save = false;
     let mut cancel = false;
-    egui::Modal::new(Id::unique("security-form")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("security-form")).show(ui.ctx(), |ui| {
         ui.heading(if f.editing.is_some() {
             "Edit security"
         } else {
             "New security"
         });
-        egui::Grid::new("security-grid")
+        gui::Grid::new("security-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1662,26 +1662,24 @@ fn prices_dialog(app: &mut App, ui: &mut Ui) {
     let mut save = false;
     let mut cancel = false;
     let error = app.inv.prices_error.clone();
-    egui::Modal::new(Id::unique("update-prices")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("update-prices")).show(ui.ctx(), |ui| {
         ui.heading("Update prices");
         if rows.is_empty() {
             ui.label("No security is held.");
         }
-        egui::Grid::new("prices-grid")
-            .num_columns(3)
-            .show(ui, |ui| {
-                for t in ["Security", "Date", "Price"] {
-                    ui.label(RichText::new(t).strong());
-                }
+        gui::Grid::new("prices-grid").num_columns(3).show(ui, |ui| {
+            for t in ["Security", "Date", "Price"] {
+                ui.label(RichText::new(t).strong());
+            }
+            ui.end_row();
+            for (sym, date, price) in rows.iter_mut() {
+                ui.label(sym.as_str());
+                let w = widgets::date_width(ui).max(100.0);
+                widgets::date_field(ui, &format!("Price date {sym}"), date, w);
+                widgets::field(ui, &format!("Price {sym}"), price, 100.0);
                 ui.end_row();
-                for (sym, date, price) in rows.iter_mut() {
-                    ui.label(sym.as_str());
-                    let w = widgets::date_width(ui).max(100.0);
-                    widgets::date_field(ui, &format!("Price date {sym}"), date, w);
-                    widgets::field(ui, &format!("Price {sym}"), price, 100.0);
-                    ui.end_row();
-                }
-            });
+            }
+        });
         if let Some(e) = &error {
             widgets::error_text(ui, e);
         }

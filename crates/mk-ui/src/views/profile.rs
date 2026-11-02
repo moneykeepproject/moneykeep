@@ -1,7 +1,7 @@
 //! Settings → Book (app-desktop.md revision 26): the book's name, description, icon
 //! and tile colour, with a live preview tile. Every change is a `book.*` command.
 
-use egui::Ui;
+use gui::Ui;
 use serde_json::{Value, json};
 
 use super::recent::{COLORS, SYMBOLS, TileIcon};
@@ -21,7 +21,7 @@ pub(crate) struct ProfileState {
     /// Refusals, per field ("name", "description", "icon", "picture", "color").
     errors: Vec<(&'static str, String)>,
     /// The preview's picture for a generation.
-    preview: Option<(u64, egui::TextureHandle)>,
+    preview: Option<(u64, gui::TextureHandle)>,
 }
 
 impl std::fmt::Debug for ProfileState {
@@ -101,19 +101,19 @@ fn text_field(
 ) -> Option<String> {
     let mut text = draft(app, field).unwrap_or_else(|| current.to_owned());
     let edit = if multiline {
-        egui::TextEdit::multiline(&mut text)
+        gui::TextEdit::multiline(&mut text)
             .desired_rows(3)
             .desired_width(320.0)
             // Enter saves; the description is a single paragraph.
             .return_key(None)
     } else {
-        egui::TextEdit::singleline(&mut text).desired_width(if limit <= 2 { 48.0 } else { 320.0 })
+        gui::TextEdit::singleline(&mut text).desired_width(if limit <= 2 { 48.0 } else { 320.0 })
     };
     let resp = ui.add(edit.char_limit(limit)).accessible_name(label);
     if resp.changed() {
         set_draft(app, field, text.clone());
     }
-    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(gui::Key::Enter));
     if (resp.lost_focus() || enter) && text != current {
         if enter && multiline {
             resp.surrender_focus();
@@ -143,7 +143,7 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
         });
         ui.add_space(24.0);
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new("Preview").strong());
+            ui.label(gui::RichText::new("Preview").strong());
             preview(app, ui, &info, &tile);
         });
     });
@@ -284,7 +284,7 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &super::recent::T
                 }
                 let has_image = info.at("icon").str("kind") == "image";
                 if ui
-                    .add_enabled(has_image, egui::Button::new("Remove picture"))
+                    .add_enabled(has_image, gui::Button::new("Remove picture"))
                     .clicked()
                     && save(app, "picture", "book.clear_icon_image", json!({}))
                 {
@@ -303,21 +303,16 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &super::recent::T
 }
 
 /// A symbol as a toggle button (accessible name: the symbol's plain name).
-fn symbol_button(ui: &mut Ui, symbol: &str, on: bool) -> egui::Response {
+fn symbol_button(ui: &mut Ui, symbol: &str, on: bool) -> gui::Response {
     let side = 40.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
     let name = plain(symbol);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+    resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Button, true, on, &name));
     let visuals = ui.visuals().clone();
     let painter = ui.painter();
     if on {
         painter.rect_filled(rect, 6.0, visuals.selection.bg_fill);
-        painter.rect_stroke(
-            rect,
-            6.0,
-            visuals.selection.stroke,
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_stroke(rect, 6.0, visuals.selection.stroke, gui::StrokeKind::Inside);
     } else if resp.hovered() {
         painter.rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
     }
@@ -326,7 +321,7 @@ fn symbol_button(ui: &mut Ui, symbol: &str, on: bool) -> egui::Response {
             rect.expand(1.0),
             6.0,
             visuals.selection.stroke,
-            egui::StrokeKind::Outside,
+            gui::StrokeKind::Outside,
         );
     }
     super::tiles::paint_symbol(painter, rect.shrink(8.0), symbol, visuals.text_color());
@@ -334,10 +329,10 @@ fn symbol_button(ui: &mut Ui, symbol: &str, on: bool) -> egui::Response {
 }
 
 /// A colour swatch as a toggle button (accessible name: the colour name).
-fn swatch(ui: &mut Ui, color: &str, on: bool) -> egui::Response {
+fn swatch(ui: &mut Ui, color: &str, on: bool) -> gui::Response {
     let side = 28.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, color));
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Button, true, on, color));
     let (bg, fg) = super::tiles::tile_colors(color);
     let visuals = ui.visuals().clone();
     let painter = ui.painter();
@@ -346,8 +341,8 @@ fn swatch(ui: &mut Ui, color: &str, on: bool) -> egui::Response {
         painter.rect_stroke(
             rect,
             7.0,
-            egui::Stroke::new(2.0, visuals.strong_text_color()),
-            egui::StrokeKind::Inside,
+            gui::Stroke::new(2.0, visuals.strong_text_color()),
+            gui::StrokeKind::Inside,
         );
         super::icons::paint(painter, rect.shrink(8.0), super::icons::Icon::Check, fg);
     }
@@ -356,7 +351,7 @@ fn swatch(ui: &mut Ui, color: &str, on: bool) -> egui::Response {
             rect.expand(1.0),
             7.0,
             visuals.selection.stroke,
-            egui::StrokeKind::Outside,
+            gui::StrokeKind::Outside,
         );
     }
     resp.on_hover_text(color)

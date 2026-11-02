@@ -3,7 +3,7 @@
 //! description of the series. The tables under them always hold the exact numbers.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use gui::{Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use mk_core::Decimal;
 
 use crate::fmt;
@@ -34,10 +34,10 @@ fn light(c: Color32) -> Color32 {
 }
 
 /// Allocate the chart area and describe it for assistive technology.
-fn area(ui: &mut Ui, height: f32, desc: &str) -> (Rect, egui::Response) {
+fn area(ui: &mut Ui, height: f32, desc: &str) -> (Rect, gui::Response) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let label = desc.to_owned();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label.clone()));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, label.clone()));
     (rect, resp)
 }
 
@@ -105,8 +105,8 @@ impl Axis {
         self.ticks.iter().map(|t| whole(*t as f32)).collect()
     }
 
-    fn draw(&self, ui: &Ui, painter: &egui::Painter) {
-        let font = egui::TextStyle::Small.resolve(ui.style());
+    fn draw(&self, ui: &Ui, painter: &gui::Painter) {
+        let font = gui::TextStyle::Small.resolve(ui.style());
         for t in &self.ticks {
             let v = *t as f32;
             let y = self.y(v);
@@ -116,7 +116,7 @@ impl Axis {
             );
             painter.text(
                 pos2(self.plot.left() - 6.0, y),
-                egui::Align2::RIGHT_CENTER,
+                gui::Align2::RIGHT_CENTER,
                 whole(v),
                 font.clone(),
                 grey(ui),
@@ -150,7 +150,7 @@ pub(crate) fn hbars(ui: &mut Ui, items: &[(String, Decimal)], desc: &str) {
         .map(|(_, v)| to_f(*v))
         .fold(0.0f32, f32::max)
         .max(1.0);
-    let font = egui::TextStyle::Small.resolve(ui.style());
+    let font = gui::TextStyle::Small.resolve(ui.style());
     let accent = theme::accent(ui.visuals().dark_mode);
     let mut hovered = None;
     for (i, (label, v)) in items.iter().enumerate() {
@@ -161,14 +161,14 @@ pub(crate) fn hbars(ui: &mut Ui, items: &[(String, Decimal)], desc: &str) {
         painter.rect_filled(bar, 2.0, if label == "Other" { grey(ui) } else { accent });
         painter.text(
             pos2(x0 - 6.0, bar.center().y),
-            egui::Align2::RIGHT_CENTER,
+            gui::Align2::RIGHT_CENTER,
             label,
             font.clone(),
             ui.visuals().text_color(),
         );
         painter.text(
             pos2(bar.right() + 6.0, bar.center().y),
-            egui::Align2::LEFT_CENTER,
+            gui::Align2::LEFT_CENTER,
             whole(to_f(*v)),
             font.clone(),
             grey(ui),
@@ -190,8 +190,8 @@ fn plot_rect(rect: Rect) -> Rect {
     )
 }
 
-fn x_labels(ui: &Ui, painter: &egui::Painter, plot: Rect, labels: &[String], centers: &[f32]) {
-    let font = egui::TextStyle::Small.resolve(ui.style());
+fn x_labels(ui: &Ui, painter: &gui::Painter, plot: Rect, labels: &[String], centers: &[f32]) {
+    let font = gui::TextStyle::Small.resolve(ui.style());
     let color = grey(ui);
     // The table's short labels: "Oct" with the year under the first month of a year;
     // a date point reads as its day and month in the chosen format ("10-19").
@@ -323,7 +323,7 @@ pub(crate) fn paired_sized(
         }
     }
     let text = ui.visuals().text_color();
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(2.0, text)));
+    painter.add(gui::Shape::line(line.clone(), Stroke::new(2.0, text)));
     for p in line {
         painter.circle_filled(p, 3.0, text);
     }
@@ -381,7 +381,7 @@ pub(crate) fn lines_sized(
             .enumerate()
             .map(|(i, d)| pos2(x(i), axis.y(to_f(*d))))
             .collect();
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(width, color)));
+        painter.add(gui::Shape::line(points.clone(), Stroke::new(width, color)));
         for (i, p) in points.iter().enumerate() {
             painter.circle_filled(*p, if k == 0 { 3.0 } else { 2.0 }, color);
             if resp.hover_pos().is_some_and(|h| h.distance(*p) < 8.0) {

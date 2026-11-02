@@ -217,6 +217,10 @@ impl Modifiers {
         command: true,
         ..Modifiers::NONE
     };
+    /// Only Command (Ctrl) is held.
+    pub fn command_only(&self) -> bool {
+        (self.command || self.ctrl || self.mac_cmd) && !self.alt && !self.shift
+    }
     pub fn is_none(&self) -> bool {
         !(self.alt || self.ctrl || self.shift || self.mac_cmd || self.command)
     }
@@ -290,12 +294,20 @@ pub enum Event {
     PointerGone,
 }
 
-/// A file dropped onto the window.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A file dropped onto the window (the app shell reads it).
+#[derive(Debug, Clone, PartialEq)]
 pub struct DroppedFile {
-    pub path: Option<std::path::PathBuf>,
-    pub name: String,
-    pub bytes: Option<std::sync::Arc<[u8]>>,
+    pub path: std::path::PathBuf,
+    pub bytes: Result<Vec<u8>, String>,
+}
+
+impl DroppedFile {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        self.bytes.clone()
+    }
 }
 
 /// Raw input of a frame (dropped files).

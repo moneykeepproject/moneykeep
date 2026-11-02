@@ -259,6 +259,28 @@ pub struct LayoutJob {
     pub text: String,
     pub sections: Vec<LayoutSection>,
     pub wrap_width: f32,
+    pub wrap: TextWrapping,
+    pub halign: crate::geom::Align,
+}
+
+/// How a laid-out text wraps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextWrapping {
+    pub max_width: f32,
+    pub max_rows: usize,
+    pub break_anywhere: bool,
+    pub overflow_character: Option<char>,
+}
+
+impl Default for TextWrapping {
+    fn default() -> Self {
+        TextWrapping {
+            max_width: f32::INFINITY,
+            max_rows: usize::MAX,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        }
+    }
 }
 
 impl LayoutJob {
@@ -271,6 +293,8 @@ impl LayoutJob {
                 format: TextFormat::simple(font_id, color),
             }],
             wrap_width,
+            wrap: TextWrapping::default(),
+            halign: crate::geom::Align::Min,
         }
     }
     pub fn append(&mut self, text: &str, _leading_space: f32, format: TextFormat) {

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{FontFamily, RichText, Ui};
+use gui::{FontFamily, RichText, Ui};
 
 use super::{App, AppEvent};
 use crate::theme::{self, Density, Theme};
@@ -98,10 +98,6 @@ impl FontState {
     }
 }
 
-fn key(family: &str) -> String {
-    format!("system:{family}")
-}
-
 impl App {
     /// Give the app the installed fonts (the app crate finds them; tests inject a list).
     pub fn set_font_provider(&mut self, provider: Box<dyn FontProvider>) {
@@ -120,7 +116,7 @@ impl App {
         theme::clamp_scroll_width(self.config.scroll_bar_width)
     }
 
-    pub(crate) fn set_scroll_bar_width(&mut self, ctx: &egui::Context, width: u32) {
+    pub(crate) fn set_scroll_bar_width(&mut self, ctx: &gui::Context, width: u32) {
         let w = theme::clamp_scroll_width(width);
         if w != self.config.scroll_bar_width {
             self.config.scroll_bar_width = w;
@@ -140,7 +136,7 @@ impl App {
     /// Apply the saved display settings before the first frame: text size (zoom),
     /// keyboard handling and fonts. Called by the app shell at start-up and again by
     /// the first frame (idempotent).
-    pub fn apply_startup_display(&mut self, ctx: &egui::Context) {
+    pub fn apply_startup_display(&mut self, ctx: &gui::Context) {
         if std::mem::replace(&mut self.fonts.started, true) {
             return;
         }
@@ -168,7 +164,7 @@ impl App {
         self.rebuild_fonts(ctx);
     }
 
-    pub(crate) fn set_text_size(&mut self, ctx: &egui::Context, percent: u32) {
+    pub(crate) fn set_text_size(&mut self, ctx: &gui::Context, percent: u32) {
         let p = clamp_size(percent);
         if p != self.config.text_size {
             self.config.text_size = p;
@@ -178,16 +174,16 @@ impl App {
     }
 
     /// Ctrl/Cmd + "+" / "=" larger, "−" smaller, 0 reset.
-    pub(crate) fn display_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn display_shortcuts(&mut self, ctx: &gui::Context) {
         let (up, down, reset) = ctx.input_mut(|i| {
-            let cmd = egui::Modifiers::COMMAND;
-            let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-            let up = i.consume_key(cmd, egui::Key::Plus)
-                || i.consume_key(shift, egui::Key::Plus)
-                || i.consume_key(cmd, egui::Key::Equals)
-                || i.consume_key(shift, egui::Key::Equals);
-            let down = i.consume_key(cmd, egui::Key::Minus);
-            let reset = i.consume_key(cmd, egui::Key::Num0);
+            let cmd = gui::Modifiers::COMMAND;
+            let shift = gui::Modifiers::COMMAND | gui::Modifiers::SHIFT;
+            let up = i.consume_key(cmd, gui::Key::Plus)
+                || i.consume_key(shift, gui::Key::Plus)
+                || i.consume_key(cmd, gui::Key::Equals)
+                || i.consume_key(shift, gui::Key::Equals);
+            let down = i.consume_key(cmd, gui::Key::Minus);
+            let reset = i.consume_key(cmd, gui::Key::Num0);
             (up, down, reset)
         });
         let p = self.text_size();
@@ -200,20 +196,15 @@ impl App {
         }
     }
 
-    /// Rebuild egui's fonts when the choice or the previews changed. The built-in
-    /// fonts stay in every family as fallback for missing characters.
-    pub(crate) fn rebuild_fonts(&mut self, ctx: &egui::Context) {
+    /// Apply the chosen interface and number fonts (installed families, found by
+    /// name) when the choice or the previews changed. Slint falls back to its
+    /// default fonts for missing characters.
+    pub(crate) fn rebuild_fonts(&mut self, ctx: &gui::Context) {
         let pending = std::mem::take(&mut self.fonts.pending);
         self.fonts.usable.extend(pending);
         if !std::mem::take(&mut self.fonts.dirty) {
             return;
         }
-        let mut defs = egui::FontDefinitions::default();
-        let builtin_prop = defs
-            .families
-            .get(&FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default();
         let ui_font = self.config.ui_font.clone().filter(|f| self.fonts.load(f));
         let number_font = self
             .config
@@ -224,36 +215,13 @@ impl App {
         wanted.extend(ui_font.iter().cloned());
         wanted.extend(number_font.iter().cloned());
         for family in &wanted {
-            if !self.fonts.load(family) {
-                continue;
-            }
-            if let Some(b) = self.fonts.loaded.get(family) {
-                let mut data = egui::FontData::from_owned(b.data.clone());
-                data.index = b.index;
-                defs.font_data
-                    .insert(key(family), std::sync::Arc::new(data));
-                let mut list = vec![key(family)];
-                list.extend(builtin_prop.iter().cloned());
-                defs.families
-                    .insert(FontFamily::Name(family.as_str().into()), list);
-                if !self.fonts.usable.contains(family) {
-                    self.fonts.pending.insert(family.clone());
-                }
+            if self.fonts.load(family) && !self.fonts.usable.contains(family) {
+                self.fonts.pending.insert(family.clone());
             }
         }
-        if let Some(f) = &ui_font {
-            if let Some(list) = defs.families.get_mut(&FontFamily::Proportional) {
-                list.insert(0, key(f));
-            }
-        }
-        if let Some(f) = &number_font {
-            if let Some(list) = defs.families.get_mut(&FontFamily::Monospace) {
-                list.insert(0, key(f));
-            }
-        }
-        self.fonts.active_ui = ui_font;
-        self.fonts.active_number = number_font;
-        ctx.set_fonts(defs);
+        self.fonts.active_ui = ui_font.clone();
+        self.fonts.active_number = number_font.clone();
+        ctx.set_font_families(ui_font, number_font);
     }
 
     fn choose_font(&mut self, number: bool, family: Option<String>) {
@@ -268,7 +236,7 @@ impl App {
 
     /// Theme, density, text size, both fonts and the scroll bar width back to their
     /// defaults.
-    pub(crate) fn reset_display(&mut self, ctx: &egui::Context) {
+    pub(crate) fn reset_display(&mut self, ctx: &gui::Context) {
         self.config.theme = Theme::default();
         self.set_scroll_bar_width(ctx, theme::SCROLL_WIDTH_DEFAULT);
         self.config.density = Density::default();
@@ -329,7 +297,7 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
         ui.label(format!("{p} %"))
             .on_hover_text(shortcuts)
             .widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Text size {p} %"))
+                gui::WidgetInfo::labeled(gui::Role::Label, true, format!("Text size {p} %"))
             });
         if ui
             .button("+")
@@ -364,9 +332,9 @@ fn scroll_width(app: &mut App, ui: &mut Ui) {
         .horizontal(|ui| {
             let l = ui.label("Scroll bar width");
             ui.add(
-                egui::Slider::new(&mut w, theme::SCROLL_WIDTH_MIN..=theme::SCROLL_WIDTH_MAX)
+                gui::Slider::new(&mut w, theme::SCROLL_WIDTH_MIN..=theme::SCROLL_WIDTH_MAX)
                     .suffix(" px")
-                    .clamping(egui::SliderClamping::Always),
+                    .clamping(gui::SliderClamping::Always),
             )
             .labelled_by(l.id)
             .changed()
@@ -398,7 +366,7 @@ fn font_picker(app: &mut App, ui: &mut Ui, number: bool) {
     let mut wanted: Vec<String> = Vec::new();
     ui.horizontal(|ui| {
         let l = ui.label(label);
-        egui::ComboBox::from_id_salt(("font", number))
+        gui::ComboBox::from_id_salt(("font", number))
             .selected_text(current.clone().unwrap_or_else(|| builtin.to_owned()))
             .width(240.0)
             .height(320.0)
@@ -408,7 +376,7 @@ fn font_picker(app: &mut App, ui: &mut Ui, number: bool) {
                 } else {
                     &mut app.fonts.search_ui
                 };
-                ui.add(egui::TextEdit::singleline(search).hint_text("Search fonts"))
+                ui.add(gui::TextEdit::singleline(search).hint_text("Search fonts"))
                     .accessible_name(format!("Search {}", label.to_lowercase()));
                 let q = search.trim().to_lowercase();
                 if ui.selectable_label(current.is_none(), builtin).clicked() {

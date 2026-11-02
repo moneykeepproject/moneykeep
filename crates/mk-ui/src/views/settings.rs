@@ -1,6 +1,6 @@
 //! Settings: feature modules, import options, display preferences.
 
-use egui::Ui;
+use gui::Ui;
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -78,16 +78,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         for s in sections.iter().copied() {
             let selected = current == s;
             let resp = ui.selectable_label(selected, s);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, s));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, s));
             if resp.clicked() && !selected {
                 app.config.settings_section = s.to_owned();
                 app.emit(AppEvent::ConfigChanged);
             }
         }
     });
-    egui::CentralPanel::no_frame().show(ui, |ui| {
+    gui::CentralPanel::no_frame().show(ui, |ui| {
         ui.vertical(|ui| {
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt(("settings", current.as_str()))
                 .auto_shrink([false, true])
                 .show(ui, |ui| match current.as_str() {
@@ -149,7 +149,7 @@ fn date_format(app: &mut App, ui: &mut Ui) {
         widgets::form_label(ui, "Date format");
         // Tall enough to list every choice without scrolling.
         let tall = ui.ctx().content_rect().height();
-        egui::ComboBox::from_id_salt("date-format")
+        gui::ComboBox::from_id_salt("date-format")
             .selected_text(current.pattern())
             .height(tall)
             .show_ui(ui, |ui| {
@@ -159,17 +159,17 @@ fn date_format(app: &mut App, ui: &mut Ui) {
                         group = group_of(s.pattern());
                         ui.label(widgets::secondary(ui, group));
                     }
-                    let mut text = egui::text::LayoutJob::default();
-                    let body = egui::TextStyle::Body.resolve(ui.style());
+                    let mut text = gui::text::LayoutJob::default();
+                    let body = gui::TextStyle::Body.resolve(ui.style());
                     text.append(
                         s.pattern(),
                         0.0,
-                        egui::TextFormat::simple(body.clone(), ui.visuals().text_color()),
+                        gui::TextFormat::simple(body.clone(), ui.visuals().text_color()),
                     );
                     text.append(
                         &example(s),
                         12.0,
-                        egui::TextFormat::simple(body, widgets::muted(ui)),
+                        gui::TextFormat::simple(body, widgets::muted(ui)),
                     );
                     let resp = ui
                         .selectable_label(s == current, text)
@@ -273,7 +273,7 @@ pub(crate) fn module_settings(app: &mut App, ui: &mut Ui, module: &str) {
     } else {
         Vec::new()
     };
-    egui::Grid::new(("module-settings-grid", module))
+    gui::Grid::new(("module-settings-grid", module))
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
@@ -320,7 +320,7 @@ fn setting_field(
                 .map(|c| c.str("label").to_owned())
                 .unwrap_or_default();
             let mut picked = None;
-            egui::ComboBox::from_id_salt(("setting", key))
+            gui::ComboBox::from_id_salt(("setting", key))
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     for c in &choices {
@@ -344,7 +344,7 @@ fn setting_field(
                 || "Built-in (choose in Settings, Templates)".to_owned(),
                 str::to_owned,
             );
-            ui.add(egui::Label::new(shown)).accessible_name(label);
+            ui.add(gui::Label::new(shown)).accessible_name(label);
         }
         "check_numbers" | "account_list" | "thresholds" => {
             // Edited where they are used: Pay… asks for check numbers, the 1099 tab edits
@@ -378,7 +378,7 @@ fn setting_field(
                 ("thresholds", _) => "Built-in (edit in Purchases → 1099)".to_owned(),
                 _ => "Not set yet".to_owned(),
             };
-            ui.add(egui::Label::new(shown)).accessible_name(label);
+            ui.add(gui::Label::new(shown)).accessible_name(label);
         }
         "account" | "tax_rate" | "terms" | "paid_with" => {
             let options: Vec<(Value, String)> = match d.str("type") {
@@ -429,7 +429,7 @@ fn setting_field(
                 d.at("shown").as_str().unwrap_or_default().to_owned()
             };
             let mut picked = None;
-            egui::ComboBox::from_id_salt(("setting", key))
+            gui::ComboBox::from_id_salt(("setting", key))
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     if d.str("type") != "terms"
@@ -460,20 +460,18 @@ fn setting_field(
             let mut text = draft(app, key).unwrap_or(current.clone());
             let multiline = key.ends_with("_address") || key.ends_with("_message");
             let edit = if multiline {
-                egui::TextEdit::multiline(&mut text)
+                gui::TextEdit::multiline(&mut text)
                     .desired_rows(2)
                     .desired_width(300.0)
             } else {
-                egui::TextEdit::singleline(&mut text).desired_width(220.0)
+                gui::TextEdit::singleline(&mut text).desired_width(220.0)
             };
             let resp = ui.add(edit).accessible_name(label);
             if resp.changed() {
                 set_draft(app, key, text.clone());
             }
             let enter = resp.lost_focus()
-                || (resp.has_focus()
-                    && !multiline
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                || (resp.has_focus() && !multiline && ui.input(|i| i.key_pressed(gui::Key::Enter)));
             if enter && text != current {
                 let v = if kind == "int" {
                     text.trim()
@@ -524,7 +522,7 @@ fn import(app: &mut App, ui: &mut Ui) {
     let mut choice = None;
     ui.horizontal(|ui| {
         widgets::form_label(ui, "Date to use");
-        egui::ComboBox::from_id_salt("import-date-source")
+        gui::ComboBox::from_id_salt("import-date-source")
             .selected_text(if posted {
                 posted_label
             } else {
@@ -572,7 +570,7 @@ fn import(app: &mut App, ui: &mut Ui) {
     if ui
         .add_enabled(
             folder.is_string(),
-            egui::Checkbox::new(&mut watching, "Watch while MoneyKeep is open"),
+            gui::Checkbox::new(&mut watching, "Watch while MoneyKeep is open"),
         )
         .changed()
     {

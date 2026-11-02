@@ -12,7 +12,7 @@
 // Drawing the light and the QR code needs pixel arithmetic (no money here).
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, RichText, Ui};
+use gui::{Color32, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -280,7 +280,7 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
         ui.set_width(760.0);
         ui.horizontal(|ui| {
             ui.heading("Set up phone capture");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                 if ui.button("Close").clicked() {
                     close = true;
                 }
@@ -299,7 +299,7 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
                     let resp = ui
                         .horizontal(|ui| {
                             check_mark(ui, d.is_done(i));
-                            ui.add_enabled(reachable, egui::Button::selectable(selected, text))
+                            ui.add_enabled(reachable, gui::Button::selectable(selected, text))
                         })
                         .inner;
                     let label = format!(
@@ -308,7 +308,7 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
                         if d.is_done(i) { ", done" } else { "" }
                     );
                     resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::Tab, reachable, selected, &label)
+                        gui::WidgetInfo::selected(gui::Role::Tab, reachable, selected, &label)
                     });
                     if resp.clicked() && !selected {
                         go = Some(i);
@@ -332,7 +332,7 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
             if step < 7 {
                 let working = busy(app, Kind::Plan);
                 if ui
-                    .add_enabled(ready && !working, egui::Button::new("Next"))
+                    .add_enabled(ready && !working, gui::Button::new("Next"))
                     .clicked()
                 {
                     if step == 3 {
@@ -347,17 +347,17 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 if working {
-                    ui.add(egui::Spinner::new());
+                    ui.add(gui::Spinner::new());
                 }
             }
         });
-        egui::CollapsingHeader::new("Details")
+        gui::CollapsingHeader::new("Details")
             .id_salt("capture-setup-details")
             .show(ui, |ui| {
                 if details.is_empty() {
                     ui.label(widgets::secondary(ui, "No Cloudflare calls yet."));
                 }
-                egui::Grid::new("capture-details")
+                gui::Grid::new("capture-details")
                     .striped(true)
                     .show(ui, |ui| {
                         for d in &details {
@@ -440,7 +440,7 @@ fn connect(app: &mut App, ui: &mut Ui) {
         "Cloudflare API token"
     };
     ui.add(
-        egui::TextEdit::singleline(&mut app.capture.setup.token)
+        gui::TextEdit::singleline(&mut app.capture.setup.token)
             .password(true)
             .desired_width(380.0)
             .hint_text(hint),
@@ -463,7 +463,7 @@ fn connect(app: &mut App, ui: &mut Ui) {
             start(app, "capture.setup_check_token", args, Kind::Check);
         }
         if checking {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
         }
     });
     let Some(v) = app.capture.setup.check.clone() else {
@@ -476,7 +476,7 @@ fn connect(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(label);
             if list.len() > 1 {
-                egui::ComboBox::from_id_salt(label)
+                gui::ComboBox::from_id_salt(label)
                     .selected_text(current.str("name"))
                     .show_ui(ui, |ui| {
                         for a in list {
@@ -540,7 +540,7 @@ fn zone_name(app: &App) -> String {
 
 fn address(app: &mut App, ui: &mut Ui) {
     let zone = zone_name(app);
-    egui::Grid::new("capture-address").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+    gui::Grid::new("capture-address").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         widgets::form_label(ui, "Subdomain");
         ui.horizontal(|ui| {
             widgets::field(ui, "Subdomain", &mut app.capture.setup.subdomain, 140.0);
@@ -597,7 +597,7 @@ fn tunnel(app: &mut App, ui: &mut Ui) {
         if d.device == "lan" {
             ui.horizontal(|ui| {
                 ui.label("This computer's network address");
-                ui.add(egui::TextEdit::singleline(&mut d.lan).desired_width(140.0))
+                ui.add(gui::TextEdit::singleline(&mut d.lan).desired_width(140.0))
                     .accessible_name("This computer's network address");
             });
             ui.label(widgets::secondary(
@@ -643,7 +643,7 @@ fn install(app: &mut App, ui: &mut Ui) {
             start(app, "capture.setup_apply", args, Kind::Apply);
         }
         if working {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
             ui.label("Installing…");
         }
         if app.capture.setup.done[4] {
@@ -685,7 +685,7 @@ fn check(app: &mut App, ui: &mut Ui) {
             );
         }
         if working {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
         }
     });
     error_line(app, ui);
@@ -772,14 +772,14 @@ fn finish(app: &mut App, ui: &mut Ui) {
 
 /// A check mark (drawn, so no font needs the glyph); empty space when not done.
 fn check_mark(ui: &mut Ui, done: bool) {
-    let side = ui.text_style_height(&egui::TextStyle::Body);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let side = ui.text_style_height(&gui::TextStyle::Body);
+    let (rect, _) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::hover());
     if done {
         let col = colour("green", ui.visuals().dark_mode);
-        let p = |x: f32, y: f32| rect.min + egui::vec2(x * side, y * side);
-        ui.painter().add(egui::Shape::line(
+        let p = |x: f32, y: f32| rect.min + gui::vec2(x * side, y * side);
+        ui.painter().add(gui::Shape::line(
             vec![p(0.18, 0.55), p(0.42, 0.78), p(0.84, 0.25)],
-            egui::Stroke::new((side * 0.14).max(1.5), col),
+            gui::Stroke::new((side * 0.14).max(1.5), col),
         ));
     }
 }
@@ -799,10 +799,10 @@ fn colour(state: &str, dark: bool) -> Color32 {
 }
 
 /// The status light: `diameter` points, accessible name `name`, clickable.
-pub(crate) fn light(ui: &mut Ui, state: &str, diameter: f32, name: &str) -> egui::Response {
+pub(crate) fn light(ui: &mut Ui, state: &str, diameter: f32, name: &str) -> gui::Response {
     let side = diameter.max(ui.spacing().interact_size.y);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
     let dark = ui.visuals().dark_mode;
     let painter = ui.painter();
     let c = rect.center();
@@ -817,26 +817,23 @@ pub(crate) fn light(ui: &mut Ui, state: &str, diameter: f32, name: &str) -> egui
             painter.circle_filled(c, r, col);
             let w = (r * 0.22).max(1.5);
             painter.line_segment(
-                [
-                    c + egui::vec2(0.0, -r * 0.55),
-                    c + egui::vec2(0.0, r * 0.15),
-                ],
-                egui::Stroke::new(w, Color32::BLACK),
+                [c + gui::vec2(0.0, -r * 0.55), c + gui::vec2(0.0, r * 0.15)],
+                gui::Stroke::new(w, Color32::BLACK),
             );
-            painter.circle_filled(c + egui::vec2(0.0, r * 0.5), w * 0.6, Color32::BLACK);
+            painter.circle_filled(c + gui::vec2(0.0, r * 0.5), w * 0.6, Color32::BLACK);
         }
         "red" => {
             painter.circle_filled(c, r, col);
             let k = r * 0.45;
-            let s = egui::Stroke::new((r * 0.22).max(1.5), mark_col);
-            painter.line_segment([c + egui::vec2(-k, -k), c + egui::vec2(k, k)], s);
-            painter.line_segment([c + egui::vec2(-k, k), c + egui::vec2(k, -k)], s);
+            let s = gui::Stroke::new((r * 0.22).max(1.5), mark_col);
+            painter.line_segment([c + gui::vec2(-k, -k), c + gui::vec2(k, k)], s);
+            painter.line_segment([c + gui::vec2(-k, k), c + gui::vec2(k, -k)], s);
         }
         _ => {
             painter.circle_stroke(
                 c,
                 r,
-                egui::Stroke::new((r * 0.18).max(1.5), ui.visuals().weak_text_color()),
+                gui::Stroke::new((r * 0.18).max(1.5), ui.visuals().weak_text_color()),
             );
         }
     }
@@ -915,18 +912,18 @@ pub(crate) fn qr(ui: &mut Ui, text: &str, module: f32) {
     };
     let quiet = 4.0;
     let side = (size as f32 + 2.0 * quiet) * module;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::hover());
     let name = format!("QR code for {text}");
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, &name));
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, Color32::WHITE);
     for (i, on) in cells.iter().enumerate() {
         if *on {
             let x = (i % size) as f32;
             let y = (i / size) as f32;
-            let min = rect.min + egui::vec2((x + quiet) * module, (y + quiet) * module);
+            let min = rect.min + gui::vec2((x + quiet) * module, (y + quiet) * module);
             painter.rect_filled(
-                egui::Rect::from_min_size(min, egui::vec2(module, module)),
+                gui::Rect::from_min_size(min, gui::vec2(module, module)),
                 0.0,
                 Color32::BLACK,
             );

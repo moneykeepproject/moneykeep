@@ -95,7 +95,7 @@ impl TextureHandle {
 }
 
 /// A texture by id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TextureId(pub u64);
 
 impl From<&TextureHandle> for TextureId {

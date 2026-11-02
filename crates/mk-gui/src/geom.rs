@@ -561,6 +561,18 @@ impl Margin {
             bottom: y,
         }
     }
+    pub fn leftf(&self) -> f32 {
+        self.left
+    }
+    pub fn rightf(&self) -> f32 {
+        self.right
+    }
+    pub fn topf(&self) -> f32 {
+        self.top
+    }
+    pub fn bottomf(&self) -> f32 {
+        self.bottom
+    }
     pub fn sum(&self) -> Vec2 {
         vec2(self.left + self.right, self.top + self.bottom)
     }

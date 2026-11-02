@@ -2,7 +2,7 @@
 //! pop-up and the document editors. Each picker shows while its module is on; with
 //! `*.required` on, an empty value is marked before saving.
 
-use egui::Ui;
+use gui::Ui;
 use serde_json::{Value, json};
 
 use super::App;
@@ -179,7 +179,7 @@ pub(crate) fn picker(ui: &mut Ui, name: &str, v: &mut String, list: &[String]) -
     } else {
         v.clone()
     };
-    egui::ComboBox::from_id_salt(("tag-pick", name))
+    gui::ComboBox::from_id_salt(("tag-pick", name))
         .selected_text(shown)
         .width(180.0)
         .show_ui(ui, |ui| {

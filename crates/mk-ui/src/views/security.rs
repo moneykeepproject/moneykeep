@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 
 use super::widgets;
 use super::{App, AppEvent};
@@ -154,18 +154,18 @@ impl App {
     }
 
     /// Track input and lock the book when it has been idle for the chosen time.
-    pub(crate) fn lock_if_idle(&mut self, ctx: &egui::Context) {
+    pub(crate) fn lock_if_idle(&mut self, ctx: &gui::Context) {
         let now = self.now();
         let input = ctx.input(|i| {
             i.events.iter().any(|e| {
                 matches!(
                     e,
-                    egui::Event::Key { .. }
-                        | egui::Event::Text(_)
-                        | egui::Event::PointerButton { .. }
-                        | egui::Event::PointerMoved(_)
-                        | egui::Event::MouseWheel { .. }
-                        | egui::Event::Paste(_)
+                    gui::Event::Key { .. }
+                        | gui::Event::Text(_)
+                        | gui::Event::PointerButton { .. }
+                        | gui::Event::PointerMoved(_)
+                        | gui::Event::MouseWheel { .. }
+                        | gui::Event::Paste(_)
                 )
             })
         });
@@ -218,7 +218,7 @@ fn unlock_dialog(app: &mut App, ui: &mut Ui) {
     let mut cancel = false;
     let mut previous = false;
     let name = book_name(&u.path);
-    egui::Modal::new(Id::unique("unlock")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("unlock")).show(ui.ctx(), |ui| {
         ui.set_width(420.0);
         ui.heading(format!("Unlock {name}"));
         ui.label("This book is password protected.");
@@ -230,7 +230,7 @@ fn unlock_dialog(app: &mut App, ui: &mut Ui) {
         let l = ui.label(label);
         let resp = ui
             .add(
-                egui::TextEdit::singleline(&mut u.text)
+                gui::TextEdit::singleline(&mut u.text)
                     .password(!u.recovery)
                     .desired_width(380.0),
             )
@@ -239,7 +239,7 @@ fn unlock_dialog(app: &mut App, ui: &mut Ui) {
             resp.request_focus();
             u.focused = true;
         }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(gui::Key::Enter)) {
             open = true;
         }
         let other = if u.recovery {
@@ -324,7 +324,7 @@ fn recovery_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut done = false;
     let mut save = false;
-    egui::Modal::new(Id::unique("recovery-key")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("recovery-key")).show(ui.ctx(), |ui| {
         ui.set_width(520.0);
         ui.heading("Your recovery key");
         ui.label(
@@ -332,8 +332,8 @@ fn recovery_dialog(app: &mut App, ui: &mut Ui) {
              open the book. Keep it somewhere safe, away from the book file.",
         );
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(&key).monospace().size(20.0)).wrap())
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Recovery key"));
+        ui.add(gui::Label::new(RichText::new(&key).monospace().size(20.0)).wrap())
+            .widget_info(|| gui::WidgetInfo::labeled(gui::Role::Label, true, "Recovery key"));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() {
@@ -403,7 +403,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             .iter()
             .find(|(m, _)| *m == current)
             .map_or("Never", |c| c.1);
-        egui::ComboBox::from_id_salt("lock-after")
+        gui::ComboBox::from_id_salt("lock-after")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (m, label) in LOCK_CHOICES {
@@ -430,7 +430,7 @@ fn secret_fields(ui: &mut Ui, d: &mut Dialog) {
     };
     let l = ui.label(label);
     ui.add(
-        egui::TextEdit::singleline(&mut d.current)
+        gui::TextEdit::singleline(&mut d.current)
             .password(!d.use_recovery)
             .desired_width(360.0),
     )
@@ -453,7 +453,7 @@ fn new_password_fields(ui: &mut Ui, d: &mut Dialog) {
     ] {
         let l = ui.label(label);
         ui.add(
-            egui::TextEdit::singleline(text)
+            gui::TextEdit::singleline(text)
                 .password(true)
                 .desired_width(360.0),
         )
@@ -476,7 +476,7 @@ fn settings_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut go = false;
     let mut cancel = false;
-    egui::Modal::new(Id::unique("security-dialog")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("security-dialog")).show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading(title);
         match d.kind {

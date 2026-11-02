@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use base64::Engine;
-use egui::{Id, Ui};
+use gui::{Id, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::Json;
@@ -63,8 +63,8 @@ pub(crate) struct Pending {
 
 #[derive(Default)]
 pub(crate) struct ReceiptsState {
-    thumbs: HashMap<String, Option<egui::TextureHandle>>,
-    large: Option<(String, Option<egui::TextureHandle>)>,
+    thumbs: HashMap<String, Option<gui::TextureHandle>>,
+    large: Option<(String, Option<gui::TextureHandle>)>,
     pub viewer: Option<Viewer>,
     /// "Open <file> in your PDF viewer?": receipt id and file name.
     pub confirm_pdf: Option<(String, String)>,
@@ -80,11 +80,7 @@ impl std::fmt::Debug for ReceiptsState {
 }
 
 /// A receipt's 256-pixel thumbnail as a texture (cached; `None` for PDFs).
-pub(crate) fn thumbnail(
-    app: &mut App,
-    ctx: &egui::Context,
-    id: &str,
-) -> Option<egui::TextureHandle> {
+pub(crate) fn thumbnail(app: &mut App, ctx: &gui::Context, id: &str) -> Option<gui::TextureHandle> {
     if let Some(t) = app.receipts.thumbs.get(id) {
         return t.clone();
     }
@@ -114,7 +110,7 @@ pub(crate) enum StripAction {
 /// the viewer, and has View and (when `removable`) Remove below it.
 pub(crate) fn strip(
     ui: &mut Ui,
-    items: &[(Value, Option<egui::TextureHandle>)],
+    items: &[(Value, Option<gui::TextureHandle>)],
     removable: bool,
 ) -> Option<StripAction> {
     let mut act = None;
@@ -152,16 +148,16 @@ pub(crate) fn strip(
 pub(crate) fn tile(
     ui: &mut Ui,
     r: &Value,
-    tex: Option<&egui::TextureHandle>,
+    tex: Option<&gui::TextureHandle>,
     name: &str,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE, TILE), egui::Sense::click());
+) -> gui::Response {
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(TILE, TILE), gui::Sense::click());
     let label = match tex {
         Some(_) => format!("Receipt thumbnail {name}"),
         None if r.str("kind") == "pdf" => format!("PDF receipt {name}"),
         None => format!("Receipt {name}"),
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &label));
     let visuals = ui.visuals();
     ui.painter()
         .rect_filled(rect, 4.0, visuals.extreme_bg_color);
@@ -169,22 +165,22 @@ pub(crate) fn tile(
         rect,
         4.0,
         visuals.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
+        gui::StrokeKind::Inside,
     );
     match tex {
         Some(t) => {
             let size = t.size_vec2();
             let scale = ((TILE - 4.0) / size.x.max(1.0)).min((TILE - 4.0) / size.y.max(1.0));
-            let draw = egui::Rect::from_center_size(rect.center(), size * scale);
-            egui::Image::new(t).paint_at(ui, draw);
+            let draw = gui::Rect::from_center_size(rect.center(), size * scale);
+            gui::Image::new(t).paint_at(ui, draw);
         }
         None => {
             let text = if r.str("kind") == "pdf" { "PDF" } else { "?" };
             ui.painter().text(
                 rect.center(),
-                egui::Align2::CENTER_CENTER,
+                gui::Align2::CENTER_CENTER,
                 text,
-                egui::TextStyle::Button.resolve(ui.style()),
+                gui::TextStyle::Button.resolve(ui.style()),
                 visuals.text_color(),
             );
         }
@@ -324,7 +320,7 @@ fn duplicate_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut choice = None;
-    egui::Modal::new(Id::unique("receipt-duplicate")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("receipt-duplicate")).show(ui.ctx(), |ui| {
         ui.heading("Receipt already added");
         ui.label(&p.message);
         ui.horizontal(|ui| {
@@ -355,7 +351,7 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut choice = None;
-    egui::Modal::new(Id::unique("receipt-open-pdf")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("receipt-open-pdf")).show(ui.ctx(), |ui| {
         ui.heading("Open PDF receipt");
         ui.label(format!(
             "Open {name} in your PDF viewer? MoneyKeep never shows PDF files itself."
@@ -390,7 +386,7 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn large(app: &mut App, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
+fn large(app: &mut App, ctx: &gui::Context, id: &str) -> Option<gui::TextureHandle> {
     if let Some((cached, t)) = &app.receipts.large {
         if cached == id {
             return t.clone();
@@ -425,9 +421,9 @@ fn viewer(app: &mut App, ui: &mut Ui) {
     let screen = ui.ctx().content_rect();
     let max_w = (screen.width() - 120.0).max(200.0);
     let max_h = (screen.height() - 200.0).max(200.0);
-    egui::Modal::new(Id::unique("receipt-viewer")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("receipt-viewer")).show(ui.ctx(), |ui| {
         ui.set_max_width(max_w);
-        egui::Sides::new().show(
+        gui::Sides::new().show(
             ui,
             |ui| {
                 ui.heading(format!("Receipt: {}", v.file_name));
@@ -440,7 +436,7 @@ fn viewer(app: &mut App, ui: &mut Ui) {
                     "Close",
                     true,
                     None,
-                    egui::Role::Button,
+                    gui::Role::Button,
                 )
                 .clicked()
                 {
@@ -467,7 +463,7 @@ fn viewer(app: &mut App, ui: &mut Ui) {
                 v.quarter = (v.quarter + 1) % 4;
             }
         });
-        egui::ScrollArea::both()
+        gui::ScrollArea::both()
             .id_salt("receipt-viewer-scroll")
             .max_width(max_w)
             .max_height(max_h)
@@ -482,20 +478,20 @@ fn viewer(app: &mut App, ui: &mut Ui) {
                     };
                     let fit = (max_w / w.max(1.0)).min(max_h / h.max(1.0)).min(1.0);
                     let scale = fit * (v.zoom as f32) / 100.0;
-                    let outer = egui::vec2(w * scale, h * scale);
-                    let (rect, resp) = ui.allocate_exact_size(outer, egui::Sense::hover());
+                    let outer = gui::vec2(w * scale, h * scale);
+                    let (rect, resp) = ui.allocate_exact_size(outer, gui::Sense::hover());
                     resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Image, true, "Receipt picture")
+                        gui::WidgetInfo::labeled(gui::Role::Image, true, "Receipt picture")
                     });
-                    let inner = egui::Rect::from_center_size(rect.center(), size * scale);
+                    let inner = gui::Rect::from_center_size(rect.center(), size * scale);
                     let angle = match v.quarter {
                         1 => std::f32::consts::FRAC_PI_2,
                         2 => std::f32::consts::PI,
                         3 => -std::f32::consts::FRAC_PI_2,
                         _ => 0.0,
                     };
-                    egui::Image::new(t)
-                        .rotate(angle, egui::vec2(0.5, 0.5))
+                    gui::Image::new(t)
+                        .rotate(angle, gui::vec2(0.5, 0.5))
                         .paint_at(ui, inner);
                 }
                 None => {
@@ -506,7 +502,7 @@ fn viewer(app: &mut App, ui: &mut Ui) {
             close = true;
         }
     });
-    if close || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || ui.input(|i| i.key_pressed(gui::Key::Escape)) {
         app.receipts.viewer = None;
     } else {
         app.receipts.viewer = Some(v);
@@ -516,14 +512,14 @@ fn viewer(app: &mut App, ui: &mut Ui) {
 /// A register payee cell split for the paperclip (revision 28): the text's rect and
 /// the paperclip's square at the right (the whole cell for text when there is no
 /// paperclip or no room).
-pub(crate) fn clip_rects(cell: egui::Rect, clip: f32, on: bool) -> (egui::Rect, egui::Rect) {
-    let at = egui::Rect::from_center_size(
-        egui::pos2(cell.max.x - clip / 2.0, cell.center().y),
-        egui::vec2(clip, clip),
+pub(crate) fn clip_rects(cell: gui::Rect, clip: f32, on: bool) -> (gui::Rect, gui::Rect) {
+    let at = gui::Rect::from_center_size(
+        gui::pos2(cell.max.x - clip / 2.0, cell.center().y),
+        gui::vec2(clip, clip),
     );
     if on && cell.width() > clip * 3.0 {
         let text =
-            egui::Rect::from_min_max(cell.min, egui::pos2(cell.max.x - clip - 2.0, cell.max.y));
+            gui::Rect::from_min_max(cell.min, gui::pos2(cell.max.x - clip - 2.0, cell.max.y));
         (text, at)
     } else {
         (cell, at)

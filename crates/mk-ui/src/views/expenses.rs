@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use base64::Engine;
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::receipts::{self, ReceiptTarget, StripAction};
@@ -203,7 +203,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 "Expenses"
             };
             let resp = ui.selectable_label(selected, &label);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, name));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, name));
             if resp.clicked() {
                 app.expenses.tab = tab;
             }
@@ -247,7 +247,7 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         let r = ui
             .add_enabled(
                 !reimbursable.is_empty(),
-                egui::Button::new("Record reimbursement…"),
+                gui::Button::new("Record reimbursement…"),
             )
             .on_disabled_hover_text(
                 "Select posted expenses paid with personal funds that are not reimbursed yet.",
@@ -283,11 +283,11 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open: Option<Value> = None;
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("expense-list")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            egui::Grid::new("expense-grid")
+            gui::Grid::new("expense-grid")
                 .num_columns(9)
                 .striped(true)
                 .spacing([12.0, 6.0])
@@ -361,10 +361,10 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
 }
 
 /// A small drawn paperclip with an accessible name.
-pub(crate) fn paperclip(ui: &mut Ui, name: &str) -> egui::Response {
-    let side = ui.text_style_height(&egui::TextStyle::Body);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+pub(crate) fn paperclip(ui: &mut Ui, name: &str) -> gui::Response {
+    let side = ui.text_style_height(&gui::TextStyle::Body);
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::hover());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, name));
     super::icons::paint(
         ui.painter(),
         rect,
@@ -390,12 +390,12 @@ fn inbox_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let ctx = ui.ctx().clone();
-    let items: Vec<(Value, Option<egui::TextureHandle>)> = list
+    let items: Vec<(Value, Option<gui::TextureHandle>)> = list
         .iter()
         .map(|r| (r.clone(), receipts::thumbnail(app, &ctx, r.str("id"))))
         .collect();
     let mut act: Option<(&str, Value)> = None;
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("receipt-inbox")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -553,7 +553,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     };
     let ctx = ui.ctx().clone();
     let list = form_receipts(app, &f);
-    let items: Vec<(Value, Option<egui::TextureHandle>)> = list
+    let items: Vec<(Value, Option<gui::TextureHandle>)> = list
         .iter()
         .map(|r| (r.clone(), receipts::thumbnail(app, &ctx, r.str("id"))))
         .collect();
@@ -568,9 +568,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         "New expense"
     };
     let max_h = crate::layout::remaining(ui.ctx().content_rect().height(), 180.0, 200.0);
-    egui::Modal::new(Id::unique("expense-form")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("expense-form")).show(ui.ctx(), |ui| {
         ui.set_width(520.0);
-        egui::Sides::new().show(
+        gui::Sides::new().show(
             ui,
             |ui| {
                 ui.heading(title);
@@ -583,7 +583,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     "Close",
                     true,
                     None,
-                    egui::Role::Button,
+                    gui::Role::Button,
                 )
                 .clicked()
                 {
@@ -604,7 +604,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 "This expense is in your books: changes also change its transaction.",
             ));
         }
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("expense-form-scroll")
             .max_height(max_h)
             .show(ui, |ui| {
@@ -620,20 +620,20 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     act.add_receipt = true;
                 }
                 ui.add_space(6.0);
-                egui::Grid::new("expense-form-grid")
+                gui::Grid::new("expense-form-grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         date_row(ui, "Expense date", &mut f.date);
                         widgets::form_label(ui, "Merchant");
-                        ui.add(egui::TextEdit::singleline(&mut f.merchant).desired_width(280.0))
+                        ui.add(gui::TextEdit::singleline(&mut f.merchant).desired_width(280.0))
                             .accessible_name("Merchant");
                         ui.end_row();
                         widgets::form_label(ui, "Amount");
                         ui.add(
-                            egui::TextEdit::singleline(&mut f.amount)
+                            gui::TextEdit::singleline(&mut f.amount)
                                 .desired_width(120.0)
-                                .font(egui::TextStyle::Monospace),
+                                .font(gui::TextStyle::Monospace),
                         )
                         .accessible_name("Amount");
                         ui.end_row();
@@ -645,7 +645,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         ui.end_row();
                         widgets::form_label(ui, "Purpose");
                         ui.add(
-                            egui::TextEdit::multiline(&mut f.purpose)
+                            gui::TextEdit::multiline(&mut f.purpose)
                                 .desired_rows(2)
                                 .desired_width(280.0),
                         )
@@ -721,7 +721,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             if f.id.is_some() && ui.button("Delete…").clicked() {
                 f.confirm_delete = true;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                 if ui.button("Cancel").clicked() {
                     act.cancel = true;
                 }
@@ -751,7 +751,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             });
         });
     });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && app.receipts.viewer.is_none() {
+    if ui.input(|i| i.key_pressed(gui::Key::Escape)) && app.receipts.viewer.is_none() {
         act.cancel = true;
     }
     finish_form(app, f, act);
@@ -934,10 +934,10 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
     let categories = category_options(app);
     let paid_options = paid_with_options(app);
     let (mut save, mut cancel) = (false, false);
-    egui::Modal::new(Id::unique("expense-report")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("expense-report")).show(ui.ctx(), |ui| {
         ui.set_width(460.0);
         ui.heading("Expense report");
-        egui::Grid::new("expense-report-grid")
+        gui::Grid::new("expense-report-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -968,7 +968,7 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
                 );
                 ui.end_row();
                 widgets::form_label(ui, "Title");
-                ui.add(egui::TextEdit::singleline(&mut d.title).desired_width(260.0))
+                ui.add(gui::TextEdit::singleline(&mut d.title).desired_width(260.0))
                     .accessible_name("Report title");
                 ui.end_row();
             });
@@ -1084,7 +1084,7 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
         .filter_map(|e| e.str("amount").parse::<mk_core::Decimal>().ok())
         .sum();
     let (mut ok, mut cancel) = (false, false);
-    egui::Modal::new(Id::unique("expense-reimburse")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("expense-reimburse")).show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading("Record reimbursement");
         ui.label("Paying yourself back for these expenses records one transfer for their total:");
@@ -1097,7 +1097,7 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
             ));
         }
         ui.label(RichText::new(format!("Total {}", fmt::group(&total.to_string()))).strong());
-        egui::Grid::new("reimburse-grid")
+        gui::Grid::new("reimburse-grid")
             .num_columns(2)
             .show(ui, |ui| {
                 widgets::form_label(ui, "From account");
@@ -1159,7 +1159,7 @@ fn attach_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let (mut search, mut cancel, mut chosen) = (false, false, None);
-    egui::Modal::new(Id::unique("receipt-attach")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("receipt-attach")).show(ui.ctx(), |ui| {
         ui.set_width(520.0);
         ui.heading(format!("Attach {} to a transaction", d.file_name));
         ui.horizontal_wrapped(|ui| {
@@ -1178,7 +1178,7 @@ fn attach_dialog(app: &mut App, ui: &mut Ui) {
             if list.is_empty() {
                 ui.label("No transactions found. Try fewer details.");
             }
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt("attach-results")
                 .max_height(300.0)
                 .show(ui, |ui| {

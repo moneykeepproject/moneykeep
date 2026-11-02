@@ -697,6 +697,8 @@ impl<'t> TextEdit<'t> {
             },
             role: if self.multiline {
                 Role::MultilineTextInput
+            } else if self.password {
+                Role::PasswordInput
             } else {
                 Role::TextInput
             },
@@ -999,12 +1001,46 @@ impl<N: Numeric> Widget for Slider<'_, N> {
                 changed = true;
             }
         }
+        // Arrow keys move a focused slider one step.
+        if ui.ctx.memory(|m| m.focused() == Some(id)) {
+            let (up, down) = ui.ctx.input_mut(|i| {
+                (
+                    i.consume_key(crate::input::Modifiers::NONE, crate::input::Key::ArrowRight)
+                        || i.consume_key(crate::input::Modifiers::NONE, crate::input::Key::ArrowUp),
+                    i.consume_key(crate::input::Modifiers::NONE, crate::input::Key::ArrowLeft)
+                        || i.consume_key(
+                            crate::input::Modifiers::NONE,
+                            crate::input::Key::ArrowDown,
+                        ),
+                )
+            });
+            let step = if hi - lo > 10.0 {
+                1.0
+            } else {
+                (hi - lo) / 100.0
+            };
+            let cur = self.value.to_f32();
+            let nv = if up {
+                cur + step
+            } else if down {
+                cur - step
+            } else {
+                cur
+            };
+            let nv = N::from_f32(nv.clamp(lo, hi));
+            if nv != *self.value {
+                *self.value = nv;
+                changed = true;
+            }
+        }
         let item = ItemOut {
             id,
             kind: ItemKind::Slider,
             role: Role::Slider,
             rect,
             label: self.text,
+            value: format!("{}", self.value.to_f32()),
+            focusable: true,
             minimum: lo,
             maximum: hi,
             number: self.value.to_f32(),

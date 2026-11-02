@@ -529,7 +529,7 @@ impl App {
 
     /// In place of a view that needs an account it does not have: a plain message
     /// and a list of accounts to choose from.
-    fn choose_account(&mut self, ui: &mut egui::Ui, reconcile: bool) {
+    fn choose_account(&mut self, ui: &mut gui::Ui, reconcile: bool) {
         let (title, message) = if reconcile {
             ("Reconcile", "Choose an account to reconcile")
         } else {
@@ -543,7 +543,7 @@ impl App {
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        gui::ScrollArea::vertical().show(ui, |ui| {
             for a in list.iter().filter(|a| {
                 a.at("placeholder").as_bool() != Some(true)
                     && (!reconcile || matches!(a.str("type"), "asset" | "liability"))
@@ -939,7 +939,7 @@ impl App {
     // ----- frame ------------------------------------------------------------------
 
     /// Draw one frame.
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut gui::Ui) {
         self.sync_dates();
         if !std::mem::replace(&mut self.themed, true) {
             theme::apply(ui.ctx(), self.config.theme);
@@ -983,13 +983,13 @@ impl App {
     /// A resizable left panel that remembers its width (revision 8).
     pub(crate) fn remembered_panel(
         &mut self,
-        ui: &mut egui::Ui,
+        ui: &mut gui::Ui,
         kind: PanelKind,
         default: f32,
-        add: impl FnOnce(&mut Self, &mut egui::Ui),
+        add: impl FnOnce(&mut Self, &mut gui::Ui),
     ) {
         let saved = *self.panel_slot(kind);
-        let panel = egui::Panel::left((kind_salt(kind), self.panel_gen))
+        let panel = gui::Panel::left((kind_salt(kind), self.panel_gen))
             .resizable(true)
             .default_size(saved.map_or(default, crate::layout::width_points));
         let resp = panel.show(ui, |ui| add(self, ui));
@@ -1003,7 +1003,7 @@ impl App {
     }
 
     /// Save a debounced config change at most once a second.
-    fn flush_config(&mut self, ctx: &egui::Context) {
+    fn flush_config(&mut self, ctx: &gui::Context) {
         let Some(since) = self.config_dirty_since else {
             return;
         };
@@ -1024,7 +1024,7 @@ impl App {
         self.panel_gen = self.panel_gen.wrapping_add(1);
     }
 
-    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+    fn handle_dropped_files(&mut self, ctx: &gui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         // Receipts (revision 28): onto an open expense or transaction pop-up, or
         // the Expenses screen.
@@ -1116,17 +1116,15 @@ impl App {
         settings::set_watch_folder(self, path);
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
+    fn shortcuts(&mut self, ctx: &gui::Context) {
         // Ctrl+, opens Settings (revision 25).
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        if ctx.input_mut(|i| i.consume_key(gui::Modifiers::COMMAND, gui::Key::Comma)) {
             self.navigate(View::Settings);
         }
         let (undo, redo) = ctx.input_mut(|i| {
-            let redo = i.consume_key(
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::Z,
-            ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
-            let undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+            let redo = i.consume_key(gui::Modifiers::COMMAND | gui::Modifiers::SHIFT, gui::Key::Z)
+                || i.consume_key(gui::Modifiers::COMMAND, gui::Key::Y);
+            let undo = i.consume_key(gui::Modifiers::COMMAND, gui::Key::Z);
             (undo, redo)
         });
         // Text fields handle their own undo while being edited.
@@ -1140,15 +1138,15 @@ impl App {
         }
     }
 
-    fn main_window(&mut self, ui: &mut egui::Ui) {
+    fn main_window(&mut self, ui: &mut gui::Ui) {
         // Keys typed into the focused calculator go to it before anything else.
         self.calculator_keys(ui.ctx());
         self.shortcuts(ui.ctx());
-        egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
+        gui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
         if let Some((text, is_error)) = self.message.clone() {
-            egui::Panel::top("message").show(ui, |ui| {
+            gui::Panel::top("message").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let rich = egui::RichText::new(&text);
+                    let rich = gui::RichText::new(&text);
                     let rich = if is_error {
                         rich.color(theme::decrease_color(ui.visuals().dark_mode))
                     } else {
@@ -1169,7 +1167,7 @@ impl App {
                     }
                 });
                 if let Some(d) = self.message_details.clone() {
-                    egui::CollapsingHeader::new("Details")
+                    gui::CollapsingHeader::new("Details")
                         .id_salt("message-details")
                         .show(ui, |ui| {
                             ui.label(d);
@@ -1179,7 +1177,7 @@ impl App {
         }
         // The accounts rail and its pane (revision 23), before the main area.
         rail::show(self, ui);
-        egui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
+        gui::CentralPanel::default().show(ui, |ui| match self.view.clone() {
             View::Home => dashboard::view(self, ui, None),
             View::Dashboard { id } => dashboard::view(self, ui, Some(id)),
             View::Register { account } | View::Reconcile { account }
@@ -1219,18 +1217,18 @@ impl App {
         self.calculator_window(ui.ctx());
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
+    fn top_bar(&mut self, ui: &mut gui::Ui) {
         // Wraps onto a second line rather than pushing the window wider.
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!self.back.is_empty(), egui::Button::new("<"))
+                .add_enabled(!self.back.is_empty(), gui::Button::new("<"))
                 .accessible_name("Back")
                 .clicked()
             {
                 self.go_back();
             }
             if ui
-                .add_enabled(!self.forward.is_empty(), egui::Button::new(">"))
+                .add_enabled(!self.forward.is_empty(), gui::Button::new(">"))
                 .accessible_name("Forward")
                 .clicked()
             {
@@ -1257,7 +1255,7 @@ impl App {
                 &tip,
                 self.undo_hint.is_some(),
                 None,
-                egui::Role::Button,
+                gui::Role::Button,
             );
             if undo.clicked() {
                 self.undo();
@@ -1273,7 +1271,7 @@ impl App {
                 &tip,
                 self.redo_hint.is_some(),
                 None,
-                egui::Role::Button,
+                gui::Role::Button,
             );
             if redo.clicked() {
                 self.redo();
@@ -1327,7 +1325,7 @@ impl App {
                 "Calculator",
                 true,
                 Some(self.calc.open),
-                egui::Role::Button,
+                gui::Role::Button,
             )
             .clicked()
             {
@@ -1341,7 +1339,7 @@ impl App {
                 "Settings",
                 true,
                 Some(settings),
-                egui::Role::Tab,
+                gui::Role::Tab,
             )
             .clicked()
                 && !settings
@@ -1355,7 +1353,7 @@ impl App {
                 "Close book",
                 true,
                 None,
-                egui::Role::Button,
+                gui::Role::Button,
             )
             .clicked()
             {
@@ -1365,11 +1363,11 @@ impl App {
     }
 
     /// Navigation items as selectable tabs; the current view's is selected.
-    fn nav_items(&mut self, ui: &mut egui::Ui, current: &View, items: &[(&str, View)]) {
+    fn nav_items(&mut self, ui: &mut gui::Ui, current: &View, items: &[(&str, View)]) {
         for (label, view) in items {
             let selected = same_kind(current, view);
             let resp = ui.selectable_label(selected, *label);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, label));
             if resp.clicked() && !selected {
                 self.navigate(view.clone());
             }
@@ -1400,14 +1398,14 @@ impl App {
 
     /// The Features drop-down: hidden when no module screen is on; selected while
     /// one of its screens is open, which is checked in the menu.
-    fn features_menu(&mut self, ui: &mut egui::Ui, current: &View) {
+    fn features_menu(&mut self, ui: &mut gui::Ui, current: &View) {
         let items = self.feature_screens();
         if items.is_empty() {
             return;
         }
         let selected = items.iter().any(|(_, v)| same_kind(current, v));
         let resp = icons::menu_button(ui, "Features", selected);
-        let shown = egui::Popup::menu(&resp).show(|ui| {
+        let shown = gui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(140.0);
             let mut chosen = None;
             for (label, view) in &items {
@@ -1420,7 +1418,7 @@ impl App {
         });
         let expanded = shown.is_some();
         ui.ctx().accesskit_node_builder(resp.id, |n| {
-            n.set_has_popup(egui::accesskit::HasPopup::Menu);
+            n.set_has_popup(gui::accesskit::HasPopup::Menu);
             n.set_expanded(expanded);
             n.set_selected(selected);
         });

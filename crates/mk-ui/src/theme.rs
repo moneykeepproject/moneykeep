@@ -2,7 +2,7 @@
 //! primary buttons, muted red for amounts that lower a balance. Light and dark
 //! variants; text colours chosen for WCAG AA contrast on their surfaces.
 
-use egui::{Color32, Stroke, Visuals};
+use gui::{Color32, Stroke, Visuals};
 use serde::{Deserialize, Serialize};
 
 /// Theme preference stored in the per-user config.
@@ -52,24 +52,24 @@ pub fn accent(dark: bool) -> Color32 {
 }
 
 /// Apply the theme to an egui context.
-pub fn apply(ctx: &egui::Context, theme: Theme) {
+pub fn apply(ctx: &gui::Context, theme: Theme) {
     apply_text_sizes(ctx);
     ctx.set_theme(match theme {
-        Theme::System => egui::ThemePreference::System,
-        Theme::Light => egui::ThemePreference::Light,
-        Theme::Dark => egui::ThemePreference::Dark,
+        Theme::System => gui::ThemePreference::System,
+        Theme::Light => gui::ThemePreference::Light,
+        Theme::Dark => gui::ThemePreference::Dark,
     });
-    ctx.style_mut_of(egui::Theme::Light, |s| s.visuals = light());
-    ctx.style_mut_of(egui::Theme::Dark, |s| s.visuals = dark());
+    ctx.style_mut_of(gui::Theme::Light, |s| s.visuals = light());
+    ctx.style_mut_of(gui::Theme::Dark, |s| s.visuals = dark());
 }
 
 /// Smallest text size anywhere in the app, in logical points.
 pub const MIN_TEXT: f32 = 12.0;
 
 /// Text sizes: body 14, small 12 (never below [`MIN_TEXT`]), headings 20.
-pub fn apply_text_sizes(ctx: &egui::Context) {
-    use egui::{FontFamily, FontId, TextStyle};
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+pub fn apply_text_sizes(ctx: &gui::Context) {
+    use gui::{FontFamily, FontId, TextStyle};
+    for theme in [gui::Theme::Light, gui::Theme::Dark] {
         ctx.style_mut_of(theme, |s| {
             s.text_styles = [
                 (
@@ -112,8 +112,8 @@ pub fn clamp_scroll_width(width: u32) -> u32 {
 /// with a handle at least 24 points long drawn in the widgets' foreground colour
 /// (darker / brighter on hover and while dragging) on a track of
 /// `extreme_bg_color`.
-pub fn scroll_style(width: u32) -> egui::style::ScrollStyle {
-    let mut s = egui::style::ScrollStyle::solid();
+pub fn scroll_style(width: u32) -> gui::style::ScrollStyle {
+    let mut s = gui::style::ScrollStyle::solid();
     s.bar_width = clamp_scroll_width(width) as f32;
     s.handle_min_length = SCROLL_HANDLE_MIN;
     s.foreground_color = true;
@@ -121,9 +121,9 @@ pub fn scroll_style(width: u32) -> egui::style::ScrollStyle {
 }
 
 /// Apply the scroll bar style to both themes; does nothing when already applied.
-pub fn apply_scroll(ctx: &egui::Context, width: u32) {
+pub fn apply_scroll(ctx: &gui::Context, width: u32) {
     let wanted = scroll_style(width);
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+    for theme in [gui::Theme::Light, gui::Theme::Dark] {
         let current = ctx.style_of(theme).spacing.scroll;
         if current.bar_width != wanted.bar_width
             || current.floating
@@ -214,8 +214,8 @@ fn dark() -> Visuals {
 }
 
 /// A primary (accent) button.
-pub fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_owned()).color(Color32::WHITE)).fill(TEAL)
+pub fn primary(text: &str) -> gui::Button {
+    gui::Button::new(gui::RichText::new(text.to_owned()).color(Color32::WHITE)).fill(TEAL)
 }
 
 #[cfg(test)]
@@ -270,8 +270,8 @@ mod scroll_tests {
 
     #[test]
     fn contrast_matches_known_values() {
-        let r = contrast(egui::Color32::BLACK, egui::Color32::WHITE);
+        let r = contrast(gui::Color32::BLACK, gui::Color32::WHITE);
         assert!((r - 21.0).abs() < 0.01, "{r}");
-        assert!((contrast(egui::Color32::WHITE, egui::Color32::WHITE) - 1.0).abs() < 1e-9);
+        assert!((contrast(gui::Color32::WHITE, gui::Color32::WHITE) - 1.0).abs() < 1e-9);
     }
 }

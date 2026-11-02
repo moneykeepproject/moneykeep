@@ -77,6 +77,7 @@ impl Host {
     pub fn window(&self) -> &slint::Window {
         self.window.window()
     }
+    #[cfg(feature = "testing")]
     pub(crate) fn gui(&self) -> &GuiWindow {
         &self.window
     }
@@ -266,10 +267,12 @@ impl Host {
         }
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn last_nodes(&self) -> Vec<(i32, crate::context::ItemOut)> {
         self.state.borrow().renderer.nodes.clone()
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn with_last<R>(&self, f: impl FnOnce(&crate::context::FrameOut) -> R) -> R {
         f(&self.state.borrow().renderer.last)
     }

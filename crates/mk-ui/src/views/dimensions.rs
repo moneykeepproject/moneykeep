@@ -2,7 +2,7 @@
 //! tree with function or restriction, the active toggle and usage count; New…/Edit…;
 //! and on Funds, Release from restriction… and Transfer between funds….
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -133,7 +133,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, dim: &str) {
         "fund" => "Restriction",
         _ => "",
     };
-    egui::Grid::new(("dimension-grid", dim))
+    gui::Grid::new(("dimension-grid", dim))
         .num_columns(6)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -252,7 +252,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "dimension-form").show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading(&title);
-        egui::Grid::new("dimension-form-grid")
+        gui::Grid::new("dimension-form-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -336,7 +336,7 @@ fn move_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "fund-move").show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading(title);
-        egui::Grid::new("fund-move-grid")
+        gui::Grid::new("fund-move-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {

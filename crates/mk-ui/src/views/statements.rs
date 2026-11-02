@@ -2,7 +2,7 @@
 //! Statement…, Sales → Statements… (batch) and Sales → Late fees….
 
 use base64::Engine;
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::sales::{anchored, choice, date_row, put};
@@ -125,7 +125,7 @@ fn statement_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "statement-dialog").show(ui.ctx(), |ui| {
         ui.set_width(640.0);
         ui.heading(format!("Statement for {}", f.customer));
-        egui::Grid::new("statement-form")
+        gui::Grid::new("statement-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -167,11 +167,11 @@ fn statement_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 fn preview(ui: &mut Ui, d: &Value) {
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("statement-preview")
         .max_height(320.0)
         .show(ui, |ui| {
-            egui::Grid::new("statement-rows")
+            gui::Grid::new("statement-rows")
                 .num_columns(4)
                 .striped(true)
                 .spacing([16.0, 4.0])
@@ -255,7 +255,7 @@ fn batch_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "statements-batch").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading("Statements");
-        egui::Grid::new("statements-batch-form")
+        gui::Grid::new("statements-batch-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -360,7 +360,7 @@ fn late_fee_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "late-fees").show(ui.ctx(), |ui| {
         ui.set_width(640.0);
         ui.heading("Late fees");
-        egui::Grid::new("late-fee-form")
+        gui::Grid::new("late-fee-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -369,7 +369,7 @@ fn late_fee_dialog(app: &mut App, ui: &mut Ui) {
         if f.rows.is_empty() && f.error.is_none() {
             ui.label(widgets::secondary(ui, "No late fees are due on that date."));
         } else {
-            egui::Grid::new("late-fee-rows")
+            gui::Grid::new("late-fee-rows")
                 .num_columns(6)
                 .striped(true)
                 .spacing([16.0, 4.0])

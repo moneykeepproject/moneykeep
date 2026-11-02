@@ -3,7 +3,7 @@
 //! exact decimal in [`crate::calc`]. It never runs a command or touches the book.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Align2, Color32, Event, FontId, Id, Key, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
+use gui::{Align2, Color32, Event, FontId, Id, Key, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use super::App;
 use super::icons::{self, Icon};
@@ -140,7 +140,7 @@ impl Calc {
 
 impl App {
     /// The top bar's Calculator button: open (focused) or close.
-    pub(crate) fn toggle_calculator(&mut self, ctx: &egui::Context) {
+    pub(crate) fn toggle_calculator(&mut self, ctx: &gui::Context) {
         if self.calc.open {
             self.close_calculator(ctx);
         } else {
@@ -149,7 +149,7 @@ impl App {
         }
     }
 
-    fn close_calculator(&mut self, ctx: &egui::Context) {
+    fn close_calculator(&mut self, ctx: &gui::Context) {
         self.calc.open = false;
         self.calc.had_focus = None;
         let ids = std::mem::take(&mut self.calc.ids);
@@ -196,7 +196,7 @@ impl App {
 
     /// Keys typed while the calculator has focus go to it (and to nothing else).
     /// Called before anything else in the main window reads input.
-    pub(crate) fn calculator_keys(&mut self, ctx: &egui::Context) {
+    pub(crate) fn calculator_keys(&mut self, ctx: &gui::Context) {
         if !self.calc.open {
             return;
         }
@@ -281,7 +281,7 @@ impl App {
     }
 
     /// Draw the calculator window when open.
-    pub(crate) fn calculator_window(&mut self, ctx: &egui::Context) {
+    pub(crate) fn calculator_window(&mut self, ctx: &gui::Context) {
         let now = ctx.input(|i| i.time);
         if self.calc.open {
             self.calc_area(ctx);
@@ -289,7 +289,7 @@ impl App {
         self.persist_calculator(now);
     }
 
-    fn calc_area(&mut self, ctx: &egui::Context) {
+    fn calc_area(&mut self, ctx: &gui::Context) {
         let window = ctx.content_rect();
         let size = self.calc.size.unwrap_or(vec2(WIDTH, HEIGHT_GUESS));
         let default = pos2(
@@ -303,13 +303,13 @@ impl App {
         let mut ids = Vec::new();
         let mut drag = Vec2::ZERO;
         let mut close = false;
-        let resp = egui::Area::new(Id::unique("calculator"))
-            .order(egui::Order::Tooltip)
+        let resp = gui::Area::new(Id::unique("calculator"))
+            .order(gui::Order::Tooltip)
             .fixed_pos(pos)
             .movable(false)
             .constrain(false)
             .show(ctx, |ui| {
-                egui::Frame::window(ui.style()).show(ui, |ui| {
+                gui::Frame::window(ui.style()).show(ui, |ui| {
                     ui.set_width(WIDTH - 2.0 * ui.style().spacing.window_margin.leftf());
                     let (d, c) = self.title_bar(ui, &mut ids);
                     drag = d;
@@ -337,28 +337,26 @@ impl App {
     /// The title line: "Calculator" (drag here to move), Pin and Close. Returns the
     /// drag this frame and whether Close was clicked.
     fn title_bar(&mut self, ui: &mut Ui, ids: &mut Vec<Id>) -> (Vec2, bool) {
-        let side = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        let side = ui.text_style_height(&gui::TextStyle::Body) + 6.0;
         let mut drag = Vec2::ZERO;
         let mut close = false;
         ui.horizontal(|ui| {
             let spacing = ui.spacing().item_spacing.x;
             let w = (ui.available_width() - 2.0 * (side + spacing)).max(side);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, side), Sense::drag());
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TitleBar, true, "Calculator")
-            });
+            resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::TitleBar, true, "Calculator"));
             ui.painter().text(
                 rect.left_center(),
                 Align2::LEFT_CENTER,
                 "Calculator",
-                egui::TextStyle::Body.resolve(ui.style()),
+                gui::TextStyle::Body.resolve(ui.style()),
                 ui.visuals().strong_text_color(),
             );
             if resp.dragged() {
                 drag = resp.drag_delta();
             }
             if !self.calc.pinned && resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                ui.ctx().set_cursor_icon(gui::CursorIcon::Grab);
             }
             let pinned = self.calc.pinned;
             let tip = if pinned { "Unpin" } else { "Pin in place" };
@@ -376,7 +374,7 @@ impl App {
                 "Close",
                 true,
                 None,
-                egui::Role::Button,
+                gui::Role::Button,
             );
             ids.push(x.id);
             close = x.clicked();
@@ -386,7 +384,7 @@ impl App {
 
     /// The pending operation and the entry or result, large and right-aligned.
     fn display(&mut self, ui: &mut Ui, ids: &mut Vec<Id>) {
-        let body = ui.text_style_height(&egui::TextStyle::Body);
+        let body = ui.text_style_height(&gui::TextStyle::Body);
         let big = (body * 1.7).max(20.0);
         let height = body + big + 14.0;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -398,9 +396,9 @@ impl App {
         let text = self.calc.calc.display();
         let pending = self.calc.calc.pending();
         let label = format!("Result {text}");
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Label, true, &label));
         ui.ctx().accesskit_node_builder(resp.id, |n| {
-            n.set_live(egui::accesskit::Live::Polite);
+            n.set_live(gui::accesskit::Live::Polite);
             n.set_read_only();
             if !pending.is_empty() {
                 n.set_description(format!("Pending {pending}"));
@@ -410,12 +408,7 @@ impl App {
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, visuals.text_edit_bg_color());
         if resp.has_focus() {
-            painter.rect_stroke(
-                rect,
-                4.0,
-                visuals.selection.stroke,
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_stroke(rect, 4.0, visuals.selection.stroke, gui::StrokeKind::Inside);
         }
         let inner = rect.shrink2(vec2(8.0, 5.0));
         if !pending.is_empty() {
@@ -449,7 +442,7 @@ impl App {
 
     fn keypad(&mut self, ui: &mut Ui, ids: &mut Vec<Id>) {
         let gap = 4.0;
-        let body = ui.text_style_height(&egui::TextStyle::Body);
+        let body = ui.text_style_height(&gui::TextStyle::Body);
         let key_h = body + 14.0;
         ui.add_space(gap);
         let width = ui.available_width();
@@ -462,7 +455,7 @@ impl App {
                 let rect = Rect::from_min_size(pos2(x, line.top()), vec2(key_w, key_h));
                 let resp = ui.interact(rect, Id::unique(("calculator-key", name)), Sense::click());
                 ids.push(resp.id);
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
                 paint_key(ui, rect, &resp, face, matches!(action, Action::Equals));
                 if resp.clicked() {
                     pressed = Some(action);
@@ -472,7 +465,7 @@ impl App {
         }
         ui.add_space(gap);
         let copy = ui
-            .add_sized(vec2(width, key_h), egui::Button::new("Copy"))
+            .add_sized(vec2(width, key_h), gui::Button::new("Copy"))
             .on_hover_text("Copy the result");
         ids.push(copy.id);
         if copy.clicked() {
@@ -490,7 +483,7 @@ impl App {
 }
 
 /// Paint one key like a button, with its text or drawn sign.
-fn paint_key(ui: &Ui, rect: Rect, resp: &egui::Response, face: Face, primary: bool) {
+fn paint_key(ui: &Ui, rect: Rect, resp: &gui::Response, face: Face, primary: bool) {
     let style = ui.style().interact(resp);
     let visuals = ui.visuals();
     let fill = if primary {
@@ -500,13 +493,13 @@ fn paint_key(ui: &Ui, rect: Rect, resp: &egui::Response, face: Face, primary: bo
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, style.bg_stroke, egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, 4.0, style.bg_stroke, gui::StrokeKind::Inside);
     if resp.has_focus() {
         painter.rect_stroke(
             rect.expand(1.0),
             4.0,
             visuals.selection.stroke,
-            egui::StrokeKind::Outside,
+            gui::StrokeKind::Outside,
         );
     }
     let color: Color32 = visuals.text_color();
@@ -516,7 +509,7 @@ fn paint_key(ui: &Ui, rect: Rect, resp: &egui::Response, face: Face, primary: bo
                 rect.center(),
                 Align2::CENTER_CENTER,
                 t,
-                FontId::monospace(ui.text_style_height(&egui::TextStyle::Body) * 1.15),
+                FontId::monospace(ui.text_style_height(&gui::TextStyle::Body) * 1.15),
                 color,
             );
         }

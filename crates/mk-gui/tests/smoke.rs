@@ -50,10 +50,18 @@ fn widgets_respond_through_the_testing_backend() {
     let mut h = Harness::builder()
         .with_size(vec2(800.0, 600.0))
         .build_ui_state(app, State::default());
-    assert!(h.query_by_label("Clicked 0 times").is_some(), "{:?}", h.all_labels());
+    assert!(
+        h.query_by_label("Clicked 0 times").is_some(),
+        "{:?}",
+        h.all_labels()
+    );
     h.get_by_label("Click me").click();
     h.run();
-    assert!(h.query_by_label("Clicked 1 times").is_some(), "{:?}", h.all_labels());
+    assert!(
+        h.query_by_label("Clicked 1 times").is_some(),
+        "{:?}",
+        h.all_labels()
+    );
 
     h.get_by_label("Name").focus();
     h.run();
@@ -65,7 +73,10 @@ fn widgets_respond_through_the_testing_backend() {
     h.get_by_label("Remember").click();
     h.run();
     assert!(h.state().checked);
-    assert_eq!(h.get_by_label("Remember").toggled(), Some(true));
+    assert_eq!(
+        h.get_by_label("Remember").toggled(),
+        Some(mk_gui::accesskit::Toggled::True)
+    );
 
     h.get_by_role_and_label(Role::ComboBox, "Fruit").click();
     h.run();

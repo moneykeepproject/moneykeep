@@ -3,7 +3,7 @@
 //! as text.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
+use gui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
 use super::home::{self, GROUPS};
 use super::icons::{self, Icon};
@@ -21,7 +21,7 @@ const RAIL_MIN: f32 = 24.0;
 const ICON: f32 = 18.0;
 
 /// The rail's width in points at the current zoom (text size).
-fn rail_width(ctx: &egui::Context) -> f32 {
+fn rail_width(ctx: &gui::Context) -> f32 {
     (RAIL_MAX_PIXELS / ctx.zoom_factor().max(0.5)).clamp(RAIL_MIN, RAIL_WIDTH)
 }
 /// Height of one tab.
@@ -167,20 +167,20 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let now = ctx.input(|i| i.time);
     // Ctrl+B toggles the pane on the last group shown.
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+    if ctx.input_mut(|i| i.consume_key(gui::Modifiers::COMMAND, gui::Key::B)) {
         if app.pane.open {
             app.close_pane();
         } else {
             app.open_pane(app.pane.group);
         }
     }
-    let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let esc = ctx.input(|i| i.key_pressed(gui::Key::Escape));
     let data = home::sidebar_data(app);
-    let rail = egui::Panel::left("accounts-rail")
+    let rail = gui::Panel::left("accounts-rail")
         .exact_size(rail_width(&ctx))
         .resizable(false)
         .show_separator_line(true)
-        .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+        .frame(gui::Frame::new().fill(ui.visuals().panel_fill))
         .show(ui, |ui| tabs(app, ui, &data, now, esc))
         .response
         .rect;
@@ -192,7 +192,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
     let docked = app.pane.pinned && !narrow;
     let width = app.pane_width(window.width() / 2.0);
     let shown = ctx.animate_bool_with_time(
-        egui::Id::unique("accounts-pane-slide"),
+        gui::Id::unique("accounts-pane-slide"),
         app.pane.open,
         SLIDE_SECS,
     );
@@ -206,15 +206,15 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         let clip = Rect::from_min_max(pos2(rail.right(), rail.top()), window.max);
         pane_rect = full.intersect(clip);
         if docked {
-            egui::Panel::left("accounts-pane-docked")
+            gui::Panel::left("accounts-pane-docked")
                 .exact_size((width * shown).max(1.0))
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(egui::Frame::NONE)
+                .frame(gui::Frame::NONE)
                 .show(ui, |ui| pane(app, ui, &data, full, clip, rail, false));
         } else {
-            egui::Area::new(egui::Id::unique("accounts-pane-floating"))
-                .order(egui::Order::Foreground)
+            gui::Area::new(gui::Id::unique("accounts-pane-floating"))
+                .order(gui::Order::Foreground)
                 .fixed_pos(full.min)
                 .constrain(false)
                 .show(&ctx, |ui| pane(app, ui, &data, full, clip, rail, true));
@@ -252,7 +252,7 @@ fn tabs(app: &mut App, ui: &mut Ui, data: &home::SidebarData, now: f64, esc: boo
         let (cell, resp) = ui.allocate_exact_size(size, Sense::click());
         let rect = cell.shrink2(vec2(3.0, 1.0));
         let selected = app.pane.open && app.pane.group == tab;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, &name));
+        resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, &name));
         // A tab's state is "selected" (egui writes widget selection as toggled).
         ui.ctx()
             .accesskit_node_builder(resp.id, |n| n.set_selected(selected));
@@ -271,7 +271,7 @@ fn tabs(app: &mut App, ui: &mut Ui, data: &home::SidebarData, now: f64, esc: boo
                 rect.shrink(1.0),
                 4.0,
                 visuals.selection.stroke,
-                egui::StrokeKind::Inside,
+                gui::StrokeKind::Inside,
             );
         }
         let text = visuals.text_color();
@@ -374,7 +374,7 @@ fn pane(
     ui.allocate_rect(full, Sense::hover());
     let inner = full.shrink2(vec2(8.0, 6.0));
     let before = app.view.clone();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+    ui.scope_builder(gui::UiBuilder::new().max_rect(inner), |ui| {
         ui.set_clip_rect(inner.expand(2.0).intersect(clip));
         header(app, ui);
         ui.separator();
@@ -395,13 +395,9 @@ fn pane(
     }
     // The right edge resizes the pane; the width is remembered per user.
     let handle = Rect::from_min_max(pos2(full.right() - HANDLE, full.top()), full.right_bottom());
-    let resp = ui.interact(
-        handle,
-        egui::Id::unique("accounts-pane-edge"),
-        Sense::drag(),
-    );
+    let resp = ui.interact(handle, gui::Id::unique("accounts-pane-edge"), Sense::drag());
     if resp.hovered() || resp.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.ctx().set_cursor_icon(gui::CursorIcon::ResizeHorizontal);
         painter.line_segment(
             [handle.center_top(), handle.center_bottom()],
             visuals.selection.stroke,
@@ -425,7 +421,7 @@ fn pane(
 fn header(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(tab_name(app.pane.group)).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
             if icon_button(ui, Icon::Close, "Close", "Close account list").clicked() {
                 app.close_pane();
             }
@@ -444,22 +440,18 @@ fn header(app: &mut App, ui: &mut Ui) {
 }
 
 /// A small button showing a drawn icon.
-fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, name: &str) -> egui::Response {
-    let side = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, name: &str) -> gui::Response {
+    let side = ui.text_style_height(&gui::TextStyle::Body) + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
     let visuals = ui.visuals();
     if resp.hovered() {
         ui.painter()
             .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
     }
     if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            3.0,
-            visuals.selection.stroke,
-            egui::StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_stroke(rect, 3.0, visuals.selection.stroke, gui::StrokeKind::Inside);
     }
     icons::paint(ui.painter(), rect.shrink(3.0), icon, visuals.text_color());
     resp.on_hover_text(tip)
@@ -468,16 +460,15 @@ fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, name: &str) -> egui::Response
 /// An unpinned pane closes once the pointer has been outside the rail and the pane
 /// for about a second (not while its edge is dragged or a text field or menu in it
 /// is in use).
-fn auto_close(app: &mut App, ctx: &egui::Context, rail: Rect, pane: Rect, now: f64) {
+fn auto_close(app: &mut App, ctx: &gui::Context, rail: Rect, pane: Rect, now: f64) {
     if !app.pane.open || app.pane.pinned {
         app.pane.outside_since = None;
         return;
     }
-    let (pos, moved) =
-        ctx.input(|i| (i.pointer.hover_pos(), i.pointer.delta() != egui::Vec2::ZERO));
+    let (pos, moved) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.delta() != gui::Vec2::ZERO));
     let inside = pos.is_some_and(|p| rail.contains(p) || pane.contains(p));
     let busy = app.pane.resizing
-        || egui::Popup::is_any_open(ctx)
+        || gui::Popup::is_any_open(ctx)
         || (ctx.text_edit_focused() && focus_in(ctx, pane));
     if inside || busy {
         app.pane.armed |= inside;
@@ -497,7 +488,7 @@ fn auto_close(app: &mut App, ctx: &egui::Context, rail: Rect, pane: Rect, now: f
 }
 
 /// Whether the focused widget is inside `rect`.
-fn focus_in(ctx: &egui::Context, rect: Rect) -> bool {
+fn focus_in(ctx: &gui::Context, rect: Rect) -> bool {
     ctx.memory(|m| m.focused())
         .and_then(|id| ctx.read_response(id))
         .is_some_and(|r| rect.intersects(r.rect))

@@ -197,6 +197,14 @@ pub struct Shadow;
 
 impl Shadow {
     pub const NONE: Shadow = Shadow;
+    /// Shadows are not drawn.
+    pub fn as_shape(
+        &self,
+        _rect: Rect,
+        _radius: impl Into<crate::geom::CornerRadius>,
+    ) -> crate::painter::Shape {
+        crate::painter::Shape::Noop
+    }
 }
 
 // ----- Grid ---------------------------------------------------------------------------
@@ -335,6 +343,12 @@ pub enum ScrollBarVisibility {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScrollState {
     pub offset: Vec2,
+}
+
+impl ScrollState {
+    pub fn clamped_offset(&self) -> Vec2 {
+        self.offset
+    }
 }
 
 /// What a shown scroll area reports.
@@ -558,10 +572,10 @@ impl ScrollArea {
             Layout::top_down(Align::Min),
             Some(id.with("content")),
         );
-        child.clip = ui.clip.intersect(Rect::from_min_size(
+        child.set_clip_rect(ui.clip.intersect(Rect::from_min_size(
             frame.min,
             vec2(content_w, max_h.max(1.0)),
-        ));
+        )));
         let viewport = Rect::from_min_size(pos2(offset.x, offset.y), vec2(content_w, view_guess_h));
         let inner = add(&mut child, viewport);
         let content_size = (child.min_rect.max - content_rect.min).max(Vec2::ZERO);
@@ -660,14 +674,28 @@ impl ScrollArea {
             } else {
                 w.inactive.fg_stroke.color
             };
-            let p = ui.painter();
+            let p = ui.painter().clone();
             p.rect_filled(bar_rect, 0.0, track);
             p.rect_filled(handle, (bar / 2.0).min(6.0), color);
+            ui.emit(
+                ItemOut {
+                    id: id.with("bar"),
+                    kind: ItemKind::Hit,
+                    role: Role::ScrollBar,
+                    rect: bar_rect,
+                    label: "Scroll bar".to_owned(),
+                    a11y: true,
+                    enabled: true,
+                    ..Default::default()
+                },
+                Sense::hover(),
+            );
             let resp = ui.interact(handle, hid, Sense::drag());
-            ui.ctx
-                .edit_item(ui.layer.index, resp.item.unwrap_or(usize::MAX), |it| {
-                    it.hover = true
-                });
+            ui.ctx.edit_item(
+                ui.layer.index,
+                resp.item.get().unwrap_or(usize::MAX),
+                |it| it.hover = true,
+            );
             if resp.dragged() || resp.drag_stopped() {
                 let d = resp.drag_delta().y;
                 if travel > 0.0 {
@@ -693,7 +721,11 @@ impl ScrollArea {
                 .edit_item(ui.layer.index, i, |it| it.rect = viewport_rect);
         }
         let used_w = content_w
-            + if (show_bar && need_v) || show_v { bar } else { 0.0 };
+            + if (show_bar && need_v) || show_v {
+                bar
+            } else {
+                0.0
+            };
         let alloc = Rect::from_min_size(
             frame.min,
             vec2(
@@ -858,7 +890,7 @@ impl Panel {
             rect.max - vec2(frame.inner_margin.right, frame.inner_margin.bottom),
         );
         let mut child = ui.child(inner, Layout::top_down(Align::Min), Some(id));
-        child.clip = ui.clip.intersect(rect);
+        child.set_clip_rect(ui.clip.intersect(rect));
         let r = add(&mut child);
         match self.side {
             Side::Top => {
@@ -980,7 +1012,7 @@ impl CentralPanel {
             Layout::top_down(Align::Min),
             Some(Id::new("central")),
         );
-        child.clip = ui.clip.intersect(rect);
+        child.set_clip_rect(ui.clip.intersect(rect));
         let r = add(&mut child);
         ui.min_rect = ui.min_rect.union(rect);
         InnerResponse::new(
@@ -1089,9 +1121,7 @@ impl Area {
             .or(if self.movable { stored } else { None })
             .or(self.default_pos)
             .unwrap_or_else(|| match self.anchor {
-                Some((a, off)) => {
-                    a.align_size_within_rect(size, screen).min + off
-                }
+                Some((a, off)) => a.align_size_within_rect(size, screen).min + off,
                 None => screen.center() - size / 2.0,
             });
         if self.constrain {
@@ -1107,7 +1137,7 @@ impl Area {
             .max(size.x.min(screen.width()));
         let rect = Rect::from_min_size(pos, vec2(width, (screen.bottom() - pos.y).max(size.y)));
         let mut ui = Ui::new(ctx.clone(), self.id, layer, rect);
-        ui.clip = screen;
+        ui.set_clip_rect(screen);
         let drag = if self.movable {
             let r = Rect::from_min_size(pos, size);
             Some(ui.interact(r, self.id.with("move"), Sense::drag()))
@@ -1267,7 +1297,7 @@ impl Modal {
         let close2 = close.clone();
         let out = area.show(ctx, |ui| {
             ui.close = close2;
-            ui.layer = LayerId::modal(self.id);
+            ui.set_layer(LayerId::modal(self.id));
             frame.show(ui, add)
         });
         let escape =
@@ -1437,7 +1467,7 @@ fn popup_body<R>(
     }
     let rect = Rect::from_min_size(p, vec2(width, (screen.bottom() - p.y).max(40.0)));
     let mut ui = Ui::new(ctx.clone(), id, layer, rect);
-    ui.clip = screen;
+    ui.set_clip_rect(screen);
     let close = Rc::new(Cell::new(false));
     ui.close = close.clone();
     let start = ctx.counts(layer.index);
@@ -1524,7 +1554,7 @@ pub(crate) fn tooltip_ui(ctx: &Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     pos.x = pos.x.min(screen.right() - prev.x).max(screen.left());
     let area = Rect::from_min_size(pos, vec2(380.0, screen.height()));
     let mut ui = Ui::new(ctx.clone(), id, LayerId::popup(id), area);
-    ui.clip = screen;
+    ui.set_clip_rect(screen);
     let style = ctx.style();
     let r = Frame::popup(&style).show(&mut ui, |ui| add(ui));
     let size = r.response.rect.size();

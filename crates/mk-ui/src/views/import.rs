@@ -2,7 +2,7 @@
 //! category pickers, skip toggles, and Add to books / Discard.
 
 use base64::Engine;
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -185,7 +185,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
             ui.horizontal(|ui| {
                 let (pick, remember) = app.import.picks.get(si).cloned().unwrap_or_default();
                 let mut chosen = pick.clone();
-                egui::ComboBox::from_id_salt(("section-account", si))
+                gui::ComboBox::from_id_salt(("section-account", si))
                     .selected_text(if pick.is_empty() { "Choose an account…".to_owned() } else { pick.clone() })
                     .show_ui(ui, |ui| {
                         let investment = s.str("kind") == "investment";
@@ -254,7 +254,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     if b.str("format") == "processor" {
         // Payment-processor batches (revision 18): one row per payout with its
         // breakdown, expandable to its entries.
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -265,7 +265,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     } else {
         import_header(ui, &spans);
     }
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("import-rows")
         .max_height(crate::layout::remaining(ui.available_height(), 80.0, 120.0))
         .auto_shrink([false, true])
@@ -315,7 +315,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
             }
         }
         if ui
-            .add_enabled(staged, egui::Button::new("Discard"))
+            .add_enabled(staged, gui::Button::new("Discard"))
             .clicked()
         {
             match app.run("import.discard", json!({"batch": b.str("id")})) {
@@ -341,10 +341,10 @@ const IMPORT_ROW_H: f32 = 28.0;
 
 fn import_header(ui: &mut Ui, spans: &[(f32, f32)]) {
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+        ui.allocate_exact_size(gui::vec2(ui.available_width(), 22.0), gui::Sense::hover());
     for (c, span) in IMPORT_COLS.iter().zip(spans) {
         crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
-            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+            ui.add(gui::Label::new(RichText::new(c.title).strong()).truncate())
         });
     }
 }
@@ -363,13 +363,13 @@ fn row(
 ) {
     let id = r.str("id").to_owned();
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), IMPORT_ROW_H),
-        egui::Sense::hover(),
+        gui::vec2(ui.available_width(), IMPORT_ROW_H),
+        gui::Sense::hover(),
     );
     let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
     let text = |ui: &mut Ui, k: usize, t: &str| {
         let resp = crate::layout::put(ui, cell(k), Align::Left, |ui| {
-            ui.add(egui::Label::new(t).truncate())
+            ui.add(gui::Label::new(t).truncate())
         });
         if !t.is_empty() {
             resp.on_hover_text(t);
@@ -425,7 +425,7 @@ fn row(
     let was = skip;
     let enabled = staged && resolved && r.str("class") != "duplicate";
     crate::layout::put(ui, cell(6), Align::Center, |ui| {
-        ui.add_enabled(enabled, egui::Checkbox::without_text(&mut skip))
+        ui.add_enabled(enabled, gui::Checkbox::without_text(&mut skip))
             .accessible_name(format!("Skip row {}", i + 1))
     });
     if skip != was {
@@ -449,7 +449,7 @@ fn category_cell(
     r: &Value,
     staged: bool,
     resolved: bool,
-    cell: egui::Rect,
+    cell: gui::Rect,
 ) {
     use crate::layout::{put, split_right, text_width};
     let id = r.str("id").to_owned();
@@ -465,7 +465,7 @@ fn category_cell(
     if r.str("class") == "date_correction" {
         // Revision 21: the old and the new date, in the chosen format.
         // The arrow when the font has it, else the word.
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = gui::TextStyle::Body.resolve(ui.style());
         let arrow = if ui.ctx().fonts_mut(|f| f.has_glyph(&font, '→')) {
             "→"
         } else {
@@ -477,7 +477,7 @@ fn category_cell(
             crate::fmt::date(r.str("date"))
         );
         put(ui, cell, Align::Left, |ui| {
-            ui.add(egui::Label::new(&what).truncate())
+            ui.add(gui::Label::new(&what).truncate())
                 .on_hover_text(&what)
         });
         return;
@@ -493,7 +493,7 @@ fn category_cell(
         };
         let (text_rect, link_rect) = split_right(cell, link_w, 6.0);
         put(ui, text_rect, Align::Left, |ui| {
-            ui.add(egui::Label::new(&what).truncate())
+            ui.add(gui::Label::new(&what).truncate())
                 .on_hover_text(&what)
         });
         if staged && put(ui, link_rect, Align::Right, |ui| ui.link(LINK)).clicked() {
@@ -503,7 +503,7 @@ fn category_cell(
     }
     if r.str("class") != "new" || !staged {
         put(ui, cell, Align::Left, |ui| {
-            ui.add(egui::Label::new(&current).truncate())
+            ui.add(gui::Label::new(&current).truncate())
         });
         return;
     }
@@ -519,13 +519,13 @@ fn category_cell(
         current.clone()
     };
     let resp = put(ui, picker_rect, Align::Left, |ui| {
-        egui::ComboBox::from_id_salt(("row-category", &id))
+        gui::ComboBox::from_id_salt(("row-category", &id))
             .width(picker_w)
             .truncate()
-            .selected_text(egui::RichText::new(&selected))
+            .selected_text(gui::RichText::new(&selected))
             .show_ui(ui, |ui| {
                 let search = app.import.searches.entry(id.clone()).or_default();
-                ui.add(egui::TextEdit::singleline(search).hint_text("Search accounts"))
+                ui.add(gui::TextEdit::singleline(search).hint_text("Search accounts"))
                     .accessible_name(format!("Search categories for row {}", i + 1))
                     .request_focus();
                 let q = search.trim().to_lowercase();
@@ -557,7 +557,7 @@ fn category_cell(
     let mut always_v = *always;
     let label = format!("Always use this for {payee}");
     if put(ui, always_rect, Align::Left, |ui| {
-        ui.add(egui::Checkbox::new(&mut always_v, "Always"))
+        ui.add(gui::Checkbox::new(&mut always_v, "Always"))
             .accessible_name(label.as_str())
             .on_hover_text(label.as_str())
     })
@@ -648,7 +648,7 @@ fn csv_editor(app: &mut App, ui: &mut Ui) {
     );
     let resp = ui
         .add(
-            egui::TextEdit::multiline(&mut text)
+            gui::TextEdit::multiline(&mut text)
                 .code_editor()
                 .desired_rows(14)
                 .desired_width(f32::INFINITY),
@@ -738,10 +738,10 @@ fn processor_row(app: &mut App, ui: &mut Ui, b: &Value, r: &Value, staged: bool)
                 ui.label(widgets::secondary(ui, chip));
             });
             let entries = raw.list("entries");
-            egui::CollapsingHeader::new(format!("Entries ({})", entries.len()))
+            gui::CollapsingHeader::new(format!("Entries ({})", entries.len()))
                 .id_salt(("payout-entries", r.str("id")))
                 .show(ui, |ui| {
-                    egui::Grid::new(("payout-entry-grid", r.str("id")))
+                    gui::Grid::new(("payout-entry-grid", r.str("id")))
                         .num_columns(5)
                         .striped(true)
                         .spacing([14.0, 4.0])
@@ -842,7 +842,7 @@ fn feed_holdings(app: &mut App, ui: &mut Ui, b: &Value, s: &Value) -> bool {
                 crate::fmt::date(h.str("as_of"))
             ),
         ));
-        egui::Grid::new(("feed-holdings", b.str("id").to_owned(), account.clone()))
+        gui::Grid::new(("feed-holdings", b.str("id").to_owned(), account.clone()))
             .num_columns(5)
             .striped(true)
             .show(ui, |ui| {
@@ -887,7 +887,7 @@ fn feed_holdings(app: &mut App, ui: &mut Ui, b: &Value, s: &Value) -> bool {
                     if differs {
                         ui.label(widgets::secondary(ui, p.str("message")))
                             .widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Label, true, p.str("message"))
+                                gui::WidgetInfo::labeled(gui::Role::Label, true, p.str("message"))
                             });
                         ui.end_row();
                     }

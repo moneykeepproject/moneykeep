@@ -2,7 +2,7 @@
 //! change… and Cash in lieu…, each with a live preview of the resulting lots from
 //! `inv.preview_corporate`; and the Wash groups… dialog of the Securities view.
 
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -149,7 +149,7 @@ fn refresh(app: &mut App, f: &mut CorpForm) {
 fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     ui.label(label);
     ui.add(
-        egui::TextEdit::singleline(text)
+        gui::TextEdit::singleline(text)
             .desired_width(200.0)
             .hint_text(hint),
     )
@@ -157,11 +157,11 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     ui.end_row();
 }
 
-fn anchored(ui: &Ui, name: &'static str) -> egui::Modal {
+fn anchored(ui: &Ui, name: &'static str) -> gui::Modal {
     let top = crate::layout::form_top(ui.ctx().content_rect().height());
-    let area = egui::Modal::default_area(Id::unique(name))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
-    egui::Modal::new(Id::unique(name)).area(area)
+    let area = gui::Modal::default_area(Id::unique(name))
+        .anchor(gui::Align2::CENTER_TOP, gui::vec2(0.0, top));
+    gui::Modal::new(Id::unique(name)).area(area)
 }
 
 pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
@@ -174,7 +174,7 @@ pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "corporate-form").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading(title(f.kind));
-        egui::Grid::new("corp-form-grid")
+        gui::Grid::new("corp-form-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -192,7 +192,7 @@ pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
                         field(ui, "Value of one new share", &mut f.new_share_value, "needed with cash");
                         ui.label("Treatment");
                         let items: Vec<&str> = MODES.iter().map(|m| m.1).collect();
-                        egui::ComboBox::from_id_salt("corp-mode")
+                        gui::ComboBox::from_id_salt("corp-mode")
                             .selected_text(items.get(f.mode).copied().unwrap_or(""))
                             .show_ui(ui, |ui| {
                                 for (i, t) in items.iter().enumerate() {
@@ -285,7 +285,7 @@ fn preview(ui: &mut Ui, f: &CorpForm) {
     ui.label(RichText::new("Resulting lots").strong());
     for acc in p.list("accounts") {
         ui.label(acc.str("full_name"));
-        egui::Grid::new(("corp-preview", acc.str("account")))
+        gui::Grid::new(("corp-preview", acc.str("account")))
             .num_columns(3)
             .spacing([18.0, 4.0])
             .show(ui, |ui| {

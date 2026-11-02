@@ -3,7 +3,7 @@
 //! and the scheduled syncs while the app is open. Revision 19 adds OFX Direct Connect
 //! (profile, host acknowledgement, extra credentials and questions) and SnapTrade.
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -205,7 +205,7 @@ fn masked(ui: &mut Ui, label: &str, text: &mut String, show: bool) {
     ui.horizontal(|ui| {
         widgets::form_label(ui, label);
         ui.add(
-            egui::TextEdit::singleline(text)
+            gui::TextEdit::singleline(text)
                 .password(!show)
                 .desired_width(320.0),
         )
@@ -345,7 +345,7 @@ pub(crate) fn cancel(app: &mut App, id: u64) {
 
 /// "Syncing…" with a spinner and Cancel (connection rows, register toolbar).
 pub(crate) fn syncing_row(app: &mut App, ui: &mut Ui, id: u64, label: &str) {
-    ui.add(egui::Spinner::new());
+    ui.add(gui::Spinner::new());
     ui.label("Syncing…");
     if ui
         .button("Cancel")
@@ -357,7 +357,7 @@ pub(crate) fn syncing_row(app: &mut App, ui: &mut Ui, id: u64, label: &str) {
 }
 
 /// Apply finished background syncs (every frame while any runs).
-pub(crate) fn poll(app: &mut App, ctx: &egui::Context) {
+pub(crate) fn poll(app: &mut App, ctx: &gui::Context) {
     if app.conn.jobs.is_empty() && !super::capture::has_jobs(app) {
         return;
     }
@@ -486,7 +486,7 @@ fn challenge_dialog(app: &mut App, ui: &mut Ui) {
                 }
                 ui.label(label.as_str());
                 ui.add(
-                    egui::TextEdit::singleline(answer)
+                    gui::TextEdit::singleline(answer)
                         .password(true)
                         .desired_width(320.0),
                 )
@@ -687,7 +687,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 if let Some(job) = job_of(app, &id) {
                     syncing_row(app, ui, job, &label);
                 } else if ui
-                    .add_enabled(active, egui::Button::new("Sync now"))
+                    .add_enabled(active, gui::Button::new("Sync now"))
                     .accessible_name(format!("Sync now {label}"))
                     .clicked()
                 {
@@ -743,7 +743,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                     && ui
                         .add_enabled(
                             active,
-                            egui::Button::new("Fix dates of imported transactions…"),
+                            gui::Button::new("Fix dates of imported transactions…"),
                         )
                         .accessible_name(format!("Fix dates of imported transactions {label}"))
                         .clicked()
@@ -841,7 +841,7 @@ fn proc_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "processor-settings").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading(format!("Processor settings: {}", f.label));
-        egui::Grid::new("processor-settings-grid")
+        gui::Grid::new("processor-settings-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1066,7 +1066,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 .iter()
                 .find(|p| p.0 == f.provider)
                 .map_or("", |p| p.1);
-            egui::ComboBox::from_id_salt("connection-provider")
+            gui::ComboBox::from_id_salt("connection-provider")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (k, t) in &offered {
@@ -1084,7 +1084,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                     .and_then(|v| v.as_array().cloned())
                     .unwrap_or_default();
                 let shown = if f.profile.is_empty() { "Enter details".to_owned() } else { f.profile.clone() };
-                egui::ComboBox::from_id_salt("ofx-profile")
+                gui::ComboBox::from_id_salt("ofx-profile")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut f.profile, String::new(), "Enter details");
@@ -1110,7 +1110,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 }
                 ui.horizontal(|ui| {
                     widgets::form_label(ui, "Name");
-                    ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
+                    ui.add(gui::TextEdit::singleline(&mut f.label).desired_width(200.0))
                         .accessible_name("Connection name");
                 });
             }
@@ -1131,7 +1131,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 }
                 ui.horizontal(|ui| {
                     widgets::form_label(ui, "Name");
-                    ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
+                    ui.add(gui::TextEdit::singleline(&mut f.label).desired_width(200.0))
                         .accessible_name("Connection name");
                 });
             }
@@ -1169,7 +1169,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                         continue;
                     }
                     ui.label(label.as_str());
-                    ui.add(egui::TextEdit::singleline(answer).password(true).desired_width(320.0))
+                    ui.add(gui::TextEdit::singleline(answer).password(true).desired_width(320.0))
                         .accessible_name(format!("Answer {}", i + 1));
                 }
                 if !f.auth_token_label.is_empty() {
@@ -1194,7 +1194,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                         ui.label("Create a REST app with Transaction Search (PayPal Developer Dashboard) and copy its client id and secret. MoneyKeep never stores the short-lived token.");
                         ui.horizontal(|ui| {
                             widgets::form_label(ui, "Client id");
-                            ui.add(egui::TextEdit::singleline(&mut f.token).desired_width(320.0))
+                            ui.add(gui::TextEdit::singleline(&mut f.token).desired_width(320.0))
                                 .accessible_name("Client id");
                         });
                         masked(ui, "Client secret", &mut f.secret, f.show);
@@ -1210,7 +1210,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 }
                 ui.horizontal(|ui| {
                     widgets::form_label(ui, "Name");
-                    ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
+                    ui.add(gui::TextEdit::singleline(&mut f.label).desired_width(200.0))
                         .accessible_name("Connection name");
                 });
             }
@@ -1227,7 +1227,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     widgets::form_label(ui, "Setup token");
                     ui.add(
-                        egui::TextEdit::singleline(&mut f.token)
+                        gui::TextEdit::singleline(&mut f.token)
                             .password(!f.show)
                             .desired_width(320.0),
                     )
@@ -1236,7 +1236,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                 });
                 ui.horizontal(|ui| {
                     widgets::form_label(ui, "Name");
-                    ui.add(egui::TextEdit::singleline(&mut f.label).desired_width(200.0))
+                    ui.add(gui::TextEdit::singleline(&mut f.label).desired_width(200.0))
                         .accessible_name("Connection name");
                 });
             }
@@ -1262,7 +1262,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                     if !r.linkable {
                         // Inactive at the bank (or not an investment account): shown, not linkable.
                         ui.label(widgets::secondary(ui, format!("{} — {}", r.name, if r.status.is_empty() { "not linkable" } else { r.status.as_str() })))
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, format!("{} — {} (not linkable)", r.name, if r.status.is_empty() { "not linkable" } else { r.status.as_str() })));
+                            .widget_info(|| gui::WidgetInfo::labeled(gui::Role::Label, false, format!("{} — {} (not linkable)", r.name, if r.status.is_empty() { "not linkable" } else { r.status.as_str() })));
                         continue;
                     }
                     ui.horizontal(|ui| {
@@ -1288,7 +1288,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
                             "+new" => "Create a new account".to_owned(),
                             t => t.to_owned(),
                         };
-                        egui::ComboBox::from_id_salt(("remote-target", i))
+                        gui::ComboBox::from_id_salt(("remote-target", i))
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut r.target, String::new(), "Ignore");

@@ -97,8 +97,10 @@ pub enum Role {
     ListBoxOption,
     ProgressIndicator,
     TextInput,
+    PasswordInput,
     MultilineTextInput,
     Slider,
+    ScrollBar,
     SpinButton,
     Group,
     Heading,
@@ -134,6 +136,8 @@ impl Role {
             Role::ListBoxOption => "ListBoxOption",
             Role::ProgressIndicator => "ProgressIndicator",
             Role::TextInput => "TextInput",
+            Role::PasswordInput => "PasswordInput",
+            Role::ScrollBar => "ScrollBar",
             Role::MultilineTextInput => "MultilineTextInput",
             Role::Slider => "Slider",
             Role::SpinButton => "SpinButton",
@@ -146,7 +150,7 @@ impl Role {
         }
     }
     pub fn from_tag(tag: &str) -> Role {
-        const ALL: [Role; 31] = [
+        const ALL: [Role; 33] = [
             Role::Unknown,
             Role::Button,
             Role::Link,
@@ -169,6 +173,8 @@ impl Role {
             Role::ListBoxOption,
             Role::ProgressIndicator,
             Role::TextInput,
+            Role::PasswordInput,
+            Role::ScrollBar,
             Role::MultilineTextInput,
             Role::Slider,
             Role::SpinButton,
@@ -197,6 +203,7 @@ impl Role {
             Role::ComboBox => 9,
             Role::RadioButton | Role::MenuItemRadio => 10,
             Role::List | Role::TabList | Role::Table => 11,
+            Role::ScrollBar => 2,
             Role::Group | Role::Window | Role::Dialog | Role::GenericContainer => 12,
             _ => 3,
         }
@@ -502,6 +509,7 @@ impl Memory {
             self.blur_serial += 1;
         }
     }
+    pub fn set_focus_lock_filter(&mut self, _id: Id, _f: crate::input::EventFilter) {}
     pub fn is_popup_open(&self, id: Id) -> bool {
         self.popup == Some(id)
     }
@@ -631,6 +639,12 @@ impl Default for Context {
     }
 }
 
+/// Context options (egui-style; only what MoneyKeep sets).
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    pub zoom_with_keyboard: bool,
+}
+
 /// Accessibility details added to a widget after it was laid out.
 #[derive(Debug, Default)]
 pub struct A11yNode {
@@ -641,6 +655,12 @@ impl A11yNode {
     pub fn set_description(&mut self, d: impl Into<String>) {
         self.description = Some(d.into());
     }
+    pub fn clear_description(&mut self) {
+        self.description = Some(String::new());
+    }
+    pub fn set_selected(&mut self, _s: bool) {}
+    pub fn set_expanded(&mut self, _e: bool) {}
+    pub fn set_read_only(&mut self) {}
     pub fn set_live(&mut self, _live: crate::accesskit::Live) {}
     pub fn set_has_popup(&mut self, _p: crate::accesskit::HasPopup) {}
 }
@@ -707,6 +727,9 @@ impl Context {
                 c.light.clone()
             }
         })
+    }
+    pub fn global_style(&self) -> Arc<Style> {
+        self.style()
     }
     pub fn style_of(&self, theme: Theme) -> Arc<Style> {
         self.with(|c| match theme {
@@ -914,6 +937,33 @@ impl Context {
             });
         }
     }
+    pub fn options_mut<R>(&self, f: impl FnOnce(&mut Options) -> R) -> R {
+        let mut o = Options::default();
+        f(&mut o)
+    }
+    /// 1 when `on`, 0 when off (no animation).
+    pub fn animate_bool_with_time(&self, _id: Id, on: bool, _secs: f32) -> f32 {
+        if on { 1.0 } else { 0.0 }
+    }
+    pub fn animate_bool(&self, id: Id, on: bool) -> f32 {
+        self.animate_bool_with_time(id, on, 0.0)
+    }
+    /// The response of widget `id` in this frame, if it was laid out.
+    pub fn read_response(&self, id: Id) -> Option<crate::Response> {
+        let found = self.with(|c| {
+            c.out.layers.iter().enumerate().find_map(|(li, l)| {
+                l.items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| (li, i.rect, i.clip, i.enabled))
+            })
+        });
+        found.map(|(li, rect, clip, enabled)| {
+            let mut layer = LayerId::background();
+            layer.index = li;
+            crate::Response::new(self, layer, id, rect, clip, Sense::hover(), enabled, None)
+        })
+    }
     pub fn frame_nr(&self) -> u64 {
         self.with(|c| c.frame)
     }
@@ -1017,6 +1067,13 @@ impl Context {
             c.measure_cache.insert(key, size);
         });
         size
+    }
+
+    pub fn fonts<R>(&self, f: impl FnOnce(&crate::ui::Fonts) -> R) -> R {
+        f(&crate::ui::Fonts::new(self.clone()))
+    }
+    pub fn fonts_mut<R>(&self, f: impl FnOnce(&mut crate::ui::Fonts) -> R) -> R {
+        f(&mut crate::ui::Fonts::new(self.clone()))
     }
 
     /// Lay out text on one line (egui-style "galley").

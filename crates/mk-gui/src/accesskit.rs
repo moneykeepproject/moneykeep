@@ -17,3 +17,11 @@ pub enum HasPopup {
     Listbox,
     Dialog,
 }
+
+/// Checked state of a check box or toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggled {
+    False,
+    True,
+    Mixed,
+}

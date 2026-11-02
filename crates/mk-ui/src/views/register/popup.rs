@@ -12,7 +12,7 @@
 //! Saving goes through the registry commands: `txn.create` / `txn.update`, then
 //! `txn.set_reconcile` when the Status asked for differs from the saved one.
 
-use egui::{Id, Key, Modifiers, Ui};
+use gui::{Id, Key, Modifiers, Ui};
 use mk_core::Decimal;
 use serde_json::{Value, json};
 
@@ -244,12 +244,12 @@ fn popup_field_id(f: Field) -> Id {
 }
 
 fn select_all(ui: &Ui, id: Id, text: &str) {
-    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+    if let Some(mut state) = gui::TextEdit::load_state(ui.ctx(), id) {
         state
             .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(text.chars().count()),
+            .set_char_range(Some(gui::text::CCursorRange::two(
+                gui::text::CCursor::new(0),
+                gui::text::CCursor::new(text.chars().count()),
             )));
         state.store(ui.ctx(), id);
     }
@@ -277,7 +277,7 @@ const FAST_ON_TIP: &str =
     "Fast entry is on: Enter saves and starts the next transaction. Click to turn it off.";
 
 /// The fast entry toggle: a winged foot, filled and in the selected style when on.
-fn fast_entry_button(ui: &mut Ui, on: bool) -> egui::Response {
+fn fast_entry_button(ui: &mut Ui, on: bool) -> gui::Response {
     crate::views::icons::row_toggle_button(
         ui,
         crate::views::icons::Icon::WingedFoot { filled: on },
@@ -290,7 +290,7 @@ fn fast_entry_button(ui: &mut Ui, on: bool) -> egui::Response {
 /// The title bar: the heading on the left, a drawn × ("Close", acting like
 /// Cancel) at the right. Returns whether the × was clicked.
 fn title_bar(ui: &mut Ui, title: &str) -> bool {
-    egui::Sides::new()
+    gui::Sides::new()
         .show(
             ui,
             |ui| {
@@ -304,7 +304,7 @@ fn title_bar(ui: &mut Ui, title: &str) -> bool {
                     "Close",
                     true,
                     None,
-                    egui::Role::Button,
+                    gui::Role::Button,
                 )
                 .clicked()
             },
@@ -324,11 +324,11 @@ fn date_keys(ui: &Ui, p: &mut Popup) {
     let step = ui.ctx().input_mut(|i| {
         let mut step = 0;
         i.events.retain(|ev| match ev {
-            egui::Event::Text(t) if t == "+" || t == "=" => {
+            gui::Event::Text(t) if t == "+" || t == "=" => {
                 step += 1;
                 false
             }
-            egui::Event::Text(t) if t == "-" && complete => {
+            gui::Event::Text(t) if t == "-" && complete => {
                 step -= 1;
                 false
             }
@@ -373,7 +373,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
     };
     date_keys(ui, &mut p);
     let focus = p.entry.focus.take();
-    let mut rects: Vec<(Field, egui::Rect)> = Vec::new();
+    let mut rects: Vec<(Field, gui::Rect)> = Vec::new();
     let field_w = 320.0;
     let max_h = crate::layout::remaining(ui.ctx().content_rect().height(), 180.0, 200.0);
     let (title, prefix) = match p.mode {
@@ -382,7 +382,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
     };
     // Receipts row (revision 28), while the expenses module is on.
     let receipts = receipt_items(app, ui.ctx(), &p);
-    egui::Modal::new(Id::unique("edit-transaction")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("edit-transaction")).show(ui.ctx(), |ui| {
         ui.set_width(480.0);
         if title_bar(ui, title) {
             act.cancel = true;
@@ -400,11 +400,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                 format!("{} transactions added", p.added)
             });
         }
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("edit-transaction-scroll")
             .max_height(max_h)
             .show(ui, |ui| {
-                egui::Grid::new("edit-transaction-grid")
+                gui::Grid::new("edit-transaction-grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
@@ -454,13 +454,13 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                             } else {
                                 let text = super::entry_text(&mut p.entry, f);
                                 let edit = if f == Field::Memo {
-                                    egui::TextEdit::multiline(text).desired_rows(3)
+                                    gui::TextEdit::multiline(text).desired_rows(3)
                                 } else {
-                                    egui::TextEdit::singleline(text)
+                                    gui::TextEdit::singleline(text)
                                 };
                                 let mut edit = edit.id(id);
                                 if matches!(f, Field::Decrease | Field::Increase) {
-                                    edit = edit.font(egui::TextStyle::Monospace);
+                                    edit = edit.font(gui::TextStyle::Monospace);
                                 }
                                 ui.add_enabled(editable, edit.desired_width(field_w))
                                     .accessible_name(name)
@@ -551,7 +551,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         buttons(ui, &mut p, &mut act, fast);
     });
     let mut e = std::mem::take(&mut p.entry);
-    suggestions(app, &mut e, ui, &rects, egui::Order::Tooltip);
+    suggestions(app, &mut e, ui, &rects, gui::Order::Tooltip);
     p.entry = e;
     split_editor(ui, header, &mut p, &mut act);
     finish(app, header, p, &act);
@@ -565,13 +565,13 @@ fn status_control(ui: &mut Ui, p: &mut Popup) {
         (Status::Uncleared, "Uncleared"),
         (Status::Cleared, "Cleared"),
     ] {
-        let radio = egui::RadioButton::new(p.status == status, label);
+        let radio = gui::RadioButton::new(p.status == status, label);
         if ui.add_enabled(!fixed, radio).clicked() {
             p.status = status;
         }
     }
     if p.reconciled() {
-        ui.add_enabled(false, egui::RadioButton::new(true, "Reconciled"));
+        ui.add_enabled(false, gui::RadioButton::new(true, "Reconciled"));
     }
 }
 
@@ -633,7 +633,7 @@ fn buttons(ui: &mut Ui, p: &mut Popup, act: &mut Actions, fast: bool) {
                 }
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
             if p.voided {
                 if ui.button("Close").clicked() {
                     act.cancel = true;
@@ -682,7 +682,7 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
     let balanced = !bad && left.is_some_and(|l| l.is_zero());
     let (first_title, second_title, first_inc) = titles(header);
     let mut keep = true;
-    egui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("split-editor")).show(ui.ctx(), |ui| {
         // The × is the split editor's Cancel.
         if title_bar(ui, "Split transaction") {
             keep = false;
@@ -750,9 +750,9 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
 /// transaction's own and those added before its first save.
 fn receipt_items(
     app: &mut App,
-    ctx: &egui::Context,
+    ctx: &gui::Context,
     p: &Popup,
-) -> Option<Vec<(Value, Option<egui::TextureHandle>)>> {
+) -> Option<Vec<(Value, Option<gui::TextureHandle>)>> {
     if !crate::views::sales::module_on(app, "expenses") {
         return None;
     }

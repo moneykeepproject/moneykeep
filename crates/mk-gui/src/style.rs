@@ -236,6 +236,8 @@ pub struct Visuals {
     pub window_stroke: Stroke,
     pub panel_fill: Color32,
     pub window_corner_radius: CornerRadius,
+    pub popup_shadow: crate::containers::Shadow,
+    pub window_shadow: crate::containers::Shadow,
 }
 
 fn wv(bg: Color32, stroke: Stroke, fg: Color32) -> WidgetVisuals {
@@ -296,6 +298,8 @@ impl Visuals {
             window_stroke: Stroke::new(1.0, Color32::from_gray(190)),
             panel_fill: Color32::from_gray(248),
             window_corner_radius: CornerRadius(6.0),
+            popup_shadow: crate::containers::Shadow,
+            window_shadow: crate::containers::Shadow,
         }
     }
 
@@ -345,6 +349,8 @@ impl Visuals {
             window_stroke: Stroke::new(1.0, Color32::from_gray(60)),
             panel_fill: Color32::from_gray(27),
             window_corner_radius: CornerRadius(6.0),
+            popup_shadow: crate::containers::Shadow,
+            window_shadow: crate::containers::Shadow,
         }
     }
 
@@ -392,6 +398,13 @@ impl ScrollStyle {
             bar_inner_margin: 2.0,
             bar_outer_margin: 0.0,
         }
+    }
+}
+
+impl ScrollStyle {
+    /// Width the bar takes from the content.
+    pub fn allocated_width(&self) -> f32 {
+        self.bar_width + self.bar_inner_margin + self.bar_outer_margin
     }
 }
 
@@ -477,6 +490,18 @@ impl Style {
             visuals,
             interaction: Interaction::default(),
             wrap: None,
+        }
+    }
+    /// The widget look for a response's state.
+    pub fn interact(&self, r: &crate::Response) -> &WidgetVisuals {
+        if !r.enabled {
+            &self.visuals.widgets.noninteractive
+        } else if r.dragged() {
+            &self.visuals.widgets.active
+        } else if r.hovered() || r.has_focus() {
+            &self.visuals.widgets.hovered
+        } else {
+            &self.visuals.widgets.inactive
         }
     }
     pub fn body_size(&self) -> f32 {

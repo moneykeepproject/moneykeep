@@ -156,12 +156,12 @@ pub fn columns(cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
 
 /// The narrowest a text column may get: 8 average characters, and never narrower
 /// than its header.
-pub fn text_floor(ui: &egui::Ui, title: &str) -> f32 {
+pub fn text_floor(ui: &gui::Ui, title: &str) -> f32 {
     text_width(ui, "abcdefgh", 6.0).max(text_width(ui, title, 8.0))
 }
 
 /// [`columns`] with every flexible (text) column kept at least [`text_floor`] wide.
-pub fn columns_in(ui: &egui::Ui, cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
+pub fn columns_in(ui: &gui::Ui, cols: &[Col], total: f32, gap: f32) -> Vec<(f32, f32)> {
     let cols: Vec<Col> = cols
         .iter()
         .map(|c| {
@@ -179,7 +179,7 @@ pub fn columns_in(ui: &egui::Ui, cols: &[Col], total: f32, gap: f32) -> Vec<(f32
 /// floors: what is left of `total` after the fixed columns, the floors and the gaps,
 /// at least `min`.
 pub fn leftover(
-    ui: &egui::Ui,
+    ui: &gui::Ui,
     cols: &[Col],
     skip: &str,
     total: f32,
@@ -203,42 +203,42 @@ pub fn leftover(
 }
 
 /// A cell rect from a row rect and a column span.
-pub fn cell(row: egui::Rect, span: (f32, f32)) -> egui::Rect {
-    egui::Rect::from_min_size(
-        egui::pos2(row.left() + span.0, row.top()),
-        egui::vec2(span.1, row.height()),
+pub fn cell(row: gui::Rect, span: (f32, f32)) -> gui::Rect {
+    gui::Rect::from_min_size(
+        gui::pos2(row.left() + span.0, row.top()),
+        gui::vec2(span.1, row.height()),
     )
 }
 
 /// Split a cell into a left part and a right part `right` wide, `gap` apart; the
 /// left part shrinks first (to zero) so the right part always fits.
-pub fn split_right(rect: egui::Rect, right: f32, gap: f32) -> (egui::Rect, egui::Rect) {
+pub fn split_right(rect: gui::Rect, right: f32, gap: f32) -> (gui::Rect, gui::Rect) {
     let right = right.min(rect.width());
-    let r = egui::Rect::from_min_max(egui::pos2(rect.right() - right, rect.top()), rect.max);
-    let l = egui::Rect::from_min_max(
+    let r = gui::Rect::from_min_max(gui::pos2(rect.right() - right, rect.top()), rect.max);
+    let l = gui::Rect::from_min_max(
         rect.min,
-        egui::pos2((r.left() - gap).max(rect.left()), rect.bottom()),
+        gui::pos2((r.left() - gap).max(rect.left()), rect.bottom()),
     );
     (l, r)
 }
 
 /// Width of a single line of body text plus `extra` (icon, padding).
-pub fn text_width(ui: &egui::Ui, text: &str, extra: f32) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+pub fn text_width(ui: &gui::Ui, text: &str, extra: f32) -> f32 {
+    let font = gui::TextStyle::Body.resolve(ui.style());
     let w = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+        .layout_no_wrap(text.to_owned(), font, gui::Color32::WHITE)
         .size()
         .x;
     w.ceil() + extra
 }
 
 /// Width of `chars` characters of monospaced text (amounts) plus `extra`.
-pub fn mono_width(ui: &egui::Ui, chars: usize, extra: f32) -> f32 {
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
+pub fn mono_width(ui: &gui::Ui, chars: usize, extra: f32) -> f32 {
+    let font = gui::TextStyle::Monospace.resolve(ui.style());
     let w = ui
         .painter()
-        .layout_no_wrap("0".repeat(chars.min(64)), font, egui::Color32::WHITE)
+        .layout_no_wrap("0".repeat(chars.min(64)), font, gui::Color32::WHITE)
         .size()
         .x;
     w.ceil() + extra
@@ -249,7 +249,7 @@ pub fn mono_width(ui: &egui::Ui, chars: usize, extra: f32) -> f32 {
 /// way proportionally, down to `hard_min` each (text and headers then truncate with
 /// an ellipsis and show the full text in a tooltip).
 pub fn columns_fitting(
-    ui: &egui::Ui,
+    ui: &gui::Ui,
     cols: &[Col],
     total: f32,
     gap: f32,
@@ -287,7 +287,7 @@ pub fn columns_fitting(
 }
 
 /// Width of a checkbox with a one-line label.
-pub fn checkbox_width(ui: &egui::Ui, label: &str) -> f32 {
+pub fn checkbox_width(ui: &gui::Ui, label: &str) -> f32 {
     let s = ui.spacing();
     text_width(ui, label, s.icon_width + s.icon_spacing + 4.0)
 }
@@ -303,10 +303,10 @@ pub fn fraction(part: mk_core::Decimal, whole: mk_core::Decimal) -> f32 {
 }
 
 /// The left `fraction` of a bar.
-pub fn bar_part(bar: egui::Rect, fraction: f32) -> egui::Rect {
-    egui::Rect::from_min_size(
+pub fn bar_part(bar: gui::Rect, fraction: f32) -> gui::Rect {
+    gui::Rect::from_min_size(
         bar.min,
-        egui::vec2(bar.width() * fraction.clamp(0.0, 1.0), bar.height()),
+        gui::vec2(bar.width() * fraction.clamp(0.0, 1.0), bar.height()),
     )
 }
 
@@ -316,11 +316,11 @@ pub fn name_column(available: f32, total: f32) -> f32 {
 }
 
 /// The top and bottom halves of a rect.
-pub fn split_rows(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
+pub fn split_rows(rect: gui::Rect) -> (gui::Rect, gui::Rect) {
     let mid = rect.center().y;
     (
-        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), mid)),
-        egui::Rect::from_min_max(egui::pos2(rect.left(), mid), rect.max),
+        gui::Rect::from_min_max(rect.min, gui::pos2(rect.right(), mid)),
+        gui::Rect::from_min_max(gui::pos2(rect.left(), mid), rect.max),
     )
 }
 
@@ -332,11 +332,11 @@ pub fn wider(content: f32, available: f32) -> bool {
 /// Soft fades at the left and right edges of a horizontally scrolled viewport when
 /// content is clipped there.
 pub fn edge_fades(
-    painter: &egui::Painter,
-    view: egui::Rect,
+    painter: &gui::Painter,
+    view: gui::Rect,
     offset: f32,
     content: f32,
-    bg: egui::Color32,
+    bg: gui::Color32,
 ) {
     const W: f32 = 24.0;
     const STEPS: u8 = 8;
@@ -344,7 +344,7 @@ pub fn edge_fades(
     let right = offset + view.width() < content - 0.5;
     for k in 0..STEPS {
         let alpha = 220 - u16::from(k) * 26;
-        let c = egui::Color32::from_rgba_unmultiplied(
+        let c = gui::Color32::from_rgba_unmultiplied(
             bg.r(),
             bg.g(),
             bg.b(),
@@ -353,16 +353,16 @@ pub fn edge_fades(
         let step = W / f32::from(STEPS);
         let x = f32::from(k) * step;
         if right {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(view.right() - x - step, view.top()),
-                egui::pos2(view.right() - x, view.bottom()),
+            let r = gui::Rect::from_min_max(
+                gui::pos2(view.right() - x - step, view.top()),
+                gui::pos2(view.right() - x, view.bottom()),
             );
             painter.rect_filled(r, 0.0, c);
         }
         if left {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(view.left() + x, view.top()),
-                egui::pos2(view.left() + x + step, view.bottom()),
+            let r = gui::Rect::from_min_max(
+                gui::pos2(view.left() + x, view.top()),
+                gui::pos2(view.left() + x + step, view.bottom()),
             );
             painter.rect_filled(r, 0.0, c);
         }
@@ -382,17 +382,17 @@ pub fn narrow(width: f32) -> bool {
 
 /// Place a widget into a cell with the column's alignment.
 pub fn put(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
+    ui: &mut gui::Ui,
+    rect: gui::Rect,
     align: Align,
-    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
-) -> egui::Response {
+    add: impl FnOnce(&mut gui::Ui) -> gui::Response,
+) -> gui::Response {
     let layout = match align {
-        Align::Left => egui::Layout::left_to_right(egui::Align::Center),
-        Align::Right => egui::Layout::right_to_left(egui::Align::Center),
-        Align::Center => egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+        Align::Left => gui::Layout::left_to_right(gui::Align::Center),
+        Align::Right => gui::Layout::right_to_left(gui::Align::Center),
+        Align::Center => gui::Layout::centered_and_justified(gui::Direction::LeftToRight),
     };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+    ui.scope_builder(gui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         add(ui)
     })
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(s[1].1, 200.0);
         assert_eq!(s[0].1, 600.0);
         let (l, r) = split_right(
-            egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 20.0)),
+            gui::Rect::from_min_size(gui::pos2(10.0, 0.0), gui::vec2(100.0, 20.0)),
             30.0,
             4.0,
         );

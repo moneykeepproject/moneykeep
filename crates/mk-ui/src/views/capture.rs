@@ -3,7 +3,7 @@
 //! paired phones with Revoke, automatic collection and Collect now. Requests run in
 //! the background like bank-feed syncs; the window stays responsive.
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -344,7 +344,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     let has_token = s.at("has_token").as_bool().unwrap_or(false);
     let configured = s.at("configured").as_bool().unwrap_or(false);
     let mut save = false;
-    egui::Grid::new("capture-grid")
+    gui::Grid::new("capture-grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
@@ -374,7 +374,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                     "Printed by moneykeep-server init"
                 };
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.capture.token)
+                    gui::TextEdit::singleline(&mut app.capture.token)
                         .password(true)
                         .desired_width(320.0)
                         .hint_text(hint),
@@ -387,10 +387,10 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         save = ui.add(crate::theme::primary("Save")).clicked();
         let testing = busy(app, Kind::Test);
         if testing {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
         }
         if ui
-            .add_enabled(configured && !testing, egui::Button::new("Test connection"))
+            .add_enabled(configured && !testing, gui::Button::new("Test connection"))
             .clicked()
         {
             app.capture.status = None;
@@ -429,13 +429,13 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let pairing = busy(app, Kind::Pair);
         if ui
-            .add_enabled(configured && !pairing, egui::Button::new("Pair a phone…"))
+            .add_enabled(configured && !pairing, gui::Button::new("Pair a phone…"))
             .clicked()
         {
             start(app, "capture.pair_code", json!({}), Kind::Pair);
         }
         if pairing {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
         }
     });
     ui.add_space(6.0);
@@ -453,7 +453,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     } else if devices.is_empty() {
         ui.label(widgets::secondary(ui, "No phones are paired."));
     } else {
-        egui::Grid::new("capture-devices")
+        gui::Grid::new("capture-devices")
             .num_columns(4)
             .spacing([16.0, 4.0])
             .show(ui, |ui| {
@@ -501,7 +501,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         let collecting =
             busy(app, Kind::Collect { report: true }) || busy(app, Kind::Collect { report: false });
         if ui
-            .add_enabled(configured && !collecting, egui::Button::new("Collect now"))
+            .add_enabled(configured && !collecting, gui::Button::new("Collect now"))
             .clicked()
         {
             start(
@@ -512,7 +512,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             );
         }
         if collecting {
-            ui.add(egui::Spinner::new());
+            ui.add(gui::Spinner::new());
             ui.label("Collecting…");
         }
     });
@@ -556,7 +556,7 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
         if app.capture.set_up {
             let checking = busy(app, Kind::Status { dialog: false });
             if ui
-                .add_enabled(!checking, egui::Button::new("Check now"))
+                .add_enabled(!checking, gui::Button::new("Check now"))
                 .clicked()
             {
                 app.capture.last_status = Some(ui.input(|i| i.time));
@@ -568,7 +568,7 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
                 );
             }
             if checking {
-                ui.add(egui::Spinner::new());
+                ui.add(gui::Spinner::new());
             }
         }
         if status.at("can_update").as_bool() == Some(true) {
@@ -581,7 +581,7 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
                 start(app, "capture.update_server", json!({}), Kind::Update);
             }
             if updating {
-                ui.add(egui::Spinner::new());
+                ui.add(gui::Spinner::new());
                 ui.label("Updating…");
             }
         }
@@ -619,7 +619,7 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
                 super::capture_setup::open(app, Some(2));
             }
             if ui
-                .add_enabled(!busy(app, Kind::Repair), egui::Button::new("Repair Cloudflare settings"))
+                .add_enabled(!busy(app, Kind::Repair), gui::Button::new("Repair Cloudflare settings"))
                 .on_hover_text("Sets the 30-day sign-in and the policies again (needs a Cloudflare API token)")
                 .clicked()
             {
@@ -709,7 +709,7 @@ fn remove_dialog(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
             ui.label("A Cloudflare API token is needed (the one used for setup was deleted):");
             ui.add(
-                egui::TextEdit::singleline(&mut app.capture.remove_token)
+                gui::TextEdit::singleline(&mut app.capture.remove_token)
                     .password(true)
                     .desired_width(320.0),
             )
@@ -723,7 +723,7 @@ fn remove_dialog(app: &mut App, ui: &mut Ui) {
                 .clicked();
             cancel = ui.button("Cancel").clicked();
             if working {
-                ui.add(egui::Spinner::new());
+                ui.add(gui::Spinner::new());
             }
         });
     });

@@ -14,7 +14,7 @@ pub struct Response {
     pub interact_rect: Rect,
     pub sense: Sense,
     pub enabled: bool,
-    pub(crate) item: Option<usize>,
+    pub(crate) item: std::cell::Cell<Option<usize>>,
     pub(crate) clip: Rect,
     pub(crate) flags: Flags,
 }
@@ -105,7 +105,7 @@ impl Response {
             interact_rect: rect,
             sense,
             enabled,
-            item,
+            item: std::cell::Cell::new(item),
             clip,
             flags,
         }
@@ -184,9 +184,9 @@ impl Response {
     }
 
     /// Edit this response's item, creating an invisible one when the widget had none.
-    pub(crate) fn with_item(&mut self, f: impl FnOnce(&mut ItemOut)) {
+    pub(crate) fn with_item(&self, f: impl FnOnce(&mut ItemOut)) {
         let layer = self.layer_id.index;
-        let index = match self.item {
+        let index = match self.item.get() {
             Some(i) => i,
             None => {
                 let item = ItemOut {
@@ -199,7 +199,7 @@ impl Response {
                     ..Default::default()
                 };
                 let i = self.ctx.add_item(layer, item);
-                self.item = Some(i);
+                self.item.set(Some(i));
                 i
             }
         };
@@ -207,7 +207,7 @@ impl Response {
     }
 
     /// Accessibility information for this widget.
-    pub fn widget_info(mut self, make: impl FnOnce() -> WidgetInfo) -> Self {
+    pub fn widget_info(&self, make: impl FnOnce() -> WidgetInfo) {
         let info = make();
         self.with_item(|it| {
             if it.kind == ItemKind::Hit {
@@ -228,11 +228,10 @@ impl Response {
             }
             it.enabled = it.enabled && info.enabled;
         });
-        self
     }
 
     /// The accessible name of this widget.
-    pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
+    pub fn accessible_name(&self, name: impl Into<String>) -> Self {
         let name = name.into();
         self.with_item(|it| {
             it.label = name;
@@ -241,12 +240,12 @@ impl Response {
             }
             it.a11y = true;
         });
-        self
+        self.clone()
     }
 
     /// Name this widget after the label `label`; the label itself is then not
     /// reported separately.
-    pub fn labelled_by(mut self, label: Id) -> Self {
+    pub fn labelled_by(self, label: Id) -> Self {
         let layer = self.layer_id.index;
         let text = self.ctx.with(|c| {
             let l = match layer {
@@ -266,7 +265,7 @@ impl Response {
         self
     }
 
-    pub fn on_hover_text(mut self, text: impl Into<crate::text::WidgetText>) -> Self {
+    pub fn on_hover_text(self, text: impl Into<crate::text::WidgetText>) -> Self {
         let t = text.into().text().to_owned();
         self.with_item(|it| {
             it.hover = true;
@@ -302,6 +301,7 @@ impl Response {
     /// Respond to `sense` as well.
     pub fn interact(mut self, sense: Sense) -> Self {
         let id = self.id;
+        let _ = &mut self;
         self.with_item(|it| {
             it.click |= sense.click;
             it.drag |= sense.drag;
@@ -315,7 +315,7 @@ impl Response {
             self.clip,
             self.sense,
             self.enabled,
-            self.item,
+            self.item.get(),
         );
         let changed = self.flags.changed;
         self.flags = fresh.flags;

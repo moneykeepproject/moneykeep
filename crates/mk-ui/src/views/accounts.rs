@@ -1,6 +1,6 @@
 //! Accounts: tree with create, edit, move, archive, unarchive and delete.
 
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -56,7 +56,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 let selected = app.accounts.tab == *dim;
                 let resp = ui.selectable_label(selected, *title);
                 resp.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
+                    gui::WidgetInfo::selected(gui::Role::Tab, true, selected, *title)
                 });
                 if resp.clicked() {
                     app.accounts.tab = (*dim).to_owned();
@@ -154,13 +154,13 @@ fn account_tree(app: &mut App, ui: &mut Ui) {
     let feeds = super::connections::linked_accounts(app);
     let spans = crate::layout::columns_in(ui, &TREE_COLS, ui.available_width(), TREE_GAP);
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+        ui.allocate_exact_size(gui::vec2(ui.available_width(), 22.0), gui::Sense::hover());
     for (c, span) in TREE_COLS.iter().zip(&spans) {
         crate::layout::put(ui, crate::layout::cell(rect, *span), c.align, |ui| {
-            ui.add(egui::Label::new(RichText::new(c.title).strong()).truncate())
+            ui.add(gui::Label::new(RichText::new(c.title).strong()).truncate())
         });
     }
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (gi, group) in TREE_GROUPS.iter().enumerate() {
@@ -198,8 +198,8 @@ fn tree_row(
     feed: Option<&super::connections::Linked>,
 ) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), TREE_ROW_H),
-        egui::Sense::hover(),
+        gui::vec2(ui.available_width(), TREE_ROW_H),
+        gui::Sense::hover(),
     );
     let cell = |k: usize| crate::layout::cell(rect, spans.get(k).copied().unwrap_or((0.0, 0.0)));
     let depth = a.at("depth").as_u64().unwrap_or(0);
@@ -214,7 +214,7 @@ fn tree_row(
             name = name.strong();
         }
         let r = ui
-            .add(egui::Label::new(name).truncate())
+            .add(gui::Label::new(name).truncate())
             .on_hover_text(&full);
         if let Some((_, _, label, last)) = feed {
             let when = if last.is_empty() {
@@ -228,20 +228,20 @@ fn tree_row(
             ui.label(widgets::secondary(ui, "feed"))
                 .on_hover_text(format!("Bank feed {label}, {when}"))
                 .widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Feed for {full}"))
+                    gui::WidgetInfo::labeled(gui::Role::Label, true, format!("Feed for {full}"))
                 });
         }
         let note = a.str("note");
         if !note.is_empty() {
             // connectivity-processors.md R2.4: money kept at the processor.
             ui.label(widgets::secondary(ui, note)).widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{full}: {note}"))
+                gui::WidgetInfo::labeled(gui::Role::Label, true, format!("{full}: {note}"))
             });
         }
         r
     });
     crate::layout::put(ui, cell(1), Align::Left, |ui| {
-        ui.add(egui::Label::new(widgets::secondary(ui, kind_label(a))).truncate())
+        ui.add(gui::Label::new(widgets::secondary(ui, kind_label(a))).truncate())
     });
     crate::layout::put(ui, cell(2), Align::Right, |ui| {
         widgets::amount_label(ui, balance, false)
@@ -251,7 +251,7 @@ fn tree_row(
     crate::layout::put(ui, cell(3), Align::Center, |ui| actions(app, ui, a));
 }
 
-fn actions(app: &mut App, ui: &mut Ui, a: &Value) -> egui::Response {
+fn actions(app: &mut App, ui: &mut Ui, a: &Value) -> gui::Response {
     let id = a.str("id").to_owned();
     let full = a.str("full_name").to_owned();
     let run = |app: &mut App, cmd: &str| {
@@ -299,12 +299,12 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = false;
-    egui::Modal::new(Id::unique("new-account")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("new-account")).show(ui.ctx(), |ui| {
         ui.heading("New account");
         widgets::form_row(ui, "Account name", &mut d.name);
         ui.horizontal(|ui| {
             ui.label("Kind");
-            egui::ComboBox::from_id_salt("kind")
+            gui::ComboBox::from_id_salt("kind")
                 .selected_text(KINDS.get(d.kind).map_or("", |k| k.0))
                 .show_ui(ui, |ui| {
                     for (i, k) in KINDS.iter().enumerate() {
@@ -383,7 +383,7 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
 fn small_dialogs(app: &mut App, ui: &mut Ui) {
     if let Some((id, mut name)) = app.accounts.renaming.clone() {
         let mut close = false;
-        egui::Modal::new(Id::unique("rename")).show(ui.ctx(), |ui| {
+        gui::Modal::new(Id::unique("rename")).show(ui.ctx(), |ui| {
             widgets::form_row(ui, "New name", &mut name);
             ui.horizontal(|ui| {
                 if ui.button("Rename").clicked() {
@@ -401,7 +401,7 @@ fn small_dialogs(app: &mut App, ui: &mut Ui) {
     }
     if let Some((id, mut parent)) = app.accounts.moving.clone() {
         let mut close = false;
-        egui::Modal::new(Id::unique("move")).show(ui.ctx(), |ui| {
+        gui::Modal::new(Id::unique("move")).show(ui.ctx(), |ui| {
             widgets::form_row(ui, "New parent (empty for top level)", &mut parent);
             ui.horizontal(|ui| {
                 if ui.button("Move").clicked() {

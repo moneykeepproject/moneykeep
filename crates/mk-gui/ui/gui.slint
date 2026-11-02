@@ -11,7 +11,7 @@ export struct GShape {
     cx: length, cy: length, cw: length, ch: length,
     fill: color, stroke: color, stroke-w: length, radius: length,
     commands: string,
-    text: string, size: length, mono: bool, bold: bool, italic: bool,
+    text: string, size: length, mono: bool, bold: bool, italic: bool, family: string,
     img: image,
     rotation: angle,
 }
@@ -24,7 +24,7 @@ export struct GItem {
     x: length, y: length, w: length, h-px: length,
     cx: length, cy: length, cw: length, ch: length,
     text: string, label: string, value: string, description: string, placeholder: string,
-    size: length, mono: bool, bold: bool, italic: bool, strike: bool, underline: bool,
+    size: length, mono: bool, bold: bool, italic: bool, strike: bool, underline: bool, family: string,
     color: color, fill: color, hover-fill: color, stroke: color,
     align: int, wrap: bool,
     enabled: bool, checked: bool, selected: bool, password: bool, read-only: bool,
@@ -52,7 +52,7 @@ component ShapeView inherits Rectangle {
         x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;
         accessible-role: none;
         text: s.text; color: s.fill; font-size: s.size; font-weight: s.bold ? 700 : 400; font-italic: s.italic;
-        font-family: s.mono ? mono-family : "";
+        font-family: s.family != "" ? s.family : s.mono ? mono-family : "";
         vertical-alignment: center; wrap: no-wrap;
     }
     if s.kind == 4: Image {
@@ -96,7 +96,7 @@ component Label inherits Rectangle {
         accessible-role: none;
         text: it.text; color: it.color; font-size: it.size;
         font-weight: it.bold ? 700 : 400; font-italic: it.italic;
-        font-family: it.mono ? mono-family : "";
+        font-family: it.family != "" ? it.family : it.mono ? mono-family : "";
         horizontal-alignment: it.align == 2 ? right : it.align == 1 ? center : left;
         vertical-alignment: it.wrap ? top : center;
         wrap: it.wrap ? word-wrap : no-wrap;

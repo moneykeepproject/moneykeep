@@ -158,21 +158,21 @@ const MAX_SIDE: u32 = 512;
 /// Decode a cached PNG icon picture into a texture; `None` for anything that is not
 /// a small 8-bit PNG.
 pub(crate) fn png_texture(
-    ctx: &egui::Context,
+    ctx: &gui::Context,
     name: &str,
     bytes: &[u8],
-) -> Option<egui::TextureHandle> {
+) -> Option<gui::TextureHandle> {
     png_texture_max(ctx, name, bytes, MAX_SIDE)
 }
 
 /// [`png_texture`] for pictures up to `max_side` pixels a side (receipt views,
 /// revision 28).
 pub(crate) fn png_texture_max(
-    ctx: &egui::Context,
+    ctx: &gui::Context,
     name: &str,
     bytes: &[u8],
     max_side: u32,
-) -> Option<egui::TextureHandle> {
+) -> Option<gui::TextureHandle> {
     let side = usize::try_from(max_side).ok()?;
     let limit = side.saturating_mul(side).saturating_mul(8).max(4 << 20);
     let mut d =
@@ -211,8 +211,8 @@ pub(crate) fn png_texture_max(
     if rgba.len() != wu * hu * 4 {
         return None;
     }
-    let img = egui::ColorImage::from_rgba_unmultiplied([wu, hu], &rgba);
-    Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR))
+    let img = gui::ColorImage::from_rgba_unmultiplied([wu, hu], &rgba);
+    Some(ctx.load_texture(name, img, gui::TextureOptions::LINEAR))
 }
 
 #[cfg(test)]

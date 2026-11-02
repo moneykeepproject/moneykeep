@@ -4,7 +4,7 @@
 //! (`invoice.preview`, `payment.open_invoices`, `deposit.preview`, …); this module only
 //! collects input and shows results.
 
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -346,7 +346,7 @@ pub(super) fn pick(
     } else {
         current.clone()
     };
-    egui::ComboBox::from_id_salt(("sales-pick", label))
+    gui::ComboBox::from_id_salt(("sales-pick", label))
         .selected_text(shown)
         .width(200.0)
         .show_ui(ui, |ui| {
@@ -365,7 +365,7 @@ pub(super) fn pick(
 /// A combo box over a fixed list of (value, label) choices.
 pub(super) fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) -> bool {
     let before = *selected;
-    egui::ComboBox::from_id_salt(("sales-choice", label))
+    gui::ComboBox::from_id_salt(("sales-choice", label))
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, t) in items.iter().enumerate() {
@@ -378,7 +378,7 @@ pub(super) fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&s
 }
 
 /// A labelled date field in a form grid (revision 20).
-pub(super) fn date_row(ui: &mut Ui, label: &str, text: &mut String) -> egui::Response {
+pub(super) fn date_row(ui: &mut Ui, label: &str, text: &mut String) -> gui::Response {
     widgets::form_label(ui, label);
     let w = widgets::date_width(ui).max(220.0);
     let r = widgets::date_field(ui, label, text, w);
@@ -386,11 +386,11 @@ pub(super) fn date_row(ui: &mut Ui, label: &str, text: &mut String) -> egui::Res
     r
 }
 
-pub(super) fn text_row(ui: &mut Ui, label: &str, text: &mut String, hint: &str) -> egui::Response {
+pub(super) fn text_row(ui: &mut Ui, label: &str, text: &mut String, hint: &str) -> gui::Response {
     widgets::form_label(ui, label);
     let r = ui
         .add(
-            egui::TextEdit::singleline(text)
+            gui::TextEdit::singleline(text)
                 .desired_width(220.0)
                 .hint_text(hint),
         )
@@ -410,11 +410,11 @@ pub(super) fn amount_arg(text: &str) -> String {
     text.trim().replace(',', "")
 }
 
-pub(super) fn anchored(ui: &Ui, name: &'static str) -> egui::Modal {
+pub(super) fn anchored(ui: &Ui, name: &'static str) -> gui::Modal {
     let top = crate::layout::form_top(ui.ctx().content_rect().height());
-    let area = egui::Modal::default_area(Id::unique(name))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
-    egui::Modal::new(Id::unique(name)).area(area)
+    let area = gui::Modal::default_area(Id::unique(name))
+        .anchor(gui::Align2::CENTER_TOP, gui::vec2(0.0, top));
+    gui::Modal::new(Id::unique(name)).area(area)
 }
 
 /// The status chip words.
@@ -455,7 +455,7 @@ pub(super) fn terms_index(v: &Value) -> usize {
 }
 
 pub(super) fn money_cell(ui: &mut Ui, text: &str) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
         ui.label(RichText::new(fmt::group(text)).monospace());
     });
 }
@@ -477,7 +477,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         for (i, t) in tabs.iter().enumerate() {
             let selected = app.sales.tab == i && app.sales.editor.is_none();
             let resp = ui.selectable_label(selected, *t);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *t));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, *t));
             if resp.clicked() {
                 app.sales.tab = i;
                 app.sales.editor = None;
@@ -486,7 +486,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.separator();
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("sales-body")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -627,7 +627,7 @@ fn invoices_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("invoice-list")
+    gui::Grid::new("invoice-list")
         .num_columns(7)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -674,7 +674,7 @@ fn estimates_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("estimate-list")
+    gui::Grid::new("estimate-list")
         .num_columns(6)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -720,7 +720,7 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
         ui.label("No payments yet.");
         return;
     }
-    egui::Grid::new("payment-list")
+    gui::Grid::new("payment-list")
         .num_columns(6)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -769,7 +769,7 @@ fn customers_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("customer-list")
+    gui::Grid::new("customer-list")
         .num_columns(4)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -824,7 +824,7 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
         }
         ui.heading(c.str("name"));
     });
-    egui::Grid::new("customer-details")
+    gui::Grid::new("customer-details")
         .num_columns(2)
         .spacing([12.0, 4.0])
         .show(ui, |ui| {
@@ -873,7 +873,7 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
         }
         let has_credit = !fmt::is_zero(s.str("credit"));
         if ui
-            .add_enabled(has_credit, egui::Button::new("Refund…"))
+            .add_enabled(has_credit, gui::Button::new("Refund…"))
             .clicked()
         {
             app.sales.refund = Some(RefundForm {
@@ -904,7 +904,7 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
     ));
     ui.label(RichText::new("Open invoices").strong());
     let mut open = None;
-    egui::Grid::new("customer-open")
+    gui::Grid::new("customer-open")
         .num_columns(5)
         .striped(true)
         .show(ui, |ui| {
@@ -920,7 +920,7 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
             }
         });
     ui.label(RichText::new("Payments").strong());
-    egui::Grid::new("customer-payments")
+    gui::Grid::new("customer-payments")
         .num_columns(3)
         .striped(true)
         .show(ui, |ui| {
@@ -984,7 +984,7 @@ fn items_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut edit = None;
-    egui::Grid::new("item-list")
+    gui::Grid::new("item-list")
         .num_columns(5)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1050,7 +1050,7 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
     });
     let rates = app.sales.lists.rates.clone();
     let mut edit = None;
-    egui::Grid::new("rate-list")
+    gui::Grid::new("rate-list")
         .num_columns(4)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1098,7 +1098,7 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
             json!({"preset": "all", "today": app.today()}),
         )
         .unwrap_or(Value::Null);
-    egui::Grid::new("tax-liability")
+    gui::Grid::new("tax-liability")
         .num_columns(4)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1249,7 +1249,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
     });
     let customers = names(&app.sales.lists.customers, true);
     let mut new_customer = false;
-    egui::Grid::new("doc-head")
+    gui::Grid::new("doc-head")
         .num_columns(4)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
@@ -1267,7 +1267,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 .map(|p| p.str("number").to_owned())
                 .unwrap_or_default();
             ui.add(
-                egui::TextEdit::singleline(&mut e.number)
+                gui::TextEdit::singleline(&mut e.number)
                     .desired_width(120.0)
                     .hint_text(hint),
             )
@@ -1328,7 +1328,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
             let due_w = widgets::date_width(ui).max(120.0);
             if e.due_date.is_empty() && !hint.is_empty() {
                 ui.add(
-                    egui::TextEdit::singleline(&mut e.due_date)
+                    gui::TextEdit::singleline(&mut e.due_date)
                         .desired_width(due_w)
                         .hint_text(hint),
                 )
@@ -1345,7 +1345,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                     "-" => "No tax".to_owned(),
                     t => t.to_owned(),
                 };
-                egui::ComboBox::from_id_salt("doc-tax")
+                gui::ComboBox::from_id_salt("doc-tax")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut e.tax, String::new(), "Customer default");
@@ -1361,7 +1361,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
         });
     let tags_on = super::tags::options(app);
     if tags_on.any() {
-        egui::Grid::new("doc-tags")
+        gui::Grid::new("doc-tags")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1378,20 +1378,20 @@ fn editor(app: &mut App, ui: &mut Ui) {
     lines_grid(app, ui, &mut e);
     ui.separator();
     totals(ui, &e);
-    egui::Grid::new("doc-notes")
+    gui::Grid::new("doc-notes")
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
             widgets::form_label(ui, "Message");
             ui.add(
-                egui::TextEdit::multiline(&mut e.message)
+                gui::TextEdit::multiline(&mut e.message)
                     .desired_rows(2)
                     .desired_width(420.0),
             )
             .accessible_name("Message");
             ui.end_row();
             widgets::form_label(ui, "Memo");
-            ui.add(egui::TextEdit::singleline(&mut e.memo).desired_width(420.0))
+            ui.add(gui::TextEdit::singleline(&mut e.memo).desired_width(420.0))
                 .accessible_name("Memo (not printed)");
             ui.end_row();
         });
@@ -1425,7 +1425,7 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
         .unwrap_or_default();
     let mut remove = None;
     let mut swap = None;
-    egui::Grid::new("doc-lines")
+    gui::Grid::new("doc-lines")
         .num_columns(8)
         .striped(true)
         .spacing([8.0, 4.0])
@@ -1449,7 +1449,7 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                 let c = computed.get(i).cloned().unwrap_or(Value::Null);
                 if l.subtotal {
                     ui.label(RichText::new("Subtotal").strong());
-                    ui.add(egui::TextEdit::singleline(&mut l.description).desired_width(220.0))
+                    ui.add(gui::TextEdit::singleline(&mut l.description).desired_width(220.0))
                         .accessible_name(format!("Line {k} description"));
                     widgets::form_label(ui, "");
                     widgets::form_label(ui, "");
@@ -1458,25 +1458,25 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                 } else {
                     pick(ui, &format!("Line {k} {what}"), &mut l.what, &options, None);
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.description)
+                        gui::TextEdit::singleline(&mut l.description)
                             .desired_width(220.0)
                             .hint_text(c.str("description")),
                     )
                     .accessible_name(format!("Line {k} description"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.quantity)
+                        gui::TextEdit::singleline(&mut l.quantity)
                             .desired_width(50.0)
                             .hint_text("1"),
                     )
                     .accessible_name(format!("Line {k} quantity"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.rate)
+                        gui::TextEdit::singleline(&mut l.rate)
                             .desired_width(70.0)
                             .hint_text(c.str("rate")),
                     )
                     .accessible_name(format!("Line {k} rate"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.amount)
+                        gui::TextEdit::singleline(&mut l.amount)
                             .desired_width(80.0)
                             .hint_text(fmt::group(c.str("amount"))),
                     )
@@ -1492,14 +1492,14 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                 }
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(i > 0, egui::Button::new("^"))
+                        .add_enabled(i > 0, gui::Button::new("^"))
                         .on_hover_text("Move up")
                         .clicked()
                     {
                         swap = Some((i - 1, i));
                     }
                     if ui
-                        .add_enabled(i + 1 < n, egui::Button::new("v"))
+                        .add_enabled(i + 1 < n, gui::Button::new("v"))
                         .on_hover_text("Move down")
                         .clicked()
                     {
@@ -1542,7 +1542,7 @@ fn totals(ui: &mut Ui, e: &Editor) {
         return;
     };
     let t = p.at("totals");
-    egui::Grid::new("doc-totals")
+    gui::Grid::new("doc-totals")
         .num_columns(2)
         .spacing([24.0, 4.0])
         .show(ui, |ui| {
@@ -1571,10 +1571,7 @@ fn buttons(ui: &mut Ui, e: &Editor) -> Option<&'static str> {
             let draft = e.status == "draft";
             let void = e.status == "void";
             if draft {
-                if ui
-                    .add_enabled(ok, egui::Button::new("Save draft"))
-                    .clicked()
-                {
+                if ui.add_enabled(ok, gui::Button::new("Save draft")).clicked() {
                     out = Some("save_draft");
                 }
                 if ui
@@ -1876,7 +1873,7 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "record-payment").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading("Record payment");
-        egui::Grid::new("payment-form")
+        gui::Grid::new("payment-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1906,13 +1903,13 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
             });
         if !f.applies.is_empty() {
             ui.label(RichText::new("Apply to open invoices").strong());
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt("payment-applies")
                 .auto_shrink([false, false])
                 .min_scrolled_height(140.0)
                 .max_height(140.0)
                 .show(ui, |ui| {
-                    egui::Grid::new("payment-apply-grid")
+                    gui::Grid::new("payment-apply-grid")
                         .num_columns(3)
                         .striped(true)
                         .show(ui, |ui| {
@@ -1921,7 +1918,7 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
                                 ui.label(format!("balance {}", fmt::group(balance)));
                                 if ui
                                     .add(
-                                        egui::TextEdit::singleline(apply)
+                                        gui::TextEdit::singleline(apply)
                                             .desired_width(90.0)
                                             .hint_text("0.00"),
                                     )
@@ -2022,7 +2019,7 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "make-deposit").show(ui.ctx(), |ui| {
         ui.set_width(560.0);
         ui.heading("Make deposit");
-        egui::Grid::new("deposit-form")
+        gui::Grid::new("deposit-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -2032,7 +2029,7 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
                 date_row(ui, "Deposit date", &mut f.date);
             });
         ui.label(RichText::new("Payments waiting to be deposited").strong());
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("deposit-list")
             .auto_shrink([false, false])
             .min_scrolled_height(160.0)
@@ -2110,13 +2107,13 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
             "New customer"
         });
         let h = crate::layout::form_max_height(ui.ctx().content_rect().height());
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("customer-form-body")
             .auto_shrink([false, false])
             .min_scrolled_height(h)
             .max_height(h)
             .show(ui, |ui| {
-                egui::Grid::new("customer-form-grid")
+                gui::Grid::new("customer-form-grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
@@ -2127,7 +2124,7 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
                         text_row(ui, "Phone", &mut f.phone, "optional");
                         widgets::form_label(ui, "Billing address");
                         ui.add(
-                            egui::TextEdit::multiline(&mut f.billing)
+                            gui::TextEdit::multiline(&mut f.billing)
                                 .desired_rows(3)
                                 .desired_width(220.0),
                         )
@@ -2150,7 +2147,7 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
                         }
                         widgets::form_label(ui, "Notes");
                         ui.add(
-                            egui::TextEdit::multiline(&mut f.notes)
+                            gui::TextEdit::multiline(&mut f.notes)
                                 .desired_rows(2)
                                 .desired_width(220.0),
                         )
@@ -2224,7 +2221,7 @@ fn item_dialog(app: &mut App, ui: &mut Ui) {
         } else {
             "New item"
         });
-        egui::Grid::new("item-form-grid")
+        gui::Grid::new("item-form-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -2316,7 +2313,7 @@ fn rate_dialog(app: &mut App, ui: &mut Ui) {
             (false, false) => "New tax rate",
             (false, true) => "Edit tax rate",
         });
-        egui::Grid::new("rate-form-grid")
+        gui::Grid::new("rate-form-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -2401,7 +2398,7 @@ fn pay_tax_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "pay-sales-tax").show(ui.ctx(), |ui| {
         ui.set_width(480.0);
         ui.heading("Pay sales tax");
-        egui::Grid::new("pay-tax-grid")
+        gui::Grid::new("pay-tax-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -2412,7 +2409,7 @@ fn pay_tax_dialog(app: &mut App, ui: &mut Ui) {
                 for (_, name, amount) in &mut f.amounts {
                     let label = format!("Amount for {name}");
                     widgets::form_label(ui, &label);
-                    ui.add(egui::TextEdit::singleline(amount).desired_width(100.0))
+                    ui.add(gui::TextEdit::singleline(amount).desired_width(100.0))
                         .accessible_name(label);
                     ui.end_row();
                 }
@@ -2472,7 +2469,7 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "refund").show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading(format!("Refund {}", f.customer));
-        egui::Grid::new("refund-grid")
+        gui::Grid::new("refund-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {

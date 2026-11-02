@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use base64::Engine;
-use egui::{Id, RichText, Sense, Ui};
+use gui::{Id, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -222,7 +222,7 @@ fn profile_json(ed: &ProfileEditor) -> Value {
 }
 
 fn combo(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) {
-    egui::ComboBox::from_id_salt(("inv-import", label))
+    gui::ComboBox::from_id_salt(("inv-import", label))
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, t) in items.iter().enumerate() {
@@ -245,11 +245,11 @@ pub(crate) fn profile_editor(app: &mut App, ui: &mut Ui) {
     ));
     let mut save = false;
     let mut cancel = false;
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("inv-profile-editor")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            egui::Grid::new("inv-profile-head")
+            gui::Grid::new("inv-profile-head")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -277,7 +277,7 @@ pub(crate) fn profile_editor(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new("Fields").strong());
             let mut keys: Vec<String> = vec!["(not used)".to_owned()];
             keys.extend(ed.keys.iter().cloned());
-            egui::Grid::new("inv-profile-fields")
+            gui::Grid::new("inv-profile-fields")
                 .num_columns(2)
                 .spacing([12.0, 4.0])
                 .show(ui, |ui| {
@@ -304,7 +304,7 @@ pub(crate) fn profile_editor(app: &mut App, ui: &mut Ui) {
             let mut labels: Vec<&str> = vec!["(not mapped)"];
             labels.extend(CHOICES.iter().map(|c| c.2));
             let mts: Vec<&str> = MATCH_TYPES.iter().map(|m| m.1).collect();
-            egui::Grid::new("inv-profile-actions")
+            gui::Grid::new("inv-profile-actions")
                 .num_columns(3)
                 .spacing([12.0, 4.0])
                 .show(ui, |ui| {
@@ -334,7 +334,7 @@ pub(crate) fn profile_editor(app: &mut App, ui: &mut Ui) {
             if !ed.preview.at("error").is_null() {
                 widgets::error_text(ui, ed.preview.str("error"));
             }
-            egui::Grid::new("inv-profile-preview")
+            gui::Grid::new("inv-profile-preview")
                 .num_columns(6)
                 .striped(true)
                 .show(ui, |ui| {
@@ -441,10 +441,10 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
                     let mut sym = entry.0.clone();
                     let mut name = entry.1.clone();
                     let r1 = ui
-                        .add(egui::TextEdit::singleline(&mut sym).desired_width(110.0))
+                        .add(gui::TextEdit::singleline(&mut sym).desired_width(110.0))
                         .accessible_name(format!("Symbol for {key}"));
                     let r2 = ui
-                        .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+                        .add(gui::TextEdit::singleline(&mut name).desired_width(220.0))
                         .accessible_name(format!("Name for {key}"));
                     let mut kind = SEC_KINDS
                         .iter()
@@ -669,7 +669,7 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         let was = skip;
         let enabled = staged && matches!(r.str("class"), "new");
         crate::layout::put(ui, cell(7), Align::Center, |ui| {
-            ui.add_enabled(enabled, egui::Checkbox::without_text(&mut skip))
+            ui.add_enabled(enabled, gui::Checkbox::without_text(&mut skip))
                 .accessible_name(format!("Skip investment row {}", i + 1))
         });
         if skip != was {
@@ -729,7 +729,7 @@ fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
     };
     let mut save = false;
     let mut cancel = false;
-    egui::Modal::new(Id::unique("inv-basis")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("inv-basis")).show(ui.ctx(), |ui| {
         ui.heading(if move_in { "Move shares in first" } else { "Enter basis" });
         if move_in {
             ui.label(widgets::secondary(
@@ -737,7 +737,7 @@ fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
                 "The sale needs shares bought before this file. Enter their cost basis; the acquired date may be left blank.",
             ));
         }
-        egui::Grid::new("inv-basis-grid").num_columns(2).show(ui, |ui| {
+        gui::Grid::new("inv-basis-grid").num_columns(2).show(ui, |ui| {
             ui.label("Cost basis");
             widgets::field(ui, "Cost basis", &mut basis, 140.0);
             ui.end_row();
@@ -795,7 +795,7 @@ pub(crate) fn holdings_check(ui: &mut Ui, s: &Value) {
         ui.label(pc.str("message"));
         let diffs = pc.list("differences");
         if !diffs.is_empty() {
-            egui::Grid::new(("holdings-check", s.str("index")))
+            gui::Grid::new(("holdings-check", s.str("index")))
                 .num_columns(3)
                 .show(ui, |ui| {
                     for t in ["Security", "In your book", "On the statement"] {

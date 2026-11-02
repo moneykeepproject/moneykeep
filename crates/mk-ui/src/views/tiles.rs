@@ -3,7 +3,7 @@
 //! with simple shapes (never font glyphs). Screen geometry only.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui};
+use gui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui};
 
 use super::recent::{TileCache, TileIcon};
 
@@ -38,7 +38,7 @@ pub(crate) fn tile_colors(name: &str) -> (Color32, Color32) {
 /// What one tile draws.
 pub(crate) struct TileLook<'a> {
     pub tile: &'a TileCache,
-    pub image: Option<&'a egui::TextureHandle>,
+    pub image: Option<&'a gui::TextureHandle>,
     pub locked: bool,
     pub dimmed: bool,
 }
@@ -83,19 +83,19 @@ pub(crate) fn book_tile(
     look: &TileLook<'_>,
     name: &str,
     click: bool,
-) -> egui::Response {
+) -> gui::Response {
     let sense = if click {
-        egui::Sense::click()
+        gui::Sense::click()
     } else {
-        egui::Sense::hover()
+        gui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE_W, TILE_H), sense);
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(TILE_W, TILE_H), sense);
     let role = if click {
-        egui::Role::Button
+        gui::Role::Button
     } else {
-        egui::Role::Image
+        gui::Role::Image
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(role, true, name));
+    resp.widget_info(|| gui::WidgetInfo::labeled(role, true, name));
     let description = look.tile.description.clone();
     if !description.is_empty() {
         ui.ctx()
@@ -109,7 +109,7 @@ pub(crate) fn book_tile(
     let lifted = click && (resp.hovered() || resp.has_focus());
     if lifted {
         painter.rect_filled(
-            rect.translate(egui::vec2(0.0, 2.0)),
+            rect.translate(gui::vec2(0.0, 2.0)),
             10.0,
             Color32::from_black_alpha(30),
         );
@@ -150,13 +150,13 @@ pub(crate) fn book_tile(
     let weak = dim(visuals.weak_text_color());
     let mut y = sq.bottom() + 6.0;
     let width = TILE_W - 2.0 * PAD;
-    let name_font = egui::TextStyle::Body.resolve(ui.style());
+    let name_font = gui::TextStyle::Body.resolve(ui.style());
     let g = two_lines(ui, &look.tile.name, name_font, text, width);
     let h = g.size().y;
     painter.galley(Pos2::new(rect.center().x, y), g, text);
     y += h + 2.0;
     if !look.tile.description.is_empty() {
-        let small = egui::TextStyle::Small.resolve(ui.style());
+        let small = gui::TextStyle::Small.resolve(ui.style());
         let g = two_lines(ui, &look.tile.description, small, weak, width);
         painter.galley(Pos2::new(rect.center().x, y), g, weak);
     }
@@ -165,10 +165,10 @@ pub(crate) fn book_tile(
 
 /// The Create tile: a neutral outlined square with a large drawn plus, labelled
 /// "Create a New Book".
-pub(crate) fn create_tile(ui: &mut Ui) -> egui::Response {
+pub(crate) fn create_tile(ui: &mut Ui) -> gui::Response {
     let label = "Create a New Book";
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE_W, TILE_H), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(TILE_W, TILE_H), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, label));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -193,7 +193,7 @@ pub(crate) fn create_tile(ui: &mut Ui) -> egui::Response {
     let plus = Stroke::new(sq.width() * 0.07, color);
     painter.line_segment([Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)], plus);
     painter.line_segment([Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)], plus);
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = gui::TextStyle::Body.resolve(ui.style());
     let g = two_lines(
         ui,
         label,
@@ -208,7 +208,7 @@ pub(crate) fn create_tile(ui: &mut Ui) -> egui::Response {
 fn square_rect(tile: Rect) -> Rect {
     Rect::from_min_size(
         Pos2::new(tile.center().x - SQUARE / 2.0, tile.top() + PAD),
-        egui::vec2(SQUARE, SQUARE),
+        gui::vec2(SQUARE, SQUARE),
     )
 }
 
@@ -216,14 +216,14 @@ fn square_rect(tile: Rect) -> Rect {
 fn two_lines(
     ui: &Ui,
     text: &str,
-    font: egui::FontId,
+    font: gui::FontId,
     color: Color32,
     width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+) -> std::sync::Arc<gui::Galley> {
+    let mut job = gui::text::LayoutJob::simple(text.to_owned(), font, color, width);
     job.wrap.max_rows = 2;
     job.wrap.overflow_character = Some('…');
-    job.halign = egui::Align::Center;
+    job.halign = gui::Align::Center;
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
@@ -232,7 +232,7 @@ pub(crate) fn paint_icon(
     painter: &Painter,
     sq: Rect,
     icon: &TileIcon,
-    image: Option<&egui::TextureHandle>,
+    image: Option<&gui::TextureHandle>,
     fg: Color32,
     dimmed: bool,
 ) {
@@ -241,17 +241,17 @@ pub(crate) fn paint_icon(
             let size = sq.width() * 0.52;
             painter.text(
                 sq.center(),
-                egui::Align2::CENTER_CENTER,
+                gui::Align2::CENTER_CENTER,
                 text.to_uppercase(),
-                egui::FontId::new(size, egui::FontFamily::Proportional),
+                gui::FontId::new(size, gui::FontFamily::Proportional),
                 fg,
             );
             // Bold: the same text again, nudged by a hair.
             painter.text(
-                sq.center() + egui::vec2(size * 0.03, 0.0),
-                egui::Align2::CENTER_CENTER,
+                sq.center() + gui::vec2(size * 0.03, 0.0),
+                gui::Align2::CENTER_CENTER,
                 text.to_uppercase(),
-                egui::FontId::new(size, egui::FontFamily::Proportional),
+                gui::FontId::new(size, gui::FontFamily::Proportional),
                 fg,
             );
         }
@@ -287,13 +287,13 @@ pub(crate) fn paint_icon(
 }
 
 /// The lock badge in the square's top-right corner.
-fn lock_badge(painter: &Painter, sq: Rect, visuals: &egui::Visuals) {
+fn lock_badge(painter: &Painter, sq: Rect, visuals: &gui::Visuals) {
     let r = sq.width() * 0.15;
     let c = Pos2::new(sq.right() - r * 0.6, sq.top() + r * 0.6);
     painter.circle_filled(c, r, visuals.text_edit_bg_color());
     painter.circle_stroke(c, r, Stroke::new(1.0, visuals.weak_text_color()));
     let color = visuals.strong_text_color();
-    let body = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.2), egui::vec2(r * 0.9, r * 0.7));
+    let body = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.2), gui::vec2(r * 0.9, r * 0.7));
     painter.rect_filled(body, 1.5, color);
     let w = r * 0.28;
     let top = body.top() - r * 0.4;
@@ -311,7 +311,7 @@ fn lock_badge(painter: &Painter, sq: Rect, visuals: &egui::Visuals) {
 /// Paint a book symbol (MoneyKeep's own drawings) in `rect`'s central square.
 pub(crate) fn paint_symbol(painter: &Painter, rect: Rect, symbol: &str, color: Color32) {
     let side = rect.width().min(rect.height());
-    let sq = Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let sq = Rect::from_center_size(rect.center(), gui::vec2(side, side));
     let p = |x: f32, y: f32| Pos2::new(sq.left() + x * side, sq.top() + y * side);
     let stroke = Stroke::new((side / 14.0).max(1.2), color);
     let line = |pts: &[(f32, f32)]| {

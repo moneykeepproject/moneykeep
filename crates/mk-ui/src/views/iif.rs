@@ -1,7 +1,7 @@
 //! IIF files (app-desktop revision 16): the import review's "Accounts in this file"
 //! mapping table with classes and names, the file's lists, and File → Export IIF….
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::sales::{anchored, date_row};
@@ -54,7 +54,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
         .map(|a| a.str("full_name").to_owned())
         .collect();
     ui.label(RichText::new("Accounts in this file").strong());
-    egui::Grid::new("iif-accounts")
+    gui::Grid::new("iif-accounts")
         .num_columns(4)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -74,7 +74,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                 }
                 ui.add_enabled_ui(staged, |ui| {
                     let mut chosen = String::new();
-                    egui::ComboBox::from_id_salt(("iif-map", name.as_str()))
+                    gui::ComboBox::from_id_salt(("iif-map", name.as_str()))
                         .selected_text("Choose…")
                         .width(200.0)
                         .show_ui(ui, |ui| {
@@ -90,7 +90,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                 });
                 ui.add_enabled_ui(staged, |ui| {
                     let mut kind = String::new();
-                    egui::ComboBox::from_id_salt(("iif-create", name.as_str()))
+                    gui::ComboBox::from_id_salt(("iif-create", name.as_str()))
                         .selected_text("Create…")
                         .show_ui(ui, |ui| {
                             for (k, l) in CREATE_AS {
@@ -118,7 +118,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                 "Turn on Classes in Settings, Features, to keep the file's classes.",
             ));
         }
-        egui::Grid::new("iif-classes")
+        gui::Grid::new("iif-classes")
             .num_columns(3)
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
@@ -128,7 +128,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                     let shown = n.str("mapped_name");
                     let mut chosen = String::new();
                     ui.add_enabled_ui(staged && on, |ui| {
-                        egui::ComboBox::from_id_salt(("iif-class", name.as_str()))
+                        gui::ComboBox::from_id_salt(("iif-class", name.as_str()))
                             .selected_text(if shown.is_empty() {
                                 "Not mapped"
                             } else {
@@ -152,7 +152,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                     if ui
                         .add_enabled(
                             staged && on && shown.is_empty(),
-                            egui::Button::new("Create class"),
+                            gui::Button::new("Create class"),
                         )
                         .on_hover_text(format!("Create the class {name}"))
                         .clicked()
@@ -175,7 +175,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
         options.extend(super::sales::names(&app.sales.lists.vendors, true));
         options.sort();
         options.dedup();
-        egui::Grid::new("iif-names")
+        gui::Grid::new("iif-names")
             .num_columns(2)
             .spacing([16.0, 6.0])
             .show(ui, |ui| {
@@ -185,7 +185,7 @@ pub(crate) fn mapping(app: &mut App, ui: &mut Ui, b: &Value, accounts: &[Value])
                     let shown = n.str("mapped_name");
                     let mut chosen = String::new();
                     ui.add_enabled_ui(staged && !options.is_empty(), |ui| {
-                        egui::ComboBox::from_id_salt(("iif-name", name.as_str()))
+                        gui::ComboBox::from_id_salt(("iif-name", name.as_str()))
                             .selected_text(if shown.is_empty() {
                                 "Payee only"
                             } else {
@@ -252,7 +252,7 @@ fn lists(app: &mut App, ui: &mut Ui, b: &Value, staged: bool) {
     if ui
         .add_enabled(
             staged && !app.iif.lists_chosen.is_empty(),
-            egui::Button::new("Create selected"),
+            gui::Button::new("Create selected"),
         )
         .clicked()
     {
@@ -291,7 +291,7 @@ pub(crate) fn export_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "export-iif").show(ui.ctx(), |ui| {
         ui.set_width(520.0);
         ui.heading("Export IIF");
-        egui::Grid::new("export-iif-form")
+        gui::Grid::new("export-iif-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -319,7 +319,7 @@ pub(crate) fn export_dialog(app: &mut App, ui: &mut Ui) {
                         f.accounts.remove(i);
                     }
                     let mut add = String::new();
-                    egui::ComboBox::from_id_salt("export-iif-add")
+                    gui::ComboBox::from_id_salt("export-iif-add")
                         .selected_text("Add an account…")
                         .show_ui(ui, |ui| {
                             for a in all.iter().filter(|a| !f.accounts.contains(a)) {

@@ -2,7 +2,7 @@
 //! (never font glyphs, so they work with any font). Screen geometry only.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use gui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
 /// The icons of the accounts rail and pane (app-desktop.md revision 23) and the
 /// transaction pop-up (revision 24).
@@ -83,31 +83,31 @@ pub(crate) fn for_group(group: Option<usize>) -> Icon {
 /// A toggle button about one text line high showing a drawn icon: drawn in the
 /// selected style when `on`. Its accessible role is a button with a toggled
 /// (pressed) state, named `name`.
-pub(crate) fn toggle_button(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Response {
-    let side = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+pub(crate) fn toggle_button(ui: &mut gui::Ui, icon: Icon, on: bool, name: &str) -> gui::Response {
+    let side = ui.text_style_height(&gui::TextStyle::Body) + 6.0;
     toggle_button_sized(ui, icon, on, name, side)
 }
 
 /// [`toggle_button`] as high as a text button (a dialog's button row, revision 27).
 pub(crate) fn row_toggle_button(
-    ui: &mut egui::Ui,
+    ui: &mut gui::Ui,
     icon: Icon,
     on: bool,
     name: &str,
-) -> egui::Response {
+) -> gui::Response {
     let side = bar_button_side(ui);
     toggle_button_sized(ui, icon, on, name, side)
 }
 
 fn toggle_button_sized(
-    ui: &mut egui::Ui,
+    ui: &mut gui::Ui,
     icon: Icon,
     on: bool,
     name: &str,
     side: f32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+) -> gui::Response {
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Button, true, on, name));
     let visuals = ui.visuals();
     let painter = ui.painter();
     if on {
@@ -134,27 +134,27 @@ fn toggle_button_sized(
 /// `selected` is `Some(true)`, and dimmed when disabled. A tab-role button also
 /// carries its selected state.
 pub(crate) fn icon_button(
-    ui: &mut egui::Ui,
+    ui: &mut gui::Ui,
     icon: Icon,
     name: &str,
     tip: &str,
     enabled: bool,
     selected: Option<bool>,
-    role: egui::Role,
-) -> egui::Response {
+    role: gui::Role,
+) -> gui::Response {
     let side = bar_button_side(ui);
     let sense = if enabled {
-        egui::Sense::click()
+        gui::Sense::click()
     } else {
-        egui::Sense::hover()
+        gui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), sense);
     let on = selected == Some(true);
     resp.widget_info(|| match selected {
-        Some(s) => egui::WidgetInfo::selected(role, enabled, s, name),
-        None => egui::WidgetInfo::labeled(role, enabled, name),
+        Some(s) => gui::WidgetInfo::selected(role, enabled, s, name),
+        None => gui::WidgetInfo::labeled(role, enabled, name),
     });
-    if role == egui::Role::Tab {
+    if role == gui::Role::Tab {
         ui.ctx()
             .accesskit_node_builder(resp.id, |n| n.set_selected(on));
     }
@@ -186,14 +186,14 @@ pub(crate) fn icon_button(
 
 /// The side of a top-bar icon button: the height of a text button, so the bar
 /// keeps its height.
-fn bar_button_side(ui: &egui::Ui) -> f32 {
-    let text = ui.text_style_height(&egui::TextStyle::Button);
+fn bar_button_side(ui: &gui::Ui) -> f32 {
+    let text = ui.text_style_height(&gui::TextStyle::Button);
     (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
 }
 
 /// In a horizontal line, skip the space that leaves room for exactly `count` icon
 /// buttons at the right edge.
-pub(crate) fn push_right(ui: &mut egui::Ui, count: usize) {
+pub(crate) fn push_right(ui: &mut gui::Ui, count: usize) {
     let side = bar_button_side(ui);
     let n = count as f32;
     let needed = n * side + (n - 1.0).max(0.0) * ui.spacing().item_spacing.x + 1.0;
@@ -205,18 +205,18 @@ pub(crate) fn push_right(ui: &mut egui::Ui, count: usize) {
 
 /// A text button with a small down-chevron that opens a menu (the top bar's
 /// Features, revision 25); drawn in the selected style when `selected`.
-pub(crate) fn menu_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    let font = egui::TextStyle::Button.resolve(ui.style());
+pub(crate) fn menu_button(ui: &mut gui::Ui, text: &str, selected: bool) -> gui::Response {
+    let font = gui::TextStyle::Button.resolve(ui.style());
     let color = ui.visuals().text_color();
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let pad = ui.spacing().button_padding;
     let chevron = galley.size().y * 0.7;
-    let size = egui::vec2(
+    let size = gui::vec2(
         galley.size().x + chevron + 4.0 + 2.0 * pad.x,
         (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y),
     );
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let (rect, resp) = ui.allocate_exact_size(size, gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, text));
     let visuals = ui.visuals();
     let painter = ui.painter();
     if selected {
@@ -231,7 +231,7 @@ pub(crate) fn menu_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui
     painter.galley(text_pos, galley.clone(), color);
     let c = Rect::from_center_size(
         Pos2::new(rect.right() - pad.x - chevron / 2.0, rect.center().y),
-        egui::vec2(chevron, chevron),
+        gui::vec2(chevron, chevron),
     );
     paint(painter, c, Icon::ChevronDown, color);
     resp
@@ -239,20 +239,20 @@ pub(crate) fn menu_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui
 
 /// A menu item with a check mark when `checked` (accessible as a checkable menu
 /// item with its state).
-pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, checked: bool) -> egui::Response {
-    let font = egui::TextStyle::Button.resolve(ui.style());
+pub(crate) fn menu_item(ui: &mut gui::Ui, text: &str, checked: bool) -> gui::Response {
+    let font = gui::TextStyle::Button.resolve(ui.style());
     let color = ui.visuals().text_color();
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let pad = ui.spacing().button_padding;
     let check = galley.size().y;
-    let size = egui::vec2(
+    let size = gui::vec2(
         ui.available_width()
             .max(galley.size().x + check + 6.0 + 2.0 * pad.x),
         (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y),
     );
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, gui::Sense::click());
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::MenuItemCheckBox, true, checked, text)
+        gui::WidgetInfo::selected(gui::Role::MenuItemCheckBox, true, checked, text)
     });
     let visuals = ui.visuals();
     let painter = ui.painter();
@@ -262,7 +262,7 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, checked: bool) -> egui::R
     if checked {
         let c = Rect::from_min_size(
             Pos2::new(rect.left() + pad.x, rect.center().y - check / 2.0),
-            egui::vec2(check, check),
+            gui::vec2(check, check),
         );
         paint(painter, c.shrink(1.0), Icon::Check, color);
     }
@@ -277,7 +277,7 @@ pub(crate) fn menu_item(ui: &mut egui::Ui, text: &str, checked: bool) -> egui::R
 /// Paint `icon` inside `rect` (drawn in its central square) in `color`.
 pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let side = rect.width().min(rect.height());
-    let sq = Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let sq = Rect::from_center_size(rect.center(), gui::vec2(side, side));
     // A point given in 0..1 of the square.
     let p = |x: f32, y: f32| Pos2::new(sq.left() + x * side, sq.top() + y * side);
     let stroke = Stroke::new((side / 12.0).clamp(1.2, 2.5), color);
@@ -491,7 +491,7 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     let x = 0.33 + 0.17 * col as f32;
                     let y = 0.48 + 0.16 * row as f32;
                     painter.rect_filled(
-                        Rect::from_center_size(p(x, y), egui::vec2(key * 1.4, key * 1.4)),
+                        Rect::from_center_size(p(x, y), gui::vec2(key * 1.4, key * 1.4)),
                         0.0,
                         color,
                     );
@@ -597,7 +597,7 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 /// does not know.
 pub(crate) fn paint_named(painter: &Painter, rect: Rect, name: &str, color: Color32) -> bool {
     let side = rect.width().min(rect.height());
-    let sq = Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let sq = Rect::from_center_size(rect.center(), gui::vec2(side, side));
     let p = |x: f32, y: f32| Pos2::new(sq.left() + x * side, sq.top() + y * side);
     let stroke = Stroke::new((side / 12.0).clamp(1.2, 3.0), color);
     let line = |pts: &[(f32, f32)]| {

@@ -85,7 +85,9 @@ pub struct Output {
     pub copied: Vec<String>,
 }
 
-/// A painted shape: its kind, rectangle and colours.
+/// A painted shape or a widget's text: its kind ("rect", "path", "text",
+/// "image"), rectangle, colours, and for text the string, size and whether it is
+/// cut short.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaintedShape {
     pub kind: &'static str,
@@ -95,12 +97,18 @@ pub struct PaintedShape {
     pub text: String,
     pub size: f32,
     pub layer: usize,
+    /// Text that does not fit its rectangle (shown elided).
+    pub elided: bool,
+    /// The colour text is drawn in.
+    pub color: crate::style::Color32,
 }
 
 type AppFn<'a, S> = Box<dyn FnMut(&mut Ui, &mut S) + 'a>;
 
 /// Runs a UI on the testing backend.
 pub struct Harness<'a, S> {
+    /// The UI's context.
+    pub ctx: crate::Context,
     host: Host,
     state: S,
     app: AppFn<'a, S>,
@@ -132,6 +140,7 @@ impl<'a, S> Harness<'a, S> {
         let t = time.clone();
         host.ctx().set_clock(move || t.get());
         let mut h = Harness {
+            ctx: host.ctx().clone(),
             host,
             state,
             app,
@@ -212,26 +221,70 @@ impl<'a, S> Harness<'a, S> {
         Ok(self.run())
     }
 
-    /// What the last frame painted.
+    /// What the last frame painted: shapes, then the texts of widgets.
     pub fn output(&self) -> Output {
+        let ctx = self.host.ctx().clone();
         let shapes = self.host.with_last(|out| {
             let mut v = Vec::new();
             for (li, l) in out.layers.iter().enumerate() {
                 for s in &l.shapes {
+                    let kind = match s.kind {
+                        crate::context::ShapeKind::Rect => "rect",
+                        crate::context::ShapeKind::Path => "path",
+                        crate::context::ShapeKind::Text => "text",
+                        crate::context::ShapeKind::Image => "image",
+                        crate::context::ShapeKind::None => continue,
+                    };
                     v.push(PaintedShape {
-                        kind: match s.kind {
-                            crate::context::ShapeKind::Rect => "rect",
-                            crate::context::ShapeKind::Path => "path",
-                            crate::context::ShapeKind::Text => "text",
-                            crate::context::ShapeKind::Image => "image",
-                            crate::context::ShapeKind::None => "none",
-                        },
+                        kind,
                         rect: s.rect,
                         fill: s.fill,
                         stroke: s.stroke,
                         text: s.text.clone(),
                         size: s.font.size,
                         layer: li,
+                        elided: false,
+                        color: s.fill,
+                    });
+                }
+                for it in &l.items {
+                    if it.text.is_empty()
+                        || !matches!(
+                            it.kind,
+                            crate::context::ItemKind::Label
+                                | crate::context::ItemKind::Button
+                                | crate::context::ItemKind::Filled
+                                | crate::context::ItemKind::Link
+                                | crate::context::ItemKind::Checkbox
+                                | crate::context::ItemKind::Radio
+                                | crate::context::ItemKind::Combo
+                                | crate::context::ItemKind::LineEdit
+                                | crate::context::ItemKind::TextEdit
+                        )
+                    {
+                        continue;
+                    }
+                    let w = ctx.measure(&it.text, &it.font, it.bold, None).x;
+                    let room = match it.kind {
+                        crate::context::ItemKind::Label | crate::context::ItemKind::Link => {
+                            it.rect.width()
+                        }
+                        crate::context::ItemKind::Checkbox | crate::context::ItemKind::Radio => {
+                            it.rect.width() - 24.0
+                        }
+                        crate::context::ItemKind::Combo => it.rect.width() - 28.0,
+                        _ => it.rect.width() - 8.0,
+                    };
+                    v.push(PaintedShape {
+                        kind: "text",
+                        rect: it.rect,
+                        fill: it.fill,
+                        stroke: crate::style::Stroke::NONE,
+                        text: it.text.clone(),
+                        size: it.font.size,
+                        layer: li,
+                        elided: !it.wrap && w > room + 0.5,
+                        color: it.color,
                     });
                 }
             }
@@ -242,6 +295,14 @@ impl<'a, S> Harness<'a, S> {
             copied: self.copied.borrow().clone(),
         }
     }
+
+    /// Text put on the clipboard since the last call.
+    pub fn take_copied(&mut self) -> Vec<String> {
+        std::mem::take(&mut *self.copied.borrow_mut())
+    }
+
+    /// Nothing to do: the pointer is not drawn.
+    pub fn remove_cursor(&mut self) {}
 
     // ----- input -------------------------------------------------------------------
 
@@ -556,7 +617,7 @@ impl Node<'_> {
     pub fn value(&self) -> Option<String> {
         match self.role {
             Role::Label | Role::Heading => self.label.clone(),
-            Role::TextInput | Role::MultilineTextInput => {
+            Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => {
                 Some(self.value.clone().unwrap_or_default())
             }
             _ => self.value.clone().filter(|v| !v.is_empty()),
@@ -575,21 +636,36 @@ impl Node<'_> {
         self.focused
     }
     /// Checked state of a check box (`None` for other widgets).
-    pub fn toggled(&self) -> Option<bool> {
-        match self.role {
+    pub fn toggled(&self) -> Option<crate::accesskit::Toggled> {
+        use crate::accesskit::Toggled;
+        let on = match self.role {
             Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => Some(self.checked),
             _ if self.selected => Some(true),
             _ => None,
-        }
+        };
+        on.map(|b| if b { Toggled::True } else { Toggled::False })
     }
     pub fn description(&self) -> Option<String> {
         Some(self.description.clone()).filter(|s| !s.is_empty())
     }
-    pub fn placeholder(&self) -> Option<String> {
-        Some(self.placeholder.clone()).filter(|s| !s.is_empty())
+    pub fn placeholder(&self) -> Option<&str> {
+        Some(self.placeholder.as_str()).filter(|s| !s.is_empty())
     }
-    pub fn has_popup(&self) -> bool {
-        matches!(self.role, Role::ComboBox)
+    pub fn has_popup(&self) -> Option<crate::accesskit::HasPopup> {
+        matches!(self.role, Role::ComboBox).then_some(crate::accesskit::HasPopup::Menu)
+    }
+    /// A slider's value.
+    pub fn numeric_value(&self) -> Option<f64> {
+        self.value.as_deref().and_then(|v| v.parse().ok())
+    }
+    /// Secondary click (opens a context menu).
+    pub fn click_secondary(&self) {
+        self.host.ctx().push_raw(RawEvent::Act {
+            handle: self.handle,
+            what: 1,
+            a: 0.0,
+            b: 0.0,
+        });
     }
     /// Whether the widget is on screen (found among the window's elements).
     pub fn on_screen(&self) -> bool {
@@ -607,7 +683,7 @@ impl Node<'_> {
             return;
         }
         match self.role {
-            Role::TextInput | Role::MultilineTextInput => self.focus(),
+            Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => self.focus(),
             _ if self.els.is_empty() => {
                 self.host.ctx().push_raw(RawEvent::Act {
                     handle: self.handle,

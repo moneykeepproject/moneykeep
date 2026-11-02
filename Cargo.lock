@@ -3815,12 +3815,11 @@ name = "mk-ui"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
- "egui",
- "egui_kittest",
  "mk-capture-api",
  "mk-commands",
  "mk-connect",
  "mk-core",
+ "mk-gui",
  "mk-import",
  "mk-store",
  "moneykeep-server",

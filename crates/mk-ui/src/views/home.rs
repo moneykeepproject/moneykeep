@@ -1,7 +1,7 @@
 //! Start screen and the account list (shown in the accounts pane). Home is a
 //! dashboard (`dashboard.rs`, revision 31).
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -22,7 +22,7 @@ pub(crate) struct StartState {
     /// The Create a new book dialog is open (revision 26).
     pub dialog: bool,
     /// Tile pictures loaded from the app's cache: (book path, texture).
-    textures: Vec<(String, Option<egui::TextureHandle>)>,
+    textures: Vec<(String, Option<gui::TextureHandle>)>,
 }
 
 impl std::fmt::Debug for StartState {
@@ -71,8 +71,8 @@ pub(crate) fn book_label(path: &str) -> (String, String) {
 }
 
 pub(crate) fn start_screen(app: &mut App, ui: &mut Ui) {
-    egui::CentralPanel::default().show(ui, |ui| {
-        egui::ScrollArea::vertical()
+    gui::CentralPanel::default().show(ui, |ui| {
+        gui::ScrollArea::vertical()
             .id_salt("start")
             .auto_shrink([false, false])
             .show(ui, |ui| start_column(app, ui));
@@ -81,7 +81,7 @@ pub(crate) fn start_screen(app: &mut App, ui: &mut Ui) {
 }
 
 /// The picture of a recent book's tile, loaded once from the app's cache.
-fn tile_texture(app: &mut App, ui: &Ui, path: &str) -> Option<egui::TextureHandle> {
+fn tile_texture(app: &mut App, ui: &Ui, path: &str) -> Option<gui::TextureHandle> {
     if let Some((_, t)) = app.start.textures.iter().find(|(p, _)| p == path) {
         return t.clone();
     }
@@ -109,7 +109,7 @@ fn start_column(app: &mut App, ui: &mut Ui) {
         if let Some((text, _)) = app.message.clone().filter(|_| !app.start.dialog) {
             widgets::error_text(ui, &text);
             if let Some(d) = app.message_details.clone() {
-                egui::CollapsingHeader::new("Details")
+                gui::CollapsingHeader::new("Details")
                     .id_salt("start-details")
                     .show(ui, |ui| {
                         ui.label(d);
@@ -244,7 +244,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("create-book")).show(ui.ctx(), |ui| {
+    let modal = gui::Modal::new(gui::Id::unique("create-book")).show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading("Create a new book");
         if let Some((text, true)) = app.message.clone() {
@@ -255,7 +255,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let l = ui.label("Description (optional)");
             ui.add(
-                egui::TextEdit::singleline(&mut app.start.description)
+                gui::TextEdit::singleline(&mut app.start.description)
                     .char_limit(super::profile::MAX_DESCRIPTION)
                     .desired_width(240.0),
             )
@@ -270,7 +270,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     let l = ui.label(label);
                     ui.add(
-                        egui::TextEdit::singleline(text)
+                        gui::TextEdit::singleline(text)
                             .password(true)
                             .desired_width(220.0),
                     )
@@ -566,7 +566,7 @@ pub(crate) fn group_total(data: &SidebarData, gi: usize) -> Option<String> {
 /// it) or one group, then "Show archived".
 pub(crate) fn sidebar(app: &mut App, ui: &mut Ui, data: &SidebarData, only: Option<usize>) {
     let SidebarData { list, balances, .. } = data;
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("account-list")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -579,7 +579,7 @@ pub(crate) fn sidebar(app: &mut App, ui: &mut Ui, data: &SidebarData, only: Opti
                 };
                 let members = group_members(list, gi);
                 let categories = gi == GROUPS.len() - 1;
-                egui::CollapsingHeader::new(RichText::new(title).strong())
+                gui::CollapsingHeader::new(RichText::new(title).strong())
                     .id_salt((group, only.is_some()))
                     .default_open(!categories || only.is_some())
                     .show(ui, |ui| {

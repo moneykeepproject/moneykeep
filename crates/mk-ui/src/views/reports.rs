@@ -1,7 +1,7 @@
 //! Reports: the report list on the left, the selected report on the right with its
 //! controls, a chart (where it has one) and the exact table from the command.
 
-use egui::{Id, RichText, Sense, Ui};
+use gui::{Id, RichText, Sense, Ui};
 use mk_core::Decimal;
 use serde_json::{Value, json};
 
@@ -348,15 +348,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         for (i, (_, title)) in listed(app).iter().enumerate() {
             let selected = app.reports.report == i;
             let resp = ui.selectable_label(selected, *title);
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *title)
-            });
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, *title));
             if resp.clicked() {
                 app.reports.report = i;
             }
         }
     });
-    egui::CentralPanel::no_frame().show(ui, |ui| {
+    gui::CentralPanel::no_frame().show(ui, |ui| {
         ui.vertical(|ui| {
             controls(app, ui);
             ui.separator();
@@ -373,7 +371,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 format!("{} – {}", fmt::date(d.str("from")), fmt::date(d.str("to")))
             };
             ui.label(widgets::secondary(ui, span));
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt("report-body")
                 .auto_shrink([false, true])
                 .show(ui, |ui| match name(app) {
@@ -538,7 +536,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
 }
 
 fn combo(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&str]) {
-    egui::ComboBox::from_id_salt(("report", label))
+    gui::ComboBox::from_id_salt(("report", label))
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, t) in items.iter().enumerate() {
@@ -611,7 +609,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
             } else {
                 app.reports.account.clone()
             };
-            egui::ComboBox::from_id_salt("report-accounts")
+            gui::ComboBox::from_id_salt("report-accounts")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     if ui
@@ -650,13 +648,13 @@ fn dec(s: &str) -> Decimal {
     s.parse().unwrap_or_default()
 }
 
-fn amount(ui: &mut Ui, rect: egui::Rect, text: &str, strong: bool) -> egui::Response {
+fn amount(ui: &mut Ui, rect: gui::Rect, text: &str, strong: bool) -> gui::Response {
     let mut t = RichText::new(fmt::group(text)).monospace();
     if strong {
         t = t.strong();
     }
     crate::layout::put(ui, rect, Align::Right, |ui| {
-        ui.add(egui::Label::new(t).truncate())
+        ui.add(gui::Label::new(t).truncate())
     })
     .on_hover_text(fmt::group(text))
 }
@@ -687,21 +685,21 @@ fn table_row(
         if strong {
             t = t.strong();
         }
-        ui.add(egui::Label::new(t).truncate()).on_hover_text(name)
+        ui.add(gui::Label::new(t).truncate()).on_hover_text(name)
     });
     for (k, a) in amounts.iter().enumerate() {
         amount(ui, widgets::cell_of(rect, spans, k + 1), a, strong);
     }
     if clickable {
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::Button,
+            gui::WidgetInfo::labeled(
+                gui::Role::Button,
                 true,
                 format!("Show transactions for {name}"),
             )
         });
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.ctx().set_cursor_icon(gui::CursorIcon::PointingHand);
         }
     }
     resp.clicked()
@@ -1149,7 +1147,7 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = false;
-    egui::Modal::new(Id::unique("report-drill")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("report-drill")).show(ui.ctx(), |ui| {
         ui.set_width(640.0);
         ui.heading(format!("Transactions: {title}"));
         let mut cols = [
@@ -1162,7 +1160,7 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
         widgets::fit_date_cols(ui, &mut cols);
         let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
         widgets::header_row(ui, &cols, &spans);
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .max_height(360.0)
             .show(ui, |ui| {
                 for r in &rows {
@@ -1194,7 +1192,7 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
 
 /// A number in a grid cell: the number font, right-aligned.
 fn num(ui: &mut Ui, text: &str) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
         ui.label(RichText::new(text).monospace());
     });
 }
@@ -1202,7 +1200,7 @@ fn num(ui: &mut Ui, text: &str) {
 fn holdings(ui: &mut Ui, d: &Value) {
     for acc in d.list("accounts") {
         ui.label(RichText::new(acc.str("full_name")).strong());
-        egui::Grid::new(("holdings-report", acc.str("account")))
+        gui::Grid::new(("holdings-report", acc.str("account")))
             .num_columns(7)
             .striped(true)
             .show(ui, |ui| {
@@ -1257,7 +1255,7 @@ fn holdings(ui: &mut Ui, d: &Value) {
 fn realized_gains(ui: &mut Ui, d: &Value) {
     for sec in d.list("sections") {
         ui.label(RichText::new(sec.str("title")).strong());
-        egui::Grid::new(("gains-report", sec.str("term")))
+        gui::Grid::new(("gains-report", sec.str("term")))
             .num_columns(9)
             .striped(true)
             .show(ui, |ui| {
@@ -1391,7 +1389,7 @@ fn performance(ui: &mut Ui, d: &Value) {
     if !labels.is_empty() {
         charts::lines(ui, &labels, &lines, &desc);
     }
-    egui::Grid::new("performance-report")
+    gui::Grid::new("performance-report")
         .num_columns(9)
         .striped(true)
         .show(ui, |ui| {
@@ -1440,7 +1438,7 @@ fn investment_income(ui: &mut Ui, d: &Value) {
         .iter()
         .map(|p| p.str("label").to_owned())
         .collect();
-    egui::Grid::new("inv-income-report")
+    gui::Grid::new("inv-income-report")
         .num_columns(labels.len() + 2)
         .striped(true)
         .show(ui, |ui| {
@@ -1466,7 +1464,7 @@ fn investment_income(ui: &mut Ui, d: &Value) {
 /// A plain table of `rows_key` rows; columns after the first that hold numbers are
 /// right-aligned. A `total` value, when present, closes the table.
 fn simple_table(ui: &mut Ui, d: &Value, rows_key: &str, cols: &[(&str, &str)]) {
-    egui::Grid::new(("simple-report", rows_key))
+    gui::Grid::new(("simple-report", rows_key))
         .num_columns(cols.len())
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1509,7 +1507,7 @@ fn numeric(s: &str) -> bool {
 
 fn ar_aging(ui: &mut Ui, d: &Value) {
     let cols: Vec<String> = strs(d.at("columns"));
-    egui::Grid::new("aging-report")
+    gui::Grid::new("aging-report")
         .num_columns(cols.len() + 3)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1573,7 +1571,7 @@ fn ar_aging(ui: &mut Ui, d: &Value) {
 }
 
 fn balance_sheet(ui: &mut Ui, d: &Value) {
-    egui::Grid::new("balance-sheet")
+    gui::Grid::new("balance-sheet")
         .num_columns(2)
         .striped(true)
         .spacing([24.0, 6.0])
@@ -1621,7 +1619,7 @@ fn balance_sheet(ui: &mut Ui, d: &Value) {
 
 fn ap_aging(ui: &mut Ui, d: &Value) {
     let cols: Vec<String> = strs(d.at("columns"));
-    egui::Grid::new("ap-aging-report")
+    gui::Grid::new("ap-aging-report")
         .num_columns(cols.len() + 3)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -1843,7 +1841,7 @@ fn balance_by_fund(ui: &mut Ui, d: &Value) {
 }
 
 fn financial_position(ui: &mut Ui, d: &Value) {
-    egui::Grid::new("financial-position")
+    gui::Grid::new("financial-position")
         .num_columns(2)
         .striped(true)
         .spacing([24.0, 6.0])

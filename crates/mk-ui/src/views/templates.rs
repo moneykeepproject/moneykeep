@@ -3,7 +3,7 @@
 //! what to show, payment instructions, footer and logo — and the default template.
 
 use base64::Engine;
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use serde_json::{Value, json};
 
 use super::sales::{choice, text_row};
@@ -44,7 +44,7 @@ pub(crate) struct TemplatesState {
     /// The last logo upload's refusal (shown under the logo).
     pub logo_error: Option<String>,
     /// The logo preview texture for (template id, generation).
-    preview: Option<((String, u64), egui::TextureHandle)>,
+    preview: Option<((String, u64), gui::TextureHandle)>,
 }
 
 impl std::fmt::Debug for TemplatesState {
@@ -116,9 +116,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 == Some(t.str("id"));
             let resp = ui.selectable_label(editing, t.str("name"));
             let name = format!("Template {}", t.str("name"));
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, editing, &name)
-            });
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Button, true, editing, &name));
             if resp.clicked() {
                 app.templates.form = Some(form_from(t));
                 app.templates.logo_error = None;
@@ -152,7 +150,7 @@ fn default_picker(app: &mut App, ui: &mut Ui, list: &[Value]) {
     let mut picked: Option<Value> = None;
     ui.horizontal(|ui| {
         widgets::form_label(ui, "Default template");
-        egui::ComboBox::from_id_salt("default-template")
+        gui::ComboBox::from_id_salt("default-template")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 if ui
@@ -184,13 +182,13 @@ fn default_picker(app: &mut App, ui: &mut Ui, list: &[Value]) {
 }
 
 /// `#RRGGBB` → colour (for the swatch and preview only).
-fn swatch(text: &str) -> Option<egui::Color32> {
+fn swatch(text: &str) -> Option<gui::Color32> {
     let h = text.trim().strip_prefix('#')?;
     if h.len() != 6 || !h.is_ascii() {
         return None;
     }
     let p = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok());
-    Some(egui::Color32::from_rgb(p(0)?, p(2)?, p(4)?))
+    Some(gui::Color32::from_rgb(p(0)?, p(2)?, p(4)?))
 }
 
 fn editor(app: &mut App, ui: &mut Ui) {
@@ -207,7 +205,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
     let (mut save, mut close, mut delete) = (false, false, false);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            egui::Grid::new("template-form")
+            gui::Grid::new("template-form")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -215,14 +213,14 @@ fn editor(app: &mut App, ui: &mut Ui) {
                     widgets::form_label(ui, "Accent colour");
                     ui.horizontal(|ui| {
                         ui.add(
-                            egui::TextEdit::singleline(&mut f.accent)
+                            gui::TextEdit::singleline(&mut f.accent)
                                 .desired_width(90.0)
                                 .hint_text("#RRGGBB"),
                         )
                         .accessible_name("Accent colour");
                         if let Some(c) = swatch(&f.accent) {
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                            let (r, _) =
+                                ui.allocate_exact_size(gui::vec2(18.0, 18.0), gui::Sense::hover());
                             ui.painter().rect_filled(r, 3.0, c);
                         }
                     });
@@ -241,7 +239,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                     ui.end_row();
                     widgets::form_label(ui, "Payment instructions");
                     ui.add(
-                        egui::TextEdit::multiline(&mut f.payment_instructions)
+                        gui::TextEdit::multiline(&mut f.payment_instructions)
                             .desired_rows(2)
                             .desired_width(300.0),
                     )
@@ -326,28 +324,28 @@ fn logo_and_preview(app: &mut App, ui: &mut Ui, id: &str, f: &TemplateForm) {
     // The preview: accent bar, logo, title and footer as the document shows them.
     ui.add_space(8.0);
     ui.label(RichText::new("Preview").strong());
-    egui::Frame::new()
-        .fill(egui::Color32::WHITE)
-        .stroke(egui::Stroke::new(1.0, egui::Color32::GRAY))
+    gui::Frame::new()
+        .fill(gui::Color32::WHITE)
+        .stroke(gui::Stroke::new(1.0, gui::Color32::GRAY))
         .inner_margin(12.0)
         .show(ui, |ui| {
             ui.set_width(280.0);
-            let accent = swatch(&f.accent).unwrap_or(egui::Color32::from_rgb(40, 40, 40));
-            let (bar, _) = ui.allocate_exact_size(egui::vec2(256.0, 4.0), egui::Sense::hover());
+            let accent = swatch(&f.accent).unwrap_or(gui::Color32::from_rgb(40, 40, 40));
+            let (bar, _) = ui.allocate_exact_size(gui::vec2(256.0, 4.0), gui::Sense::hover());
             ui.painter().rect_filled(bar, 0.0, accent);
             if let Some(p) = t.at("logo_preview").as_object() {
                 let p = Value::Object(p.clone());
                 logo_image(app, ui, id, &p, &t);
             }
             let family = if f.font == 1 {
-                egui::FontFamily::Name("serif".into())
+                gui::FontFamily::Name("serif".into())
             } else {
-                egui::FontFamily::Proportional
+                gui::FontFamily::Proportional
             };
             let family = if ui.fonts(|fo| fo.families().contains(&family)) {
                 family
             } else {
-                egui::FontFamily::Proportional
+                gui::FontFamily::Proportional
             };
             ui.label(
                 RichText::new("Invoice")
@@ -355,17 +353,17 @@ fn logo_and_preview(app: &mut App, ui: &mut Ui, id: &str, f: &TemplateForm) {
                     .size(18.0)
                     .family(family),
             );
-            ui.label(RichText::new("INV-1001 · Customer name").color(egui::Color32::DARK_GRAY));
+            ui.label(RichText::new("INV-1001 · Customer name").color(gui::Color32::DARK_GRAY));
             if !f.payment_instructions.trim().is_empty() {
                 ui.label(
-                    RichText::new(f.payment_instructions.trim()).color(egui::Color32::DARK_GRAY),
+                    RichText::new(f.payment_instructions.trim()).color(gui::Color32::DARK_GRAY),
                 );
             }
             if !f.footer.trim().is_empty() {
                 ui.label(
                     RichText::new(f.footer.trim())
                         .small()
-                        .color(egui::Color32::GRAY),
+                        .color(gui::Color32::GRAY),
                 );
             }
         });
@@ -389,10 +387,10 @@ fn logo_image(app: &mut App, ui: &mut Ui, id: &str, p: &Value, t: &Value) {
         if w == 0 || h == 0 || rgb.len() != w * h * 3 {
             return;
         }
-        let img = egui::ColorImage::from_rgb([w, h], &rgb);
+        let img = gui::ColorImage::from_rgb([w, h], &rgb);
         let tex = ui
             .ctx()
-            .load_texture(format!("logo-{id}"), img, egui::TextureOptions::LINEAR);
+            .load_texture(format!("logo-{id}"), img, gui::TextureOptions::LINEAR);
         app.templates.preview = Some((key, tex));
     }
     if let Some((_, tex)) = &app.templates.preview {
@@ -402,7 +400,7 @@ fn logo_image(app: &mut App, ui: &mut Ui, id: &str, p: &Value, t: &Value) {
             t.at("logo").at("width").as_u64().unwrap_or(0),
             t.at("logo").at("height").as_u64().unwrap_or(0)
         );
-        let resp = ui.add(egui::Image::new((tex.id(), size)));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+        let resp = ui.add(gui::Image::new((tex.id(), size)));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, &label));
     }
 }

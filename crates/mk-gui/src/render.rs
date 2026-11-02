@@ -231,6 +231,7 @@ impl Renderer {
             text: s.text.as_str().into(),
             size: s.font.size * zoom,
             mono: s.font.is_mono(),
+            family: family_of(&s.font),
             bold: s.bold,
             italic: s.italic,
             img: image,
@@ -267,6 +268,13 @@ fn image_of(
     };
     images.insert(id, (ptr, img.clone()));
     img
+}
+
+fn family_of(f: &crate::style::FontId) -> slint::SharedString {
+    match &f.family {
+        crate::style::FontFamily::Name(n) => n.as_ref().into(),
+        _ => slint::SharedString::default(),
+    }
 }
 
 /// Path commands are written in points; scale their numbers to pixels.
@@ -351,6 +359,7 @@ fn convert(it: &ItemOut, handle: i32, zoom: f32, screen: Rect, img: Option<slint
         placeholder: it.placeholder.as_str().into(),
         size: it.font.size * zoom,
         mono: it.font.is_mono(),
+        family: family_of(&it.font),
         bold: it.bold,
         italic: it.italic,
         strike: it.strike,

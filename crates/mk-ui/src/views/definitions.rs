@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use base64::Engine;
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -53,11 +53,11 @@ pub(crate) struct DefState {
 }
 
 /// A modal anchored by its top edge, so it does not move as its content settles.
-fn anchored(ui: &Ui, name: &'static str) -> egui::Modal {
+fn anchored(ui: &Ui, name: &'static str) -> gui::Modal {
     let top = crate::layout::form_top(ui.ctx().content_rect().height());
-    let area = egui::Modal::default_area(Id::unique(name))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
-    egui::Modal::new(Id::unique(name)).area(area)
+    let area = gui::Modal::default_area(Id::unique(name))
+        .anchor(gui::Align2::CENTER_TOP, gui::vec2(0.0, top));
+    gui::Modal::new(Id::unique(name)).area(area)
 }
 
 fn key_of(item: &Value) -> String {
@@ -159,13 +159,13 @@ fn review_dialog(app: &mut App, ui: &mut Ui) {
             180.0,
             120.0,
         );
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .min_scrolled_height(list_h)
             .max_height(list_h)
             .show(ui, |ui| {
                 if valid {
-                    egui::Grid::new("definition-header")
+                    gui::Grid::new("definition-header")
                         .num_columns(2)
                         .show(ui, |ui| {
                             let mut row = |label: &str, text: String| {
@@ -191,7 +191,7 @@ fn review_dialog(app: &mut App, ui: &mut Ui) {
                                 ui.label("Homepage");
                                 ui.horizontal(|ui| {
                                     // Plain, selectable text: never a link.
-                                    ui.add(egui::Label::new(h.str("homepage")).selectable(true));
+                                    ui.add(gui::Label::new(h.str("homepage")).selectable(true));
                                     if ui.small_button("Copy").clicked() {
                                         ui.ctx().copy_text(h.str("homepage").to_owned());
                                     }
@@ -287,7 +287,7 @@ fn item_row(ui: &mut Ui, r: &mut Review, i: &Value) {
         match action {
             "unchanged" => {
                 let mut off = false;
-                ui.add_enabled(false, egui::Checkbox::new(&mut off, i.str("name")));
+                ui.add_enabled(false, gui::Checkbox::new(&mut off, i.str("name")));
             }
             "conflict" => {
                 let mut on = choice != "skip";
@@ -313,7 +313,7 @@ fn item_row(ui: &mut Ui, r: &mut Review, i: &Value) {
             ];
             let mut sel = opts.iter().position(|o| o.0 == choice).unwrap_or(2);
             let before = sel;
-            egui::ComboBox::from_id_salt(("def-conflict", &key))
+            gui::ComboBox::from_id_salt(("def-conflict", &key))
                 .selected_text(opts.get(sel).map_or("Skip", |o| o.1))
                 .show_ui(ui, |ui| {
                     for (n, o) in opts.iter().enumerate() {
@@ -344,11 +344,11 @@ fn item_row(ui: &mut Ui, r: &mut Review, i: &Value) {
             ui.label(widgets::secondary(ui, n.as_str().unwrap_or("")));
         }
     });
-    egui::CollapsingHeader::new(RichText::new("Fields").small())
+    gui::CollapsingHeader::new(RichText::new("Fields").small())
         .id_salt(("def-fields", &key))
         .show(ui, |ui| {
             let text = serde_json::to_string_pretty(i.at("fields")).unwrap_or_default();
-            ui.add(egui::Label::new(RichText::new(text).monospace()).selectable(true));
+            ui.add(gui::Label::new(RichText::new(text).monospace()).selectable(true));
         });
 }
 
@@ -537,7 +537,7 @@ fn details_dialog(app: &mut App, ui: &mut Ui) {
         }
         ui.horizontal(|ui| {
             ui.label("SHA-256:");
-            ui.add(egui::Label::new(RichText::new(p.str("sha256")).monospace()).selectable(true));
+            ui.add(gui::Label::new(RichText::new(p.str("sha256")).monospace()).selectable(true));
         });
         ui.separator();
         for i in p.list("items") {
@@ -631,7 +631,7 @@ fn checklist(ui: &mut Ui, f: &mut CreateForm, list: &str, title: &str) {
         let mut on = set.contains(&id);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(ok, egui::Checkbox::new(&mut on, &label))
+                .add_enabled(ok, gui::Checkbox::new(&mut on, &label))
                 .changed()
             {
                 if on {
@@ -669,12 +669,12 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
             180.0,
             120.0,
         );
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .min_scrolled_height(list_h)
             .max_height(list_h)
             .show(ui, |ui| {
-                egui::Grid::new("def-create-header")
+                gui::Grid::new("def-create-header")
                     .num_columns(2)
                     .show(ui, |ui| {
                         for (label, field, hint) in [
@@ -689,7 +689,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                         ] {
                             ui.label(label);
                             ui.add(
-                                egui::TextEdit::singleline(field)
+                                gui::TextEdit::singleline(field)
                                     .desired_width(320.0)
                                     .hint_text(hint),
                             )

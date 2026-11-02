@@ -1,10 +1,13 @@
-//! MoneyKeep desktop UI (spec: app-desktop.md).
+//! MoneyKeep desktop UI (spec: app-desktop.md), drawn with Slint (ui-slint.md).
 //!
 //! The UI never touches storage and never computes business results. Every change to
 //! a book goes through a [`Backend`], which runs registry commands (actor `app`); the
 //! views show what those commands return. The app crate supplies a backend that runs
 //! commands on a worker thread and owns files, dialogs and config; tests use an
 //! in-process backend.
+
+// The immediate-mode UI layer over Slint, under a short name in every module.
+extern crate mk_gui as gui;
 
 mod app_icon;
 mod calc;

@@ -3,7 +3,7 @@
 //! threshold editor. Numbers and rules come from the commands (`bill.preview`,
 //! `bill.open`, `report.1099`, …); this module collects input and shows results.
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use mk_core::Decimal;
 use serde_json::{Value, json};
 
@@ -205,7 +205,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         for (i, t) in tabs.iter().enumerate() {
             let selected = app.purchases.tab == i && app.purchases.editor.is_none();
             let resp = ui.selectable_label(selected, *t);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, *t));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, *t));
             if resp.clicked() {
                 app.purchases.tab = i;
                 app.purchases.editor = None;
@@ -214,7 +214,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.separator();
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("purchases-body")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -361,7 +361,7 @@ fn bills_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("bill-list")
+    gui::Grid::new("bill-list")
         .num_columns(7)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -408,7 +408,7 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
         widgets::form_label(ui, "No bill payments yet.");
         return;
     }
-    egui::Grid::new("bill-payment-list")
+    gui::Grid::new("bill-payment-list")
         .num_columns(7)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -476,7 +476,7 @@ fn pos_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("po-list")
+    gui::Grid::new("po-list")
         .num_columns(6)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -515,7 +515,7 @@ fn vendors_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut open = None;
-    egui::Grid::new("vendor-list")
+    gui::Grid::new("vendor-list")
         .num_columns(4)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -614,7 +614,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
     } else {
         "1099-NEC".to_owned()
     };
-    egui::Grid::new("vendor-details")
+    gui::Grid::new("vendor-details")
         .num_columns(2)
         .spacing([12.0, 4.0])
         .show(ui, |ui| {
@@ -666,10 +666,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
         }
         let credit = s.str("credit").to_owned();
         if ui
-            .add_enabled(
-                !fmt::is_zero(&credit),
-                egui::Button::new("Refund received…"),
-            )
+            .add_enabled(!fmt::is_zero(&credit), gui::Button::new("Refund received…"))
             .clicked()
         {
             app.purchases.refund = Some(VendorRefund {
@@ -689,7 +686,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
     ));
     ui.label(RichText::new("Open bills").strong());
     let mut open = None;
-    egui::Grid::new("vendor-open")
+    gui::Grid::new("vendor-open")
         .num_columns(5)
         .striped(true)
         .show(ui, |ui| {
@@ -709,7 +706,7 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
             }
         });
     ui.label(RichText::new("Payments").strong());
-    egui::Grid::new("vendor-payments")
+    gui::Grid::new("vendor-payments")
         .num_columns(4)
         .striped(true)
         .show(ui, |ui| {
@@ -748,7 +745,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         widgets::form_label(ui, "Year");
-        ui.add(egui::TextEdit::singleline(&mut app.purchases.year).desired_width(60.0))
+        ui.add(gui::TextEdit::singleline(&mut app.purchases.year).desired_width(60.0))
             .accessible_name("Year");
         ui.checkbox(
             &mut app.purchases.include_below,
@@ -775,7 +772,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
             });
         }
     }
-    egui::Grid::new("ten99-table")
+    gui::Grid::new("ten99-table")
         .num_columns(7)
         .striped(true)
         .spacing([16.0, 6.0])
@@ -844,7 +841,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
             .unwrap_or_default();
         app.purchases.thresholds_error = None;
     }
-    egui::Grid::new("ten99-thresholds")
+    gui::Grid::new("ten99-thresholds")
         .num_columns(2)
         .spacing([12.0, 4.0])
         .show(ui, |ui| {
@@ -857,7 +854,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
                         .map_or(other.to_owned(), |b| format!("MISC {}", b.1)),
                 };
                 widgets::form_label(ui, &label);
-                ui.add(egui::TextEdit::singleline(v).desired_width(100.0))
+                ui.add(gui::TextEdit::singleline(v).desired_width(100.0))
                     .accessible_name(format!("Threshold {label}"));
                 ui.end_row();
             }
@@ -998,7 +995,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
     });
     let vendors = vendor_names(app);
     let mut new_vendor = false;
-    egui::Grid::new("bill-head")
+    gui::Grid::new("bill-head")
         .num_columns(4)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
@@ -1016,7 +1013,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 .map(|p| p.str("number").to_owned())
                 .unwrap_or_default();
             ui.add(
-                egui::TextEdit::singleline(&mut e.number)
+                gui::TextEdit::singleline(&mut e.number)
                     .desired_width(120.0)
                     .hint_text(hint),
             )
@@ -1043,7 +1040,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 // format guide applies.
                 if e.due_date.is_empty() && !hint.is_empty() {
                     ui.add(
-                        egui::TextEdit::singleline(&mut e.due_date)
+                        gui::TextEdit::singleline(&mut e.due_date)
                             .desired_width(date_w)
                             .hint_text(hint),
                     )
@@ -1057,7 +1054,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
                 widgets::form_label(ui, "Ship to");
                 ui.add(
-                    egui::TextEdit::multiline(&mut e.ship_to)
+                    gui::TextEdit::multiline(&mut e.ship_to)
                         .desired_rows(2)
                         .desired_width(220.0),
                 )
@@ -1083,7 +1080,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
         });
     let tags_on = super::tags::options(app);
     if tags_on.any() {
-        egui::Grid::new("bill-tags")
+        gui::Grid::new("bill-tags")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1109,14 +1106,14 @@ fn editor(app: &mut App, ui: &mut Ui) {
         });
         widgets::a11y_note(ui, &format!("Total {}", fmt::group(p.str("total"))));
     }
-    egui::Grid::new("bill-notes")
+    gui::Grid::new("bill-notes")
         .num_columns(2)
         .spacing([12.0, 6.0])
         .show(ui, |ui| {
             if e.kind == "po" {
                 widgets::form_label(ui, "Message");
                 ui.add(
-                    egui::TextEdit::multiline(&mut e.message)
+                    gui::TextEdit::multiline(&mut e.message)
                         .desired_rows(2)
                         .desired_width(420.0),
                 )
@@ -1124,7 +1121,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
             }
             widgets::form_label(ui, "Memo");
-            ui.add(egui::TextEdit::singleline(&mut e.memo).desired_width(420.0))
+            ui.add(gui::TextEdit::singleline(&mut e.memo).desired_width(420.0))
                 .accessible_name("Memo");
             ui.end_row();
         });
@@ -1153,7 +1150,7 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
         .map(|p| p.list("lines").to_vec())
         .unwrap_or_default();
     let mut remove = None;
-    egui::Grid::new("bill-lines")
+    gui::Grid::new("bill-lines")
         .num_columns(7)
         .striped(true)
         .spacing([8.0, 4.0])
@@ -1185,20 +1182,20 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                     );
                 }
                 ui.add(
-                    egui::TextEdit::singleline(&mut l.description)
+                    gui::TextEdit::singleline(&mut l.description)
                         .desired_width(200.0)
                         .hint_text(c.str("description")),
                 )
                 .accessible_name(format!("Line {k} description"));
                 if l.item_line {
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.quantity)
+                        gui::TextEdit::singleline(&mut l.quantity)
                             .desired_width(50.0)
                             .hint_text("1"),
                     )
                     .accessible_name(format!("Line {k} quantity"));
                     ui.add(
-                        egui::TextEdit::singleline(&mut l.cost)
+                        gui::TextEdit::singleline(&mut l.cost)
                             .desired_width(70.0)
                             .hint_text(c.str("cost")),
                     )
@@ -1208,7 +1205,7 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                     ui.label("");
                 }
                 ui.add(
-                    egui::TextEdit::singleline(&mut l.amount)
+                    gui::TextEdit::singleline(&mut l.amount)
                         .desired_width(90.0)
                         .hint_text(fmt::group(c.str("amount"))),
                 )
@@ -1543,7 +1540,7 @@ fn pay_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "pay-bill").show(ui.ctx(), |ui| {
         ui.set_width(480.0);
         ui.heading(format!("Pay {}", f.vendor));
-        egui::Grid::new("pay-bill-grid")
+        gui::Grid::new("pay-bill-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1657,7 +1654,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "pay-bills").show(ui.ctx(), |ui| {
         ui.set_width(640.0);
         ui.heading("Pay bills");
-        egui::Grid::new("pay-run-grid")
+        gui::Grid::new("pay-run-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1679,7 +1676,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
             widgets::date_field(ui, "Due by", &mut f.due_by, w);
             ui.checkbox(&mut f.overdue_only, "Overdue");
         });
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("pay-run-bills")
             .auto_shrink([false, false])
             .min_scrolled_height(200.0)
@@ -1688,7 +1685,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
                 if bills.is_empty() {
                     widgets::form_label(ui, "No bills to pay.");
                 }
-                egui::Grid::new("pay-run-table")
+                gui::Grid::new("pay-run-table")
                     .num_columns(5)
                     .striped(true)
                     .show(ui, |ui| {
@@ -1707,7 +1704,7 @@ fn run_dialog(app: &mut App, ui: &mut Ui) {
                             ui.label(b.str("vendor_name"));
                             ui.label(b.str("number"));
                             ui.label(fmt::date(b.str("due_date")));
-                            ui.add(egui::TextEdit::singleline(&mut c.2).desired_width(90.0))
+                            ui.add(gui::TextEdit::singleline(&mut c.2).desired_width(90.0))
                                 .accessible_name(format!("Amount for {}", label.trim()));
                             ui.end_row();
                         }
@@ -1780,7 +1777,7 @@ fn receive_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "receive-po").show(ui.ctx(), |ui| {
         ui.set_width(520.0);
         ui.heading("Receive");
-        egui::Grid::new("receive-grid")
+        gui::Grid::new("receive-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -1790,7 +1787,7 @@ fn receive_dialog(app: &mut App, ui: &mut Ui) {
                     let what = if *by_qty { "Quantity" } else { "Amount" };
                     let name = format!("{what} received for line {n}");
                     widgets::form_label(ui, &format!("{n}. {label}"));
-                    ui.add(egui::TextEdit::singleline(amount).desired_width(90.0))
+                    ui.add(gui::TextEdit::singleline(amount).desired_width(90.0))
                         .accessible_name(name);
                     ui.end_row();
                 }
@@ -1859,13 +1856,13 @@ fn vendor_dialog(app: &mut App, ui: &mut Ui) {
         ui.set_width(560.0);
         ui.heading(if f.id.is_some() { "Edit vendor" } else { "New vendor" });
         let h = crate::layout::form_max_height(ui.ctx().content_rect().height());
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .id_salt("vendor-form-body")
             .auto_shrink([false, false])
             .min_scrolled_height(h)
             .max_height(h)
             .show(ui, |ui| {
-                egui::Grid::new("vendor-form-grid")
+                gui::Grid::new("vendor-form-grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
@@ -1874,7 +1871,7 @@ fn vendor_dialog(app: &mut App, ui: &mut Ui) {
                         text_row(ui, "Email", &mut f.email, "optional");
                         text_row(ui, "Phone", &mut f.phone, "optional");
                         widgets::form_label(ui, "Address");
-                        ui.add(egui::TextEdit::multiline(&mut f.address).desired_rows(3).desired_width(220.0))
+                        ui.add(gui::TextEdit::multiline(&mut f.address).desired_rows(3).desired_width(220.0))
                             .accessible_name("Address");
                         ui.end_row();
                         widgets::form_label(ui, "Terms");
@@ -1987,7 +1984,7 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
     anchored(ui, "vendor-refund").show(ui.ctx(), |ui| {
         ui.set_width(440.0);
         ui.heading(format!("Refund from {}", f.vendor));
-        egui::Grid::new("vendor-refund-grid")
+        gui::Grid::new("vendor-refund-grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {

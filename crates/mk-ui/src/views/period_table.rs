@@ -3,7 +3,7 @@
 //! period columns scroll sideways. Amount cells are sized to their content, never
 //! truncated; zero amounts show as a dimmed "–".
 
-use egui::{RichText, Sense, Ui};
+use gui::{RichText, Sense, Ui};
 
 use super::widgets;
 use crate::fmt;
@@ -146,7 +146,7 @@ pub(crate) fn show_with_year(
             ui.spacing_mut().item_spacing.y = 0.0;
             let (r, _) = widgets::row_rect(ui, HEAD2_H, Sense::hover());
             crate::layout::put(ui, r, crate::layout::Align::Left, |ui| {
-                ui.add(egui::Label::new(RichText::new(first_title).strong()).truncate())
+                ui.add(gui::Label::new(RichText::new(first_title).strong()).truncate())
             });
             for (i, row) in rows.iter().enumerate() {
                 let sense = if row.kind == Kind::Account {
@@ -161,14 +161,14 @@ pub(crate) fn show_with_year(
                     if matches!(row.kind, Kind::Heading | Kind::Total) {
                         t = t.strong();
                     }
-                    ui.add(egui::Label::new(t).truncate())
+                    ui.add(gui::Label::new(t).truncate())
                         .on_hover_text(&row.name)
                 });
                 if row.kind == Kind::Account {
                     let name = row.name.clone();
                     resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
+                        gui::WidgetInfo::labeled(
+                            gui::Role::Button,
                             true,
                             format!("Show transactions for {name}"),
                         )
@@ -186,22 +186,22 @@ pub(crate) fn show_with_year(
         ui.vertical(|ui| {
             ui.set_width(middle_w);
             let visibility = if overflow {
-                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                gui::scroll_area::ScrollBarVisibility::AlwaysVisible
             } else {
-                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                gui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
             };
-            let out = egui::ScrollArea::horizontal()
+            let out = gui::ScrollArea::horizontal()
                 .id_salt((id, "periods"))
                 .auto_shrink([false, true])
                 .scroll_bar_visibility(visibility)
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        ui.spacing_mut().item_spacing = gui::vec2(0.0, 0.0);
                         ui.horizontal(|ui| {
                             for (k, (year, short)) in heads.iter().enumerate() {
                                 let w = widths.get(k).copied().unwrap_or(60.0);
                                 let (rect, _) =
-                                    ui.allocate_exact_size(egui::vec2(w, HEAD2_H), Sense::hover());
+                                    ui.allocate_exact_size(gui::vec2(w, HEAD2_H), Sense::hover());
                                 let (top, bottom) = crate::layout::split_rows(rect);
                                 if let Some(y) = year {
                                     crate::layout::put(
@@ -221,7 +221,7 @@ pub(crate) fn show_with_year(
                             ui.horizontal(|ui| {
                                 for (k, w) in widths.iter().enumerate() {
                                     let (rect, _) = ui
-                                        .allocate_exact_size(egui::vec2(*w, ROW_H), Sense::hover());
+                                        .allocate_exact_size(gui::vec2(*w, ROW_H), Sense::hover());
                                     if let Some(c) = row.cells.get(k) {
                                         let t = cell_text(ui, c, row.kind == Kind::Total);
                                         crate::layout::put(

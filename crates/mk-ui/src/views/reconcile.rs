@@ -1,7 +1,7 @@
 //! Reconcile: start dialog, money-out and money-in candidate lists with checkboxes,
 //! a footer with the difference, finish (with optional adjustment), cancel, history.
 
-use egui::{Id, RichText, Ui};
+use gui::{Id, RichText, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -87,7 +87,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
         app.reconcile.date = fmt::date(&super::register::today());
     }
     // Label/field pairs in a grid so the fields share one left edge.
-    egui::Grid::new("reconcile-start")
+    gui::Grid::new("reconcile-start")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
@@ -119,7 +119,7 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
 fn hinted_row(ui: &mut Ui, name: &str, hint: &str, text: &mut String) {
     let l = ui.label(name);
     ui.add(
-        egui::TextEdit::singleline(text)
+        gui::TextEdit::singleline(text)
             .desired_width(160.0)
             .hint_text(hint),
     )
@@ -161,7 +161,7 @@ fn open_session(app: &mut App, ui: &mut Ui, account: &str, s: &Value) {
         .cloned()
         .partition(|c| fmt::is_negative(c.str("amount")));
     let narrow = ui.available_width() < 700.0;
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .max_height(crate::layout::remaining(
             ui.available_height(),
             140.0,
@@ -234,7 +234,7 @@ fn open_session(app: &mut App, ui: &mut Ui, account: &str, s: &Value) {
     });
     if let Some(mut acc) = app.reconcile.adjust.clone() {
         let mut close = false;
-        egui::Modal::new(Id::unique("adjust")).show(ui.ctx(), |ui| {
+        gui::Modal::new(Id::unique("adjust")).show(ui.ctx(), |ui| {
             ui.label(format!("Record an adjustment of {} to balance this reconciliation.", fmt::group(diff)));
             widgets::form_row(ui, "Adjustment account", &mut acc);
             ui.horizontal(|ui| {

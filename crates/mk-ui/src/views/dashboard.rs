@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Id, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use gui::{Id, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mk_core::Decimal;
 use mk_core::dashboard::{self as grid, Cell, Step};
 use serde_json::{Value, json};
@@ -17,8 +17,8 @@ use super::{App, View, charts};
 use crate::fmt;
 
 /// Name a label for assistive technology (labels carry their text as the value).
-fn named(resp: egui::Response, name: String) -> egui::Response {
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+fn named(resp: gui::Response, name: String) -> gui::Response {
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Label, true, &name));
     resp
 }
 
@@ -41,7 +41,7 @@ struct Edit {
 #[derive(Debug, Clone)]
 struct Drag {
     block: String,
-    grab: egui::Vec2,
+    grab: gui::Vec2,
     target: Cell,
 }
 
@@ -400,14 +400,14 @@ fn header(app: &mut App, ui: &mut Ui, d: &Value) {
     let edit = editing(app, &id);
     ui.horizontal(|ui| {
         if let Some(sym) = d.at("icon").as_str() {
-            let side = ui.text_style_height(&egui::TextStyle::Heading);
+            let side = ui.text_style_height(&gui::TextStyle::Heading);
             let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             super::tiles::paint_symbol(ui.painter(), r, sym, ui.visuals().text_color());
         }
         ui.heading(d.str("name"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
             let menu = more_button(ui, "Dashboard menu");
-            egui::Popup::menu(&menu).show(|ui| {
+            gui::Popup::menu(&menu).show(|ui| {
                 if !edit && ui.button("Edit layout").clicked() {
                     start_edit(app, d);
                     ui.close();
@@ -518,10 +518,10 @@ fn reorder(app: &mut App, id: &str, delta: i64) {
 }
 
 /// A small button showing three dots (a menu), named `name`.
-fn more_button(ui: &mut Ui, name: &str) -> egui::Response {
-    let side = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+fn more_button(ui: &mut Ui, name: &str) -> gui::Response {
+    let side = ui.text_style_height(&gui::TextStyle::Body) + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
     let visuals = ui.visuals();
     if resp.hovered() || resp.has_focus() {
         ui.painter()
@@ -538,7 +538,7 @@ fn more_button(ui: &mut Ui, name: &str) -> egui::Response {
 
 /// Row height of the grid: about four text lines.
 fn row_height(ui: &Ui) -> f32 {
-    4.0 * ui.text_style_height(&egui::TextStyle::Body) + 16.0
+    4.0 * ui.text_style_height(&gui::TextStyle::Body) + 16.0
 }
 
 /// The screen rectangle of a cell.
@@ -588,7 +588,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
             "This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.",
         ));
     }
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt(("dashboard-area", id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -648,7 +648,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
                         [rect.left_bottom(), rect.left_top()],
                     ] {
                         ui.painter()
-                            .extend(egui::Shape::dashed_line(&side, stroke, 6.0, 4.0));
+                            .extend(gui::Shape::dashed_line(&side, stroke, 6.0, 4.0));
                     }
                 }
                 block_frame(
@@ -690,9 +690,9 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
         rect,
         6.0,
         visuals.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
+        gui::StrokeKind::Inside,
     );
-    let line = ui.text_style_height(&egui::TextStyle::Body) + 10.0;
+    let line = ui.text_style_height(&gui::TextStyle::Body) + 10.0;
     let bar = Rect::from_min_size(rect.min, vec2(rect.width(), line));
     let data = block_data(app, &dash, &bid);
     // The title bar: in edit mode the whole bar is a drag handle that can take focus.
@@ -703,7 +703,7 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
             Sense::click_and_drag(),
         );
         let name = format!("Block {title}");
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &name));
         let hover = resp.hovered() || resp.dragged();
         painter.rect_filled(
             bar.shrink(1.0),
@@ -715,19 +715,19 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
             },
         );
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            ui.ctx().set_cursor_icon(gui::CursorIcon::Grab);
         }
         if resp.has_focus() {
             painter.rect_stroke(
                 rect,
                 6.0,
                 visuals.selection.stroke,
-                egui::StrokeKind::Outside,
+                gui::StrokeKind::Outside,
             );
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     resp.id,
-                    egui::EventFilter {
+                    gui::EventFilter {
                         horizontal_arrows: true,
                         vertical_arrows: true,
                         ..Default::default()
@@ -743,23 +743,23 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
     }
     let mut title_clicked = false;
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))),
+        gui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 4.0))),
         |ui| {
             ui.horizontal(|ui| {
                 let clickable = !g.edit && opens_something(b, &data);
                 let text = RichText::new(&title).strong();
                 if clickable {
-                    let r = ui.add(egui::Label::new(text).sense(Sense::click()).truncate());
+                    let r = ui.add(gui::Label::new(text).sense(Sense::click()).truncate());
                     if r.clicked() {
                         title_clicked = true;
                     }
-                    r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    r.on_hover_cursor(gui::CursorIcon::PointingHand);
                 } else {
-                    ui.add(egui::Label::new(text).truncate());
+                    ui.add(gui::Label::new(text).truncate());
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                     let menu = more_button(ui, &format!("Menu for {title}"));
-                    egui::Popup::menu(&menu).show(|ui| block_menu(app, ui, d, b, g.edit));
+                    gui::Popup::menu(&menu).show(|ui| block_menu(app, ui, d, b, g.edit));
                     if b.str("type") == "account_transactions" && data.str("status") == "ok" {
                         let bal = fmt::group(data.str("balance"));
                         let name = format!("{} balance {bal}", data.at("account").str("name"));
@@ -778,9 +778,9 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
         rect.max - vec2(8.0, 6.0),
     );
     if body.height() > 4.0 {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        ui.scope_builder(gui::UiBuilder::new().max_rect(body), |ui| {
             ui.set_clip_rect(body.intersect(ui.clip_rect()));
-            egui::ScrollArea::vertical()
+            gui::ScrollArea::vertical()
                 .id_salt(("block-body", &dash, &bid))
                 .max_height(body.height())
                 .auto_shrink([false, false])
@@ -796,7 +796,7 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
             Sense::drag(),
         );
         let name = format!("Resize {title}");
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, &name));
         let stroke = Stroke::new(1.5, visuals.text_color());
         for k in [4.0, 8.0, 12.0] {
             painter.line_segment(
@@ -808,13 +808,13 @@ fn block_frame(app: &mut App, ui: &mut Ui, d: &Value, b: &Value, rect: Rect, g: 
             );
         }
         if resp.hovered() || resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            ui.ctx().set_cursor_icon(gui::CursorIcon::ResizeNwSe);
         }
         resize(app, ui, &resp, &bid, rect, g);
     }
 }
 
-fn drag(app: &mut App, ui: &Ui, resp: &egui::Response, bid: &str, rect: Rect, g: BlockGeom) {
+fn drag(app: &mut App, ui: &Ui, resp: &gui::Response, bid: &str, rect: Rect, g: BlockGeom) {
     if g.narrow {
         return;
     }
@@ -851,7 +851,7 @@ fn drag(app: &mut App, ui: &Ui, resp: &egui::Response, bid: &str, rect: Rect, g:
     }
 }
 
-fn resize(app: &mut App, ui: &Ui, resp: &egui::Response, bid: &str, rect: Rect, g: BlockGeom) {
+fn resize(app: &mut App, ui: &Ui, resp: &gui::Response, bid: &str, rect: Rect, g: BlockGeom) {
     let Some(e) = app.dash.edit.as_mut() else {
         return;
     };
@@ -862,7 +862,7 @@ fn resize(app: &mut App, ui: &Ui, resp: &egui::Response, bid: &str, rect: Rect, 
     if resp.drag_started() {
         e.resize = Some(Drag {
             block: bid.to_owned(),
-            grab: egui::Vec2::ZERO,
+            grab: gui::Vec2::ZERO,
             target: cur,
         });
     }
@@ -901,16 +901,16 @@ fn resize(app: &mut App, ui: &Ui, resp: &egui::Response, bid: &str, rect: Rect, 
 /// Arrow keys move the focused block; Shift+arrows resize it.
 fn keys(app: &mut App, ui: &Ui, d: &Value, bid: &str) {
     let steps = [
-        (egui::Key::ArrowUp, Step::Up, Step::Shorter),
-        (egui::Key::ArrowDown, Step::Down, Step::Taller),
-        (egui::Key::ArrowLeft, Step::Left, Step::Narrower),
-        (egui::Key::ArrowRight, Step::Right, Step::Wider),
+        (gui::Key::ArrowUp, Step::Up, Step::Shorter),
+        (gui::Key::ArrowDown, Step::Down, Step::Taller),
+        (gui::Key::ArrowLeft, Step::Left, Step::Narrower),
+        (gui::Key::ArrowRight, Step::Right, Step::Wider),
     ];
     for (key, plain, shifted) in steps {
         // Shift first: a plain key match ignores Shift.
         let (s, p) = ui.input_mut(|i| {
-            let s = i.consume_key(egui::Modifiers::SHIFT, key);
-            (s, !s && i.consume_key(egui::Modifiers::NONE, key))
+            let s = i.consume_key(gui::Modifiers::SHIFT, key);
+            (s, !s && i.consume_key(gui::Modifiers::NONE, key))
         });
         if p {
             step_block(app, d, bid, plain);
@@ -1004,7 +1004,7 @@ fn open_block(app: &mut App, b: &Value, data: &Value) {
 
 /// The text with "→" written as ">" when the interface font lacks the arrow.
 fn with_glyphs(ui: &Ui, text: &str) -> String {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = gui::TextStyle::Body.resolve(ui.style());
     if ui.ctx().fonts_mut(|f| f.has_glyph(&font, '→')) {
         text.to_owned()
     } else {
@@ -1037,7 +1037,7 @@ fn body_ui(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, height: f32) {
         "attention" => attention(app, ui, data),
         "bills_due" => bills(app, ui, data),
         "note" => {
-            ui.add(egui::Label::new(data.str("text")).wrap());
+            ui.add(gui::Label::new(data.str("text")).wrap());
         }
         _ => {
             ui.label(widgets::secondary(ui, "This block needs a newer MoneyKeep"));
@@ -1046,16 +1046,16 @@ fn body_ui(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, height: f32) {
 }
 
 /// A clickable full-width row named `name`; returns whether it was clicked.
-fn row_button(ui: &mut Ui, name: &str, cells: &[(String, egui::Align, bool)]) -> bool {
-    let h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+fn row_button(ui: &mut Ui, name: &str, cells: &[(String, gui::Align, bool)]) -> bool {
+    let h = ui.text_style_height(&gui::TextStyle::Body) + 6.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
     if resp.hovered() || resp.has_focus() {
         ui.painter()
             .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     let n = cells.len().max(1) as f32;
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = gui::TextStyle::Body.resolve(ui.style());
     let w = rect.width() / n;
     for (k, (text, align, mono)) in cells.iter().enumerate() {
         let cell = Rect::from_min_size(
@@ -1063,7 +1063,7 @@ fn row_button(ui: &mut Ui, name: &str, cells: &[(String, egui::Align, bool)]) ->
             vec2(w - 4.0, h),
         );
         let font = if *mono {
-            egui::TextStyle::Monospace.resolve(ui.style())
+            gui::TextStyle::Monospace.resolve(ui.style())
         } else {
             font.clone()
         };
@@ -1076,14 +1076,14 @@ fn row_button(ui: &mut Ui, name: &str, cells: &[(String, egui::Align, bool)]) ->
         let galley = if galley.size().x > cell.width() {
             ui.painter().layout_no_wrap(
                 text.chars().take(12).collect::<String>() + "…",
-                egui::TextStyle::Body.resolve(ui.style()),
+                gui::TextStyle::Body.resolve(ui.style()),
                 color,
             )
         } else {
             galley
         };
         let x = match align {
-            egui::Align::Max => cell.right() - galley.size().x,
+            gui::Align::Max => cell.right() - galley.size().x,
             _ => cell.left(),
         };
         ui.painter_at(cell).galley(
@@ -1108,13 +1108,13 @@ fn account_rows(app: &mut App, ui: &mut Ui, data: &Value) {
         let payee = r.str("payee").to_owned();
         let amount = fmt::group(r.str("amount"));
         let mut cells = vec![
-            (date.clone(), egui::Align::Min, false),
-            (payee.clone(), egui::Align::Min, false),
+            (date.clone(), gui::Align::Min, false),
+            (payee.clone(), gui::Align::Min, false),
         ];
         if wide {
-            cells.push((r.str("category").to_owned(), egui::Align::Min, false));
+            cells.push((r.str("category").to_owned(), gui::Align::Min, false));
         }
-        cells.push((amount.clone(), egui::Align::Max, true));
+        cells.push((amount.clone(), gui::Align::Max, true));
         if row_button(ui, &format!("{date} {payee} {amount}"), &cells) {
             app.register.pending_select = Some(r.str("txn").to_owned());
             app.navigate(View::Register {
@@ -1145,10 +1145,10 @@ fn scheduled_rows(app: &mut App, ui: &mut Ui, data: &Value) {
                 due.clone()
             };
             let cells = vec![
-                (when, egui::Align::Min, false),
-                (payee.clone(), egui::Align::Min, false),
-                (o.str("shown_account").to_owned(), egui::Align::Min, false),
-                (amount.clone(), egui::Align::Max, true),
+                (when, gui::Align::Min, false),
+                (payee.clone(), gui::Align::Min, false),
+                (o.str("shown_account").to_owned(), gui::Align::Min, false),
+                (amount.clone(), gui::Align::Max, true),
             ];
             let label = format!(
                 "Scheduled {payee} due {due}, {amount}{}",
@@ -1170,17 +1170,17 @@ fn balances(app: &mut App, ui: &mut Ui, data: &Value) {
             let name = a.str("name");
             let full = a.str("full_name").to_owned();
             let r = ui
-                .add(egui::Label::new(RichText::new(name).underline()).sense(Sense::click()))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                .add(gui::Label::new(RichText::new(name).underline()).sense(Sense::click()))
+                .on_hover_cursor(gui::CursorIcon::PointingHand);
             r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{full} register"))
+                gui::WidgetInfo::labeled(gui::Role::Button, true, format!("{full} register"))
             });
             if r.clicked() {
                 app.navigate(View::Register {
                     account: a.str("id").to_owned(),
                 });
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                 let bal = fmt::group(a.str("balance"));
                 named(widgets::amount(ui, &bal), format!("{full} balance {bal}"));
             });
@@ -1197,7 +1197,7 @@ fn balances(app: &mut App, ui: &mut Ui, data: &Value) {
                 format!("{name} group"),
             );
             if let Some(t) = g.at("total").as_str() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                     let t = fmt::group(t);
                     named(
                         ui.label(RichText::new(&t).strong().monospace()),
@@ -1259,7 +1259,7 @@ fn net_worth(ui: &mut Ui, data: &Value) {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &desc));
+        resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Image, true, &desc));
         let lo = values.iter().map(|v| to_f(*v)).fold(f32::MAX, f32::min);
         let hi = values.iter().map(|v| to_f(*v)).fold(f32::MIN, f32::max);
         let span = (hi - lo).max(1.0);
@@ -1276,7 +1276,7 @@ fn net_worth(ui: &mut Ui, data: &Value) {
             .collect();
         let accent = crate::theme::accent(ui.visuals().dark_mode);
         ui.painter()
-            .add(egui::Shape::line(pts, Stroke::new(2.0, accent)));
+            .add(gui::Shape::line(pts, Stroke::new(2.0, accent)));
     }
 }
 
@@ -1420,7 +1420,7 @@ pub(crate) fn icon_symbols() -> Vec<&'static str> {
 fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
     ui.horizontal(|ui| {
         ui.label(label);
-        let side = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let side = ui.text_style_height(&gui::TextStyle::Body) + 8.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(side * 2.4, side), Sense::click());
         let shown = if value.is_empty() {
             if default { "Default" } else { "None" }.to_owned()
@@ -1428,7 +1428,7 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
             value.clone()
         };
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}: {shown}"))
+            gui::WidgetInfo::labeled(gui::Role::Button, true, format!("{label}: {shown}"))
         });
         let v = ui.visuals();
         let fill = if resp.hovered() {
@@ -1441,9 +1441,9 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
         if value.is_empty() {
             ui.painter().text(
                 rect.center(),
-                egui::Align2::CENTER_CENTER,
+                gui::Align2::CENTER_CENTER,
                 &shown,
-                egui::TextStyle::Small.resolve(ui.style()),
+                gui::TextStyle::Small.resolve(ui.style()),
                 color,
             );
         } else {
@@ -1454,8 +1454,8 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
                 color,
             );
         }
-        egui::Popup::menu(&resp).show(|ui| {
-            let cell = ui.text_style_height(&egui::TextStyle::Body) * 1.8;
+        gui::Popup::menu(&resp).show(|ui| {
+            let cell = ui.text_style_height(&gui::TextStyle::Body) * 1.8;
             let none = if default {
                 "Default for the target"
             } else {
@@ -1465,15 +1465,15 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
                 value.clear();
                 ui.close();
             }
-            egui::Grid::new("icon-grid")
+            gui::Grid::new("icon-grid")
                 .spacing(vec2(4.0, 4.0))
                 .show(ui, |ui| {
                     for (i, sym) in icon_symbols().into_iter().enumerate() {
                         let (r, c) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
                         let on = value == sym;
                         c.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
+                            gui::WidgetInfo::selected(
+                                gui::Role::Button,
                                 true,
                                 on,
                                 format!("Icon {sym}"),
@@ -1509,7 +1509,7 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
 /// The height of a shortcut button of `size` (Small one line, Medium about two,
 /// Large about four with the icon above the label).
 fn button_height(ui: &Ui, size: &str) -> f32 {
-    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let line = ui.text_style_height(&gui::TextStyle::Body);
     match size {
         "small" => line + 6.0,
         "large" => line * 4.0 + 8.0,
@@ -1525,8 +1525,8 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
     }
     .to_owned();
     let h = button_height(ui, &size);
-    let line = ui.text_style_height(&egui::TextStyle::Body);
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    let line = ui.text_style_height(&gui::TextStyle::Body);
+    let font = gui::TextStyle::Button.resolve(ui.style());
     // All buttons in the block share one width: the widest label's, or a square-ish
     // tile for Large.
     let widest = buttons
@@ -1534,11 +1534,7 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
         .map(|b| {
             ui.ctx()
                 .fonts_mut(|f| {
-                    f.layout_no_wrap(
-                        b.str("label").to_owned(),
-                        font.clone(),
-                        egui::Color32::WHITE,
-                    )
+                    f.layout_no_wrap(b.str("label").to_owned(), font.clone(), gui::Color32::WHITE)
                 })
                 .size()
                 .x
@@ -1562,7 +1558,7 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
                 Sense::click()
             };
             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !missing, &label));
+            resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, !missing, &label));
             let v = ui.visuals();
             let fill = if missing {
                 v.widgets.noninteractive.weak_bg_fill
@@ -1584,14 +1580,14 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
                 rect,
                 6.0,
                 v.widgets.inactive.bg_stroke,
-                egui::StrokeKind::Inside,
+                gui::StrokeKind::Inside,
             );
             if resp.has_focus() {
                 p.rect_stroke(
                     rect.expand(1.0),
                     6.0,
                     v.selection.stroke,
-                    egui::StrokeKind::Outside,
+                    gui::StrokeKind::Outside,
                 );
             }
             let sym = b.str("icon");
@@ -1677,14 +1673,14 @@ fn bills(app: &mut App, ui: &mut Ui, data: &Value) {
             "Invoice"
         };
         let cells = vec![
-            (when, egui::Align::Min, false),
-            (r.str("name").to_owned(), egui::Align::Min, false),
+            (when, gui::Align::Min, false),
+            (r.str("name").to_owned(), gui::Align::Min, false),
             (
                 format!("{what} {}", r.str("number")),
-                egui::Align::Min,
+                gui::Align::Min,
                 false,
             ),
-            (amount.clone(), egui::Align::Max, true),
+            (amount.clone(), gui::Align::Max, true),
         ];
         let name = format!(
             "{what} {} {} due {due}, {amount}",
@@ -1714,7 +1710,7 @@ pub(crate) fn list_pane(app: &mut App, ui: &mut Ui) {
         let id = d.str("id").to_owned();
         let name = d.str("name").to_owned();
         ui.horizontal(|ui| {
-            let side = ui.text_style_height(&egui::TextStyle::Body);
+            let side = ui.text_style_height(&gui::TextStyle::Body);
             let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             let color = ui.visuals().text_color();
             match d.at("icon").as_str() {
@@ -1731,7 +1727,7 @@ pub(crate) fn list_pane(app: &mut App, ui: &mut Ui) {
             if d.at("startup").as_bool() == Some(true) {
                 let (r, star) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
                 star.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Image, true, "Startup dashboard")
+                    gui::WidgetInfo::labeled(gui::Role::Image, true, "Startup dashboard")
                 });
                 icons::paint(
                     ui.painter(),
@@ -1741,9 +1737,9 @@ pub(crate) fn list_pane(app: &mut App, ui: &mut Ui) {
                 );
                 star.on_hover_text("Opens when the book opens");
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(gui::Layout::right_to_left(gui::Align::Center), |ui| {
                 let menu = more_button(ui, &format!("Menu for dashboard {name}"));
-                egui::Popup::menu(&menu).show(|ui| {
+                gui::Popup::menu(&menu).show(|ui| {
                     dashboard_menu(
                         app,
                         ui,
@@ -1774,14 +1770,14 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
     let mut icon = app.dash.naming_icon.clone();
     let mut close = false;
     let mut error = error;
-    egui::Modal::new(Id::unique("dashboard-name")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("dashboard-name")).show(ui.ctx(), |ui| {
         ui.heading(match kind {
             Naming::New => "New dashboard",
             Naming::Rename(_) => "Rename dashboard",
             Naming::Duplicate(_) => "Duplicate dashboard",
         });
         let resp = widgets::form_row(ui, "Dashboard name", &mut name);
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(gui::Key::Enter));
         if matches!(kind, Naming::Rename(_)) {
             icon_picker(ui, "Dashboard icon", &mut icon, false);
         }
@@ -1833,7 +1829,7 @@ fn delete_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = false;
-    egui::Modal::new(Id::unique("dashboard-delete")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("dashboard-delete")).show(ui.ctx(), |ui| {
         ui.label(format!("Delete the dashboard {name}? You can undo this."));
         ui.horizontal(|ui| {
             if ui.button("Delete").clicked() {
@@ -1863,9 +1859,9 @@ fn picker(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = false;
-    egui::Modal::new(Id::unique("add-block")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("add-block")).show(ui.ctx(), |ui| {
         ui.heading("Add block");
-        egui::Grid::new("block-types")
+        gui::Grid::new("block-types")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
@@ -2030,7 +2026,7 @@ fn combo(ui: &mut Ui, label: &str, value: &mut String, choices: &[(&str, &str)])
         .find(|(v, _)| v == value)
         .map_or(value.as_str(), |(_, t)| *t)
         .to_owned();
-    egui::ComboBox::from_label(label)
+    gui::ComboBox::from_label(label)
         .selected_text(shown)
         .show_ui(ui, |ui| {
             for (v, t) in choices {
@@ -2045,7 +2041,7 @@ fn account_combo(ui: &mut Ui, label: &str, value: &mut String, accts: &[(String,
     } else {
         value.clone()
     };
-    egui::ComboBox::from_label(label)
+    gui::ComboBox::from_label(label)
         .selected_text(shown)
         .show_ui(ui, |ui| {
             for (_, n) in accts {
@@ -2072,9 +2068,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     let mut close = false;
     let mut save = false;
     let title = grid::block_type(&f.kind).map_or("Block", |t| t.title);
-    egui::Modal::new(Id::unique("block-settings")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("block-settings")).show(ui.ctx(), |ui| {
         ui.heading(format!("{title} settings"));
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .max_height(480.0)
             .show(ui, |ui| {
                 widgets::form_row(ui, "Block title (optional)", &mut f.title);
@@ -2177,7 +2173,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     }
                     "note" => {
                         ui.add(
-                            egui::TextEdit::multiline(&mut f.text)
+                            gui::TextEdit::multiline(&mut f.text)
                                 .desired_rows(5)
                                 .char_limit(2000),
                         )

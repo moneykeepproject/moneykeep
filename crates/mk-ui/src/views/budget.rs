@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use egui::{Id, Key, RichText, Sense, Ui};
+use gui::{Id, Key, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
 use super::App;
@@ -199,7 +199,7 @@ fn controls(app: &mut App, ui: &mut Ui, budgets: &[Value]) {
         for (label, year) in [("Month", false), ("Year", true)] {
             let selected = app.budget.year_view == year;
             let resp = ui.selectable_label(selected, label);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, label));
             if resp.clicked() {
                 app.budget.year_view = year;
             }
@@ -215,7 +215,7 @@ fn controls(app: &mut App, ui: &mut Ui, budgets: &[Value]) {
             } else {
                 app.budget.budget.clone()
             };
-            egui::ComboBox::from_id_salt("budget-picker")
+            gui::ComboBox::from_id_salt("budget-picker")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for b in budgets {
@@ -254,7 +254,7 @@ fn add_category(app: &mut App, ui: &mut Ui) {
         })
         .unwrap_or_default();
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("add-category")
+    gui::ComboBox::from_id_salt("add-category")
         .selected_text("Add category…")
         .width(180.0)
         .show_ui(ui, |ui| {
@@ -297,7 +297,7 @@ fn month(app: &mut App, ui: &mut Ui) {
     let Some(r) = app.read("budget.report", args) else {
         return;
     };
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("budget-month")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -339,13 +339,13 @@ fn month(app: &mut App, ui: &mut Ui) {
         });
 }
 
-fn amount_cell(ui: &mut Ui, rect: egui::Rect, amount: &str, strong: bool) -> egui::Response {
+fn amount_cell(ui: &mut Ui, rect: gui::Rect, amount: &str, strong: bool) -> gui::Response {
     let mut t = RichText::new(fmt::group(amount)).monospace();
     if strong {
         t = t.strong();
     }
     crate::layout::put(ui, rect, Align::Right, |ui| {
-        ui.add(egui::Label::new(t).truncate())
+        ui.add(gui::Label::new(t).truncate())
     })
 }
 
@@ -372,7 +372,7 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, spans: &[(f32, f32)], incom
     crate::layout::put(ui, cat, Align::Left, |ui| {
         ui.add_space(crate::layout::indent(depth, 14.0));
         let r = ui
-            .add(egui::Label::new(name.as_str()).truncate())
+            .add(gui::Label::new(name.as_str()).truncate())
             .on_hover_text(&full);
         if rollover {
             ui.label(widgets::secondary(ui, "incl. carried"))
@@ -393,7 +393,7 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, spans: &[(f32, f32)], incom
         if remaining.starts_with('-') && !income {
             t = t.color(crate::theme::decrease_color(ui.visuals().dark_mode));
         }
-        ui.add(egui::Label::new(t).truncate())
+        ui.add(gui::Label::new(t).truncate())
     });
     if rollover {
         rem_resp.on_hover_text(format!("incl. carried {}", fmt::group(row.str("carried"))));
@@ -447,7 +447,7 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, spans: &[(f32, f32)], incom
     });
 }
 
-fn budget_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, row: &Value, id: &str, full: &str) {
+fn budget_cell(app: &mut App, ui: &mut Ui, rect: gui::Rect, row: &Value, id: &str, full: &str) {
     let month_amount = row.str("month_amount").to_owned();
     let default_amount = row.str("default_amount").to_owned();
     let edit_id = Id::unique(("budget-cell", id));
@@ -463,11 +463,11 @@ fn budget_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, row: &Value, id: &s
     };
     let resp = crate::layout::put(ui, rect, Align::Right, |ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut text)
+            gui::TextEdit::singleline(&mut text)
                 .id(edit_id)
-                .align(egui::Align2::RIGHT_CENTER)
+                .align(gui::Align2::RIGHT_CENTER)
                 .desired_width(rect.width())
-                .font(egui::TextStyle::Monospace),
+                .font(gui::TextStyle::Monospace),
         )
         .accessible_name(format!("Budget for {full}"))
     });
@@ -501,12 +501,12 @@ fn budget_cell(app: &mut App, ui: &mut Ui, rect: egui::Rect, row: &Value, id: &s
 
 /// A progress bar of actual ÷ available; over 100 % in the muted red with the
 /// overspent amount. Remaining always shows the sign, so colour is never alone.
-fn progress(ui: &mut Ui, rect: egui::Rect, row: &Value, income: bool) {
+fn progress(ui: &mut Ui, rect: gui::Rect, row: &Value, income: bool) {
     let available: mk_core::Decimal = row.str("available").parse().unwrap_or_default();
     let actual: mk_core::Decimal = row.str("actual").parse().unwrap_or_default();
     let fraction = crate::layout::fraction(actual, available);
     let over = !income && actual > available && !available.is_zero();
-    let bar = rect.shrink2(egui::vec2(2.0, 8.0));
+    let bar = rect.shrink2(gui::vec2(2.0, 8.0));
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     painter.rect_filled(bar, 3.0, visuals.text_edit_bg_color());
@@ -533,8 +533,8 @@ fn progress(ui: &mut Ui, rect: egui::Rect, row: &Value, income: bool) {
         Sense::hover(),
     );
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::ProgressIndicator,
+        gui::WidgetInfo::labeled(
+            gui::Role::ProgressIndicator,
             true,
             format!("Progress {} {tip}", row.at("account").str("full_name")),
         )
@@ -651,22 +651,21 @@ fn year(app: &mut App, ui: &mut Ui) {
             ui.set_width(180.0);
             ui.add_sized(
                 [180.0, 22.0],
-                egui::Label::new(RichText::new("Category").strong()),
+                gui::Label::new(RichText::new("Category").strong()),
             );
             for (_, full, depth) in &lines {
                 ui.horizontal(|ui| {
                     ui.set_height(ROW_H);
                     ui.add_space(crate::layout::indent(*depth, 14.0));
                     let name = full.rsplit(':').next().unwrap_or(full);
-                    ui.add(egui::Label::new(name).truncate())
-                        .on_hover_text(full);
+                    ui.add(gui::Label::new(name).truncate()).on_hover_text(full);
                 });
             }
         });
-        egui::ScrollArea::horizontal()
+        gui::ScrollArea::horizontal()
             .id_salt("budget-year")
             .show(ui, |ui| {
-                egui::Grid::new("budget-year-grid")
+                gui::Grid::new("budget-year-grid")
                     .min_col_width(130.0)
                     .min_row_height(ROW_H)
                     .show(ui, |ui| {
@@ -732,11 +731,11 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
     }
     let mut apply = false;
     let mut cancel = false;
-    egui::Modal::new(Id::unique("budget-suggest")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("budget-suggest")).show(ui.ctx(), |ui| {
         ui.set_width(480.0);
         ui.heading("Fill from history");
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("suggest-range")
+            gui::ComboBox::from_id_salt("suggest-range")
                 .selected_text(RANGES.get(f.months).map_or("", |r| r.1))
                 .show_ui(ui, |ui| {
                     for (i, (_, label)) in RANGES.iter().enumerate() {
@@ -751,16 +750,16 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
         if f.rows.is_empty() {
             ui.label("No spending or income in that range.");
         }
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .max_height(360.0)
             .show(ui, |ui| {
-                egui::Grid::new("suggest-grid")
+                gui::Grid::new("suggest-grid")
                     .num_columns(3)
                     .show(ui, |ui| {
                         for (_, name, on, amount) in &mut f.rows {
                             ui.checkbox(on, "").widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::Role::CheckBox,
+                                gui::WidgetInfo::selected(
+                                    gui::Role::CheckBox,
                                     true,
                                     *on,
                                     format!("Include {name}"),
@@ -768,9 +767,9 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
                             });
                             ui.label(name.as_str());
                             ui.add(
-                                egui::TextEdit::singleline(amount)
+                                gui::TextEdit::singleline(amount)
                                     .desired_width(90.0)
-                                    .align(egui::Align2::RIGHT_CENTER),
+                                    .align(gui::Align2::RIGHT_CENTER),
                             )
                             .accessible_name(format!("Amount for {name}"));
                             ui.end_row();

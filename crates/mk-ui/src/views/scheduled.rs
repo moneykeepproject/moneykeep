@@ -1,7 +1,7 @@
 //! Scheduled: upcoming occurrences (Overdue / Due soon / Later this month), all
 //! schedules, and the one schedule form (new, edit, "Repeat this…").
 
-use egui::{Id, RichText, Sense, Ui};
+use gui::{Id, RichText, Sense, Ui};
 use serde_json::{Value, json};
 
 use super::widgets::{self, Json};
@@ -123,7 +123,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         for (label, all) in [("Upcoming", false), ("All schedules", true)] {
             let selected = app.scheduled.all == all;
             let resp = ui.selectable_label(selected, label);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+            resp.widget_info(|| gui::WidgetInfo::selected(gui::Role::Tab, true, selected, label));
             if resp.clicked() {
                 app.scheduled.all = all;
             }
@@ -237,7 +237,7 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         Some(n) if soon_days.iter().all(|x| x == n) => format!("Due in the next {n} days"),
         _ => "Due soon".to_owned(),
     };
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("upcoming")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -276,7 +276,7 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value, spans: &[(f32, f32)]) {
     widgets::text_cell(ui, cell(2), Align::Left, account, account);
     widgets::text_cell(ui, cell(3), Align::Left, category, category);
     crate::layout::put(ui, cell(4), Align::Right, |ui| {
-        ui.add(egui::Label::new(RichText::new(&amount).monospace()).truncate())
+        ui.add(gui::Label::new(RichText::new(&amount).monospace()).truncate())
     });
     widgets::text_cell(ui, cell(5), Align::Left, o.str("summary"), o.str("summary"));
     widgets::a11y_note(
@@ -392,7 +392,7 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
     let cols = with_repeats_width(ui, &base, &summaries);
     let spans = crate::layout::columns_in(ui, &cols, ui.available_width(), GAP);
     widgets::header_row(ui, &cols, &spans);
-    egui::ScrollArea::vertical()
+    gui::ScrollArea::vertical()
         .id_salt("all-schedules")
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -412,7 +412,7 @@ fn schedule_row(app: &mut App, ui: &mut Ui, s: &Value, spans: &[(f32, f32)]) {
     widgets::text_cell(ui, cell(1), Align::Left, account, account);
     let amount = fmt::group(s.str("amount"));
     crate::layout::put(ui, cell(2), Align::Right, |ui| {
-        ui.add(egui::Label::new(RichText::new(&amount).monospace()).truncate())
+        ui.add(gui::Label::new(RichText::new(&amount).monospace()).truncate())
     });
     widgets::text_cell(ui, cell(3), Align::Left, s.str("summary"), s.str("summary"));
     let next = s.at("next_due").str("due");
@@ -774,7 +774,7 @@ fn refresh_preview(app: &mut App, f: &mut ScheduleForm) {
 }
 
 fn combo(ui: &mut Ui, name: &str, selected: &mut usize, items: &[&str]) {
-    egui::ComboBox::from_id_salt(name)
+    gui::ComboBox::from_id_salt(name)
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, label) in items.iter().enumerate() {
@@ -786,7 +786,7 @@ fn combo(ui: &mut Ui, name: &str, selected: &mut usize, items: &[&str]) {
 }
 
 fn account_combo(ui: &mut Ui, name: &str, value: &mut String, choices: &[String]) {
-    egui::ComboBox::from_id_salt(name)
+    gui::ComboBox::from_id_salt(name)
         .width(220.0)
         .selected_text(if value.is_empty() {
             "Choose…"
@@ -806,7 +806,7 @@ fn account_combo(ui: &mut Ui, name: &str, value: &mut String, choices: &[String]
 
 /// A combo box named by a visible label (so the name is not duplicated).
 fn combo_by(ui: &mut Ui, salt: &str, label: Id, selected: &mut usize, items: &[&str]) {
-    egui::ComboBox::from_id_salt(salt)
+    gui::ComboBox::from_id_salt(salt)
         .selected_text(items.get(*selected).copied().unwrap_or(""))
         .show_ui(ui, |ui| {
             for (i, item) in items.iter().enumerate() {
@@ -890,11 +890,11 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     } else {
         "New schedule"
     };
-    egui::Modal::new(Id::unique("schedule-form")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("schedule-form")).show(ui.ctx(), |ui| {
         ui.set_width(520.0);
         ui.heading(title);
-        egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-            egui::Grid::new("schedule-grid")
+        gui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+            gui::Grid::new("schedule-grid")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -939,7 +939,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         ui.horizontal(|ui| {
                             ui.add_enabled(
                                 f.multi.is_none(),
-                                egui::TextEdit::singleline(&mut f.amount)
+                                gui::TextEdit::singleline(&mut f.amount)
                                     .desired_width(110.0)
                                     .hint_text("0.00"),
                             )
@@ -1126,10 +1126,10 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut confirm = false;
     let mut cancel = false;
-    egui::Modal::new(Id::unique("estimate-form")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("estimate-form")).show(ui.ctx(), |ui| {
         ui.heading(format!("Enter {}", f.payee));
         ui.label("This amount changes each time. Check it against the bill.");
-        egui::Grid::new("estimate-grid")
+        gui::Grid::new("estimate-grid")
             .num_columns(2)
             .show(ui, |ui| {
                 labelled(ui, "Date", |ui| {
@@ -1137,7 +1137,7 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
                     widgets::date_field(ui, "Entry date", &mut f.date, w);
                 });
                 labelled(ui, "Amount", |ui| {
-                    let out = egui::TextEdit::singleline(&mut f.amount)
+                    let out = gui::TextEdit::singleline(&mut f.amount)
                         .desired_width(110.0)
                         .show(ui);
                     let resp = out
@@ -1152,9 +1152,9 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
                         let len = f.amount.chars().count();
                         state
                             .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(len),
+                            .set_char_range(Some(gui::text::CCursorRange::two(
+                                gui::text::CCursor::new(0),
+                                gui::text::CCursor::new(len),
                             )));
                         state.store(ui.ctx(), resp.id);
                         f.focused = true;
@@ -1220,7 +1220,7 @@ fn delete_dialog(app: &mut App, ui: &mut Ui) {
     let Some((id, name)) = app.scheduled.confirm_delete.clone() else {
         return;
     };
-    egui::Modal::new(Id::unique("delete-schedule")).show(ui.ctx(), |ui| {
+    gui::Modal::new(Id::unique("delete-schedule")).show(ui.ctx(), |ui| {
         ui.heading(format!("Delete schedule {name}?"));
         ui.label("Transactions already entered from it stay in the books.");
         ui.horizontal(|ui| {

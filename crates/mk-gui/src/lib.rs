@@ -32,8 +32,8 @@ mod input;
 mod painter;
 mod render;
 mod response;
-mod style;
-mod text;
+pub mod style;
+pub mod text;
 mod ui;
 mod widgets;
 
@@ -76,12 +76,6 @@ pub use widgets::{
 };
 
 /// egui-style module paths.
-pub mod text_module {
-    pub use crate::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
-}
-pub mod style_module {
-    pub use crate::style::ScrollStyle;
-}
 pub mod scroll_area {
     pub use crate::containers::ScrollBarVisibility;
 }

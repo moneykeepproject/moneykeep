@@ -238,6 +238,7 @@ pub struct Ui {
     pub(crate) close: Rc<Cell<bool>>,
     pub(crate) grid: Option<Rc<RefCell<GridCtx>>>,
     pub(crate) invisible: bool,
+    pub(crate) painter: Painter,
 }
 
 impl std::fmt::Debug for Ui {
@@ -253,6 +254,7 @@ impl Ui {
     /// A top-level ui covering `rect` of `layer`.
     pub fn new(ctx: Context, id: Id, layer: LayerId, rect: Rect) -> Self {
         let style = ctx.style();
+        let ctx_clone = ctx.clone();
         let layout = Layout::default();
         let mut ui = Ui {
             ctx,
@@ -272,6 +274,7 @@ impl Ui {
             close: Rc::new(Cell::new(false)),
             grid: None,
             invisible: false,
+            painter: Painter::new(ctx_clone, layer, rect, false),
         };
         ui.reset_cursor();
         ui
@@ -327,9 +330,23 @@ impl Ui {
             close: self.close.clone(),
             grid: None,
             invisible: self.invisible,
+            painter: self.painter.clone(),
         };
         ui.reset_cursor();
         ui
+    }
+
+    /// Keep the painter in step with the clip, layer and visibility.
+    pub(crate) fn sync_painter(&mut self) {
+        self.painter = Painter::new(self.ctx.clone(), self.layer, self.clip, self.invisible);
+    }
+    pub(crate) fn set_layer(&mut self, l: LayerId) {
+        self.layer = l;
+        self.sync_painter();
+    }
+    pub(crate) fn set_invisible_flag(&mut self, v: bool) {
+        self.invisible = v;
+        self.sync_painter();
     }
 
     // ----- identity and context ----------------------------------------------------
@@ -420,7 +437,7 @@ impl Ui {
         self.enabled = self.enabled && e;
     }
     pub fn set_invisible(&mut self) {
-        self.invisible = true;
+        self.set_invisible_flag(true);
     }
     pub fn is_visible(&self) -> bool {
         !self.invisible
@@ -445,6 +462,7 @@ impl Ui {
     }
     pub fn set_clip_rect(&mut self, r: Rect) {
         self.clip = r;
+        self.sync_painter();
     }
     pub fn is_rect_visible(&self, r: Rect) -> bool {
         self.clip.intersects(r)
@@ -1047,13 +1065,13 @@ impl Ui {
         let layout = builder.layout.unwrap_or(self.layout);
         let mut child = self.child(frame, layout, builder.id_salt);
         if let Some(l) = builder.layer {
-            child.layer = l;
+            child.set_layer(l);
         }
         if builder.disabled {
             child.enabled = false;
         }
         if builder.invisible {
-            child.invisible = true;
+            child.set_invisible_flag(true);
         }
         let inner = add(&mut child);
         let rect = child.min_rect;
@@ -1178,8 +1196,8 @@ impl Ui {
 
     // ----- painting ----------------------------------------------------------------
 
-    pub fn painter(&self) -> Painter {
-        Painter::new(self.ctx.clone(), self.layer, self.clip, self.invisible)
+    pub fn painter(&self) -> &Painter {
+        &self.painter
     }
     pub fn painter_at(&self, rect: Rect) -> Painter {
         Painter::new(
@@ -1211,9 +1229,9 @@ impl Ui {
             w.ui(self)
         } else {
             let was = self.invisible;
-            self.invisible = true;
+            self.set_invisible_flag(true);
             let r = w.ui(self);
-            self.invisible = was;
+            self.set_invisible_flag(was);
             r
         }
     }
@@ -1403,6 +1421,21 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    pub(crate) fn new(ctx: Context) -> Self {
+        Fonts { ctx }
+    }
+    /// Font families known by name (the window resolves installed fonts itself).
+    pub fn families(&self) -> Vec<crate::style::FontFamily> {
+        vec![
+            crate::style::FontFamily::Proportional,
+            crate::style::FontFamily::Monospace,
+        ]
+    }
+    /// Whether the font draws `c` (the window falls back to other fonts for
+    /// characters a font lacks, so this is always true).
+    pub fn has_glyph(&self, _font: &FontId, _c: char) -> bool {
+        true
+    }
     pub fn layout_no_wrap(
         &self,
         text: String,

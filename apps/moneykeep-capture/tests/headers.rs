@@ -18,7 +18,8 @@ fn page_has_no_inline_script_or_other_hosts() {
         !html.contains("http://") && !html.contains("https://"),
         "{html}"
     );
-    assert!(html.contains(r#"<canvas id="capture_canvas">"#));
+    // Slint draws on the canvas with id "canvas" (ui-slint.md).
+    assert!(html.contains(r#"<canvas id="canvas">"#));
     assert!(read("web/start.js").contains("./moneykeep-capture.js"));
     assert!(read("Trunk.toml").contains("filehash = false"));
 }

@@ -2,7 +2,7 @@
 //! shapes (never font glyphs). Screen geometry only.
 #![allow(clippy::float_arithmetic)]
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use gui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
 /// The home screen's tile icons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub enum TileIcon {
 /// Paint `icon` into the square centred in `rect`.
 pub fn paint(painter: &Painter, rect: Rect, icon: TileIcon, color: Color32) {
     let side = rect.width().min(rect.height());
-    let sq = Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let sq = Rect::from_center_size(rect.center(), gui::vec2(side, side));
     let p = |x: f32, y: f32| Pos2::new(sq.left() + x * side, sq.top() + y * side);
     let stroke = Stroke::new((side / 14.0).max(1.5), color);
     let line = |pts: &[(f32, f32)]| {

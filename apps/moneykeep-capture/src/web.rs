@@ -4,7 +4,7 @@
 //! specifications; wasm-bindgen / web-sys documentation).
 //!
 //! Callbacks run on the browser's event loop and leave their results in a shared
-//! queue that the egui frame reads through [`Platform`].
+//! queue that the UI frame reads through [`Platform`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -710,7 +710,7 @@ impl Platform for WebPlatform {
     }
 }
 
-/// Start the app on the page's `<canvas id="capture_canvas">` (once per page).
+/// Start the app on the page's `<canvas id="canvas">` (once per page).
 #[cfg(target_arch = "wasm32")]
 pub fn start() {
     let Some(window) = web_sys::window() else {
@@ -721,36 +721,15 @@ pub fn start() {
         return;
     }
     let _ = js_sys::Reflect::set(&window, &flag, &JsValue::TRUE);
-    wasm_bindgen_futures::spawn_local(async move {
-        let Some(canvas) = window
-            .document()
-            .and_then(|d| d.get_element_by_id("capture_canvas"))
-            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-        else {
-            return;
-        };
-        let _ = eframe::WebRunner::new()
-            .start(
-                canvas,
-                eframe::WebOptions::default(),
-                Box::new(|_cc| {
-                    Ok(Box::new(WebApp(crate::ui::CaptureApp::new(
-                        WebPlatform::new(),
-                    ))))
-                }),
-            )
-            .await;
+    // Slint draws on the page's canvas (id "canvas").
+    let Ok(host) = gui::Host::new() else {
+        return;
+    };
+    let mut app = crate::ui::CaptureApp::new(WebPlatform::new());
+    host.set_app(move |ui| {
+        gui::Frame::new()
+            .inner_margin(gui::Margin::same(12))
+            .show(ui, |ui| app.ui(ui));
     });
-}
-
-#[cfg(target_arch = "wasm32")]
-struct WebApp(crate::ui::CaptureApp<WebPlatform>);
-
-#[cfg(target_arch = "wasm32")]
-impl eframe::App for WebApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Frame::new()
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| self.0.ui(ui));
-    }
+    let _ = host.run();
 }

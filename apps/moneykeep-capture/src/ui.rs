@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use egui::{RichText, Ui};
+use gui::{RichText, Ui};
 use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
     SubmissionStatus, Tags, msg,
@@ -167,7 +167,7 @@ pub struct CaptureApp<P: Platform> {
     action: Option<Action>,
     last_refresh_ms: i64,
     was_online: bool,
-    thumbs: HashMap<String, egui::TextureHandle>,
+    thumbs: HashMap<String, gui::TextureHandle>,
     /// The device token being saved (write id, token).
     saving: Option<(u64, String)>,
     /// Cloudflare Access's session ended: show Sign in.
@@ -705,7 +705,7 @@ impl<P: Platform> CaptureApp<P> {
         self.screen = Screen::Home;
     }
 
-    fn thumb(&mut self, ctx: &egui::Context, key: &str, p: &Photo) -> Option<egui::TextureHandle> {
+    fn thumb(&mut self, ctx: &gui::Context, key: &str, p: &Photo) -> Option<gui::TextureHandle> {
         if p.thumb.is_empty() || p.thumb_w == 0 || p.thumb_h == 0 {
             return None;
         }
@@ -719,8 +719,8 @@ impl<P: Platform> CaptureApp<P> {
         if size[0].saturating_mul(size[1]).saturating_mul(4) != p.thumb.len() {
             return None;
         }
-        let img = egui::ColorImage::from_rgba_unmultiplied(size, &p.thumb);
-        let t = ctx.load_texture(key, img, egui::TextureOptions::LINEAR);
+        let img = gui::ColorImage::from_rgba_unmultiplied(size, &p.thumb);
+        let t = ctx.load_texture(key, img, gui::TextureOptions::LINEAR);
         self.thumbs.insert(key.to_owned(), t.clone());
         Some(t)
     }
@@ -732,10 +732,10 @@ impl<P: Platform> CaptureApp<P> {
             let s = ui.spacing_mut();
             // Tap targets of at least 44 px.
             s.interact_size.y = 44.0;
-            s.button_padding = egui::vec2(14.0, 10.0);
-            s.item_spacing = egui::vec2(8.0, 10.0);
+            s.button_padding = gui::vec2(14.0, 10.0);
+            s.item_spacing = gui::vec2(8.0, 10.0);
         }
-        egui::ScrollArea::vertical()
+        gui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(560.0));
@@ -795,16 +795,16 @@ impl<P: Platform> CaptureApp<P> {
         }
         ui.label("Enter the code shown in MoneyKeep on your computer");
         ui.add(
-            egui::TextEdit::singleline(&mut self.pair_code)
+            gui::TextEdit::singleline(&mut self.pair_code)
                 .hint_text("8-character code")
                 .char_limit(12)
-                .font(egui::TextStyle::Heading),
+                .font(gui::TextStyle::Heading),
         );
         ui.label("Name for this phone");
-        ui.add(egui::TextEdit::singleline(&mut self.device_name).char_limit(api::MAX_DEVICE_NAME));
+        ui.add(gui::TextEdit::singleline(&mut self.device_name).char_limit(api::MAX_DEVICE_NAME));
         let waiting = self.pending.iter().any(|(_, w)| *w == Pending::Pair);
         if ui
-            .add_enabled(!waiting, egui::Button::new(RichText::new("Pair").strong()))
+            .add_enabled(!waiting, gui::Button::new(RichText::new("Pair").strong()))
             .clicked()
         {
             self.send_pair();
@@ -862,7 +862,7 @@ impl<P: Platform> CaptureApp<P> {
         // The menu button first, at the left of the title (revision 4).
         ui.horizontal(|ui| {
             let menu = menu_button(ui);
-            egui::Popup::menu(&menu).show(|ui| {
+            gui::Popup::menu(&menu).show(|ui| {
                 if ui.button("Refresh").clicked() {
                     self.outbox.retry_now();
                     self.refresh();
@@ -931,8 +931,8 @@ impl<P: Platform> CaptureApp<P> {
         let mut tapped = None;
         let (cols, side) = tile_layout(ui.available_width());
         let gap = 12.0;
-        egui::Grid::new("home-tiles")
-            .spacing(egui::vec2(gap, gap))
+        gui::Grid::new("home-tiles")
+            .spacing(gui::vec2(gap, gap))
             .show(ui, |ui| {
                 for (i, (icon, label, name, accent)) in tiles.iter().enumerate() {
                     let badge = (*icon == TileIcon::Outbox && waiting > 0).then_some(waiting);
@@ -1101,7 +1101,7 @@ impl<P: Platform> CaptureApp<P> {
                 ui.vertical(|ui| {
                     match self.thumb(ui.ctx(), &key, p) {
                         Some(t) => {
-                            ui.add(egui::Image::new(&t).max_size(egui::vec2(96.0, 96.0)));
+                            ui.add(gui::Image::new(&t).max_size(gui::vec2(96.0, 96.0)));
                         }
                         None => {
                             ui.label(format!("Photo {}", n + 1));
@@ -1130,13 +1130,13 @@ impl<P: Platform> CaptureApp<P> {
         let full = ui.available_width();
         ui.label("Date");
         ui.add(
-            egui::TextEdit::singleline(&mut f.date)
+            gui::TextEdit::singleline(&mut f.date)
                 .hint_text("YYYY-MM-DD")
                 .desired_width(full),
         );
         ui.label("Merchant");
         ui.add(
-            egui::TextEdit::singleline(&mut f.merchant)
+            gui::TextEdit::singleline(&mut f.merchant)
                 .char_limit(api::MAX_MERCHANT)
                 .desired_width(full),
         );
@@ -1160,7 +1160,7 @@ impl<P: Platform> CaptureApp<P> {
         }
         ui.label("Amount");
         ui.add(
-            egui::TextEdit::singleline(&mut f.amount)
+            gui::TextEdit::singleline(&mut f.amount)
                 .hint_text("0.00")
                 .desired_width(full),
         );
@@ -1168,7 +1168,7 @@ impl<P: Platform> CaptureApp<P> {
         pick(ui, "Paid with", &mut f.paid_with, &self.lists.paid_with);
         ui.label("Purpose (optional)");
         ui.add(
-            egui::TextEdit::multiline(&mut f.purpose)
+            gui::TextEdit::multiline(&mut f.purpose)
                 .desired_rows(2)
                 .desired_width(full),
         );
@@ -1188,7 +1188,7 @@ impl<P: Platform> CaptureApp<P> {
         let mut action = 0;
         ui.horizontal(|ui| {
             if ui
-                .add(egui::Button::new(RichText::new("Send").strong()))
+                .add(gui::Button::new(RichText::new("Send").strong()))
                 .clicked()
             {
                 action = 1;
@@ -1224,7 +1224,7 @@ fn tile_layout(width: f32) -> (usize, f32) {
 }
 
 /// The capture actions' accent colour (white text on it has a contrast above 4.5).
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x5f, 0xbf);
+const ACCENT: gui::Color32 = gui::Color32::from_rgb(0x1f, 0x5f, 0xbf);
 
 /// A home-screen tile: a rounded square with a large painted icon above `label`,
 /// accent-coloured for the capture actions, neutral otherwise, darker while pressed;
@@ -1238,17 +1238,17 @@ fn tile(
     name: &str,
     accent: bool,
     badge: Option<usize>,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+) -> gui::Response {
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
     let v = ui.visuals();
     let (mut fill, fg) = if accent {
-        (ACCENT, egui::Color32::WHITE)
+        (ACCENT, gui::Color32::WHITE)
     } else {
         (v.widgets.inactive.weak_bg_fill, v.text_color())
     };
-    let darker = |c: egui::Color32, by: u8| {
-        egui::Color32::from_rgb(
+    let darker = |c: gui::Color32, by: u8| {
+        gui::Color32::from_rgb(
             c.r().saturating_sub(by),
             c.g().saturating_sub(by),
             c.b().saturating_sub(by),
@@ -1266,7 +1266,7 @@ fn tile(
             rect,
             16.0,
             v.widgets.inactive.bg_stroke,
-            egui::StrokeKind::Inside,
+            gui::StrokeKind::Inside,
         );
     }
     if resp.has_focus() {
@@ -1274,31 +1274,31 @@ fn tile(
             rect.expand(2.0),
             18.0,
             v.selection.stroke,
-            egui::StrokeKind::Outside,
+            gui::StrokeKind::Outside,
         );
     }
     let icon_side = side * 0.42;
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.top() + side * 0.4),
-        egui::vec2(icon_side, icon_side),
+    let icon_rect = gui::Rect::from_center_size(
+        gui::pos2(rect.center().x, rect.top() + side * 0.4),
+        gui::vec2(icon_side, icon_side),
     );
     icons::paint(painter, icon_rect, icon, fg);
     painter.text(
-        egui::pos2(rect.center().x, rect.top() + side * 0.8),
-        egui::Align2::CENTER_CENTER,
+        gui::pos2(rect.center().x, rect.top() + side * 0.8),
+        gui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(17.0),
+        gui::FontId::proportional(17.0),
         fg,
     );
     if let Some(n) = badge {
-        let c = egui::pos2(rect.right() - 20.0, rect.top() + 20.0);
-        painter.circle_filled(c, 13.0, egui::Color32::from_rgb(0xc0, 0x26, 0x26));
+        let c = gui::pos2(rect.right() - 20.0, rect.top() + 20.0);
+        painter.circle_filled(c, 13.0, gui::Color32::from_rgb(0xc0, 0x26, 0x26));
         painter.text(
             c,
-            egui::Align2::CENTER_CENTER,
+            gui::Align2::CENTER_CENTER,
             n.to_string(),
-            egui::FontId::proportional(14.0),
-            egui::Color32::WHITE,
+            gui::FontId::proportional(14.0),
+            gui::Color32::WHITE,
         );
     }
     resp
@@ -1308,20 +1308,20 @@ fn tile(
 /// accessible name "Menu".
 // Pixel positions of the three lines (drawing only, no money).
 #[allow(clippy::float_arithmetic)]
-fn menu_button(ui: &mut Ui) -> egui::Response {
+fn menu_button(ui: &mut Ui) -> gui::Response {
     let side = 44.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
+    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
+    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, "Menu"));
     let visuals = ui.style().interact(&resp);
     let painter = ui.painter();
     if resp.hovered() || resp.has_focus() {
         painter.rect_filled(rect, 6, visuals.bg_fill);
     }
-    let stroke = egui::Stroke::new(2.5, visuals.fg_stroke.color);
+    let stroke = gui::Stroke::new(2.5, visuals.fg_stroke.color);
     let (x0, x1) = (rect.left() + 12.0, rect.right() - 12.0);
     for dy in [-7.0_f32, 0.0, 7.0] {
         let y = rect.center().y + dy;
-        painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+        painter.line_segment([gui::pos2(x0, y), gui::pos2(x1, y)], stroke);
     }
     resp
 }
@@ -1348,7 +1348,7 @@ fn summary(f: &ExpenseFields, photos: usize) -> String {
 fn pick(ui: &mut Ui, label: &str, value: &mut String, choices: &[String]) {
     ui.label(format!("{label} (optional)"));
     if choices.is_empty() {
-        ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()));
+        ui.add(gui::TextEdit::singleline(value).desired_width(ui.available_width()));
         return;
     }
     let shown = if value.is_empty() {
@@ -1356,7 +1356,7 @@ fn pick(ui: &mut Ui, label: &str, value: &mut String, choices: &[String]) {
     } else {
         value.clone()
     };
-    egui::ComboBox::from_id_salt(label)
+    gui::ComboBox::from_id_salt(label)
         .selected_text(shown)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
@@ -1824,10 +1824,9 @@ mod tests {
     /// ("Menu"), left of the title; its menu opens below it, left-aligned.
     #[test]
     fn at40_menu_button_first_at_the_left() {
-        use egui_kittest::kittest::Queryable;
         let app = paired_app(true);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(400.0, 800.0))
+        let mut h = mk_gui::testing::Harness::builder()
+            .with_size(gui::vec2(400.0, 800.0))
             .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
         h.run_steps(3);
         let menu = h.get_by_label("Menu").rect();
@@ -1864,7 +1863,6 @@ mod tests {
     /// test 43: the Outbox tile names the count and opens the outbox list.
     #[test]
     fn at42_43_home_tiles_and_the_outbox_list() {
-        use egui_kittest::kittest::Queryable;
         let mut app = paired_app(false);
         let mut f = app.new_form();
         f.merchant = "Cafe".into();
@@ -1872,8 +1870,8 @@ mod tests {
         app.form = Some(f);
         app.save_form(false);
         assert_eq!(app.outbox.items.len(), 1);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(400.0, 800.0))
+        let mut h = mk_gui::testing::Harness::builder()
+            .with_size(gui::vec2(400.0, 800.0))
             .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
         h.run_steps(3);
         let names = [
@@ -1883,7 +1881,7 @@ mod tests {
             "Outbox, 1 waiting",
             "Sent",
         ];
-        let rects: Vec<egui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        let rects: Vec<gui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
         // A grid of two columns on a phone: rows of two, tiles 120–160 px square.
         for r in &rects {
             assert!((120.0..=161.0).contains(&r.width()), "{r:?}");

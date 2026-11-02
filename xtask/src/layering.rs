@@ -35,12 +35,22 @@ const RULES: &[(&str, &[&str])] = &[
     ("mk-mcp", &["mk-commands", "mk-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mk-watch", &["mk-commands", "mk-store"]),
+    // The immediate-mode UI layer over Slint (ui-slint.md): no workspace crates, no
+    // book access, no IO.
+    ("mk-gui", &[]),
     // Desktop UI: views and widgets over registry commands; no storage, no file IO.
-    ("mk-ui", &["mk-capture-api", "mk-core"]),
+    ("mk-ui", &["mk-capture-api", "mk-core", "mk-gui"]),
     // Desktop app: window, dialogs, config, worker thread.
     (
         "moneykeep-app",
-        &["mk-core", "mk-commands", "mk-connect", "mk-ui", "mk-watch"],
+        &[
+            "mk-core",
+            "mk-commands",
+            "mk-connect",
+            "mk-gui",
+            "mk-ui",
+            "mk-watch",
+        ],
     ),
     (
         "moneykeep-cli",
@@ -61,7 +71,7 @@ const RULES: &[(&str, &[&str])] = &[
         &["mk-capture-api", "mk-core", "mk-import"],
     ),
     // Phone capture web client (wasm32): the shared API crate only.
-    ("moneykeep-capture", &["mk-capture-api"]),
+    ("moneykeep-capture", &["mk-capture-api", "mk-gui"]),
     ("xtask", &[]),
 ];
 
@@ -86,7 +96,12 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     // Browser bindings: the phone client only.
     ("web-sys", &["moneykeep-capture"]),
     ("wasm-bindgen", &["moneykeep-capture"]),
-    ("eframe", &["moneykeep-app", "moneykeep-capture"]),
+    // The UI toolkit (Slint, Royalty-free License 2.0): drawn through mk-gui; the
+    // desktop shell reaches the window (winit) and the system clipboard itself.
+    ("slint", &["mk-gui", "moneykeep-app"]),
+    ("slint-build", &["mk-gui"]),
+    ("i-slint-backend-testing", &["mk-gui"]),
+    ("arboard", &["moneykeep-app"]),
 ];
 
 /// Crates the import and definition code may not reach, directly or transitively
@@ -167,6 +182,7 @@ const GUARDED: &[&str] = &[
     "mk-store",
     "mk-import",
     "mk-commands",
+    "mk-gui",
     "mk-ui",
     "mk-mcp",
     "mk-watch",

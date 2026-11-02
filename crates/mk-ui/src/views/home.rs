@@ -224,6 +224,11 @@ fn start_column(app: &mut App, ui: &mut Ui) {
         if ui.button("Open a book…").clicked() {
             app.emit(AppEvent::ChooseBookToOpen);
         }
+        ui.add_space(12.0);
+        // The footer link to About MoneyKeep (ui-slint.md).
+        if ui.link("About").clicked() {
+            super::about::open(app);
+        }
     });
     if create {
         app.start.dialog = true;

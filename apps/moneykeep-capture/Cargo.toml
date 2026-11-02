@@ -1,6 +1,6 @@
 [package]
 name = "moneykeep-capture"
-description = "MoneyKeep (Apps for Financial Management): phone capture client: an egui web app (wasm32) for photographing receipts and entering expenses on a phone (mobile-capture.md)."
+description = "MoneyKeep (Apps for Financial Management): phone capture client: a Slint web app (wasm32) for photographing receipts and entering expenses on a phone (mobile-capture.md)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ path = "src/main.rs"
 [dependencies]
 mk-capture-api.workspace = true
 base64.workspace = true
-egui.workspace = true
+mk-gui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Browser bindings, optional on native builds: the `web-check` feature compiles the
@@ -36,7 +36,6 @@ web-sys = { version = "0.3", optional = true, features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
@@ -51,7 +50,7 @@ web-sys = { version = "0.3", features = [
 
 [dev-dependencies]
 # mobile-capture.md AT40: the title bar checked through the accessibility tree.
-egui_kittest.workspace = true
+mk-gui = { workspace = true, features = ["testing"] }
 
 [features]
 web-check = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]

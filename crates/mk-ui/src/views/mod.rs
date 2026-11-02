@@ -2,6 +2,7 @@
 //! shortcuts.
 //! Each view lives in its own module.
 
+mod about;
 mod accounts;
 mod budget;
 mod calculator;
@@ -339,6 +340,8 @@ pub struct App {
     profile_name: Option<String>,
     /// Settings → Book (revision 26).
     profile: profile::ProfileState,
+    /// The About MoneyKeep dialog is open (ui-slint.md).
+    pub(crate) about_open: bool,
 }
 
 fn kind_salt(kind: PanelKind) -> &'static str {
@@ -425,6 +428,7 @@ impl App {
             config_dirty_since: None,
             profile_name: None,
             profile: profile::ProfileState::default(),
+            about_open: false,
         };
         app.sync_dates();
         if app.screen == Screen::Main {
@@ -962,6 +966,7 @@ impl App {
             Screen::Main => self.main_window(ui),
         }
         security::dialogs(self, ui);
+        about::dialog(self, ui);
         if self.screen == Screen::Main {
             definitions::dialogs(self, ui);
             let now = ui.input(|i| i.time);
@@ -1358,6 +1363,19 @@ impl App {
             .clicked()
             {
                 self.close_book();
+            }
+            if icons::icon_button(
+                ui,
+                icons::Icon::Info,
+                "About MoneyKeep",
+                "About MoneyKeep",
+                true,
+                None,
+                gui::Role::Button,
+            )
+            .clicked()
+            {
+                about::open(self);
             }
         });
     }

@@ -35,13 +35,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 [advisories]
 yanked = "warn"
 
-# Owner decision 2026-10-19: egui's bundled default fonts (Hack, Ubuntu-Light, Noto
-# Emoji) are allowed under their font licences for this one crate only. The general
-# allowlist above stays unchanged. See ATTRIBUTION.md.
-[[licenses.exceptions]]
-crate = "epaint_default_fonts"
-allow = ["OFL-1.1", "Ubuntu-font-1.0"]
-
 # Owner decision 2026-11-02 (ui-slint.md): the Slint user-interface toolkit is used
 # under the Slint Royalty-free License 2.0. The exception covers the Slint crate
 # family only (`slint`, `slint-build`, `slint-macros` and the `i-slint-*` crates);

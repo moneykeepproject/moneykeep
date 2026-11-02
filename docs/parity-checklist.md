@@ -92,5 +92,5 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | SQLite storage with migrations | done (Phase 0) |
 | Command registry, CLI skeleton | done (Phase 0) |
 | MCP server, JSON control channel | wip (MCP server done in Phase 1 for MCP 2026-07-28 and legacy revisions; JSON control channel not started) |
-| egui desktop app | done (Phase 2c: `moneykeep-app`; start screen, sidebar, home, register, import review, reconcile, accounts, settings, history) |
+| Desktop app (egui, moved to Slint by ui-slint.md) | done (Phase 2c: `moneykeep-app`; start screen, sidebar, home, register, import review, reconcile, accounts, settings, history) |
 | wasm build | — |

@@ -33,3 +33,4 @@ mod app_desktop_r8;
 mod app_desktop_r9;
 mod branding;
 mod common;
+mod ui_slint;

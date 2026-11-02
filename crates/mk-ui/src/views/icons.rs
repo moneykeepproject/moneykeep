@@ -49,6 +49,8 @@ pub(crate) enum Icon {
     ChevronDown,
     /// A check mark (the checked Features menu item).
     Check,
+    /// About MoneyKeep (ui-slint.md): a circle with a small "i".
+    Info,
     /// Calculator keys whose signs are drawn rather than typed: ÷ × − ± ⌫.
     Divide,
     Multiply,
@@ -403,6 +405,11 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
             line(&[(0.2, 0.56), (0.8, 0.56)]);
             line(&[(0.5, 0.56), (0.5, 0.94)]);
+        }
+        Icon::Info => {
+            painter.circle_stroke(p(0.5, 0.5), side * 0.42, stroke);
+            painter.circle_filled(p(0.5, 0.3), (side * 0.06).max(1.2), color);
+            line(&[(0.5, 0.45), (0.5, 0.75)]);
         }
         Icon::Close => {
             line(&[(0.22, 0.22), (0.78, 0.78)]);

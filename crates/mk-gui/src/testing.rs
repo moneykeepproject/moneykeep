@@ -684,6 +684,25 @@ impl Node<'_> {
         }
         match self.role {
             Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => self.focus(),
+            // Text and pictures: a pointer click at the centre, which lands on
+            // whatever takes clicks there (a table row under its cells).
+            Role::Label | Role::Image | Role::Heading | Role::Row | Role::Cell | Role::Unknown
+                if !self.els.is_empty() =>
+            {
+                let c = self.rect.center();
+                let z = self.host.ctx().zoom_factor();
+                let p = slint::LogicalPosition::new(c.x * z, c.y * z);
+                let w = self.host.window();
+                w.dispatch_event(WindowEvent::PointerMoved { position: p });
+                w.dispatch_event(WindowEvent::PointerPressed {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
+                w.dispatch_event(WindowEvent::PointerReleased {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
+            }
             _ if self.els.is_empty() => {
                 self.host.ctx().push_raw(RawEvent::Act {
                     handle: self.handle,

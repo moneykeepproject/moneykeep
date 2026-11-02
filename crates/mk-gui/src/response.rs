@@ -210,7 +210,7 @@ impl Response {
     pub fn widget_info(&self, make: impl FnOnce() -> WidgetInfo) {
         let info = make();
         self.with_item(|it| {
-            if it.kind == ItemKind::Hit {
+            if !matches!(it.kind, ItemKind::LineEdit | ItemKind::TextEdit) {
                 it.role = info.typ;
                 it.a11y = true;
             }

@@ -1441,20 +1441,7 @@ fn popup_body<R>(
 ) -> (InnerResponse<R>, bool, bool, bool) {
     let screen = ctx.screen_rect();
     let layer = LayerId::popup(id);
-    let did = id.with("dismiss");
-    ctx.add_item(
-        layer.index,
-        ItemOut {
-            id: did,
-            kind: ItemKind::Hit,
-            rect: screen,
-            clip: screen,
-            enabled: true,
-            click: true,
-            ..Default::default()
-        },
-    );
-    let dismissed = ctx.clicked(did);
+    let dismissed = false;
     let prev = ctx
         .with(|c| c.mem.sizes.get(&id).copied())
         .unwrap_or(vec2(width, 100.0));

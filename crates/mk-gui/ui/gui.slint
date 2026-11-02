@@ -106,6 +106,18 @@ component Label inherits Rectangle {
     if it.underline: Rectangle { y: parent.height - 3px; height: 1px; background: it.color; }
 }
 
+component Filled inherits Rectangle {
+    in property <GItem> it;
+    in property <string> mono-family;
+    callback act(int, int, float, float);
+    property <bool> hovered: ta.has-hover && it.enabled;
+    background: hovered ? it.hover-fill : it.fill;
+    border-radius: it.radius; border-width: it.stroke.alpha > 0 ? 1px : 0; border-color: it.stroke;
+    opacity: it.enabled ? 1 : 0.5;
+    Label { width: parent.width - 8px; x: 4px; height: parent.height; it: { kind: it.kind, text: it.text, color: it.color, size: it.size, bold: it.bold, italic: it.italic, mono: it.mono, family: it.family, align: it.align, wrap: it.wrap, strike: it.strike, underline: it.underline }; mono-family: mono-family; }
+    ta := Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true, hover: true, drag: it.drag }; act(h, w, a, b) => { act(h, w, a, b); } }
+}
+
 component ItemView inherits Rectangle {
     in property <GItem> it;
     in property <string> mono-family;
@@ -139,20 +151,31 @@ component ItemView inherits Rectangle {
             pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.up { act(it.h, 1, 0, 0); } }
         }
     }
-    // 3: filled button (primary accent, toggles, selectable labels, custom fills)
-    if it.kind == 3: Rectangle {
-        property <bool> hovered: ta3.has-hover && it.enabled;
-        width: parent.width; height: parent.height;
-        background: hovered ? it.hover-fill : it.fill;
-        border-radius: it.radius; border-width: it.stroke.alpha > 0 ? 1px : 0; border-color: it.stroke;
-        opacity: it.enabled ? 1 : 0.5;
+    // 3: filled button (primary accent, toggles, selectable labels, tabs, menu items)
+    if it.kind == 3 && it.role != 4 && it.role != 5: Filled {
+        width: parent.width; height: parent.height; it: it; mono-family: mono-family;
+        act(h, w, a, b) => { act(h, w, a, b); }
         accessible-role: button; accessible-label: it.label; accessible-id: it.wid;
         accessible-checkable: it.selected || it.checked; accessible-checked: it.selected;
         accessible-item-selected: it.selected; accessible-enabled: it.enabled;
         accessible-description: it.description;
         accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
-        Label { width: parent.width - 8px; x: 4px; height: parent.height; it: { kind: it.kind, text: it.text, color: it.color, size: it.size, bold: it.bold, italic: it.italic, mono: it.mono, align: it.align, wrap: it.wrap, strike: it.strike, underline: it.underline }; mono-family: mono-family; }
-        ta3 := Hit { it: { h: it.h, x: it.x, y: it.y, enabled: it.enabled, click: true, hover: true, drag: it.drag }; act(h, w, a, b) => { act(h, w, a, b); } }
+    }
+    if it.kind == 3 && it.role == 4: Filled {
+        width: parent.width; height: parent.height; it: it; mono-family: mono-family;
+        act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: tab; accessible-label: it.label; accessible-id: it.wid;
+        accessible-item-selected: it.selected; accessible-enabled: it.enabled;
+        accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
+    }
+    if it.kind == 3 && it.role == 5: Filled {
+        width: parent.width; height: parent.height; it: it; mono-family: mono-family;
+        act(h, w, a, b) => { act(h, w, a, b); }
+        accessible-role: checkbox; accessible-label: it.label; accessible-id: it.wid;
+        accessible-checkable: true; accessible-checked: it.checked || it.selected;
+        accessible-enabled: it.enabled; accessible-description: it.description;
+        accessible-action-default => { if it.enabled { act(it.h, 0, 0, 0); } }
     }
     // 4: single-line text field
     if it.kind == 4: LineEdit {

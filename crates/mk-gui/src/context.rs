@@ -535,6 +535,17 @@ impl Memory {
     }
 }
 
+/// What the window knows about an item it shows: its widget, where it is, whether
+/// it takes clicks, its layer and its paint order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HandleInfo {
+    pub id: Id,
+    pub rect: Rect,
+    pub click: bool,
+    pub layer: usize,
+    pub order: usize,
+}
+
 /// A raw event from the window, by item handle.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RawEvent {
@@ -596,7 +607,7 @@ pub(crate) struct Inner {
     pub mem: Memory,
     pub out: FrameOut,
     /// Handle → widget id, from the frame last shown.
-    pub handles: HashMap<i32, Id>,
+    pub handles: HashMap<i32, HandleInfo>,
     pub events: WidgetEvents,
     pub hovered: HashSet<Id>,
     pub drag: Option<(Id, Pos2, Pos2)>,
@@ -1163,7 +1174,7 @@ impl Context {
         self.with(|c| c.discard || c.repaint || !c.pending.is_empty())
     }
 
-    pub(crate) fn set_handles(&self, h: HashMap<i32, Id>) {
+    pub(crate) fn set_handles(&self, h: HashMap<i32, HandleInfo>) {
         self.with(|c| c.handles = h);
     }
 
@@ -1311,9 +1322,29 @@ fn is_printable(text: &str) -> bool {
 fn resolve(c: &mut Inner, e: RawEvent) {
     match e {
         RawEvent::Act { handle, what, a, b } => {
-            let Some(id) = c.handles.get(&handle).copied() else {
+            let Some(info) = c.handles.get(&handle).copied() else {
                 return;
             };
+            let mut id = info.id;
+            if matches!(what, 0..=2) {
+                // A click on something that takes no clicks (a label with a
+                // tooltip) belongs to the clickable area under it.
+                if !info.click {
+                    let c0 = info.rect.center();
+                    if let Some(under) = c
+                        .handles
+                        .values()
+                        .filter(|h| h.click && h.layer == info.layer && h.rect.contains(c0))
+                        .max_by_key(|h| h.order)
+                    {
+                        id = under.id;
+                    }
+                }
+                // A click outside an open menu closes it.
+                if info.layer < 3 && what != 1 {
+                    c.mem.popup = None;
+                }
+            }
             let zoom = c.zoom;
             let at = pos2(a / zoom, b / zoom);
             match what {
@@ -1401,7 +1432,7 @@ fn resolve(c: &mut Inner, e: RawEvent) {
             }
         }
         RawEvent::Edited { handle, text } => {
-            if let Some(id) = c.handles.get(&handle).copied() {
+            if let Some(id) = c.handles.get(&handle).map(|h| h.id) {
                 c.events.edits.insert(id, text);
                 if let Some(s) = c.mem.text_states.get_mut(&id) {
                     s.cursor.range = None;

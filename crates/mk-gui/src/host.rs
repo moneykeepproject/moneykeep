@@ -218,12 +218,20 @@ impl Host {
         for _ in 0..4 {
             self.ctx.begin_frame(px);
             let screen = self.ctx.screen_rect();
-            let mut ui = Ui::new(
-                self.ctx.clone(),
-                Id::new("root"),
-                LayerId::background(),
-                screen,
+            // Clicks on empty space close menus and end text editing.
+            self.ctx.add_item(
+                0,
+                crate::context::ItemOut {
+                    id: Id::new("mk-gui-background"),
+                    kind: crate::context::ItemKind::Hit,
+                    rect: screen,
+                    clip: screen,
+                    enabled: true,
+                    click: true,
+                    ..Default::default()
+                },
             );
+            let mut ui = Ui::new(self.ctx.clone(), Id::new("root"), LayerId::background(), screen);
             f(&mut ui);
             out = Some(self.ctx.end_frame());
             if !self.ctx.with(|c| c.discard) {

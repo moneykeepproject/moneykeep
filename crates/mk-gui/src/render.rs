@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use slint::{Color, Model, ModelRc, VecModel};
 
-use crate::context::{Context, FrameOut, ItemKind, ItemOut, ShapeKind, ShapeOut};
+use crate::context::{Context, FrameOut, HandleInfo, ItemKind, ItemOut, ShapeKind, ShapeOut};
 use crate::geom::Rect;
 use crate::input::Id;
 use crate::sl::{GItem, GShape, GuiWindow};
@@ -91,7 +91,7 @@ impl Renderer {
     }
 
     /// Show `out` in the window; returns the handle → id table for events.
-    pub(crate) fn apply(&mut self, ctx: &Context, out: FrameOut) -> HashMap<i32, Id> {
+    pub(crate) fn apply(&mut self, ctx: &Context, out: FrameOut) -> HashMap<i32, HandleInfo> {
         let zoom = ctx.zoom_factor();
         let screen = ctx.screen_rect().expand(4.0);
         let mut handles = HashMap::new();
@@ -114,7 +114,16 @@ impl Renderer {
                 if it.is_hit() && !it.a11y {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
                     let h = base + HIT_BASE + hits.len() as i32;
-                    handles.insert(h, it.id);
+                    handles.insert(
+                        h,
+                        HandleInfo {
+                            id: it.id,
+                            rect: it.rect.intersect(it.clip),
+                            click: it.click || it.drag,
+                            layer: li,
+                            order: order(li, hits.len()),
+                        },
+                    );
                     hits.push(convert(it, h, zoom, screen, None));
                 } else {
                     items_out.push((0, it));
@@ -171,11 +180,25 @@ impl Renderer {
                 *slot = Some(s);
             }
             let mut rows: Vec<GItem> = vec![GItem::default(); lm.slot_ids.len()];
-            for ((_, it), slot) in items_out.iter().zip(&assign) {
+            for (k, ((_, it), slot)) in items_out.iter().zip(&assign).enumerate() {
                 let Some(s) = *slot else { continue };
                 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
                 let h = base + s as i32;
-                handles.insert(h, it.id);
+                let clicks = it.click
+                    || matches!(
+                        it.kind,
+                        ItemKind::Button | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::Checkbox | ItemKind::Slider
+                    );
+                handles.insert(
+                    h,
+                    HandleInfo {
+                        id: it.id,
+                        rect: it.rect.intersect(it.clip),
+                        click: clicks,
+                        layer: li,
+                        order: order(li, 100_000 + k),
+                    },
+                );
                 let img = it.image.map(|t| image_of(&mut self.images, ctx, t));
                 if let Some(r) = rows.get_mut(s) {
                     *r = convert(it, h, zoom, screen, img);
@@ -268,6 +291,11 @@ fn image_of(
     };
     images.insert(id, (ptr, img.clone()));
     img
+}
+
+/// Paint order across layers (hits below items within a layer).
+fn order(layer: usize, index: usize) -> usize {
+    layer * 1_000_000 + index
 }
 
 fn family_of(f: &crate::style::FontId) -> slint::SharedString {

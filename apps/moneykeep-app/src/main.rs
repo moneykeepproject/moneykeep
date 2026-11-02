@@ -532,9 +532,24 @@ fn main() -> Result<(), slint::PlatformError> {
         // Files dropped onto the window go to the UI.
         let drop_host = setup_host.clone();
         win.on_winit_window_event(move |_, event| {
-            if let winit::event::WindowEvent::DroppedFile(path) = event {
-                drop_host.ctx().drop_file(dropped(path.clone()));
-                drop_host.schedule();
+            match event {
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    drop_host.ctx().drop_file(dropped(path.clone()));
+                    drop_host.schedule();
+                }
+                // The UI follows the pointer (hover, panes that slide away).
+                winit::event::WindowEvent::CursorMoved { position, .. } => {
+                    let scale = drop_host.window().scale_factor().max(0.1);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let p = gui::pos2(position.x as f32 / scale, position.y as f32 / scale);
+                    drop_host.ctx().pointer_moved(Some(p));
+                    drop_host.schedule();
+                }
+                winit::event::WindowEvent::CursorLeft { .. } => {
+                    drop_host.ctx().pointer_moved(None);
+                    drop_host.schedule();
+                }
+                _ => {}
             }
             slint::winit_030::EventResult::Propagate
         });

@@ -275,7 +275,7 @@ impl Response {
             it.hover = true;
             it.tooltip = Some(t.clone());
         });
-        if self.flags.hovered {
+        if self.flags.hovered && self.ctx.tooltip_due(self.id) {
             crate::containers::show_tooltip(&self.ctx, self.rect, &t);
         }
         self
@@ -291,7 +291,7 @@ impl Response {
         }
     }
     pub fn on_hover_ui(self, add: impl FnOnce(&mut crate::Ui)) -> Self {
-        if self.flags.hovered {
+        if self.flags.hovered && self.ctx.tooltip_due(self.id) {
             crate::containers::tooltip_ui(&self.ctx, self.rect, add);
         }
         self

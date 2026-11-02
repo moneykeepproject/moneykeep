@@ -388,12 +388,16 @@ impl<'a, S> Harness<'a, S> {
     }
     /// Move the pointer to `p` (points).
     pub fn hover_at(&mut self, p: Pos2) {
-        self.dispatch(WindowEvent::PointerMoved {
-            position: self.pointer(p),
-        });
+        let lp = self.pointer(p);
+        self.ctx()
+            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
+        self.dispatch(WindowEvent::PointerMoved { position: lp });
     }
     /// Press the primary button at `p`.
     pub fn drag_at(&mut self, p: Pos2) {
+        let lp = self.pointer(p);
+        self.ctx()
+            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
         self.dispatch(WindowEvent::PointerPressed {
             position: self.pointer(p),
             button: PointerEventButton::Left,
@@ -401,6 +405,9 @@ impl<'a, S> Harness<'a, S> {
     }
     /// Release the primary button at `p`.
     pub fn drop_at(&mut self, p: Pos2) {
+        let lp = self.pointer(p);
+        self.ctx()
+            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
         self.dispatch(WindowEvent::PointerMoved {
             position: self.pointer(p),
         });
@@ -696,6 +703,9 @@ impl Node<'_> {
                 let c = self.rect.center();
                 let z = self.host.ctx().zoom_factor();
                 let p = slint::LogicalPosition::new(c.x * z, c.y * z);
+                self.host
+                    .ctx()
+                    .pointer_moved(Some(crate::geom::pos2(p.x, p.y)));
                 let w = self.host.window();
                 w.dispatch_event(WindowEvent::PointerMoved { position: p });
                 w.dispatch_event(WindowEvent::PointerPressed {

@@ -575,6 +575,8 @@ pub(crate) enum RawEvent {
     Dropped(crate::input::DroppedFile),
     /// Tests and the shell ask for focus on a widget.
     Focus(Id),
+    /// The pointer moved to a window position (logical pixels), or left (`None`).
+    Pointer(Option<Pos2>),
 }
 
 /// Events for widgets in the current frame, resolved to ids.
@@ -621,6 +623,9 @@ pub(crate) struct Inner {
     pub rebound: HashSet<i32>,
     pub events: WidgetEvents,
     pub hovered: HashSet<Id>,
+    /// When the pointer came to rest on a widget (no click since): tooltips show
+    /// after half a second.
+    pub hover_since: HashMap<Id, f64>,
     pub drag: Option<(Id, Pos2, Pos2)>,
     pub measure: Option<Measure>,
     pub measure_cache: HashMap<(String, u32, bool, bool, u32), Vec2>,
@@ -708,6 +713,7 @@ impl Context {
             rebound: HashSet::new(),
             events: WidgetEvents::default(),
             hovered: HashSet::new(),
+            hover_since: HashMap::new(),
             drag: None,
             measure: None,
             measure_cache: HashMap::new(),
@@ -987,6 +993,25 @@ impl Context {
             crate::Response::new(self, layer, id, rect, clip, Sense::hover(), enabled, None)
         })
     }
+    /// Whether the tooltip of `id` is due: the pointer has rested on it for half a
+    /// second since it came (and nothing was clicked). Asks for a frame when the
+    /// time comes.
+    pub(crate) fn tooltip_due(&self, id: Id) -> bool {
+        self.with(|c| match c.hover_since.get(&id).copied() {
+            Some(since) => {
+                let wait = since + 0.5 - c.input.time;
+                if wait <= 0.0 {
+                    true
+                } else {
+                    let at = c.input.time + wait;
+                    c.repaint_after = Some(c.repaint_after.map_or(at, |t| t.min(at)));
+                    false
+                }
+            }
+            None => false,
+        })
+    }
+
     /// Widgets under the pointer (debugging aid).
     pub fn with_hovered(&self) -> Vec<Id> {
         self.with(|c| c.hovered.iter().copied().collect())
@@ -1123,6 +1148,11 @@ impl Context {
     /// Queue a file dropped onto the window for the next frame.
     pub fn drop_file(&self, f: crate::input::DroppedFile) {
         self.push_raw(RawEvent::Dropped(f));
+    }
+
+    /// The pointer moved to `pos` (window logical pixels) or left the window.
+    pub fn pointer_moved(&self, pos: Option<Pos2>) {
+        self.push_raw(RawEvent::Pointer(pos));
     }
 
     /// Give keyboard focus to widget `id` on the next frame.
@@ -1376,6 +1406,8 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                 0 => {
                     c.events.clicked.insert(id);
                     c.events.any_press = true;
+                    // A click hides tooltips until the pointer moves on.
+                    c.hover_since.clear();
                     // A click elsewhere takes the focus from a text field.
                     if c.mem.focus.is_some_and(|f| f != id) {
                         c.mem.focus = None;
@@ -1390,9 +1422,11 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                 }
                 3 => {
                     c.hovered.insert(id);
+                    c.hover_since.insert(id, c.input.time);
                 }
                 4 => {
                     c.hovered.remove(&id);
+                    c.hover_since.remove(&id);
                 }
                 5 => {
                     c.events.drag_start.insert(id, at);
@@ -1546,6 +1580,18 @@ fn resolve(c: &mut Inner, e: RawEvent) {
         }
         RawEvent::Dropped(f) => c.input.raw.dropped_files.push(f),
         RawEvent::Focus(id) => c.mem.request_focus(id),
+        RawEvent::Pointer(p) => {
+            let p = p.map(|p| pos2(p.x / c.zoom, p.y / c.zoom));
+            if let (Some(old), Some(new)) = (c.input.pointer.pos, p) {
+                c.input.pointer.delta += new - old;
+            }
+            c.input.pointer.pos = p;
+            if let Some(p) = p {
+                c.input.events.push(Event::PointerMoved(p));
+            } else {
+                c.input.events.push(Event::PointerGone);
+            }
+        }
     }
 }
 

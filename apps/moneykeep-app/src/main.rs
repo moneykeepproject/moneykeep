@@ -539,9 +539,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 // The UI follows the pointer (hover, panes that slide away).
                 winit::event::WindowEvent::CursorMoved { position, .. } => {
-                    let scale = drop_host.window().scale_factor().max(0.1);
-                    #[allow(clippy::cast_possible_truncation)]
-                    let p = gui::pos2(position.x as f32 / scale, position.y as f32 / scale);
+                    let scale = drop_host.window().scale_factor();
+                    let logical = position.to_logical::<f32>(f64::from(scale));
+                    let p = gui::pos2(logical.x, logical.y);
                     drop_host.ctx().pointer_moved(Some(p));
                     drop_host.schedule();
                 }

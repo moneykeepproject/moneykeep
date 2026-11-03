@@ -128,6 +128,15 @@ fn status_glyph(state: &str) -> &'static str {
     }
 }
 
+/// The view's status mark for a reconcile state.
+fn status_mark(state: &str) -> &'static str {
+    match state {
+        "r" => "status:r",
+        "c" => "status:c",
+        _ => "status:n",
+    }
+}
+
 fn args(st: &RegisterState, offset: usize, limit: usize) -> Value {
     let mut a = json!({
         "account": st.account, "offset": offset, "limit": limit,
@@ -648,9 +657,13 @@ fn row_ui(app: &mut App, ui: &mut Ui, i: usize, r: &Value, cols: &[Column], firs
             ui.tone(tone);
             ui.label("Void");
         } else {
-            ui.named(status_word(r.str("reconcile")))
-                .align(Align::Center);
-            ui.label(status_glyph(r.str("reconcile")));
+            // Drawn as an empty, half-filled or filled circle (app-desktop.md
+            // Register); the glyph stays the text for plain-text output.
+            let state = r.str("reconcile");
+            ui.named(status_word(state))
+                .align(Align::Center)
+                .icon(status_mark(state));
+            ui.label(status_glyph(state));
         }
         for col in [6, 7] {
             if col == k {

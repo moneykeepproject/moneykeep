@@ -32,6 +32,8 @@ struct Shared {
     caches: RefCell<Caches>,
     refreshing: Cell<bool>,
     dirty: Cell<bool>,
+    /// The window size (physical pixels) the last view model was built for.
+    built_size: Cell<(u32, u32)>,
     /// Called after every user action (the app shell handles events then).
     after_action: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -67,6 +69,7 @@ impl Views {
             caches: RefCell::new(Caches::default()),
             refreshing: Cell::new(false),
             dirty: Cell::new(false),
+            built_size: Cell::new((0, 0)),
             after_action: RefCell::new(None),
         });
         let weak: Weak<Shared> = Rc::downgrade(&shared);
@@ -156,7 +159,11 @@ impl Views {
             Ok(mut app) => app.tick(now),
             Err(_) => false,
         };
-        if changed {
+        // A resized window: layouts that depend on its size (the dashboard grid,
+        // the calculator's place) are rebuilt.
+        let size = self.shared.window.window().size();
+        let resized = self.shared.built_size.get() != (size.width, size.height);
+        if changed || resized {
             self.refresh();
             self.after();
         }
@@ -174,6 +181,7 @@ impl Views {
             let built = match self.shared.app.try_borrow_mut() {
                 Ok(mut app) => {
                     let win = self.shared.window.window();
+                    self.shared.built_size.set((win.size().width, win.size().height));
                     let scale = win.scale_factor().max(0.5);
                     #[allow(clippy::float_arithmetic, clippy::cast_possible_truncation)]
                     let width = (win.size().width as f32 / scale) as i32;

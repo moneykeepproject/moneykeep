@@ -110,11 +110,22 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
     for (date, payee, other, value) in txns {
         let neg = value.starts_with('-');
         let money = if neg { value.trim_start_matches('-').to_owned() } else { format!("-{value}") };
-        let _ = app.test_invoke(
+        let made = app.test_invoke(
             "txn.create",
             json!({"date": date, "payee": payee, "splits": [
                 {"account": other, "value": value}, {"account": "Assets:Checking", "value": money}]}),
         );
+        // Older rows cleared or reconciled, so the register shows every status mark.
+        let state = if date < "2026-09-01" { "r" } else if date < "2026-10-20" { "c" } else { "n" };
+        if let Ok(v) = made
+            && let Some(id) = v.get("id").and_then(|i| i.as_str())
+            && state != "n"
+        {
+            let _ = app.test_invoke(
+                "txn.set_reconcile",
+                json!({"splits": [{"id": id, "split": 1, "state": state}]}),
+            );
+        }
     }
     app
 }

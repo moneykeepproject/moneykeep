@@ -713,6 +713,8 @@ export component Tile inherits Rectangle {
 // One item.
 export component ItemView inherits VerticalLayout {
     in property <ItemVm> item;
+    // In a horizontal bar (the top bar): a separator is a short upright line.
+    in property <bool> in-row;
     property <string> name: item.label != "" ? item.label : item.text;
     horizontal-stretch: item.grow || item.kind == K.spacer ? 1 : 0;
     alignment: center;
@@ -720,7 +722,8 @@ export component ItemView inherits VerticalLayout {
     // Texts.
     if item.kind == K.text || item.kind == K.title || item.kind == K.subtitle || item.kind == K.caption || item.kind == K.amount: Rectangle {
         min-width: item.kind == K.amount ? max(t.min-width, item.width) : item.width > 0 ? item.width : t.min-width;
-        preferred-width: max(t.preferred-width + (item.icon != "" ? 22px : 0px), item.width);
+        property <bool> is-status: item.icon == "status:n" || item.icon == "status:c" || item.icon == "status:r";
+        preferred-width: max(t.preferred-width + (item.icon != "" && !is-status ? 22px : 0px), item.width);
         min-height: t.min-height;
         preferred-height: t.preferred-height;
         accessible-role: text;
@@ -728,7 +731,25 @@ export component ItemView inherits VerticalLayout {
         accessible-label: item.id == "~" ? "" : name;
         accessible-id: item.id == "~" ? "" : (item.kind == K.title || item.kind == K.subtitle ? "heading|" : "label|") + item.id;
         accessible-description: item.desc;
-        if item.icon != "": Rectangle {
+        // A register status mark (app-desktop.md: empty, half-filled or filled
+        // circle); the row's text names it.
+        if is-status: Rectangle {
+            width: 12px;
+            height: 12px;
+            x: item.align == 2 ? parent.width - 12px : item.align == 1 ? (parent.width - 12px) / 2 : 0px;
+            border-radius: 6px;
+            border-width: 1.5px;
+            border-color: Theme.accent;
+            background: item.icon == "status:r" ? Theme.accent : transparent;
+            clip: true;
+            if item.icon == "status:c": Rectangle {
+                x: 0px;
+                width: parent.width / 2;
+                height: parent.height;
+                background: Theme.accent;
+            }
+        }
+        if item.icon != "" && !is-status: Rectangle {
             x: parent.width - 18px;
             width: 18px;
             accessible-role: image;
@@ -736,8 +757,9 @@ export component ItemView inherits VerticalLayout {
             Icon { name: item.icon; width: 16px; height: 16px; tint: Theme.text-secondary; }
         }
         t := Text {
-            width: parent.width - (item.icon != "" ? 22px : 0px);
+            width: parent.width - (item.icon != "" && !is-status ? 22px : 0px);
             text: item.text;
+            visible: !is-status;
             color: item.kind == K.caption && item.tone == 0 ? Theme.text-secondary : Theme.tone(item.tone);
             font-size: item.kind == K.title ? Theme.title-size : item.kind == K.subtitle ? Theme.subtitle-size : item.kind == K.caption ? Theme.caption-size : Theme.body-size;
             font-weight: item.kind == K.title || item.kind == K.subtitle || item.bold ? 600 : 400;
@@ -945,7 +967,13 @@ export component ItemView inherits VerticalLayout {
             anchor-y: parent.absolute-position.y + parent.height + 4px;
         }
     }
-    if item.kind == K.separator && item.color.alpha == 0: Rectangle {
+    if item.kind == K.separator && item.color.alpha == 0 && in-row: Rectangle {
+        min-width: 1px + 2 * Theme.s1;
+        max-width: 1px + 2 * Theme.s1;
+        height: 20px;
+        Rectangle { width: 1px; background: Theme.border; }
+    }
+    if item.kind == K.separator && item.color.alpha == 0 && !in-row: Rectangle {
         min-height: 1px;
         max-height: 1px;
         min-width: 1px;

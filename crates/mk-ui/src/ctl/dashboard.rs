@@ -511,6 +511,27 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
     if d.list("blocks").is_empty() {
         ui.secondary("This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.");
     }
+    // Outside Edit layout, list blocks stop at their content (in whole grid rows)
+    // and the board closes up, so the gaps stay even; the saved layout is unchanged.
+    if !edit {
+        let dash = d.str("id").to_owned();
+        let mut fitted: Vec<Cell> = Vec::with_capacity(shown.len());
+        for (bid, c) in &shown {
+            let b = d.list("blocks").iter().find(|x| x.str("id") == bid).cloned();
+            let fit = b.and_then(|b| {
+                let data = block_data(app, &dash, bid);
+                content_rows(&b, &data)
+            });
+            let mut c = *c;
+            if let Some(rows) = fit {
+                c.h = c.h.min(rows.max(grid::MIN_H));
+            }
+            fitted.push(c);
+        }
+        for (slot, c) in shown.iter_mut().zip(grid::compact(&fitted)) {
+            slot.1 = c;
+        }
+    }
     // Narrow windows: one column in reading order, the saved layout unchanged.
     let mut placed: Vec<(String, (i32, i32, i32, i32), Option<(i32, i32, i32, i32)>)> = Vec::new();
     if narrow {
@@ -572,6 +593,31 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
             block_menu(app, d, &b, &entry);
         }
     }
+}
+
+/// Grid rows a list block needs for its content (title bar, padding and one line
+/// per row); `None` for blocks drawn to their cell (charts, shortcuts …).
+fn content_rows(b: &Value, data: &Value) -> Option<u32> {
+    if data.str("status") != "ok" {
+        return Some(1);
+    }
+    let lines = match b.str("type") {
+        "balances" => {
+            let groups = data.list("groups");
+            data.list("accounts").len()
+                + groups.len()
+                + groups.iter().map(|g| g.list("accounts").len()).sum::<usize>()
+                + usize::from(data.at("missing").as_u64().unwrap_or(0) > 0)
+        }
+        "attention" => data.list("items").len().max(1),
+        "scheduled" | "account_transactions" => data.list("rows").len().max(1),
+        _ => return None,
+    };
+    // Title bar 30, padding 24, about 30 px a line.
+    let px = 30 + 24 + 30 * i64::try_from(lines).unwrap_or(i64::MAX / 64).min(1_000);
+    let (row, gap) = (i64::from(BOARD_ROW), i64::from(GAP));
+    let rows = (px + gap + row + gap - 1) / (row + gap);
+    u32::try_from(rows.max(1)).ok()
 }
 
 /// A key report from a block's title bar: arrows (move, Shift resizes), drags
@@ -704,7 +750,7 @@ fn body(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height:
         "account_transactions" => account_rows(app, ui, data, width),
         "scheduled" => scheduled_rows(app, ui, data),
         "balances" => balances(app, ui, data),
-        "net_worth" => net_worth(ui, data, width),
+        "net_worth" => net_worth(ui, data, width, height),
         "chart" => chart(ui, data, width, height),
         "report_summary" => summary(ui, data),
         "shortcuts" => shortcuts(app, ui, data),
@@ -875,7 +921,7 @@ fn balances(app: &mut App, ui: &mut Ui, data: &Value) {
     }
 }
 
-fn net_worth(ui: &mut Ui, data: &Value, width: i32) {
+fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
     let cur = data.str("currency");
     ui.heading(format!("Net worth {} {cur}", fmt::group(data.str("net_worth"))));
     ui.label(format!(
@@ -892,7 +938,21 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32) {
             "Net worth, last 12 months: {}",
             values.iter().map(|v| fmt::group(&v.to_string())).collect::<Vec<_>>().join(", ")
         );
-        charts::sparkline(ui, width.min(240), 48, &values, &desc);
+        // The card's full width with month labels and a value axis, drawn like the
+        // reports' line charts (review of ui-slint.md revision 2).
+        let dates: Vec<String> = data
+            .list("dates")
+            .iter()
+            // Month ends (the last is today): labelled by month.
+            .map(|d| d.as_str().unwrap_or_default().chars().take(7).collect())
+            .collect();
+        if dates.len() == values.len() {
+            // Below the three text lines (about 80 px).
+            let h = (height - 84).clamp(96, 240);
+            charts::lines_sized(ui, width, h, &dates, &[("Net worth", values)], &desc);
+        } else {
+            charts::sparkline(ui, width, 48, &values, &desc);
+        }
     }
 }
 

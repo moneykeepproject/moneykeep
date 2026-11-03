@@ -275,14 +275,15 @@ fn standard_home_blocks() -> Vec<Block> {
             "net_worth",
             None,
             json!({}),
-            Cell::new(0, 0, 6, 2),
+            // Tall enough for its chart with axis and month labels.
+            Cell::new(0, 0, 6, 3),
         ),
         block(
             "attention",
             "attention",
             None,
             json!({}),
-            Cell::new(0, 2, 6, 3),
+            Cell::new(0, 3, 6, 2),
         ),
         block(
             "coming-up",

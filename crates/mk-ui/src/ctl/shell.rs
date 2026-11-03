@@ -70,11 +70,17 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
             app.redo();
         }
         ui.separator();
-        if ui.button("Import…").clicked() {
+        // Icon buttons like the rest of the bar (their names stay "Import…" and
+        // "Reconcile…").
+        ui.tip("Import a file");
+        if ui.icon_button("sym-import", "Import…", false).clicked() {
             app.emit(AppEvent::ChooseImportFile);
         }
+        if matches!(app.view, View::Register { .. }) {
+            ui.tip("Reconcile this account");
+        }
         if let View::Register { account } = app.view.clone()
-            && ui.button("Reconcile…").clicked()
+            && ui.icon_button("sym-reconcile", "Reconcile…", false).clicked()
         {
             app.navigate(View::Reconcile { account });
         }

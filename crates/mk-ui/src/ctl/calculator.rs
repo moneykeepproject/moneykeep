@@ -7,7 +7,7 @@ use crate::calc::{Calc, Op};
 
 /// The window's size in logical pixels (for keeping it inside the main window).
 pub(crate) const WIDTH: i32 = 248;
-pub(crate) const HEIGHT: i32 = 372;
+pub(crate) const HEIGHT: i32 = 404;
 const MARGIN: i32 = 16;
 
 /// The calculator's state.

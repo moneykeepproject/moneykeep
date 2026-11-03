@@ -237,7 +237,7 @@ export component AppWindow inherits Window {
                     padding-top: Theme.s2;
                     padding-bottom: Theme.s2;
                     spacing: Theme.s1;
-                    for it in top-items: ItemView { item: it; }
+                    for it in top-items: ItemView { item: it; in-row: true; }
                 }
                 Rectangle {
                     y: parent.height - 1px;

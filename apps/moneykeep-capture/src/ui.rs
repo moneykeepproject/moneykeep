@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 
-use gui::{RichText, Ui};
+use std::rc::Rc;
+
+use mk_ui::ctl::ui::{Item as UiItem, Kind, Picture, Tone, Ui};
 use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
     SubmissionStatus, Tags, msg,
 };
 
-use crate::icons::{self, TileIcon};
 use crate::outbox::{Action, Item, Outbox, Outcome, Photo, State, Storage};
 
 /// A request to the page's own origin (`/api/v1/...`).
@@ -167,7 +168,7 @@ pub struct CaptureApp<P: Platform> {
     action: Option<Action>,
     last_refresh_ms: i64,
     was_online: bool,
-    thumbs: HashMap<String, gui::TextureHandle>,
+    thumbs: HashMap<String, Rc<Picture>>,
     /// The device token being saved (write id, token).
     saving: Option<(u64, String)>,
     /// Cloudflare Access's session ended: show Sign in.
@@ -706,85 +707,83 @@ impl<P: Platform> CaptureApp<P> {
         self.screen = Screen::Home;
     }
 
-    fn thumb(&mut self, ctx: &gui::Context, key: &str, p: &Photo) -> Option<gui::TextureHandle> {
+    /// A photo's thumbnail as a picture (cached by `key`).
+    fn thumb(&mut self, key: &str, p: &Photo) -> Option<Rc<Picture>> {
         if p.thumb.is_empty() || p.thumb_w == 0 || p.thumb_h == 0 {
             return None;
         }
         if let Some(t) = self.thumbs.get(key) {
-            return Some(t.clone());
+            return Some(Rc::clone(t));
         }
-        let size = [
-            usize::try_from(p.thumb_w).ok()?,
-            usize::try_from(p.thumb_h).ok()?,
-        ];
-        if size[0].saturating_mul(size[1]).saturating_mul(4) != p.thumb.len() {
+        let n = usize::try_from(p.thumb_w).ok()?.saturating_mul(usize::try_from(p.thumb_h).ok()?);
+        if n.saturating_mul(4) != p.thumb.len() {
             return None;
         }
-        let img = gui::ColorImage::from_rgba_unmultiplied(size, &p.thumb);
-        let t = ctx.load_texture(key, img, gui::TextureOptions::LINEAR);
-        self.thumbs.insert(key.to_owned(), t.clone());
-        Some(t)
+        let pic = Rc::new(Picture { width: p.thumb_w, height: p.thumb_h, rgba: p.thumb.clone() });
+        self.thumbs.insert(key.to_owned(), Rc::clone(&pic));
+        Some(pic)
     }
 
-    /// Draw a frame.
-    pub fn ui(&mut self, ui: &mut Ui) {
-        self.tick();
-        {
-            let s = ui.spacing_mut();
-            // Tap targets of at least 44 px.
-            s.interact_size.y = 44.0;
-            s.button_padding = gui::vec2(14.0, 10.0);
-            s.item_spacing = gui::vec2(8.0, 10.0);
-        }
-        gui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(560.0));
-                if let Some((err, m)) = self.banner.clone() {
-                    ui.horizontal_wrapped(|ui| {
-                        let t = RichText::new(&m);
-                        ui.label(if err {
-                            t.color(ui.visuals().error_fg_color)
-                        } else {
-                            t
-                        });
-                        if ui.small_button("×").on_hover_text("Dismiss").clicked() {
-                            self.banner = None;
-                        }
-                    });
-                }
-                if self.signin {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(msg::SIGN_IN_AGAIN).strong());
-                        if ui.button("Sign in").clicked() {
-                            self.p.reload();
-                        }
-                    });
-                }
-                match self.screen {
-                    Screen::Loading => {
-                        ui.label("Loading…");
+    /// Whether requests or sending are under way (the window ticks faster).
+    pub fn busy(&self) -> bool {
+        !self.pending.is_empty() || self.action.is_some()
+    }
+
+    /// Build the current screen with mk-ui's page builder (drawn by mk-views'
+    /// `PhoneWindow`).
+    pub fn view(&mut self, ui: &mut Ui) {
+        if let Some((err, m)) = self.banner.clone() {
+            ui.banner(if err { Tone::Error } else { Tone::Normal }, |ui| {
+                ui.row(|ui| {
+                    ui.next().grow();
+                    ui.label(m);
+                    ui.tip("Dismiss");
+                    if ui.icon_button("close", "Dismiss", false).clicked() {
+                        self.banner = None;
                     }
-                    Screen::Pair => self.pair_screen(ui),
-                    Screen::Home => self.home(ui),
-                    Screen::Form => self.form_screen(ui),
-                    Screen::Outbox => self.outbox_screen(ui),
-                    Screen::Sent => self.sent_screen(ui),
-                }
+                });
             });
-        let busy = !self.pending.is_empty() || self.action.is_some();
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(if busy {
-                100
-            } else {
-                1000
-            }));
+        }
+        if self.signin {
+            ui.banner(Tone::Warning, |ui| {
+                ui.row(|ui| {
+                    ui.next().grow();
+                    ui.bold();
+                    ui.label(msg::SIGN_IN_AGAIN);
+                    if ui.button("Sign in").clicked() {
+                        self.p.reload();
+                    }
+                });
+            });
+        }
+        match self.screen {
+            Screen::Loading => ui.label("Loading…"),
+            Screen::Pair => self.pair_screen(ui),
+            Screen::Home => self.home(ui),
+            Screen::Form => self.form_screen(ui),
+            Screen::Outbox => self.outbox_screen(ui),
+            Screen::Sent => self.sent_screen(ui),
+        }
+        self.about_dialog(ui);
+    }
+
+    /// A field with its caption above it, full width.
+    fn field(ui: &mut Ui, caption: &str, name: &str, hint: &str, text: &mut String) {
+        ui.caption(caption);
+        ui.row(|ui| {
+            ui.next().grow();
+            if !hint.is_empty() {
+                ui.hint(hint);
+            }
+            ui.field(name, text);
+        });
     }
 
     fn pair_screen(&mut self, ui: &mut Ui) {
-        ui.heading("MoneyKeep capture");
+        ui.big_heading("MoneyKeep capture");
         if let Some(reason) = self.pair_reason {
-            ui.label(RichText::new(reason).strong());
+            ui.bold();
+            ui.label(reason);
         }
         let install = self.p.install();
         if install.ios && !install.installed {
@@ -794,25 +793,28 @@ impl<P: Platform> CaptureApp<P> {
             ui.label("Saving the pairing…");
             return;
         }
-        ui.label("Enter the code shown in MoneyKeep on your computer");
-        ui.add(
-            gui::TextEdit::singleline(&mut self.pair_code)
-                .hint_text("8-character code")
-                .char_limit(12)
-                .font(gui::TextStyle::Heading),
-        );
-        ui.label("Name for this phone");
-        ui.add(gui::TextEdit::singleline(&mut self.device_name).char_limit(api::MAX_DEVICE_NAME));
-        let waiting = self.pending.iter().any(|(_, w)| *w == Pending::Pair);
-        if ui
-            .add_enabled(!waiting, gui::Button::new(RichText::new("Pair").strong()))
-            .clicked()
-        {
-            self.send_pair();
-        }
-        if let Some(e) = &self.pair_error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
+        ui.card("", |ui| {
+            Self::field(
+                ui,
+                "Enter the code shown in MoneyKeep on your computer",
+                "Pairing code",
+                "8-character code",
+                &mut self.pair_code,
+            );
+            self.pair_code = self.pair_code.chars().take(12).collect();
+            Self::field(ui, "Name for this phone", "Name for this phone", "", &mut self.device_name);
+            self.device_name = self.device_name.chars().take(api::MAX_DEVICE_NAME).collect();
+            let waiting = self.pending.iter().any(|(_, w)| *w == Pending::Pair);
+            ui.row(|ui| {
+                ui.enabled(!waiting);
+                if ui.primary("Pair").clicked() {
+                    self.send_pair();
+                }
+            });
+            if let Some(e) = &self.pair_error {
+                ui.error_text(e.clone());
+            }
+        });
     }
 
     /// The Install hint, once, until dismissed (revision 3).
@@ -821,19 +823,21 @@ impl<P: Platform> CaptureApp<P> {
         if install.installed || self.hint_dismissed || !(install.can_prompt || install.ios) {
             return;
         }
-        ui.group(|ui| {
+        ui.card("", |ui| {
             if install.can_prompt {
                 ui.label("Install MoneyKeep capture on this phone so it opens like an app and keeps its pairing.");
-                if ui.button(RichText::new("Install app").strong()).clicked() {
-                    self.p.prompt_install();
-                    self.dismiss_hint();
-                }
             } else {
                 ui.label(msg::IOS_INSTALL);
             }
-            if ui.small_button("Not now").clicked() {
-                self.dismiss_hint();
-            }
+            ui.row(|ui| {
+                if install.can_prompt && ui.primary("Install app").clicked() {
+                    self.p.prompt_install();
+                    self.dismiss_hint();
+                }
+                if ui.button("Not now").clicked() {
+                    self.dismiss_hint();
+                }
+            });
         });
     }
 
@@ -850,101 +854,65 @@ impl<P: Platform> CaptureApp<P> {
         })
         .unwrap_or_default();
         self.pair_error = None;
-        self.api(
-            "POST",
-            "/pair",
-            Some(body),
-            Some("application/json"),
-            Pending::Pair,
-        );
+        self.api("POST", "/pair", Some(body), Some("application/json"), Pending::Pair);
     }
 
     fn home(&mut self, ui: &mut Ui) {
         // The menu button first, at the left of the title (revision 4).
-        ui.horizontal(|ui| {
-            let menu = menu_button(ui);
-            gui::Popup::menu(&menu).show(|ui| {
-                if ui.button("Refresh").clicked() {
-                    self.outbox.retry_now();
-                    self.refresh();
-                }
-                if ui.button("About this phone").clicked() {
-                    self.about = !self.about;
-                }
-                if ui.button("Sign out").clicked() {
-                    self.p.storage().delete(TOKEN_KEY);
-                    self.token = None;
-                    self.pair_reason = None;
-                    self.screen = Screen::Pair;
-                }
-            });
-            ui.heading("MoneyKeep capture");
+        let mut chosen = None;
+        ui.row(|ui| {
+            // A 44 px tap target.
+            ui.icon("list").named("Menu").tip("Menu").width(44);
+            let entries = ["Refresh".to_owned(), "About this phone".to_owned(), "Sign out".to_owned()];
+            chosen = ui.menu("", &entries).chosen;
+            ui.big_heading("MoneyKeep capture");
         });
-        if self.about {
-            ui.group(|ui| {
-                ui.label(RichText::new("About this phone").strong());
-                ui.label(match self.p.persisted() {
-                    Some(true) => msg::STORAGE_KEPT,
-                    Some(false) => msg::STORAGE_MAY_CLEAR,
-                    None => "Storage: checking…",
-                });
-                let installed = self.p.install().installed;
-                ui.label(if installed {
-                    "Running as the installed app"
-                } else {
-                    "Running in the browser"
-                });
-            });
+        match chosen {
+            Some(0) => {
+                self.outbox.retry_now();
+                self.refresh();
+            }
+            Some(1) => self.about = true,
+            Some(2) => {
+                self.p.storage().delete(TOKEN_KEY);
+                self.token = None;
+                self.pair_reason = None;
+                self.screen = Screen::Pair;
+            }
+            _ => {}
         }
         self.install_hint(ui);
         if !self.lists.book_name.is_empty() {
-            ui.label(RichText::new(&self.lists.book_name).weak());
+            ui.secondary(self.lists.book_name.clone());
         }
-        // The actions as tiles (revision 5): 2 per row on phones, 3 when wider.
+        // The actions as tiles (revision 5).
         let waiting = self.outbox.items.len();
-        let outbox_name = if waiting == 0 {
-            "Outbox".to_owned()
-        } else {
-            format!("Outbox, {waiting} waiting")
-        };
+        let outbox_name = if waiting == 0 { "Outbox".to_owned() } else { format!("Outbox, {waiting} waiting") };
         let tiles = [
-            (
-                TileIcon::Camera,
-                "Take photo",
-                "Take photo".to_owned(),
-                true,
-            ),
-            (
-                TileIcon::Gallery,
-                "Choose photos",
-                "Choose photos".to_owned(),
-                true,
-            ),
-            (
-                TileIcon::ReceiptPencil,
-                "Enter expense",
-                "Enter expense".to_owned(),
-                true,
-            ),
-            (TileIcon::Outbox, "Outbox", outbox_name, false),
-            (TileIcon::Sent, "Sent", "Sent".to_owned(), false),
+            ("sym-camera", "Take photo", "Take photo".to_owned(), true, 0),
+            ("gallery", "Choose photos", "Choose photos".to_owned(), true, 0),
+            ("receipt-pencil", "Enter expense", "Enter expense".to_owned(), true, 0),
+            ("outbox", "Outbox", outbox_name, false, waiting),
+            ("sent", "Sent", "Sent".to_owned(), false, 0),
         ];
         let mut tapped = None;
-        let (cols, side) = tile_layout(ui.available_width());
-        let gap = 12.0;
-        gui::Grid::new("home-tiles")
-            .spacing(gui::vec2(gap, gap))
-            .show(ui, |ui| {
-                for (i, (icon, label, name, accent)) in tiles.iter().enumerate() {
-                    let badge = (*icon == TileIcon::Outbox && waiting > 0).then_some(waiting);
-                    if tile(ui, side, *icon, label, name, *accent, badge).clicked() {
-                        tapped = Some(i);
-                    }
-                    if (i + 1) % cols == 0 {
-                        ui.end_row();
-                    }
+        ui.tiles("Actions", |ui| {
+            for (i, (icon, label, name, accent, badge)) in tiles.iter().enumerate() {
+                let item = UiItem {
+                    kind: Kind::ActionTile,
+                    text: (*label).to_owned(),
+                    label: name.clone(),
+                    icon: (*icon).to_owned(),
+                    color: Some(if *accent { ACCENT } else { NEUTRAL }),
+                    number: i32::try_from(*badge).unwrap_or(i32::MAX),
+                    ..UiItem::default()
+                };
+                ui.next().id(format!("tile:{label}"));
+                if ui.item(item, true).clicked() {
+                    tapped = Some(i);
                 }
-            });
+            }
+        });
         match tapped {
             Some(0) => {
                 let f = self.new_form();
@@ -969,51 +937,80 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
+    /// About: storage, installation, and the toolkit's notice (AboutSlint).
+    fn about_dialog(&mut self, ui: &mut Ui) {
+        if !self.about {
+            return;
+        }
+        let mut close = ui.dialog_closed("about") || ui.key("escape");
+        let storage = match self.p.persisted() {
+            Some(true) => msg::STORAGE_KEPT,
+            Some(false) => msg::STORAGE_MAY_CLEAR,
+            None => "Storage: checking…",
+        };
+        let installed = self.p.install().installed;
+        ui.dialog("about", "About this phone", 360, |ui| {
+            ui.label(storage);
+            ui.label(if installed { "Running as the installed app" } else { "Running in the browser" });
+            ui.secondary("MoneyKeep capture is part of MoneyKeep (Apps for Financial Management).");
+            ui.about_slint();
+            ui.actions(|ui| {
+                if ui.primary("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.about = false;
+        }
+    }
+
     /// A list screen's title row: Back (to the tiles) and the heading.
     fn list_header(&mut self, ui: &mut Ui, title: &str) {
-        ui.horizontal(|ui| {
-            if ui.button("Back").clicked() {
+        ui.row(|ui| {
+            ui.tip("Back");
+            if ui.icon_button("back", "Back", false).clicked() {
                 self.screen = Screen::Home;
             }
-            ui.heading(title);
+            ui.big_heading(title);
         });
     }
 
     fn outbox_screen(&mut self, ui: &mut Ui) {
         self.list_header(ui, "Outbox");
         if self.outbox.items.is_empty() {
-            ui.label(RichText::new("Nothing waiting to send.").weak());
+            ui.secondary("Nothing waiting to send.");
         }
         let now = self.p.now_ms();
         let online = self.p.online();
         let mut edit: Option<Form> = None;
         let mut delete: Option<String> = None;
         for i in &self.outbox.items {
-            ui.group(|ui| {
-                ui.label(RichText::new(summary(&i.fields, i.photos.len())).strong());
-                let status = match i.state {
-                    State::Draft => "Saved for later".to_owned(),
-                    State::NeedsAttention => i
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| "Needs attention".into()),
-                    State::Queued if self.outbox.unpaired => msg::DISCONNECTED.to_owned(),
-                    State::Queued if !online => "Waiting for a connection".to_owned(),
-                    State::Queued if i.next_try_ms > now => format!(
-                        "{} — trying again in {} s",
-                        i.last_error.clone().unwrap_or_else(|| "Not sent".into()),
-                        (i.next_try_ms - now) / 1000 + 1
-                    ),
-                    State::Queued => "Sending…".to_owned(),
-                };
-                ui.label(status);
-                ui.horizontal(|ui| {
-                    if ui.button("Edit").clicked() {
-                        edit = Some(Self::form_from_item(i));
-                    }
-                    if ui.button("Delete").clicked() {
-                        delete = Some(i.client_id.clone());
-                    }
+            let status = match i.state {
+                State::Draft => "Saved for later".to_owned(),
+                State::NeedsAttention => i.last_error.clone().unwrap_or_else(|| "Needs attention".into()),
+                State::Queued if self.outbox.unpaired => msg::DISCONNECTED.to_owned(),
+                State::Queued if !online => "Waiting for a connection".to_owned(),
+                State::Queued if i.next_try_ms > now => format!(
+                    "{} — trying again in {} s",
+                    i.last_error.clone().unwrap_or_else(|| "Not sent".into()),
+                    (i.next_try_ms - now) / 1000 + 1
+                ),
+                State::Queued => "Sending…".to_owned(),
+            };
+            ui.scope(i.client_id.clone(), |ui| {
+                ui.card("", |ui| {
+                    ui.bold();
+                    ui.label(summary(&i.fields, i.photos.len()));
+                    ui.label(status);
+                    ui.row(|ui| {
+                        if ui.button("Edit").clicked() {
+                            edit = Some(Self::form_from_item(i));
+                        }
+                        if ui.button("Delete").clicked() {
+                            delete = Some(i.client_id.clone());
+                        }
+                    });
                 });
             });
         }
@@ -1032,39 +1029,36 @@ impl<P: Platform> CaptureApp<P> {
         let waiting = self.server.waiting.clone();
         let collected = self.server.collected.clone();
         if waiting.is_empty() && collected.is_empty() {
-            ui.label(RichText::new("Nothing sent yet.").weak());
+            ui.secondary("Nothing sent yet.");
         }
         let mut edit_sub: Option<Submission> = None;
         let mut del_sub: Option<String> = None;
         for s in waiting.iter().chain(collected.iter()) {
             let local = self.outbox.sent.iter().find(|x| x.client_id == s.client_id);
-            let fields = if s.fields.is_empty() {
-                local.map(|l| l.fields.clone()).unwrap_or_default()
-            } else {
-                s.fields.clone()
-            };
-            ui.group(|ui| {
-                ui.label(RichText::new(summary(&fields, s.receipt_ids.len())).strong());
-                match s.status {
-                    SubmissionStatus::Waiting => {
-                        ui.label("Waiting for your computer");
-                        ui.horizontal(|ui| {
-                            if ui.button("Edit").clicked() {
-                                edit_sub = Some(s.clone());
-                            }
-                            if ui.button("Delete").clicked() {
-                                del_sub = Some(s.id.clone());
-                            }
-                        });
+            let fields = if s.fields.is_empty() { local.map(|l| l.fields.clone()).unwrap_or_default() } else { s.fields.clone() };
+            ui.scope(s.id.clone(), |ui| {
+                ui.card("", |ui| {
+                    ui.bold();
+                    ui.label(summary(&fields, s.receipt_ids.len()));
+                    match s.status {
+                        SubmissionStatus::Waiting => {
+                            ui.label("Waiting for your computer");
+                            ui.row(|ui| {
+                                if ui.button("Edit").clicked() {
+                                    edit_sub = Some(s.clone());
+                                }
+                                if ui.button("Delete").clicked() {
+                                    del_sub = Some(s.id.clone());
+                                }
+                            });
+                        }
+                        SubmissionStatus::Collected => {
+                            let day =
+                                s.collected_at.map(|t| api::format_date(t.div_euclid(86_400))).unwrap_or_default();
+                            ui.label(format!("Collected on {day}"));
+                        }
                     }
-                    SubmissionStatus::Collected => {
-                        let day = s
-                            .collected_at
-                            .map(|t| api::format_date(t.div_euclid(86_400)))
-                            .unwrap_or_default();
-                        ui.label(format!("Collected on {day}"));
-                    }
-                }
+                });
             });
         }
         if let Some(s) = edit_sub {
@@ -1073,13 +1067,7 @@ impl<P: Platform> CaptureApp<P> {
             self.screen = Screen::Form;
         }
         if let Some(id) = del_sub {
-            self.api(
-                "DELETE",
-                &format!("/expenses/{id}"),
-                None,
-                None,
-                Pending::DeleteSent(id.clone()),
-            );
+            self.api("DELETE", &format!("/expenses/{id}"), None, None, Pending::DeleteSent(id.clone()));
         }
     }
 
@@ -1088,110 +1076,95 @@ impl<P: Platform> CaptureApp<P> {
             self.screen = Screen::Home;
             return;
         };
-        ui.heading(if f.server_id.is_some() {
-            "Change expense"
-        } else {
-            "Expense"
-        });
+        ui.big_heading(if f.server_id.is_some() { "Change expense" } else { "Expense" });
         // Photo strip.
         let mut remove: Option<usize> = None;
         let photos = f.photos.clone();
-        ui.horizontal_wrapped(|ui| {
-            for (n, p) in photos.iter().enumerate() {
-                let key = format!("{}:{n}", f.client_id);
-                ui.vertical(|ui| {
-                    match self.thumb(ui.ctx(), &key, p) {
+        let mut pick_camera = None;
+        ui.card("Photos", |ui| {
+            ui.wrap(|ui| {
+                for (n, p) in photos.iter().enumerate() {
+                    let key = format!("{}:{n}", f.client_id);
+                    match self.thumb(&key, p) {
                         Some(t) => {
-                            ui.add(gui::Image::new(&t).max_size(gui::vec2(96.0, 96.0)));
+                            ui.picture(&format!("Photo {}", n + 1), t, 96);
                         }
-                        None => {
-                            ui.label(format!("Photo {}", n + 1));
-                        }
+                        None => ui.label(format!("Photo {}", n + 1)),
                     }
-                    if ui.small_button("Remove").clicked() {
+                    ui.named(format!("Remove photo {}", n + 1));
+                    if ui.button("Remove").clicked() {
                         remove = Some(n);
+                    }
+                }
+            });
+            if f.photos.len() < MAX_PHOTOS {
+                ui.row(|ui| {
+                    if ui.button("Add photo").clicked() {
+                        pick_camera = Some(true);
+                    }
+                    if ui.button("Choose").clicked() {
+                        pick_camera = Some(false);
                     }
                 });
             }
-            if f.photos.len() < MAX_PHOTOS {
-                if ui.button("Add photo").clicked() {
-                    self.p.pick_photos(true);
-                }
-                if ui.button("Choose").clicked() {
-                    self.p.pick_photos(false);
-                }
-            }
         });
+        if let Some(camera) = pick_camera {
+            self.p.pick_photos(camera);
+        }
         if let Some(n) = remove
             && n < f.photos.len()
         {
             f.photos.remove(n);
             self.thumbs.retain(|k, _| !k.starts_with(&f.client_id));
         }
-        let full = ui.available_width();
-        ui.label("Date");
-        ui.add(
-            gui::TextEdit::singleline(&mut f.date)
-                .hint_text("YYYY-MM-DD")
-                .desired_width(full),
-        );
-        ui.label("Merchant");
-        ui.add(
-            gui::TextEdit::singleline(&mut f.merchant)
-                .char_limit(api::MAX_MERCHANT)
-                .desired_width(full),
-        );
-        let typed = f.merchant.trim().to_lowercase();
-        if !typed.is_empty() {
-            let hits: Vec<String> = self
-                .lists
-                .merchants
-                .iter()
-                .filter(|m| m.to_lowercase().starts_with(&typed) && m.to_lowercase() != typed)
-                .take(4)
-                .cloned()
-                .collect();
-            ui.horizontal_wrapped(|ui| {
-                for m in hits {
-                    if ui.button(&m).clicked() {
-                        f.merchant = m;
-                    }
+        let lists = self.lists.clone();
+        ui.card("", |ui| {
+            Self::field(ui, "Date", "Date", "YYYY-MM-DD", &mut f.date);
+            Self::field(ui, "Merchant", "Merchant", "", &mut f.merchant);
+            f.merchant = f.merchant.chars().take(api::MAX_MERCHANT).collect();
+            let typed = f.merchant.trim().to_lowercase();
+            if !typed.is_empty() {
+                let hits: Vec<String> = lists
+                    .merchants
+                    .iter()
+                    .filter(|m| m.to_lowercase().starts_with(&typed) && m.to_lowercase() != typed)
+                    .take(4)
+                    .cloned()
+                    .collect();
+                if !hits.is_empty() {
+                    ui.wrap(|ui| {
+                        for m in hits {
+                            if ui.button(m.clone()).clicked() {
+                                f.merchant = m;
+                            }
+                        }
+                    });
                 }
+            }
+            Self::field(ui, "Amount", "Amount", "0.00", &mut f.amount);
+            pick(ui, "Category", &mut f.category, &lists.categories);
+            pick(ui, "Paid with", &mut f.paid_with, &lists.paid_with);
+            ui.caption("Purpose (optional)");
+            ui.row(|ui| {
+                ui.next().grow();
+                ui.multiline("Purpose (optional)", &mut f.purpose);
             });
-        }
-        ui.label("Amount");
-        ui.add(
-            gui::TextEdit::singleline(&mut f.amount)
-                .hint_text("0.00")
-                .desired_width(full),
-        );
-        pick(ui, "Category", &mut f.category, &self.lists.categories);
-        pick(ui, "Paid with", &mut f.paid_with, &self.lists.paid_with);
-        ui.label("Purpose (optional)");
-        ui.add(
-            gui::TextEdit::multiline(&mut f.purpose)
-                .desired_rows(2)
-                .desired_width(full),
-        );
-        let tags = self.lists.tags.clone();
-        if !tags.class.is_empty() {
-            pick(ui, "Class", &mut f.class, &tags.class);
-        }
-        if !tags.location.is_empty() {
-            pick(ui, "Location", &mut f.location, &tags.location);
-        }
-        if !tags.fund.is_empty() {
-            pick(ui, "Fund", &mut f.fund, &tags.fund);
-        }
-        if let Some(e) = &f.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
+            if !lists.tags.class.is_empty() {
+                pick(ui, "Class", &mut f.class, &lists.tags.class);
+            }
+            if !lists.tags.location.is_empty() {
+                pick(ui, "Location", &mut f.location, &lists.tags.location);
+            }
+            if !lists.tags.fund.is_empty() {
+                pick(ui, "Fund", &mut f.fund, &lists.tags.fund);
+            }
+            if let Some(e) = &f.error {
+                ui.error_text(e.clone());
+            }
+        });
         let mut action = 0;
-        ui.horizontal(|ui| {
-            if ui
-                .add(gui::Button::new(RichText::new("Send").strong()))
-                .clicked()
-            {
+        ui.row(|ui| {
+            if ui.primary("Send").clicked() {
                 action = 1;
             }
             if ui.button("Save for later").clicked() {
@@ -1214,162 +1187,53 @@ impl<P: Platform> CaptureApp<P> {
     }
 }
 
+impl<P: Platform + 'static> mk_views::phone::PageApp for CaptureApp<P> {
+    fn build(&mut self, ui: &mut Ui) {
+        self.view(ui);
+    }
+    fn tick(&mut self) -> bool {
+        CaptureApp::tick(self);
+        true
+    }
+    fn screen_key(&self) -> String {
+        format!("{:?}", self.screen)
+    }
+}
+
+/// The capture actions' tile colour (white icons on it have a contrast above 4.5).
+const ACCENT: u32 = 0x1f_5f_bf;
+/// The other tiles' colour.
+const NEUTRAL: u32 = 0x5a_63_70;
+
 /// "2026-10-23 · Office Depot · 45.20 · 1 photo".
-/// The tile grid for a screen `width` wide: (columns, tile side in px).
-#[allow(clippy::float_arithmetic)]
-fn tile_layout(width: f32) -> (usize, f32) {
-    let cols: usize = if width >= 480.0 { 3 } else { 2 };
-    let n = if cols == 3 { 3.0 } else { 2.0 };
-    let side = ((width - 12.0 * (n - 1.0)) / n).clamp(120.0, 160.0);
-    (cols, side)
-}
-
-/// The capture actions' accent colour (white text on it has a contrast above 4.5).
-const ACCENT: gui::Color32 = gui::Color32::from_rgb(0x1f, 0x5f, 0xbf);
-
-/// A home-screen tile: a rounded square with a large painted icon above `label`,
-/// accent-coloured for the capture actions, neutral otherwise, darker while pressed;
-/// a count badge at the top right when `badge` is set. Accessible name `name`.
-#[allow(clippy::float_arithmetic)]
-fn tile(
-    ui: &mut Ui,
-    side: f32,
-    icon: TileIcon,
-    label: &str,
-    name: &str,
-    accent: bool,
-    badge: Option<usize>,
-) -> gui::Response {
-    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
-    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, name));
-    let v = ui.visuals();
-    let (mut fill, fg) = if accent {
-        (ACCENT, gui::Color32::WHITE)
-    } else {
-        (v.widgets.inactive.weak_bg_fill, v.text_color())
-    };
-    let darker = |c: gui::Color32, by: u8| {
-        gui::Color32::from_rgb(
-            c.r().saturating_sub(by),
-            c.g().saturating_sub(by),
-            c.b().saturating_sub(by),
-        )
-    };
-    if resp.is_pointer_button_down_on() {
-        fill = darker(fill, 40);
-    } else if resp.hovered() {
-        fill = darker(fill, 14);
-    }
-    let painter = ui.painter();
-    painter.rect_filled(rect, 16.0, fill);
-    if !accent {
-        painter.rect_stroke(
-            rect,
-            16.0,
-            v.widgets.inactive.bg_stroke,
-            gui::StrokeKind::Inside,
-        );
-    }
-    if resp.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            18.0,
-            v.selection.stroke,
-            gui::StrokeKind::Outside,
-        );
-    }
-    let icon_side = side * 0.42;
-    let icon_rect = gui::Rect::from_center_size(
-        gui::pos2(rect.center().x, rect.top() + side * 0.4),
-        gui::vec2(icon_side, icon_side),
-    );
-    icons::paint(painter, icon_rect, icon, fg);
-    painter.text(
-        gui::pos2(rect.center().x, rect.top() + side * 0.8),
-        gui::Align2::CENTER_CENTER,
-        label,
-        gui::FontId::proportional(17.0),
-        fg,
-    );
-    if let Some(n) = badge {
-        let c = gui::pos2(rect.right() - 20.0, rect.top() + 20.0);
-        painter.circle_filled(c, 13.0, gui::Color32::from_rgb(0xc0, 0x26, 0x26));
-        painter.text(
-            c,
-            gui::Align2::CENTER_CENTER,
-            n.to_string(),
-            gui::FontId::proportional(14.0),
-            gui::Color32::WHITE,
-        );
-    }
-    resp
-}
-
-/// The menu button: three painted lines (no font glyph), a 44 px tap target,
-/// accessible name "Menu".
-// Pixel positions of the three lines (drawing only, no money).
-#[allow(clippy::float_arithmetic)]
-fn menu_button(ui: &mut Ui) -> gui::Response {
-    let side = 44.0;
-    let (rect, resp) = ui.allocate_exact_size(gui::vec2(side, side), gui::Sense::click());
-    resp.widget_info(|| gui::WidgetInfo::labeled(gui::Role::Button, true, "Menu"));
-    let visuals = ui.style().interact(&resp);
-    let painter = ui.painter();
-    if resp.hovered() || resp.has_focus() {
-        painter.rect_filled(rect, 6, visuals.bg_fill);
-    }
-    let stroke = gui::Stroke::new(2.5, visuals.fg_stroke.color);
-    let (x0, x1) = (rect.left() + 12.0, rect.right() - 12.0);
-    for dy in [-7.0_f32, 0.0, 7.0] {
-        let y = rect.center().y + dy;
-        painter.line_segment([gui::pos2(x0, y), gui::pos2(x1, y)], stroke);
-    }
-    resp
-}
-
 fn summary(f: &ExpenseFields, photos: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     for v in [&f.date, &f.merchant, &f.amount].into_iter().flatten() {
         parts.push(v.clone());
     }
     if photos > 0 {
-        parts.push(format!(
-            "{photos} photo{}",
-            if photos == 1 { "" } else { "s" }
-        ));
+        parts.push(format!("{photos} photo{}", if photos == 1 { "" } else { "s" }));
     }
-    if parts.is_empty() {
-        "Expense".into()
-    } else {
-        parts.join(" · ")
-    }
+    if parts.is_empty() { "Expense".into() } else { parts.join(" · ") }
 }
 
 /// A picker from a published list (free text when nothing was published yet).
 fn pick(ui: &mut Ui, label: &str, value: &mut String, choices: &[String]) {
-    ui.label(format!("{label} (optional)"));
-    if choices.is_empty() {
-        ui.add(gui::TextEdit::singleline(value).desired_width(ui.available_width()));
-        return;
-    }
-    let shown = if value.is_empty() {
-        "None".to_owned()
-    } else {
-        value.clone()
-    };
-    gui::ComboBox::from_id_salt(label)
-        .selected_text(shown)
-        .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(value.is_empty(), "None").clicked() {
-                value.clear();
-            }
-            for c in choices {
-                if ui.selectable_label(value == c, c).clicked() {
-                    value.clone_from(c);
-                }
-            }
-        });
+    let caption = format!("{label} (optional)");
+    ui.caption(caption.clone());
+    ui.row(|ui| {
+        ui.next().grow();
+        if choices.is_empty() {
+            ui.field(&caption, value);
+            return;
+        }
+        let mut options = vec!["None".to_owned()];
+        options.extend(choices.iter().cloned());
+        let mut idx = if value.is_empty() { 0 } else { choices.iter().position(|c| c == value).map_or(usize::MAX, |i| i + 1) };
+        if ui.combo(&caption, &mut idx, &options).changed() {
+            *value = if idx == 0 { String::new() } else { options.get(idx).cloned().unwrap_or_default() };
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1821,36 +1685,24 @@ mod tests {
         assert_eq!(cleared.pair_reason, Some(msg::STORAGE_CLEARED));
     }
 
+    type Phone = mk_views::testing::PhoneHarness<CaptureApp<Fake>>;
+
     /// mobile-capture.md AT40: the title bar's first widget is the menu button
-    /// ("Menu"), left of the title; its menu opens below it, left-aligned.
+    /// ("Menu"), left of the title; its menu opens below it, left-aligned. Driven
+    /// in the real phone window (`PhoneWindow`) on Slint's testing backend.
     #[test]
     fn at40_menu_button_first_at_the_left() {
-        let app = paired_app(true);
-        let mut h = mk_gui_slint::testing::Harness::builder()
-            .with_size(gui::vec2(400.0, 800.0))
-            .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
+        let mut h = Phone::new(paired_app(true), 400.0, 800.0);
         h.run_steps(3);
         let menu = h.get_by_label("Menu").rect();
-        let title = h
-            .query_all_by_label_contains("MoneyKeep capture")
-            .map(|n| n.rect())
-            .next()
-            .unwrap();
-        assert!(
-            menu.max.x <= title.min.x,
-            "menu {menu:?} left of title {title:?}"
-        );
-        assert!(
-            (menu.center().y - title.center().y).abs() < 20.0,
-            "same row"
-        );
-        assert!(menu.width() >= 44.0 && menu.height() >= 44.0);
+        let title = h.query_all_by_label_contains("MoneyKeep capture").map(|n| n.rect()).next().unwrap();
+        assert!(menu.max.x <= title.min.x, "menu {menu:?} left of title {title:?}");
+        assert!((menu.center().y - title.center().y).abs() < 20.0, "same row");
+        assert!(menu.width() >= 44.0 && menu.height() >= 44.0, "{menu:?}");
         // Nothing sits left of the menu button in the title row.
         let left_of_menu = h
             .query_all_by_label_contains("")
-            .filter(|n| {
-                n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0
-            })
+            .filter(|n| n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0)
             .count();
         assert_eq!(left_of_menu, 0);
         h.get_by_label("Menu").click();
@@ -1858,6 +1710,11 @@ mod tests {
         let sign_out = h.get_by_label("Sign out").rect();
         assert!(sign_out.min.y >= menu.max.y - 1.0, "below the button");
         assert!((sign_out.min.x - menu.min.x).abs() < 16.0, "left-aligned");
+        // About: the phone's storage and the toolkit's notice (AboutSlint).
+        h.get_by_label("About this phone").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::STORAGE_KEPT).is_some());
+        assert!(h.query_by_label("About Slint").is_some());
     }
 
     /// mobile-capture.md revision 5, test 42: five tiles in a grid with their labels;
@@ -1871,18 +1728,10 @@ mod tests {
         app.form = Some(f);
         app.save_form(false);
         assert_eq!(app.outbox.items.len(), 1);
-        let mut h = mk_gui_slint::testing::Harness::builder()
-            .with_size(gui::vec2(400.0, 800.0))
-            .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
+        let mut h = Phone::new(app, 400.0, 800.0);
         h.run_steps(3);
-        let names = [
-            "Take photo",
-            "Choose photos",
-            "Enter expense",
-            "Outbox, 1 waiting",
-            "Sent",
-        ];
-        let rects: Vec<gui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        let names = ["Take photo", "Choose photos", "Enter expense", "Outbox, 1 waiting", "Sent"];
+        let rects: Vec<mk_views::testing::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
         // A grid of two columns on a phone: rows of two, tiles 120–160 px square.
         for r in &rects {
             assert!((120.0..=161.0).contains(&r.width()), "{r:?}");
@@ -1897,7 +1746,6 @@ mod tests {
         // The lists are not on the home screen.
         assert_eq!(h.query_all_by_label("Edit").count(), 0);
         assert!(h.query_by_label("Nothing sent yet.").is_none());
-        // The labels are painted text: no font glyph icons, just the tile names.
         h.get_by_label("Outbox, 1 waiting").click();
         h.run_steps(3);
         assert_eq!(h.query_all_by_label("Edit").count(), 1, "the outbox list");
@@ -1911,10 +1759,11 @@ mod tests {
         h.run_steps(3);
         assert!(h.query_by_label("Take photo").is_some());
         // Wider screens: three per row.
-        let (cols, side) = tile_layout(600.0);
-        assert_eq!(cols, 3);
-        assert!((120.0..=160.0).contains(&side));
-        assert_eq!(tile_layout(360.0).0, 2);
+        let wide = Phone::new(paired_app(false), 640.0, 800.0);
+        let r: Vec<mk_views::testing::Rect> =
+            ["Take photo", "Choose photos", "Enter expense"].iter().map(|n| wide.get_by_label(n).rect()).collect();
+        assert!((r[0].top() - r[2].top()).abs() < 1.0, "three in a row: {r:?}");
+        assert!((120.0..=161.0).contains(&r[0].width()));
     }
 
     #[test]

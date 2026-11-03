@@ -65,10 +65,9 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `crates/mk-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
 | `crates/mk-mcp` | MCP server over stdio (registry commands as tools) |
 | `crates/mk-watch` | Watched-folder importer shared by the CLI and the app (file IO, no UI) |
-| `crates/mk-gui` | Immediate-mode UI layer (layout, widgets, accessibility); no dependencies, no book access, no IO |
-| `crates/mk-gui-slint` | Shows `mk-gui` frames in a Slint window (Fluent style); test harness on Slint's testing backend |
-| `crates/mk-ui` | Views and widgets (drawn with Slint through `mk-gui`); talks to the book only through registry commands |
-| `apps/moneykeep-app` | Desktop app (Slint window): window, file dialogs, drag and drop, config, worker thread |
+| `crates/mk-ui` | The toolkit-free UI controller: application state, view models (plain Rust), formatting and registry command calls; no Slint, no book access, no IO |
+| `crates/mk-views` | The views: `.slint` files (Fluent style), MoneyKeep's own SVG icons and the glue that shows `mk-ui`'s view models in Slint windows (desktop and phone); test harness on Slint's testing backend; no business logic |
+| `apps/moneykeep-app` | Desktop app: creates the window from `mk-views`; file dialogs, drag and drop, config, worker thread |
 | `crates/mk-store` | SQLite schema, migrations, audit log |
 | `crates/mk-commands` | Command registry and built-in commands |
 | `xtask` | CI tasks and the layering check |

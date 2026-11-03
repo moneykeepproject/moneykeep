@@ -143,6 +143,13 @@ export component IconButton inherits Rectangle {
     }
 }
 
+// An icon button that selects a view (the Settings gear): a tab for screen readers.
+export component IconTab inherits IconButton {
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.checked;
+}
+
 // A selectable tab / navigation entry / chip.
 export component Chip inherits Rectangle {
     in property <string> text;

@@ -1,0 +1,76 @@
+// The phone capture app's window (ui-slint.md revision 2, mobile-capture.md): one
+// page at a time in a phone-width column, its dialogs, the menu overlay and
+// tooltips. The pages are built by the phone app with mk-ui's page builder, the
+// same components as the desktop draw them.
+
+import { ScrollView, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PageVm, DialogVm, E, Act, Keys } from "vm.slint";
+import { Overlay, MenuOverlay, TipBubble } from "widgets.slint";
+import { Sections, DialogView } from "blocks.slint";
+
+export component PhoneWindow inherits Window {
+    title: "MoneyKeep capture";
+    preferred-width: 390px;
+    preferred-height: 780px;
+    min-width: 280px;
+    min-height: 400px;
+    background: Theme.page;
+    default-font-size: Theme.body-size;
+    in property <PageVm> page;
+    in property <[DialogVm]> dialogs;
+    in property <int> focus-root: 0;
+    // 0 follow the system, 1 light, 2 dark (screenshots for review).
+    in property <int> theme-choice: 0;
+    changed theme-choice => { apply-theme(); }
+    function apply-theme() {
+        Theme.choice = theme-choice;
+        Palette.color-scheme = theme-choice == 1 ? ColorScheme.light : theme-choice == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    init => {
+        apply-theme();
+        keys.focus();
+    }
+    changed focus-root => { keys.focus(); }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape && Act.tip != "" {
+                Act.tip = "";
+                return accept;
+            }
+            if Act.key("\n" + Keys.name(e)) { return accept; }
+            reject
+        }
+        sv := ScrollView {
+            content-width: sv.visible-width;
+            content-height: max(col.preferred-height, sv.visible-height);
+            col := VerticalLayout {
+                width: sv.visible-width;
+                padding: Theme.s3;
+                spacing: Theme.s3;
+                alignment: start;
+                Sections {
+                    spacing: Theme.s3;
+                    sections: page.sections;
+                }
+            }
+        }
+        for d in dialogs: DialogView {
+            width: root.width;
+            height: root.height;
+            dialog: d;
+        }
+        MenuOverlay {
+            width: root.width;
+            height: root.height;
+            chosen(id, i) => {
+                let kind = Overlay.kind;
+                let text = Overlay.options[i];
+                Overlay.close();
+                Act.act(id, kind == 3 ? E.secondary : E.select, kind == 1 ? "=" + text : i);
+            }
+        }
+        TipBubble { area-width: root.width; area-height: root.height; }
+    }
+}

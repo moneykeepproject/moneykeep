@@ -106,6 +106,11 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
                 app.navigate(View::Settings);
             }
         }
+        ui.tip("About MoneyKeep");
+        if ui.icon_button("info", "About MoneyKeep", false).clicked() {
+            super::about::open(app);
+        }
+        // Calculator, Settings and Close book at the far right (revision 25).
         let calc_open = app.calc_open();
         ui.tip("Calculator");
         if ui
@@ -116,16 +121,12 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
         }
         let settings = matches!(current, View::Settings);
         ui.tip("Settings");
-        if ui.icon_button("gear-key", "Settings", settings).clicked() && !settings {
+        if ui.icon_tab("gear-key", "Settings", settings).clicked() && !settings {
             app.navigate(View::Settings);
         }
         ui.tip("Close book");
         if ui.icon_button("close-book", "Close book", false).clicked() {
             app.close_book();
-        }
-        ui.tip("About MoneyKeep");
-        if ui.icon_button("info", "About MoneyKeep", false).clicked() {
-            super::about::open(app);
         }
     });
 }

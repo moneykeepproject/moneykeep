@@ -721,15 +721,13 @@ pub fn start() {
         return;
     }
     let _ = js_sys::Reflect::set(&window, &flag, &JsValue::TRUE);
-    // Slint draws on the page's canvas (id "canvas").
-    let Ok(host) = mk_gui_slint::Host::new() else {
+    // Slint draws on the page's `<canvas id="canvas">`, as Slint's WebAssembly
+    // documentation (docs.slint.dev) sets the winit backend up in a browser. The
+    // window shows the pages the app builds; requests and timers advance on a
+    // Slint timer.
+    let app = crate::ui::CaptureApp::new(WebPlatform::new());
+    let Ok(view) = mk_views::phone::PhoneView::new(app) else {
         return;
     };
-    let mut app = crate::ui::CaptureApp::new(WebPlatform::new());
-    host.set_app(move |ui| {
-        gui::Frame::new()
-            .inner_margin(gui::Margin::same(12))
-            .show(ui, |ui| app.ui(ui));
-    });
-    let _ = host.run();
+    let _ = view.run(100);
 }

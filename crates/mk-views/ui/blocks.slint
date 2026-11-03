@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, BlockVm, K, E, Act, Keys } from "vm.slint";
-import { ItemView, ChartView, Tile } from "item.slint";
+import { ItemView, ChartView, Tile, ActionTile } from "item.slint";
 import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, VBar } from "widgets.slint";
 
 
@@ -481,7 +481,27 @@ export component SectionView inherits VerticalLayout {
             }
         }
     }
-    if section.kind == 3: Rectangle {
+    // Square action tiles (the phone): 2 per row on phones, 3 from 480 px, each
+    // 120–160 px.
+    property <bool> square: section.kind == 3 && section.rows.length > 0 && section.rows[0].items.length > 0 && section.rows[0].items[0].kind == K.action-tile;
+    if section.kind == 3 && square: Rectangle {
+        property <length> gap: 12px;
+        property <int> cols: self.width >= 480px ? 3 : 2;
+        property <length> side: max(120px, min(160px, (self.width - gap * (cols - 1)) / cols));
+        property <int> count: section.rows[0].items.length;
+        min-width: 2 * 120px + gap;
+        min-height: Math.ceil(count / cols) * (side + gap) - gap;
+        accessible-role: list;
+        accessible-label: section.title;
+        for t[i] in section.rows[0].items: ActionTile {
+            x: Math.mod(i, cols) * (side + gap);
+            y: Math.floor(i / cols) * (side + gap);
+            width: side;
+            height: side;
+            item: t;
+        }
+    }
+    if section.kind == 3 && !square: Rectangle {
         property <length> tile-w: 168px;
         property <length> tile-h: 176px;
         property <length> gap: Theme.s4;
@@ -796,9 +816,17 @@ export component DialogView inherits Rectangle {
             reject
         }
     }
+    // Anchored by its top edge: the dialog does not move as its content grows or
+    // shrinks (app-desktop.md revision 10b).
+    property <length> top: max(16px, min(72px, root.height * 0.06));
     panel := Card {
         width: min(dialog.width > 0 ? dialog.width : 480px, root.width - 32px);
-        height: min(dl.preferred-height, root.height - 48px);
+        y: top;
+        // The dialog's group (what is behind it is out of reach; the title above
+        // names it).
+        accessible-role: groupbox;
+        accessible-id: "dialog|" + dialog.id;
+        height: min(dl.preferred-height, root.height - top - 24px);
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 8px;
         dl := VerticalLayout {

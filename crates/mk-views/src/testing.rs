@@ -76,7 +76,7 @@ fn role_of_tag(tag: &str) -> Role {
         "switch" => Role::Switch,
         "radio" => Role::RadioButton,
         "combo" => Role::ComboBox,
-        "tab" | "railtab" => Role::Tab,
+        "tab" | "railtab" | "icontab" => Role::Tab,
         "menuitem" => Role::MenuItem,
         "menucheck" => Role::MenuItemCheckBox,
         "option" | "suggestion" => Role::ListBoxOption,
@@ -93,6 +93,15 @@ fn role_of_tag(tag: &str) -> Role {
         "titlebar" => Role::TitleBar,
         _ => Role::Unknown,
     }
+}
+
+/// Whether an element of role `have` answers a query for `want`. The old toolkit
+/// exposed the entries of drop-down lists and menus, and clickable table rows, as
+/// buttons; tests written then ask for buttons.
+fn role_fits(want: Role, have: Role) -> bool {
+    want == have
+        || (want == Role::Button
+            && matches!(have, Role::MenuItem | Role::MenuItemCheckBox | Role::ListBoxOption | Role::Row | Role::ListItem))
 }
 
 fn role_of_slint(r: Option<i_slint_backend_testing::AccessibleRole>) -> Role {
@@ -536,7 +545,7 @@ impl Harness {
             .into_iter()
             .filter_map(|n| {
                 // Icon buttons and rail tabs draw a picture, not text.
-                if matches!(n.tag.as_str(), "iconbutton" | "railtab" | "toggle") {
+                if matches!(n.tag.as_str(), "iconbutton" | "icontab" | "railtab" | "toggle") {
                     return Some(Shape { kind: "image", text: n.label.clone(), rect: n.rect, size: 14.0, elided: false });
                 }
                 let kind = match n.role {
@@ -564,7 +573,29 @@ impl Harness {
                     elided: false,
                 })
             })
+            .collect::<Vec<Shape>>();
+        // Texts drawn inside other elements (a tile's name under its square, the
+        // letter in it) that are not already counted by an element of that name.
+        let mut shapes = shapes;
+        let inner: Vec<Shape> = ElementQuery::from_root(self.views.window())
+            .match_descendants()
+            .match_type_name("Text")
+            .find_all()
+            .into_iter()
+            .filter_map(|el| {
+                let label = el.accessible_label()?.to_string();
+                if label.trim().is_empty() {
+                    return None;
+                }
+                let p = el.absolute_position();
+                let sz = el.size();
+                let rect = Rect { min: pos2(p.x, p.y), max: pos2(p.x + sz.width, p.y + sz.height) };
+                let c = rect.center();
+                let counted = shapes.iter().any(|s| s.text == label && s.rect.expand(1.0).contains(c));
+                (!counted && sz.width > 1.0).then(|| Shape { kind: "text", text: label, rect, size: 14.0, elided: false })
+            })
             .collect();
+        shapes.extend(inner);
         Output {
             shapes,
             copied: self.views.app().copied_so_far(),
@@ -880,6 +911,19 @@ impl Harness {
                 el,
             });
         }
+        // A dialog is modal: what is behind it is out of reach (as a screen reader
+        // treats a modal dialog), except the menus and tooltips over it and the
+        // floating calculator.
+        let top = out.iter().filter(|f| f.tag == "dialog").map(|f| f.rect).last();
+        out.retain(|f| f.tag != "dialog");
+        if let Some(d) = top {
+            out.retain(|f| {
+                d.expand(1.0).contains_rect(f.rect)
+                    || matches!(f.tag.as_str(), "menuitem" | "menucheck" | "option" | "suggestion" | "tooltip" | "titlebar" | "guide")
+                    || f.item.starts_with("calc/")
+                    || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect))
+            });
+        }
         out
     }
 
@@ -887,7 +931,7 @@ impl Harness {
         let found = |h: &Harness| -> bool {
             h.nodes().iter().any(|n| {
                 let ok = if contains { n.label.contains(label) } else { n.label == label };
-                ok && role.is_none_or(|r| n.role == r)
+                ok && role.is_none_or(|r| role_fits(r, n.role))
             })
         };
         if !found(self) {
@@ -903,7 +947,7 @@ impl Harness {
                 } else {
                     n.label == label
                 };
-                ok && role.is_none_or(|r| n.role == r)
+                ok && role.is_none_or(|r| role_fits(r, n.role))
             })
             .collect();
         // Like AccessKit's labelled-by (and testing-library's getByLabelText): a
@@ -1046,7 +1090,7 @@ impl Harness {
         self.matching(label, false, Some(role)).into_iter()
     }
     pub fn query_all_by_role(&self, role: Role) -> impl Iterator<Item = Node<'_>> {
-        self.nodes().into_iter().filter(move |n| n.role == role)
+        self.nodes().into_iter().filter(move |n| role_fits(role, n.role))
     }
     #[track_caller]
     pub fn get_by_role(&self, role: Role) -> Node<'_> {
@@ -1267,5 +1311,146 @@ impl Node<'_> {
     /// Bring the element into view (a no-op: elements are found off screen too).
     pub fn scroll_to_me(&self) {
         let _ = ComponentHandle::window(self.harness.views.window());
+    }
+}
+
+// ----- the phone window -------------------------------------------------------------------
+
+/// A harness over the phone window (`PhoneWindow`) on Slint's testing backend: the
+/// phone app's screens found by accessible name, clicked like a finger would.
+pub struct PhoneHarness<A: crate::phone::PageApp + 'static> {
+    view: crate::phone::PhoneView<A>,
+    step_ms: u64,
+}
+
+impl<A: crate::phone::PageApp + 'static> std::fmt::Debug for PhoneHarness<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhoneHarness")
+    }
+}
+
+/// An element of the phone window.
+#[derive(Clone)]
+pub struct PhoneNode {
+    el: ElementHandle,
+    window: slint::Weak<crate::sl::PhoneWindow>,
+    pub label: String,
+    rect: Rect,
+}
+
+impl std::fmt::Debug for PhoneNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} at {:?}", self.label, self.rect)
+    }
+}
+
+impl PhoneNode {
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+    /// Tap it: its default action, or a press at its centre for a plain text.
+    pub fn click(&self) {
+        if self.el.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text) {
+            if let Some(w) = self.window.upgrade() {
+                let c = self.rect.center();
+                let p = LogicalPosition::new(c.x, c.y);
+                let win = w.window();
+                win.dispatch_event(WindowEvent::PointerMoved { position: p });
+                win.dispatch_event(WindowEvent::PointerPressed { position: p, button: PointerEventButton::Left });
+                win.dispatch_event(WindowEvent::PointerReleased { position: p, button: PointerEventButton::Left });
+            }
+            return;
+        }
+        self.el.invoke_accessible_default_action();
+    }
+}
+
+impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
+    /// A phone window `width` × `height` over `app`.
+    pub fn new(app: A, width: f32, height: f32) -> Self {
+        init();
+        let view = crate::phone::PhoneView::new(app).expect("the testing backend creates windows");
+        view.window().window().set_size(slint::LogicalSize::new(width, height));
+        view.show().expect("the testing backend shows windows");
+        let mut h = PhoneHarness { view, step_ms: 250 };
+        h.run_steps(2);
+        h
+    }
+
+    pub fn view(&self) -> &crate::phone::PhoneView<A> {
+        &self.view
+    }
+
+    /// One step: time passes, the app ticks, the window updates.
+    pub fn step(&mut self) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(self.step_ms));
+        self.view.tick();
+        slint::platform::update_timers_and_animations();
+        let _ = ElementQuery::from_root(self.view.window()).match_descendants().find_all();
+        slint::platform::update_timers_and_animations();
+    }
+
+    pub fn run_steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.step();
+        }
+    }
+
+    /// Every named, visible element.
+    pub fn nodes(&self) -> Vec<PhoneNode> {
+        let weak = self.view.window().as_weak();
+        let mut seen = std::collections::HashSet::new();
+        ElementQuery::from_root(self.view.window())
+            .match_descendants()
+            .match_predicate(|e| {
+                // MoneyKeep's elements (the std-widgets' inner texts are not counted).
+                e.accessible_label().is_some_and(|l| !l.is_empty())
+                    && e.accessible_id().is_some_and(|i| i.contains('|'))
+            })
+            .find_all()
+            .into_iter()
+            .filter(|el| {
+                let key = format!("{:?}/{:?}/{:?}", el.accessible_id(), el.absolute_position(), el.size());
+                seen.insert(key)
+            })
+            .map(|el| {
+                let p = el.absolute_position();
+                let sz = el.size();
+                PhoneNode {
+                    label: el.accessible_label().map(|s| s.to_string()).unwrap_or_default(),
+                    rect: Rect { min: pos2(p.x, p.y), max: pos2(p.x + sz.width, p.y + sz.height) },
+                    el,
+                    window: weak.clone(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn query_all_by_label(&self, label: &str) -> impl Iterator<Item = PhoneNode> {
+        self.nodes().into_iter().filter(move |n| n.label == label).collect::<Vec<_>>().into_iter()
+    }
+
+    pub fn query_all_by_label_contains(&self, part: &str) -> impl Iterator<Item = PhoneNode> {
+        let part = part.to_owned();
+        self.nodes().into_iter().filter(move |n| n.label.contains(&part)).collect::<Vec<_>>().into_iter()
+    }
+
+    /// The one element named `label` (a control wins over a text naming it).
+    pub fn query_by_label(&self, label: &str) -> Option<PhoneNode> {
+        let mut v: Vec<PhoneNode> = self.query_all_by_label(label).collect();
+        if v.len() > 1 {
+            v.retain(|n| n.el.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Text));
+        }
+        v.into_iter().next()
+    }
+
+    #[track_caller]
+    pub fn get_by_label(&self, label: &str) -> PhoneNode {
+        self.query_by_label(label).unwrap_or_else(|| {
+            panic!(
+                "No element named {label:?}; names: {:?}",
+                self.nodes().iter().map(|n| n.label.clone()).collect::<Vec<_>>()
+            )
+        })
     }
 }

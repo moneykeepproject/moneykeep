@@ -166,7 +166,7 @@ impl App {
         if self.module_on("investments")
             && let Ok(h) = self
                 .backend
-                .invoke("investment.holdings", json!({"today": self.today()}))
+                .invoke("inv.holdings", json!({"as_of": self.today()}))
         {
             data.list.retain(|a| a.str("subtype") != "security");
             for acc in h.list("accounts") {

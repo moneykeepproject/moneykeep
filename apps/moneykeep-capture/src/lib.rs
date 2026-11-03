@@ -1,6 +1,8 @@
 //! MoneyKeep phone capture client (mobile-capture.md "WASM client").
 //!
-//! A web app for phones drawn with Slint (ui-slint.md, through mk-gui): pair once with a code from the desktop, then
+//! A web app for phones drawn with Slint (ui-slint.md revision 2: real `.slint`
+//! screens from mk-views' `PhoneWindow`, pages built with mk-ui's page builder):
+//! pair once with a code from the desktop, then
 //! photograph receipts or enter expenses. Everything is saved on the phone first (the
 //! outbox) and sent to the page's own origin (`/api/*`: the capture server serves
 //! this app and its API on one address), so it works offline and never duplicates.
@@ -9,10 +11,6 @@
 //! layer (`web`) builds for `wasm32-unknown-unknown`, or natively with the
 //! `web-check` feature for type checking.
 
-// The immediate-mode UI layer over Slint, under a short name.
-extern crate mk_gui as gui;
-
-pub mod icons;
 pub mod legacy;
 pub mod outbox;
 pub mod photo;

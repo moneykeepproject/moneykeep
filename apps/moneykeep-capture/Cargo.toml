@@ -18,13 +18,13 @@ path = "src/main.rs"
 [dependencies]
 mk-capture-api.workspace = true
 base64.workspace = true
-mk-gui.workspace = true
+# The screens: built with mk-ui's page builder, drawn by mk-views' PhoneWindow.
+mk-ui.workspace = true
+mk-views.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Browser bindings, optional on native builds: the `web-check` feature compiles the
 # browser layer natively for type checking when the wasm32 target is unavailable.
-# The Slint window, for the browser layer.
-mk-gui-slint = { workspace = true, optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
@@ -38,7 +38,6 @@ web-sys = { version = "0.3", optional = true, features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-mk-gui-slint.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
@@ -52,11 +51,13 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [dev-dependencies]
-# mobile-capture.md AT40: the title bar checked through the accessibility tree.
-mk-gui-slint = { workspace = true, features = ["testing"] }
+# mobile-capture.md AT40, 42–43: the phone window driven on Slint's testing backend.
+mk-views = { workspace = true, features = ["testing"] }
+# The review screenshots (examples/phone_screens.rs).
+png.workspace = true
 
 [features]
-web-check = ["dep:mk-gui-slint", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
+web-check = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
 
 [lints]
 workspace = true

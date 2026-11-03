@@ -136,9 +136,10 @@ fn app_desktop_at149_icon_buttons_with_names_and_tooltips() {
         (Role::Button, "Close book"),
     ] {
         let r = control(&h, role, name).rect();
-        // Small icon buttons, all the same size, about one text line high.
+        // Small icon buttons, all the same size, one control high (32 points on
+        // the Slint 8-pixel grid; the old toolkit's were a text line high).
         assert!(
-            (r.width() - r.height()).abs() < 1.0 && r.height() < 30.0,
+            (r.width() - r.height()).abs() < 1.0 && r.height() <= 32.5,
             "{name}: {r:?}"
         );
     }

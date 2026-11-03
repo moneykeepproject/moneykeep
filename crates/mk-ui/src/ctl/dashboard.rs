@@ -1133,7 +1133,7 @@ pub(crate) fn list_pane(app: &mut App, ui: &mut Ui) -> bool {
                 None => ui.icon_image("tiles"),
             }
             ui.next().grow();
-            ui.label(name.clone());
+            ui.quiet().label(name.clone());
             if d.at("startup").as_bool() == Some(true) {
                 ui.named("Startup dashboard").tip("Opens when the book opens");
                 ui.icon_image("star-filled");

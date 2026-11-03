@@ -158,6 +158,20 @@ fn shots() -> Vec<Shot> {
             }),
         ),
         (
+            "popup",
+            Box::new(|a: &mut App| {
+                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+                a.key("", "ctrl+n");
+            }),
+        ),
+        (
+            "calculator",
+            Box::new(|a: &mut App| {
+                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+                a.act("top/Calculator", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
             "about",
             Box::new(|a: &mut App| a.act("top/About MoneyKeep", mk_ui::ctl::Ev::Click, "")),
         ),

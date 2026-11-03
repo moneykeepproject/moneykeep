@@ -23,6 +23,7 @@ const RENAMED: &[&str] = &[
     "Light",
     "ChartView",
     "Tile",
+    "ActionTile",
 ];
 
 fn is_ident(c: char) -> bool {

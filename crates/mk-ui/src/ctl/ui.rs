@@ -73,6 +73,9 @@ pub enum Kind {
     MenuCheck = 32,
     /// Several items in one table cell (`children`).
     Group = 33,
+    /// A square action tile (the phone's home screen): `icon` over `text` on
+    /// `color`, a count badge from `number`.
+    ActionTile = 34,
 }
 
 /// Text colour / emphasis.
@@ -527,6 +530,7 @@ pub struct Next {
     error: Option<String>,
     id: Option<String>,
     icon: Option<String>,
+    quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,6 +566,38 @@ pub struct Ui {
     in_toolbar: bool,
     /// The serial a focus or select request made while building gets.
     pub(crate) focus_serial: i32,
+}
+
+/// Builds pages for an app outside the desktop controller (the phone app),
+/// keeping focus and select-all requests from one build to the next.
+#[derive(Debug, Default)]
+pub struct PageBuilder {
+    serial: i32,
+    focus_want: Option<(String, i32)>,
+    select_want: Option<(String, i32)>,
+}
+
+impl PageBuilder {
+    /// Build a page with `f`, answering `action` on the way; returns the page and
+    /// whether the action was answered.
+    pub fn build(&mut self, action: Option<Action>, f: impl FnOnce(&mut Ui)) -> (Page, bool) {
+        let acting = action.is_some();
+        let mut ui = Ui::new(action);
+        ui.want_focus(self.focus_want.clone());
+        ui.want_select(self.select_want.clone());
+        ui.focus_serial = self.serial + 1;
+        f(&mut ui);
+        let used = acting && !ui.acting();
+        if let Some(id) = ui.focus_requests.last().cloned() {
+            self.serial += 1;
+            self.focus_want = Some((id, self.serial));
+        }
+        if let Some(id) = ui.select_requests.last().cloned() {
+            self.serial += 1;
+            self.select_want = Some((id, self.serial));
+        }
+        (ui.finish(), used)
+    }
 }
 
 impl Ui {
@@ -657,21 +693,7 @@ impl Ui {
         }
     }
 
-    fn push_row(&mut self, mut row: Row) {
-        // A list entry's own texts are part of its accessible name (like a
-        // selectable label): they are not read a second time.
-        if row.kind == RowKind::List && !row.label.is_empty() {
-            for it in &mut row.items {
-                if matches!(it.kind, Kind::Text | Kind::Caption | Kind::Amount)
-                    && it.id.is_empty()
-                    && it.label.is_empty()
-                    && !it.text.is_empty()
-                    && row.label.contains(it.text.as_str())
-                {
-                    it.id = QUIET.to_owned();
-                }
-            }
-        }
+    fn push_row(&mut self, row: Row) {
         if self.section.is_none() {
             self.sections().push(Section::default());
             let n = self.sections().len();
@@ -1233,6 +1255,12 @@ impl Ui {
         self
     }
     /// Tooltip / accessible description of the next item.
+    /// The next text is part of its row's accessible name (a list entry's own
+    /// label): drawn, not read a second time.
+    pub fn quiet(&mut self) -> &mut Self {
+        self.next.quiet = true;
+        self
+    }
     pub fn tip(&mut self, text: impl Into<String>) -> &mut Self {
         let t = text.into();
         if !t.is_empty() {
@@ -1335,6 +1363,9 @@ impl Ui {
         }
         if let Some(i) = next.icon {
             item.icon = i;
+        }
+        if next.quiet && !interactive {
+            QUIET.clone_into(&mut item.id);
         }
         let resp = if interactive {
             let base = if let Some(id) = next.id {
@@ -1504,6 +1535,21 @@ impl Ui {
             true,
         )
     }
+    /// An icon button that selects a view, like a navigation tab (the Settings
+    /// gear): exposed as a tab with its selected state.
+    pub fn icon_tab(&mut self, icon: &str, name: &str, selected: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::IconButton,
+                icon: icon.to_owned(),
+                label: name.to_owned(),
+                value: "tab".to_owned(),
+                checked: selected,
+                ..Item::default()
+            },
+            true,
+        )
+    }
     /// A plain icon.
     pub fn icon_image(&mut self, icon: &str) {
         self.push(
@@ -1640,8 +1686,10 @@ impl Ui {
             },
             true,
         );
+        let mut resp = resp;
         if resp.clicked {
             *on = !*on;
+            resp.changed = true;
             if let Some(it) = self.last_item() {
                 it.checked = *on;
             }
@@ -1659,8 +1707,10 @@ impl Ui {
             },
             true,
         );
+        let mut resp = resp;
         if resp.clicked {
             *on = !*on;
+            resp.changed = true;
             if let Some(it) = self.last_item() {
                 it.checked = *on;
             }

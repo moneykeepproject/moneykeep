@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark } from "widgets.slint";
+import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark } from "widgets.slint";
 // @leaf-import
 
 // Hover text: show the description of whatever the pointer rests on.
@@ -304,9 +304,10 @@ component DropDown inherits Rectangle {
 // A button opening a menu.
 component MenuButton inherits Rectangle {
     in property <ItemVm> item;
-    min-width: lay.min-width;
-    preferred-width: lay.preferred-width;
-    min-height: Theme.control-height;
+    // `width`: a larger tap target (the phone's 44 px menu button), square.
+    min-width: max(lay.min-width, item.width);
+    preferred-width: max(lay.preferred-width, item.width);
+    min-height: max(Theme.control-height, item.width);
     border-radius: Theme.radius-small;
     background: item.checked ? Theme.accent-soft : ta.pressed ? Theme.pressed : ta.has-hover || (Overlay.open && Overlay.id == item.id) ? Theme.hover : transparent;
     accessible-role: button;
@@ -507,6 +508,74 @@ export component ChartView inherits VerticalLayout {
 
 // A book or feature tile: a coloured square with a letter, symbol or picture, the
 // name centred under it.
+// A square action tile (the phone's home screen, mobile-capture.md revision 5): a
+// rounded square in its colour, a large icon above a short label, darker while
+// pressed, a count badge at the top right.
+export component ActionTile inherits Rectangle {
+    in property <ItemVm> item;
+    border-radius: 16px;
+    background: ta.pressed ? item.color.darker(0.3) : ta.has-hover ? item.color.darker(0.1) : item.color;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: item.label != "" ? item.label : item.text;
+    accessible-id: "tile|" + item.id;
+    accessible-enabled: item.enabled;
+    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    Icon {
+        name: item.icon;
+        x: (parent.width - self.width) / 2;
+        y: parent.height * 0.4 - self.height / 2;
+        width: parent.width * 0.42;
+        height: self.width;
+        tint: #ffffff;
+    }
+    Text {
+        y: parent.height * 0.8 - self.height / 2;
+        width: parent.width;
+        text: item.text;
+        color: #ffffff;
+        font-size: 17px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+    if item.number > 0: Rectangle {
+        x: parent.width - 33px;
+        y: 7px;
+        width: max(26px, count.preferred-width + 10px);
+        height: 26px;
+        border-radius: 13px;
+        background: #c02626;
+        count := Text {
+            text: item.number;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: -3px; y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 19px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); Act.act(item.id, E.click, ""); }
+    }
+}
+
 export component Tile inherits Rectangle {
     in property <ItemVm> item;
     width: 168px;
@@ -554,6 +623,24 @@ export component Tile inherits Rectangle {
                         color: item.value == "+" ? Theme.accent : #ffffff;
                         font-size: 40px;
                         font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+                // A count (the phone's Outbox tile).
+                if item.number > 0: Rectangle {
+                    x: parent.width / 2 + 30px;
+                    y: 0px;
+                    width: max(26px, badge-text.preferred-width + 12px);
+                    height: 26px;
+                    border-radius: 13px;
+                    background: Theme.dark ? #f06a5f : #c02626;
+                    badge-text := Text {
+                        text: item.number;
+                        color: #ffffff;
+                        font-size: Theme.caption-size;
+                        font-weight: 700;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         accessible-role: none;
@@ -821,7 +908,7 @@ export component ItemView inherits VerticalLayout {
         aid: "menucheck|" + item.id;
         clicked => { Act.act(item.id, E.click, ""); }
     }
-    if item.kind == K.icon-button: IconButton {
+    if item.kind == K.icon-button && item.value != "tab": IconButton {
         icon: item.icon;
         name: name;
         tip: item.desc != "" ? item.desc : name;
@@ -829,6 +916,17 @@ export component ItemView inherits VerticalLayout {
         checked: item.checked;
         checkable: item.checked || item.value == "toggle";
         aid: "iconbutton|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    // An icon that selects a view (the Settings gear): a tab with its state.
+    if item.kind == K.icon-button && item.value == "tab": IconTab {
+        icon: item.icon;
+        name: name;
+        tip: item.desc != "" ? item.desc : name;
+        enabled: item.enabled;
+        checked: item.checked;
+        checkable: true;
+        aid: "icontab|" + item.id;
         clicked => { Act.act(item.id, E.click, ""); }
     }
     if item.kind == K.icon && item.label == "": Icon { name: item.icon; tint: Theme.tone(item.tone); }

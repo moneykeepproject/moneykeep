@@ -76,10 +76,11 @@ const RULES: &[(&str, &[&str])] = &[
         "moneykeep-server",
         &["mk-capture-api", "mk-core", "mk-import"],
     ),
-    // Phone capture web client (wasm32): the shared API crate only.
+    // Phone capture web client (wasm32): the shared API crate, mk-ui's page builder
+    // and mk-views' phone window (ui-slint.md revision 2).
     (
         "moneykeep-capture",
-        &["mk-capture-api", "mk-gui", "mk-gui-slint"],
+        &["mk-capture-api", "mk-ui", "mk-views"],
     ),
     ("xtask", &[]),
 ];

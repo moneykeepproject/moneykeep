@@ -533,7 +533,7 @@ export component SectionView inherits VerticalLayout {
     }
     if section.kind == 3 && !square: Rectangle {
         property <length> tile-w: Theme.narrow ? 140px : 168px;
-        property <length> tile-h: Theme.narrow ? 148px : 176px;
+        property <length> tile-h: Theme.narrow ? 152px : 176px;
         property <length> gap: Theme.narrow ? Theme.s2 : Theme.s4;
         property <int> cols: max(1, Math.floor((self.width + gap) / (tile-w + gap)));
         property <int> count: section.rows.length > 0 ? section.rows[0].items.length : 0;

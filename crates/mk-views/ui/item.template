@@ -201,10 +201,23 @@ component MultiField inherits VerticalLayout {
     property <string> model-text: item.value;
     property <int> model-focus: item.focus;
     spacing: 2px;
-    te := TextEdit {
+    // `number` 1: a single paragraph where Enter saves (Settings → Book,
+    // Description) instead of starting a new line.
+    FocusScope {
         min-width: item.width > 0 ? item.width : 240px;
         min-height: 72px;
         horizontal-stretch: item.grow ? 1 : 0;
+        focus-on-click: false;
+        capture-key-pressed(e) => {
+            if item.number == 1 && e.text == Key.Return && !e.modifiers.shift {
+                Act.act(item.id, E.enter, te.text);
+                return accept;
+            }
+            reject
+        }
+    te := TextEdit {
+        width: 100%;
+        height: 100%;
         text: item.value;
         placeholder-text: item.placeholder;
         enabled: item.enabled;
@@ -214,6 +227,7 @@ component MultiField inherits VerticalLayout {
         accessible-description: item.desc;
         edited(t) => { Act.act(item.id, E.edit, t); }
         changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+    }
     }
     if item.error != "": Text {
         text: item.error;
@@ -583,7 +597,7 @@ export component Tile inherits Rectangle {
     // Smaller in a narrow window (large text), so more fit on a line.
     property <length> square: Theme.narrow ? 72px : 96px;
     width: Theme.narrow ? 140px : 168px;
-    height: Theme.narrow ? 148px : 176px;
+    height: Theme.narrow ? 152px : 176px;
     accessible-role: button;
     accessible-label: item.label != "" ? item.label : item.text;
     accessible-description: item.desc;
@@ -614,7 +628,9 @@ export component Tile inherits Rectangle {
                         height: 100%;
                         source: item.picture;
                         image-fit: cover;
-                        accessible-role: none;
+                        // Part of the tile (its name is the tile's own name).
+                        accessible-role: image;
+                        accessible-label: "Book picture";
                     }
                     if !item.has-picture && item.icon != "": Icon {
                         name: item.icon;
@@ -629,7 +645,7 @@ export component Tile inherits Rectangle {
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
-                        accessible-role: none;
+                        accessible-role: text;
                     }
                 }
                 // A count (the phone's Outbox tile).
@@ -675,7 +691,7 @@ export component Tile inherits Rectangle {
                 wrap: word-wrap;
                 overflow: elide;
                 height: 40px;
-                accessible-role: none;
+                accessible-role: text;
             }
         }
     }
@@ -706,7 +722,10 @@ export component Tile inherits Rectangle {
             }
             reject
         }
+        changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
     }
+    property <int> model-focus: item.focus;
+    changed model-focus => { if model-focus > 0 { fs.focus(); } }
     Rectangle {
         border-radius: Theme.radius;
         border-width: fs.has-focus ? 2px : 0px;

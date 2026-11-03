@@ -834,7 +834,12 @@ fn text_field(
     let mut text = pdraft(app, field).unwrap_or_else(|| current.to_owned());
     ui.next().width(if limit <= 2 { 56 } else { 320 });
     let resp = if multiline {
-        ui.multiline(label, &mut text)
+        let r = ui.multiline(label, &mut text);
+        // One paragraph: Enter saves (app-desktop.md revision 26).
+        if let Some(it) = ui.last() {
+            it.number = 1;
+        }
+        r
     } else {
         ui.field(label, &mut text)
     };

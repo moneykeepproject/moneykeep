@@ -885,6 +885,17 @@ impl Ui {
             item.focusable = true;
         }
         let focused = self.ctx.memory(|m| m.focused() == Some(id));
+        // The focused widget is scrolled into view (keyboard users, fields reached
+        // by Tab or focused by the program).
+        if focused
+            && (item.focusable || matches!(item.kind, ItemKind::LineEdit | ItemKind::TextEdit))
+            && !self.clip.expand(1.0).contains_rect(rect)
+            && self.clip.is_positive()
+        {
+            self.ctx
+                .with(|c| c.mem.rects.insert(Id::new("mk-gui-scroll-to"), rect));
+            self.ctx.request_repaint();
+        }
         if focused && clickable && item.enabled {
             let accent = self.style.visuals.selection.stroke.color;
             self.painter.rect_stroke(

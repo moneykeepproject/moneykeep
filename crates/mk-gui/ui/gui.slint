@@ -130,6 +130,7 @@ component ItemView inherits Rectangle {
         width: parent.width; height: parent.height; it: it; mono-family: mono-family;
         accessible-role: text; accessible-label: it.label; accessible-id: it.wid;
         accessible-description: it.description;
+        accessible-action-default => { if it.click && it.enabled { act(it.h, 0, 0, 0); } }
         if it.click || it.hover: Hit { it: it; act(h, w, a, b) => { act(h, w, a, b); } }
     }
     if it.kind == 16: Label {
@@ -221,6 +222,15 @@ component ItemView inherits Rectangle {
         init => { if self.model-focus > 0 { self.focus(); } }
         changed has-focus => { act(it.h, self.has-focus ? 9 : 10, 0, 0); }
         edited(t) => { edited(it.h, t); }
+        // Enter, Escape and Tab are seen by the UI code too (Enter still makes a
+        // new line).
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Escape || e.text == Key.Tab || e.text == Key.Backtab {
+                key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta, true);
+            }
+            if e.text == Key.Tab || e.text == Key.Backtab || e.text == Key.Escape { return accept; }
+            reject
+        }
     }
     // 6: check box
     if it.kind == 6: CheckBox {

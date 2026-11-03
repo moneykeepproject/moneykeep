@@ -1,0 +1,1647 @@
+//! The view-model builder (ui-slint.md revision 2).
+//!
+//! Screens describe themselves as plain data: pages of sections (cards, tables,
+//! tile grids), rows and items (texts, buttons, fields, …). The `.slint` views in
+//! `mk-views` show that data with Slint's layouts and Fluent widgets, and report
+//! what the user did as an [`Action`] (an item id, what happened, and a value).
+//!
+//! A screen is one function over the application state and a [`Ui`]. The
+//! controller runs it twice per user action: once with the action, where the item
+//! the action names answers `clicked()` / `changed()` and the function does what
+//! the action means, and once without, to build the fresh view model. Item ids are
+//! the scope plus the item's label (with a counter for repeats), so the same state
+//! always yields the same ids.
+//!
+//! Nothing here knows about Slint; it is plain Rust, tested natively.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What an item is. The numbers are shared with `mk-views` (`ui/vm.slint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum Kind {
+    #[default]
+    Text = 0,
+    Title = 1,
+    Subtitle = 2,
+    Caption = 3,
+    Button = 4,
+    Primary = 5,
+    Link = 6,
+    Field = 7,
+    Password = 8,
+    Multiline = 9,
+    Check = 10,
+    Radio = 11,
+    Combo = 12,
+    /// A navigation or section tab (selectable).
+    Tab = 13,
+    /// A selectable chip / toggle button.
+    Toggle = 14,
+    /// An icon button (`icon` names the drawing).
+    IconButton = 15,
+    Separator = 16,
+    Spacer = 17,
+    Progress = 18,
+    Image = 19,
+    /// An amount: number font, right-aligned.
+    Amount = 20,
+    /// A button opening a menu of `options`.
+    Menu = 21,
+    /// A small coloured label.
+    Badge = 22,
+    /// A switch (on/off).
+    Switch = 23,
+    /// A book tile (start screen) or a feature tile.
+    Tile = 24,
+    /// A chart (`chart` holds its drawing).
+    Chart = 25,
+    /// A plain icon (not clickable).
+    Icon = 26,
+    /// A text field with suggestions below it (`options`).
+    Suggest = 27,
+    /// A list entry (whole-row click target).
+    ListItem = 28,
+    /// Slint's AboutSlint widget.
+    AboutSlint = 29,
+    /// A status light (phone capture).
+    Light = 30,
+    /// A slider (`value` holds the number).
+    Slider = 31,
+    /// A menu item with a check mark (the Features menu).
+    MenuCheck = 32,
+}
+
+/// Text colour / emphasis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum Tone {
+    #[default]
+    Normal = 0,
+    Secondary = 1,
+    Error = 2,
+    Success = 3,
+    Warning = 4,
+    Accent = 5,
+    /// Amount decreases (negative numbers).
+    Decrease = 6,
+    /// Amount increases.
+    Increase = 7,
+}
+
+/// Horizontal alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum Align {
+    #[default]
+    Left = 0,
+    Center = 1,
+    Right = 2,
+}
+
+/// An RGBA picture (tile pictures, receipts, logos).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// Row-major RGBA, 4 bytes per pixel.
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}x{})", self.width, self.height)
+    }
+}
+
+/// A chart drawing in a 1000 × 1000 view box: filled and stroked paths (SVG path
+/// syntax) with their colours, and labels placed in the same box.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Chart {
+    pub paths: Vec<ChartPath>,
+    pub labels: Vec<ChartLabel>,
+    /// The drawing's height in pixels (its width follows the card).
+    pub height: i32,
+    /// Legend entries.
+    pub legend: Vec<LegendEntry>,
+}
+
+/// A legend entry: a series colour (or a colour of its own) and its text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LegendEntry {
+    /// Index into the theme's series colours, or -1 to use `color`.
+    pub series: i32,
+    pub color: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartPath {
+    pub commands: String,
+    /// 0xRRGGBB; with `series` ≥ 0 a `Some` means "fill in the series colour".
+    pub fill: Option<u32>,
+    pub stroke: Option<u32>,
+    pub stroke_width: i32,
+    /// Index into the theme's series colours, or -1.
+    pub series: i32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartLabel {
+    pub text: String,
+    /// Position in the view box (0–1000).
+    pub x: i32,
+    pub y: i32,
+    pub align: Align,
+}
+
+/// One item: a text, a button, a field …
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub kind: Kind,
+    /// The action id (empty for items that do nothing).
+    pub id: String,
+    /// The shown text.
+    pub text: String,
+    /// The accessible name (the shown text when empty).
+    pub label: String,
+    /// A field's text, a combo's current choice, a light's state.
+    pub value: String,
+    /// Accessible description and tooltip.
+    pub desc: String,
+    pub placeholder: String,
+    /// Choices of a combo, menu or suggestions.
+    pub options: Vec<String>,
+    /// The index of the chosen option (combo), or -1.
+    pub index: i32,
+    /// Icon name (see `mk-views/ui/icons.slint`).
+    pub icon: String,
+    pub checked: bool,
+    pub enabled: bool,
+    pub tone: Tone,
+    pub align: Align,
+    pub mono: bool,
+    pub bold: bool,
+    pub strike: bool,
+    /// Preferred width in pixels (0: natural).
+    pub width: i32,
+    /// Take the remaining width of the row.
+    pub grow: bool,
+    /// Focus request serial (>0: focus when it changes).
+    pub focus: i32,
+    /// Select-all request serial.
+    pub select: i32,
+    pub picture: Option<Rc<Picture>>,
+    pub chart: Option<Rc<Chart>>,
+    /// Numbers for sliders and progress (in hundredths).
+    pub number: i32,
+    pub minimum: i32,
+    pub maximum: i32,
+    /// Shown when the item has the error state (a field's refusal).
+    pub error: String,
+    /// A colour of its own (tiles, legend swatches), 0xRRGGBB.
+    pub color: Option<u32>,
+}
+
+impl Default for Item {
+    fn default() -> Self {
+        Item {
+            kind: Kind::Text,
+            id: String::new(),
+            text: String::new(),
+            label: String::new(),
+            value: String::new(),
+            desc: String::new(),
+            placeholder: String::new(),
+            options: Vec::new(),
+            index: -1,
+            icon: String::new(),
+            checked: false,
+            enabled: true,
+            tone: Tone::Normal,
+            align: Align::Left,
+            mono: false,
+            bold: false,
+            strike: false,
+            width: 0,
+            grow: false,
+            focus: 0,
+            select: 0,
+            picture: None,
+            chart: None,
+            number: 0,
+            minimum: 0,
+            maximum: 0,
+            error: String::new(),
+            color: None,
+        }
+    }
+}
+
+impl Item {
+    /// The accessible name.
+    pub fn name(&self) -> &str {
+        if self.label.is_empty() {
+            &self.text
+        } else {
+            &self.label
+        }
+    }
+}
+
+/// How a row lays out its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum RowKind {
+    /// Items side by side.
+    #[default]
+    Plain = 0,
+    /// A caption column, then the items (forms).
+    Form = 1,
+    /// Items side by side, wrapping onto more lines when narrow.
+    Wrap = 2,
+    /// A table row: one item per column.
+    Table = 3,
+    /// A clickable list entry (the whole row is the target).
+    List = 4,
+    /// Buttons at the end of a card or dialog (right-aligned).
+    Actions = 5,
+}
+
+/// A line of items.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Row {
+    pub kind: RowKind,
+    /// The action id of a clickable row (`List`, or a `Table` row that opens).
+    pub id: String,
+    /// Form rows: the caption before the items.
+    pub caption: String,
+    /// Accessible name of a clickable row.
+    pub label: String,
+    pub selected: bool,
+    /// Indentation steps (tree levels).
+    pub indent: i32,
+    pub items: Vec<Item>,
+    /// Context menu entries (right-click).
+    pub menu: Vec<String>,
+    pub tone: Tone,
+}
+
+/// What a section is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum SectionKind {
+    /// Rows straight on the page.
+    #[default]
+    Plain = 0,
+    /// A rounded card with an optional title.
+    Card = 1,
+    /// A table with column headers.
+    Table = 2,
+    /// A grid of tiles (each row's items are tiles, laid out in columns).
+    Tiles = 3,
+    /// A card whose content can be folded away (`open`).
+    Collapsing = 4,
+    /// A notice band (messages).
+    Banner = 5,
+}
+
+/// A table column.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Column {
+    pub title: String,
+    pub align: Align,
+    /// Width in pixels (0: share the rest).
+    pub width: i32,
+    /// 0 unsorted, 1 ascending, 2 descending.
+    pub sort: i32,
+    /// Action id for a header click (sorting); empty when not sortable.
+    pub id: String,
+}
+
+/// A block of rows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Section {
+    pub kind: SectionKind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    /// Collapsing sections: whether the content shows.
+    pub open: bool,
+    pub columns: Vec<Column>,
+    pub rows: Vec<Row>,
+    /// Tables: rows shown before the table scrolls (0: all).
+    pub visible_rows: i32,
+    /// Tone of a banner.
+    pub tone: Tone,
+    /// Width hint in pixels (0: full width).
+    pub width: i32,
+    /// Tile grids: centred in the width.
+    pub center: bool,
+}
+
+/// A dialog (modal window over the page).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dialog {
+    pub id: String,
+    pub title: String,
+    pub sections: Vec<Section>,
+    /// Preferred width in pixels.
+    pub width: i32,
+}
+
+/// A page: a heading, optional side list, sections and dialogs.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Page {
+    pub title: String,
+    /// Items after the title (toolbar).
+    pub toolbar: Vec<Item>,
+    /// A list beside the content (Settings sections, report list).
+    pub side: Vec<Section>,
+    pub side_width: i32,
+    pub sections: Vec<Section>,
+    pub dialogs: Vec<Dialog>,
+    /// Scroll the content (false for pages holding their own scrolling table).
+    pub scroll: bool,
+}
+
+/// What the user did to an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ev {
+    Click,
+    /// A field's text changed (`value` is the new text).
+    Edit,
+    /// Enter pressed in a field.
+    Enter,
+    Focus,
+    Blur,
+    /// An option chosen (`value` is its index).
+    Select,
+    /// Right-click / context menu entry (`value`: entry index, or empty to open).
+    Secondary,
+    /// A key while the item had focus (`value`: key name, e.g. `down`, `escape`).
+    Key,
+}
+
+impl Ev {
+    /// From the number the views send.
+    pub fn from_code(n: i32) -> Option<Ev> {
+        Some(match n {
+            0 => Ev::Click,
+            1 => Ev::Edit,
+            2 => Ev::Enter,
+            3 => Ev::Focus,
+            4 => Ev::Blur,
+            5 => Ev::Select,
+            6 => Ev::Secondary,
+            7 => Ev::Key,
+            _ => return None,
+        })
+    }
+}
+
+/// One user action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub id: String,
+    pub ev: Ev,
+    pub value: String,
+}
+
+impl Action {
+    pub fn new(id: &str, ev: Ev, value: &str) -> Self {
+        Action {
+            id: id.to_owned(),
+            ev,
+            value: value.to_owned(),
+        }
+    }
+}
+
+/// What happened to the item just added (only ever true in the action pass).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resp {
+    pub id: String,
+    pub clicked: bool,
+    pub changed: bool,
+    pub submitted: bool,
+    pub focused: bool,
+    pub blurred: bool,
+    /// Right-click; `Some(i)` when context menu entry `i` was chosen.
+    pub secondary: Option<Option<usize>>,
+    /// The option chosen (combos and menus).
+    pub chosen: Option<usize>,
+    /// A key pressed while focused.
+    pub key: Option<String>,
+}
+
+impl Resp {
+    pub fn clicked(&self) -> bool {
+        self.clicked
+    }
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
+/// Attributes for the next item (`ui.next()`).
+#[derive(Debug, Clone, Default)]
+pub struct Next {
+    enabled: Option<bool>,
+    desc: Option<String>,
+    label: Option<String>,
+    width: Option<i32>,
+    grow: bool,
+    tone: Option<Tone>,
+    align: Option<Align>,
+    mono: bool,
+    bold: bool,
+    strike: bool,
+    focus: bool,
+    select: bool,
+    placeholder: Option<String>,
+    error: Option<String>,
+    id: Option<String>,
+    icon: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Main,
+    Side,
+    Dialog(usize),
+}
+
+/// Builds a page and answers the pending action.
+#[derive(Debug)]
+pub struct Ui {
+    action: Option<Action>,
+    consumed: bool,
+    page: Page,
+    target: Target,
+    /// Section being filled in the current target.
+    section: Option<usize>,
+    /// The row being filled (inside `row`).
+    row: Option<Row>,
+    scope: Vec<String>,
+    seen: HashMap<String, u32>,
+    next: Next,
+    /// Focus wanted on an item id, with its serial.
+    focus_want: Option<(String, i32)>,
+    /// Focus requests made while building (ids).
+    pub(crate) focus_requests: Vec<String>,
+    /// Select-all requests made while building (ids).
+    pub(crate) select_requests: Vec<String>,
+    select_want: Option<(String, i32)>,
+    /// Items go to the page's toolbar (inside `toolbar`).
+    in_toolbar: bool,
+    /// The serial a focus or select request made while building gets.
+    pub(crate) focus_serial: i32,
+}
+
+impl Ui {
+    /// A builder; `action` is the user's action to answer, if any.
+    pub fn new(action: Option<Action>) -> Self {
+        Ui {
+            action,
+            consumed: false,
+            page: Page {
+                scroll: true,
+                ..Page::default()
+            },
+            target: Target::Main,
+            section: None,
+            row: None,
+            scope: Vec::new(),
+            seen: HashMap::new(),
+            next: Next::default(),
+            focus_want: None,
+            focus_requests: Vec::new(),
+            select_requests: Vec::new(),
+            select_want: None,
+            focus_serial: 1,
+            in_toolbar: false,
+        }
+    }
+
+    /// Give focus to the item with this id (serial > 0) when it is built.
+    pub fn want_focus(&mut self, id: Option<(String, i32)>) {
+        self.focus_want = id;
+    }
+
+    /// Select the text of the item with this id when it is built.
+    pub fn want_select(&mut self, id: Option<(String, i32)>) {
+        self.select_want = id;
+    }
+
+    /// Whether this is the action pass.
+    pub fn acting(&self) -> bool {
+        self.action.is_some() && !self.consumed
+    }
+
+    /// The pending action, if not yet answered.
+    pub fn action(&self) -> Option<&Action> {
+        if self.consumed {
+            None
+        } else {
+            self.action.as_ref()
+        }
+    }
+
+    /// Mark the pending action answered (for actions handled outside items).
+    pub fn consume(&mut self) {
+        self.consumed = true;
+    }
+
+    /// The finished page.
+    pub fn finish(mut self) -> Page {
+        self.end_row();
+        self.page
+    }
+
+    // ----- structure -----------------------------------------------------------
+
+    fn sections(&mut self) -> &mut Vec<Section> {
+        match self.target {
+            Target::Main => &mut self.page.sections,
+            Target::Side => &mut self.page.side,
+            Target::Dialog(i) => match self.page.dialogs.get_mut(i) {
+                Some(d) => &mut d.sections,
+                None => &mut self.page.sections,
+            },
+        }
+    }
+
+    fn end_row(&mut self) {
+        if let Some(row) = self.row.take() {
+            self.push_row(row);
+        }
+    }
+
+    fn push_row(&mut self, row: Row) {
+        if self.section.is_none() {
+            self.sections().push(Section::default());
+            let n = self.sections().len();
+            self.section = Some(n.saturating_sub(1));
+        }
+        let idx = self.section.unwrap_or_default();
+        if let Some(s) = self.sections().get_mut(idx) {
+            s.rows.push(row);
+        }
+    }
+
+    /// Set the page title.
+    pub fn title(&mut self, text: impl Into<String>) {
+        self.page.title = text.into();
+    }
+
+    /// Items added in `f` go to the page's toolbar (after the title).
+    pub fn toolbar<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let saved = self.in_toolbar;
+        self.in_toolbar = true;
+        let r = f(self);
+        self.in_toolbar = saved;
+        r
+    }
+
+    /// The page does not scroll as a whole (it holds a scrolling table).
+    pub fn no_scroll(&mut self) {
+        self.page.scroll = false;
+    }
+
+    /// Run `f` with ids prefixed by `scope`.
+    pub fn scope<R>(&mut self, scope: impl Into<String>, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.scope.push(scope.into());
+        let r = f(self);
+        self.scope.pop();
+        r
+    }
+
+    /// A new section of `kind`; rows go into it until the next section.
+    pub fn begin_section(&mut self, kind: SectionKind, title: &str) -> usize {
+        self.end_row();
+        let id = self.make_id(&format!("section:{title}"));
+        self.sections().push(Section {
+            kind,
+            id,
+            title: title.to_owned(),
+            open: true,
+            ..Section::default()
+        });
+        let n = self.sections().len().saturating_sub(1);
+        self.section = Some(n);
+        n
+    }
+
+    /// The section being filled.
+    pub fn section_mut(&mut self) -> Option<&mut Section> {
+        let idx = self.section?;
+        self.sections().get_mut(idx)
+    }
+
+    /// Rows after this go onto the page again (a plain section).
+    pub fn end_section(&mut self) {
+        self.end_row();
+        self.section = None;
+    }
+
+    /// A card holding what `f` adds.
+    pub fn card<R>(&mut self, title: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let saved = self.section;
+        self.begin_section(SectionKind::Card, title);
+        let r = f(self);
+        self.end_row();
+        self.section = None;
+        let _ = saved;
+        r
+    }
+
+    /// A plain group (rows straight on the page, separated from what follows).
+    pub fn group<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.begin_section(SectionKind::Plain, "");
+        let r = f(self);
+        self.end_section();
+        r
+    }
+
+    /// A card that folds away; returns `f`'s result when open. `open` is the
+    /// stored state, toggled by clicking the header.
+    pub fn collapsing<R>(
+        &mut self,
+        title: &str,
+        open: &mut bool,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
+        self.begin_section(SectionKind::Collapsing, title);
+        let id = self.section_mut().map(|s| s.id.clone()).unwrap_or_default();
+        if self.hit(&id, Ev::Click) {
+            *open = !*open;
+        }
+        if let Some(s) = self.section_mut() {
+            s.open = *open;
+        }
+        let r = if *open { Some(f(self)) } else { None };
+        self.end_section();
+        r
+    }
+
+    /// A notice band.
+    pub fn banner(&mut self, tone: Tone, f: impl FnOnce(&mut Ui)) {
+        self.begin_section(SectionKind::Banner, "");
+        if let Some(s) = self.section_mut() {
+            s.tone = tone;
+        }
+        f(self);
+        self.end_section();
+    }
+
+    /// Items side by side.
+    pub fn row<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.row_kind(RowKind::Plain, "", f)
+    }
+
+    /// Items side by side, wrapping when narrow.
+    pub fn wrap<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.row_kind(RowKind::Wrap, "", f)
+    }
+
+    /// A form row: `caption`, then the items.
+    pub fn form<R>(&mut self, caption: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.row_kind(RowKind::Form, caption, f)
+    }
+
+    /// Buttons at the end of a card or dialog.
+    pub fn actions<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.row_kind(RowKind::Actions, "", f)
+    }
+
+    fn row_kind<R>(&mut self, kind: RowKind, caption: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+        if self.row.is_some() {
+            // Nested rows flatten into the row being built.
+            return f(self);
+        }
+        self.row = Some(Row {
+            kind,
+            caption: caption.to_owned(),
+            ..Row::default()
+        });
+        let r = f(self);
+        self.end_row();
+        r
+    }
+
+    /// A clickable list entry (`label` is its accessible name). Returns its
+    /// response; `f` adds what the entry shows (texts, amounts).
+    pub fn list_item(&mut self, label: &str, selected: bool, f: impl FnOnce(&mut Ui)) -> Resp {
+        self.end_row();
+        let id = self.take_id(label);
+        let resp = self.respond(&id, true);
+        self.row = Some(Row {
+            kind: RowKind::List,
+            id: id.clone(),
+            label: label.to_owned(),
+            selected,
+            ..Row::default()
+        });
+        f(self);
+        self.end_row();
+        resp
+    }
+
+    /// Context menu entries for the last list or table row.
+    pub fn row_menu(&mut self, entries: &[&str]) {
+        let idx = self.section;
+        if let Some(i) = idx
+            && let Some(s) = self.sections().get_mut(i)
+            && let Some(r) = s.rows.last_mut()
+        {
+            r.menu = entries.iter().map(|e| (*e).to_owned()).collect();
+        }
+    }
+
+    /// Set the indentation of the last row.
+    pub fn indent_last(&mut self, steps: i32) {
+        if let Some(i) = self.section
+            && let Some(s) = self.sections().get_mut(i)
+            && let Some(r) = s.rows.last_mut()
+        {
+            r.indent = steps;
+        }
+    }
+
+    /// A table: `columns`, then rows added with [`Ui::table_row`].
+    pub fn table<R>(
+        &mut self,
+        title: &str,
+        columns: Vec<Column>,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        self.begin_section(SectionKind::Table, title);
+        if let Some(s) = self.section_mut() {
+            s.columns = columns;
+        }
+        let r = f(self);
+        self.end_section();
+        r
+    }
+
+    /// Rows shown before the current table scrolls.
+    pub fn visible_rows(&mut self, n: i32) {
+        if let Some(s) = self.section_mut() {
+            s.visible_rows = n;
+        }
+    }
+
+    /// A header click on a sortable column of the current table.
+    pub fn sorted_column(&mut self, id: &str) -> bool {
+        let id = self.full_id(id);
+        self.hit(&id, Ev::Click)
+    }
+
+    /// One table row; `key` names it (its id when `clickable`). `f` adds one item
+    /// per column.
+    pub fn table_row(
+        &mut self,
+        key: &str,
+        selected: bool,
+        clickable: bool,
+        f: impl FnOnce(&mut Ui),
+    ) -> Resp {
+        self.end_row();
+        let id = if clickable {
+            self.take_id(key)
+        } else {
+            String::new()
+        };
+        let resp = if clickable {
+            self.respond(&id, true)
+        } else {
+            Resp::default()
+        };
+        self.row = Some(Row {
+            kind: RowKind::Table,
+            id,
+            label: key.to_owned(),
+            selected,
+            ..Row::default()
+        });
+        self.scope.push(key.to_owned());
+        f(self);
+        self.scope.pop();
+        self.end_row();
+        resp
+    }
+
+    /// A tile grid; tiles added in `f` with [`Ui::tile`].
+    pub fn tiles<R>(&mut self, title: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.begin_section(SectionKind::Tiles, title);
+        self.row = Some(Row::default());
+        let r = f(self);
+        self.end_section();
+        r
+    }
+
+    /// Centre the current section's content (tile grids).
+    pub fn center_section(&mut self) {
+        if let Some(s) = self.section_mut() {
+            s.center = true;
+        }
+    }
+
+    /// The side list (beside the content).
+    pub fn side<R>(&mut self, width: i32, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.end_row();
+        let (t, s) = (self.target, self.section);
+        self.target = Target::Side;
+        self.section = None;
+        self.page.side_width = width;
+        let r = f(self);
+        self.end_row();
+        self.target = t;
+        self.section = s;
+        r
+    }
+
+    /// A dialog over the page; returns `f`'s result.
+    pub fn dialog<R>(
+        &mut self,
+        key: &str,
+        title: &str,
+        width: i32,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        self.end_row();
+        let (t, s) = (self.target, self.section);
+        let id = self.make_id(&format!("dialog:{key}"));
+        self.page.dialogs.push(Dialog {
+            id,
+            title: title.to_owned(),
+            sections: Vec::new(),
+            width,
+        });
+        self.target = Target::Dialog(self.page.dialogs.len().saturating_sub(1));
+        self.section = None;
+        self.scope.push(format!("dialog:{key}"));
+        let r = f(self);
+        self.scope.pop();
+        self.end_row();
+        self.target = t;
+        self.section = s;
+        r
+    }
+
+    /// Whether the action is Escape / closing the dialog `key` (its close button
+    /// or the Escape key).
+    pub fn dialog_closed(&mut self, key: &str) -> bool {
+        let id = self.make_id_peek(&format!("dialog:{key}"));
+        self.hit(&id, Ev::Click)
+    }
+
+    // ----- ids and responses ------------------------------------------------------
+
+    fn full_id(&self, label: &str) -> String {
+        if self.scope.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{}/{label}", self.scope.join("/"))
+        }
+    }
+
+    fn make_id(&mut self, label: &str) -> String {
+        let base = self.full_id(label);
+        let n = self.seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        if *n == 1 { base } else { format!("{base}#{n}") }
+    }
+
+    fn make_id_peek(&self, label: &str) -> String {
+        self.full_id(label)
+    }
+
+    /// The id for the next item: the one set with `next().id()`, else from `label`.
+    fn take_id(&mut self, label: &str) -> String {
+        match self.next.id.take() {
+            Some(id) => self.make_id(&id),
+            None => self.make_id(label),
+        }
+    }
+
+    /// Whether the pending action is `ev` on `id` (and answer it).
+    pub fn hit(&mut self, id: &str, ev: Ev) -> bool {
+        if self.consumed {
+            return false;
+        }
+        match &self.action {
+            Some(a) if a.id == id && a.ev == ev => {
+                self.consumed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The response for item `id` to the pending action.
+    fn respond(&mut self, id: &str, enabled: bool) -> Resp {
+        let mut r = Resp {
+            id: id.to_owned(),
+            ..Resp::default()
+        };
+        if self.consumed || !enabled {
+            return r;
+        }
+        let Some(a) = &self.action else {
+            return r;
+        };
+        if a.id != id {
+            return r;
+        }
+        match a.ev {
+            Ev::Click => r.clicked = true,
+            Ev::Edit => r.changed = true,
+            Ev::Enter => r.submitted = true,
+            Ev::Focus => r.focused = true,
+            Ev::Blur => r.blurred = true,
+            Ev::Select => {
+                r.chosen = a.value.parse().ok();
+                r.changed = r.chosen.is_some();
+            }
+            Ev::Secondary => r.secondary = Some(a.value.parse().ok()),
+            Ev::Key => r.key = Some(a.value.clone()),
+        }
+        self.consumed = true;
+        r
+    }
+
+    fn action_value(&self) -> String {
+        self.action
+            .as_ref()
+            .map(|a| a.value.clone())
+            .unwrap_or_default()
+    }
+
+    // ----- next-item attributes ----------------------------------------------------
+
+    /// Attributes for the next item.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> &mut Self {
+        self
+    }
+    /// The next item is enabled only when `on`.
+    pub fn enabled(&mut self, on: bool) -> &mut Self {
+        self.next.enabled = Some(on);
+        self
+    }
+    /// Tooltip / accessible description of the next item.
+    pub fn tip(&mut self, text: impl Into<String>) -> &mut Self {
+        let t = text.into();
+        if !t.is_empty() {
+            self.next.desc = Some(t);
+        }
+        self
+    }
+    /// Accessible name of the next item (when it differs from its text).
+    pub fn named(&mut self, name: impl Into<String>) -> &mut Self {
+        self.next.label = Some(name.into());
+        self
+    }
+    /// Id of the next item (instead of one made from its label).
+    pub fn id(&mut self, id: impl Into<String>) -> &mut Self {
+        self.next.id = Some(id.into());
+        self
+    }
+    pub fn width(&mut self, px: i32) -> &mut Self {
+        self.next.width = Some(px);
+        self
+    }
+    pub fn grow(&mut self) -> &mut Self {
+        self.next.grow = true;
+        self
+    }
+    pub fn tone(&mut self, tone: Tone) -> &mut Self {
+        self.next.tone = Some(tone);
+        self
+    }
+    pub fn align(&mut self, align: Align) -> &mut Self {
+        self.next.align = Some(align);
+        self
+    }
+    pub fn mono(&mut self) -> &mut Self {
+        self.next.mono = true;
+        self
+    }
+    pub fn bold(&mut self) -> &mut Self {
+        self.next.bold = true;
+        self
+    }
+    pub fn strike(&mut self, on: bool) -> &mut Self {
+        self.next.strike = on;
+        self
+    }
+    /// Focus the next item now.
+    pub fn focus(&mut self) -> &mut Self {
+        self.next.focus = true;
+        self
+    }
+    /// Select the next field's text now.
+    pub fn select_all(&mut self) -> &mut Self {
+        self.next.select = true;
+        self
+    }
+    pub fn hint(&mut self, text: impl Into<String>) -> &mut Self {
+        self.next.placeholder = Some(text.into());
+        self
+    }
+    /// A refusal shown under the next field.
+    pub fn error(&mut self, text: Option<String>) -> &mut Self {
+        self.next.error = text.filter(|t| !t.is_empty());
+        self
+    }
+    pub fn icon(&mut self, name: &str) -> &mut Self {
+        self.next.icon = Some(name.to_owned());
+        self
+    }
+
+    /// Add an item, applying the next-item attributes; returns its response.
+    pub fn push(&mut self, mut item: Item, interactive: bool) -> Resp {
+        let next = std::mem::take(&mut self.next);
+        if let Some(e) = next.enabled {
+            item.enabled = item.enabled && e;
+        }
+        if let Some(d) = next.desc {
+            item.desc = d;
+        }
+        if let Some(l) = next.label {
+            item.label = l;
+        }
+        if let Some(w) = next.width {
+            item.width = w;
+        }
+        item.grow |= next.grow;
+        if let Some(t) = next.tone {
+            item.tone = t;
+        }
+        if let Some(a) = next.align {
+            item.align = a;
+        }
+        item.mono |= next.mono;
+        item.bold |= next.bold;
+        item.strike |= next.strike;
+        if let Some(p) = next.placeholder {
+            item.placeholder = p;
+        }
+        if let Some(e) = next.error {
+            item.error = e;
+        }
+        if let Some(i) = next.icon {
+            item.icon = i;
+        }
+        let resp = if interactive {
+            let base = if let Some(id) = next.id {
+                id
+            } else {
+                item.name().to_owned()
+            };
+            item.id = self.make_id(&base);
+            let id = item.id.clone();
+            self.respond(&id, item.enabled)
+        } else {
+            Resp::default()
+        };
+        if next.focus {
+            self.focus_requests.push(item.id.clone());
+            item.focus = self.focus_serial;
+        }
+        if next.select {
+            self.select_requests.push(item.id.clone());
+            item.select = self.focus_serial;
+        }
+        if let Some((fid, serial)) = &self.focus_want
+            && !item.id.is_empty()
+            && *fid == item.id
+        {
+            item.focus = *serial;
+        }
+        if let Some((sid, serial)) = &self.select_want
+            && !item.id.is_empty()
+            && *sid == item.id
+        {
+            item.select = *serial;
+        }
+        if self.in_toolbar {
+            self.page.toolbar.push(item);
+            return resp;
+        }
+        match &mut self.row {
+            Some(row) => row.items.push(item),
+            None => self.push_row(Row {
+                items: vec![item],
+                ..Row::default()
+            }),
+        }
+        resp
+    }
+
+    // ----- items --------------------------------------------------------------------
+
+    fn text_item(&mut self, kind: Kind, text: impl Into<String>) {
+        self.push(
+            Item {
+                kind,
+                text: text.into(),
+                ..Item::default()
+            },
+            false,
+        );
+    }
+
+    /// Body text.
+    pub fn label(&mut self, text: impl Into<String>) {
+        self.text_item(Kind::Text, text);
+    }
+    /// A secondary (dimmer) text.
+    pub fn secondary(&mut self, text: impl Into<String>) {
+        self.tone(Tone::Secondary);
+        self.text_item(Kind::Text, text);
+    }
+    /// An error text.
+    pub fn error_text(&mut self, text: impl Into<String>) {
+        self.tone(Tone::Error);
+        self.text_item(Kind::Text, text);
+    }
+    /// A heading (subtitle size; the page title is [`Ui::title`]).
+    pub fn heading(&mut self, text: impl Into<String>) {
+        self.text_item(Kind::Subtitle, text);
+    }
+    /// A large heading.
+    pub fn big_heading(&mut self, text: impl Into<String>) {
+        self.text_item(Kind::Title, text);
+    }
+    /// Small print.
+    pub fn caption(&mut self, text: impl Into<String>) {
+        self.text_item(Kind::Caption, text);
+    }
+    /// An amount in the number font, right-aligned.
+    pub fn amount(&mut self, text: impl Into<String>) {
+        self.next.align.get_or_insert(Align::Right);
+        self.text_item(Kind::Amount, text);
+    }
+    pub fn separator(&mut self) {
+        self.text_item(Kind::Separator, "");
+    }
+    /// Flexible space (pushes later items to the end of a row).
+    pub fn spacer(&mut self) {
+        self.push(
+            Item {
+                kind: Kind::Spacer,
+                grow: true,
+                ..Item::default()
+            },
+            false,
+        );
+    }
+    pub fn badge(&mut self, text: impl Into<String>, tone: Tone) {
+        self.tone(tone);
+        self.text_item(Kind::Badge, text);
+    }
+
+    /// A button.
+    pub fn button(&mut self, text: impl Into<String>) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Button,
+                text: text.into(),
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// The main (accent) button of a form.
+    pub fn primary(&mut self, text: impl Into<String>) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Primary,
+                text: text.into(),
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    pub fn link(&mut self, text: impl Into<String>) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Link,
+                text: text.into(),
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// An icon button; `name` is its accessible name, `icon` the drawing.
+    pub fn icon_button(&mut self, icon: &str, name: &str, checked: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::IconButton,
+                icon: icon.to_owned(),
+                label: name.to_owned(),
+                checked,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// A plain icon.
+    pub fn icon_image(&mut self, icon: &str) {
+        self.push(
+            Item {
+                kind: Kind::Icon,
+                icon: icon.to_owned(),
+                ..Item::default()
+            },
+            false,
+        );
+    }
+    /// A selectable tab.
+    pub fn tab(&mut self, text: impl Into<String>, selected: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Tab,
+                text: text.into(),
+                checked: selected,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// A toggle button (selected or not).
+    pub fn toggle(&mut self, text: impl Into<String>, selected: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Toggle,
+                text: text.into(),
+                checked: selected,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+
+    /// A single-line text field named `label`, editing `text`.
+    pub fn field(&mut self, label: &str, text: &mut String) -> Resp {
+        self.field_kind(Kind::Field, label, text)
+    }
+    pub fn password(&mut self, label: &str, text: &mut String) -> Resp {
+        self.field_kind(Kind::Password, label, text)
+    }
+    pub fn multiline(&mut self, label: &str, text: &mut String) -> Resp {
+        self.field_kind(Kind::Multiline, label, text)
+    }
+
+    fn field_kind(&mut self, kind: Kind, label: &str, text: &mut String) -> Resp {
+        let item = Item {
+            kind,
+            label: label.to_owned(),
+            value: text.clone(),
+            ..Item::default()
+        };
+        let resp = self.push(item, true);
+        if resp.changed {
+            *text = self.action_value();
+            self.set_last_value(text);
+        }
+        resp
+    }
+
+    /// A field with suggestions shown below it while focused.
+    pub fn suggest(&mut self, label: &str, text: &mut String, options: Vec<String>) -> Resp {
+        let item = Item {
+            kind: Kind::Suggest,
+            label: label.to_owned(),
+            value: text.clone(),
+            options,
+            ..Item::default()
+        };
+        let resp = self.push(item, true);
+        if resp.changed && resp.chosen.is_none() {
+            *text = self.action_value();
+            self.set_last_value(text);
+        }
+        resp
+    }
+
+    fn last_item(&mut self) -> Option<&mut Item> {
+        if self.in_toolbar {
+            return self.page.toolbar.last_mut();
+        }
+        if self.row.is_some() {
+            return self.row.as_mut().and_then(|r| r.items.last_mut());
+        }
+        let idx = self.section?;
+        self.sections()
+            .get_mut(idx)
+            .and_then(|s| s.rows.last_mut())
+            .and_then(|r| r.items.last_mut())
+    }
+
+    fn set_last_value(&mut self, v: &str) {
+        if let Some(it) = self.last_item() {
+            it.value = v.to_owned();
+        }
+    }
+
+    /// The last item added (to adjust what the helpers set).
+    pub fn last(&mut self) -> Option<&mut Item> {
+        self.last_item()
+    }
+
+    /// A check box.
+    pub fn checkbox(&mut self, on: &mut bool, text: &str) -> Resp {
+        let resp = self.push(
+            Item {
+                kind: Kind::Check,
+                text: text.to_owned(),
+                checked: *on,
+                ..Item::default()
+            },
+            true,
+        );
+        if resp.clicked {
+            *on = !*on;
+            if let Some(it) = self.last_item() {
+                it.checked = *on;
+            }
+        }
+        resp
+    }
+    /// A switch.
+    pub fn switch(&mut self, on: &mut bool, text: &str) -> Resp {
+        let resp = self.push(
+            Item {
+                kind: Kind::Switch,
+                text: text.to_owned(),
+                checked: *on,
+                ..Item::default()
+            },
+            true,
+        );
+        if resp.clicked {
+            *on = !*on;
+            if let Some(it) = self.last_item() {
+                it.checked = *on;
+            }
+        }
+        resp
+    }
+    /// A radio button; clicking sets `current` to `value`.
+    pub fn radio<T: PartialEq + Clone>(&mut self, current: &mut T, value: T, text: &str) -> Resp {
+        let resp = self.push(
+            Item {
+                kind: Kind::Radio,
+                text: text.to_owned(),
+                checked: *current == value,
+                ..Item::default()
+            },
+            true,
+        );
+        if resp.clicked {
+            *current = value;
+            if let Some(it) = self.last_item() {
+                it.checked = true;
+            }
+        }
+        resp
+    }
+    /// A drop-down list named `label`; `index` is the chosen option.
+    pub fn combo(&mut self, label: &str, index: &mut usize, options: &[String]) -> Resp {
+        let resp = self.push(
+            Item {
+                kind: Kind::Combo,
+                label: label.to_owned(),
+                options: options.to_vec(),
+                index: i32::try_from(*index).unwrap_or(-1),
+                value: options.get(*index).cloned().unwrap_or_default(),
+                ..Item::default()
+            },
+            true,
+        );
+        if let Some(i) = resp.chosen
+            && i < options.len()
+        {
+            *index = i;
+            let v = options.get(i).cloned().unwrap_or_default();
+            if let Some(it) = self.last_item() {
+                it.index = i32::try_from(i).unwrap_or(-1);
+                it.value = v;
+            }
+        }
+        resp
+    }
+    /// A drop-down over string values: `value` is the chosen one.
+    pub fn combo_str(&mut self, label: &str, value: &mut String, options: &[String]) -> Resp {
+        let mut idx = options
+            .iter()
+            .position(|o| o == value)
+            .unwrap_or(usize::MAX);
+        let resp = self.combo(label, &mut idx, options);
+        if resp.changed
+            && let Some(v) = options.get(idx)
+        {
+            *value = v.clone();
+        }
+        resp
+    }
+    /// A button opening a menu; returns the chosen entry.
+    pub fn menu(&mut self, text: &str, entries: &[String]) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Menu,
+                text: text.to_owned(),
+                options: entries.to_vec(),
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// A menu entry with a check mark (the Features menu).
+    pub fn menu_check(&mut self, text: &str, checked: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::MenuCheck,
+                text: text.to_owned(),
+                checked,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// A progress bar (`percent` 0–100, or -1 for "busy").
+    pub fn progress(&mut self, label: &str, percent: i32) {
+        self.push(
+            Item {
+                kind: Kind::Progress,
+                label: label.to_owned(),
+                number: percent,
+                ..Item::default()
+            },
+            false,
+        );
+    }
+    /// A picture.
+    pub fn picture(&mut self, name: &str, pic: Rc<Picture>, width: i32) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Image,
+                label: name.to_owned(),
+                picture: Some(pic),
+                width,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// A chart.
+    pub fn chart(&mut self, name: &str, chart: Chart) {
+        self.push(
+            Item {
+                kind: Kind::Chart,
+                label: name.to_owned(),
+                chart: Some(Rc::new(chart)),
+                grow: true,
+                ..Item::default()
+            },
+            false,
+        );
+    }
+    /// A slider over whole numbers.
+    pub fn slider(&mut self, label: &str, value: &mut i32, min: i32, max: i32) -> Resp {
+        let resp = self.push(
+            Item {
+                kind: Kind::Slider,
+                label: label.to_owned(),
+                number: *value,
+                minimum: min,
+                maximum: max,
+                value: value.to_string(),
+                ..Item::default()
+            },
+            true,
+        );
+        if resp.changed
+            && let Ok(v) = self.action_value().parse::<i32>()
+        {
+            *value = v.clamp(min, max);
+            let n = *value;
+            if let Some(it) = self.last_item() {
+                it.number = n;
+                it.value = n.to_string();
+            }
+        }
+        resp
+    }
+    /// Slint's AboutSlint widget.
+    pub fn about_slint(&mut self) {
+        self.push(
+            Item {
+                kind: Kind::AboutSlint,
+                label: "About Slint".into(),
+                ..Item::default()
+            },
+            false,
+        );
+    }
+    /// Any item, as built by the caller.
+    pub fn item(&mut self, item: Item, interactive: bool) -> Resp {
+        self.push(item, interactive)
+    }
+}
+
+/// A sortable column.
+pub fn col(title: &str) -> Column {
+    Column {
+        title: title.to_owned(),
+        ..Column::default()
+    }
+}
+
+/// A right-aligned (amount) column.
+pub fn col_num(title: &str) -> Column {
+    Column {
+        title: title.to_owned(),
+        align: Align::Right,
+        ..Column::default()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn form(ui: &mut Ui, name: &mut String, saved: &mut bool) {
+        ui.title("Form");
+        ui.card("Details", |ui| {
+            ui.form("Name", |ui| {
+                ui.field("Name", name);
+            });
+            ui.actions(|ui| {
+                if ui.primary("Save").clicked() {
+                    *saved = true;
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn builds_and_answers_actions() {
+        let mut name = String::from("a");
+        let mut saved = false;
+        let mut ui = Ui::new(None);
+        form(&mut ui, &mut name, &mut saved);
+        let page = ui.finish();
+        assert_eq!(page.title, "Form");
+        let card = &page.sections[0];
+        assert_eq!(card.kind, SectionKind::Card);
+        assert_eq!(card.rows[0].kind, RowKind::Form);
+        assert_eq!(card.rows[0].items[0].value, "a");
+        let field_id = card.rows[0].items[0].id.clone();
+        let save_id = card.rows[1].items[0].id.clone();
+        assert_ne!(field_id, save_id);
+
+        let mut ui = Ui::new(Some(Action::new(&field_id, Ev::Edit, "abc")));
+        form(&mut ui, &mut name, &mut saved);
+        assert_eq!(name, "abc");
+        assert!(!saved);
+
+        let mut ui = Ui::new(Some(Action::new(&save_id, Ev::Click, "")));
+        form(&mut ui, &mut name, &mut saved);
+        assert!(saved);
+    }
+
+    #[test]
+    fn repeated_labels_get_distinct_ids() {
+        let mut ui = Ui::new(None);
+        ui.button("Edit");
+        ui.button("Edit");
+        let page = ui.finish();
+        let a = &page.sections[0].rows[0].items[0].id;
+        let b = &page.sections[0].rows[1].items[0].id;
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn disabled_items_ignore_actions() {
+        let mut ui = Ui::new(Some(Action::new("Go", Ev::Click, "")));
+        ui.enabled(false);
+        assert!(!ui.button("Go").clicked());
+    }
+
+    #[test]
+    fn combo_choice() {
+        let opts = vec!["A".to_owned(), "B".to_owned()];
+        let mut i = 0;
+        let mut ui = Ui::new(Some(Action::new("Kind", Ev::Select, "1")));
+        assert!(ui.combo("Kind", &mut i, &opts).changed());
+        assert_eq!(i, 1);
+    }
+}

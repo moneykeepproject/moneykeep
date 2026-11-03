@@ -11,6 +11,7 @@ members = [
     "crates/mk-gui",
     "crates/mk-gui-slint",
     "crates/mk-ui",
+    "crates/mk-views",
     "crates/mk-commands",
     "crates/mk-connect",
     "crates/mk-import",
@@ -39,6 +40,7 @@ mk-ledger = { path = "crates/mk-ledger" }
 mk-mcp = { path = "crates/mk-mcp" }
 mk-watch = { path = "crates/mk-watch" }
 mk-ui = { path = "crates/mk-ui" }
+mk-views = { path = "crates/mk-views" }
 mk-gui = { path = "crates/mk-gui" }
 mk-gui-slint = { path = "crates/mk-gui-slint" }
 mk-connect = { path = "crates/mk-connect" }

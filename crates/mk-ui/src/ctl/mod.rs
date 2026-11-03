@@ -1,0 +1,908 @@
+//! The toolkit-free controller (ui-slint.md revision 2).
+//!
+//! [`App`] holds the application state and talks to the book only through a
+//! [`Backend`] (registry commands). Each refresh it describes the window as a
+//! [`Vm`]: the start screen or the main window's top bar, message band, accounts
+//! rail and pane, the current page and its dialogs. `mk-views` shows that with
+//! `.slint` components and reports what the user does with [`App::act`] and
+//! [`App::key`]. Nothing here depends on Slint.
+
+pub mod ui;
+
+mod about;
+mod calculator;
+mod rail;
+mod security;
+mod settings;
+mod shell;
+mod start;
+pub(crate) mod util;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use crate::views::recent;
+use crate::{
+    AppEvent, Backend, DateOrder, FontProvider, PickedFile, ReceiptTarget, RecentBook, Screen,
+    TileIcon, UiError, UserConfig, View,
+};
+pub use ui::{Action, Ev, Item, Page, Picture, Section, Ui};
+use util::Json;
+
+/// The accounts pane as the window shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PaneVm {
+    pub open: bool,
+    pub pinned: bool,
+    pub title: String,
+    /// Width in pixels.
+    pub width: i32,
+    pub tools: Vec<Item>,
+    pub sections: Vec<Section>,
+}
+
+/// Display settings the window applies (revision 7, revision 27).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DisplayVm {
+    /// 0 follow the system, 1 light, 2 dark.
+    pub theme: i32,
+    /// Text size in percent (the window scale factor follows it).
+    pub text_size: u32,
+    pub ui_font: Option<String>,
+    pub number_font: Option<String>,
+    pub scroll_width: u32,
+}
+
+/// The calculator window (revision 25).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CalcVm {
+    pub open: bool,
+    pub display: String,
+    pub expression: String,
+    pub x: i32,
+    pub y: i32,
+    pub pinned: bool,
+    pub focus: i32,
+}
+
+/// Everything the window shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Vm {
+    pub main: bool,
+    pub page: Page,
+    pub top: Vec<Item>,
+    pub banner: Vec<Section>,
+    pub rail: Vec<Item>,
+    pub pane: PaneVm,
+    pub calc: CalcVm,
+    pub display: DisplayVm,
+    /// Changes when keyboard focus should go back to the window (no field).
+    pub focus_root: i32,
+}
+
+/// A link shown after the banner message.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub(crate) enum MessageAction {
+    Show(View),
+    Undo,
+}
+
+/// The whole UI state. The app crate owns one inside `mk-views`' window.
+pub struct App {
+    pub(crate) backend: Box<dyn Backend>,
+    pub config: UserConfig,
+    pub(crate) screen: Screen,
+    pub(crate) view: View,
+    pub(crate) back: Vec<View>,
+    pub(crate) forward: Vec<View>,
+    pub(crate) message: Option<(String, bool)>,
+    pub(crate) message_action: Option<MessageAction>,
+    pub(crate) message_details: Option<String>,
+    pub(crate) message_details_open: bool,
+    events: Vec<AppEvent>,
+    copied: Vec<String>,
+    pub(crate) start: start::StartState,
+    pub(crate) security: security::SecurityState,
+    pub(crate) settings: settings::SettingsState,
+    pub(crate) pane: rail::PaneState,
+    pub(crate) open_errors: Vec<(String, String)>,
+    pub(crate) generation: u64,
+    today_override: Option<String>,
+    pub(crate) undo_hint: Option<String>,
+    pub(crate) redo_hint: Option<String>,
+    pub(crate) profile_name: Option<String>,
+    pub(crate) about_open: bool,
+    pub watching: bool,
+    budgets_on: (u64, bool),
+    /// Tile pictures read from the app's cache, by book path.
+    pub(crate) tile_pictures: HashMap<String, Option<Rc<Picture>>>,
+    /// The item with keyboard focus (as the views report it).
+    pub(crate) focused: Option<String>,
+    focus_want: Option<(String, i32)>,
+    select_want: Option<(String, i32)>,
+    serial: i32,
+    focus_root: i32,
+    /// Seconds on the controller's clock (the window's timer or the tests).
+    pub(crate) now: f64,
+    pub(crate) config_dirty_since: Option<f64>,
+    pub(crate) fonts: settings::FontState,
+    pub(crate) schedule_failures: Vec<String>,
+    pub(crate) calc: calculator::CalcState,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("screen", &self.screen)
+            .field("view", &self.view)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Commands that change the book (the generation goes up after them).
+pub(crate) fn is_mutating(command: &str) -> bool {
+    crate::views::is_mutating_command(command)
+}
+
+impl App {
+    pub fn new(backend: Box<dyn Backend>, config: UserConfig) -> Self {
+        let screen = if backend.book_name().is_some() {
+            Screen::Main
+        } else {
+            Screen::Start
+        };
+        let pane = rail::PaneState::from_config(&config.accounts_pane);
+        let calc = calculator::CalcState::from_config(&config.calculator);
+        let mut app = App {
+            backend,
+            config,
+            screen,
+            view: View::Home,
+            back: Vec::new(),
+            forward: Vec::new(),
+            message: None,
+            message_action: None,
+            message_details: None,
+            message_details_open: false,
+            events: Vec::new(),
+            copied: Vec::new(),
+            start: start::StartState::default(),
+            security: security::SecurityState::default(),
+            settings: settings::SettingsState::default(),
+            pane,
+            open_errors: Vec::new(),
+            generation: 1,
+            today_override: None,
+            undo_hint: None,
+            redo_hint: None,
+            profile_name: None,
+            about_open: false,
+            watching: false,
+            budgets_on: (0, false),
+            tile_pictures: HashMap::new(),
+            focused: None,
+            focus_want: None,
+            select_want: None,
+            serial: 0,
+            focus_root: 0,
+            now: 0.0,
+            config_dirty_since: None,
+            fonts: settings::FontState::default(),
+            schedule_failures: Vec::new(),
+            calc,
+        };
+        app.config.text_size = crate::views::display::clamp_size(app.config.text_size);
+        app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
+        app.sync_dates();
+        if app.screen == Screen::Main {
+            app.after_open();
+        }
+        app
+    }
+
+    // ----- small state helpers -----------------------------------------------------
+
+    /// The chosen date style (revision 20).
+    pub(crate) fn date_style(&self) -> mk_core::datefmt::DateStyle {
+        mk_core::datefmt::DateStyle::parse(&self.config.date_format).unwrap_or_default()
+    }
+
+    /// Hand the date style and today's date to the formatting helpers.
+    pub(crate) fn sync_dates(&self) {
+        crate::fmt::set_dates(self.date_style(), self.today().parse().ok());
+    }
+
+    /// Run a command through the backend without going through a view (tests'
+    /// setup and the app shell).
+    pub fn test_invoke(&mut self, command: &str, args: Value) -> Result<Value, UiError> {
+        self.run(command, args)
+    }
+
+    /// Use `date` (YYYY-MM-DD) as today instead of the clock (tests, reviews).
+    pub fn set_today(&mut self, date: &str) {
+        self.today_override = Some(date.to_owned());
+        self.generation += 1;
+        self.sync_dates();
+    }
+
+    /// Today's date, YYYY-MM-DD.
+    pub(crate) fn today(&self) -> String {
+        self.today_override
+            .clone()
+            .unwrap_or_else(crate::views::today_iso)
+    }
+
+    /// Whether the budgets module is on (cached per generation).
+    pub(crate) fn budgets_enabled(&mut self) -> bool {
+        if self.budgets_on.0 != self.generation {
+            let on = self.module_on("budgets");
+            self.budgets_on = (self.generation, on);
+        }
+        self.budgets_on.1
+    }
+
+    /// Whether a feature module is on.
+    pub(crate) fn module_on(&mut self, module: &str) -> bool {
+        self.backend
+            .invoke("setting.get", json!({"module": module, "key": "enabled"}))
+            .ok()
+            .is_some_and(|v| v.at("value").as_bool() == Some(true))
+    }
+
+    /// Events for the app shell since the last call.
+    pub fn take_events(&mut self) -> Vec<AppEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Text the UI copied for the system clipboard since the last call.
+    pub fn take_copied(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.copied)
+    }
+
+    pub(crate) fn copy(&mut self, text: impl Into<String>) {
+        self.copied.push(text.into());
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    pub fn book_name(&self) -> Option<String> {
+        self.backend.book_name()
+    }
+
+    /// Set the font provider (the app crate lists installed fonts with it).
+    pub fn set_font_provider(&mut self, provider: Box<dyn FontProvider>) {
+        self.fonts.set_provider(provider);
+    }
+
+    /// Text size in percent.
+    pub fn text_size(&self) -> u32 {
+        crate::views::display::clamp_size(self.config.text_size)
+    }
+
+    /// Scroll bar width in pixels.
+    pub fn scroll_bar_width(&self) -> u32 {
+        crate::theme::clamp_scroll_width(self.config.scroll_bar_width)
+    }
+
+    /// The fonts in use (interface, number); `None` for the built-in ones.
+    pub fn active_fonts(&self) -> (Option<String>, Option<String>) {
+        self.fonts.active(&self.config)
+    }
+
+    /// Take keyboard focus away from every field (tests use this to leave a field).
+    pub fn blur_for_tests(&mut self) {
+        self.focused = None;
+        self.focus_want = None;
+        self.focus_root += 1;
+    }
+
+    /// The item that has keyboard focus, if the views reported one.
+    pub fn focused_item(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    /// Ask the views to focus item `id`.
+    pub fn request_focus(&mut self, id: &str) {
+        self.serial += 1;
+        self.focus_want = Some((id.to_owned(), self.serial));
+    }
+
+    /// Ask the views to select the text of item `id`.
+    pub fn request_select(&mut self, id: &str) {
+        self.serial += 1;
+        self.select_want = Some((id.to_owned(), self.serial));
+    }
+
+    // ----- commands and messages ---------------------------------------------------
+
+    /// Run a command; on success bump the generation when it changes the book.
+    pub(crate) fn run(&mut self, command: &str, args: Value) -> Result<Value, UiError> {
+        let out = self.backend.invoke(command, args)?;
+        if is_mutating(command) {
+            self.generation += 1;
+            self.refresh_history_hints();
+            if command.starts_with("book.") || command.starts_with("history.") {
+                self.refresh_tile();
+            }
+        }
+        Ok(out)
+    }
+
+    /// Run a command for reading; errors become the banner message.
+    pub(crate) fn read(&mut self, command: &str, args: Value) -> Option<Value> {
+        match self.backend.invoke(command, args) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.notify_error(&e);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
+        self.message = Some((text.into(), false));
+        self.message_action = None;
+        self.message_details = None;
+    }
+
+    pub(crate) fn notify_with(&mut self, text: impl Into<String>, action: MessageAction) {
+        self.notify(text);
+        self.message_action = Some(action);
+    }
+
+    pub(crate) fn notify_error(&mut self, e: &UiError) {
+        self.message = Some((e.display(), true));
+        self.message_action = None;
+        self.message_details = None;
+    }
+
+    pub(crate) fn clear_message(&mut self) {
+        self.message = None;
+        self.message_action = None;
+        self.message_details = None;
+    }
+
+    /// A book file could not be created or opened: plain words naming the path and
+    /// the likely cause; the underlying error under "Details".
+    fn notify_file_error(&mut self, creating: bool, path: &str, e: &UiError) {
+        if e.code != "io" {
+            self.notify_error(e);
+            return;
+        }
+        let text = if creating {
+            let cause = if cfg!(windows) {
+                "Windows or another program may be blocking MoneyKeep from writing to this \
+                 folder (for example Controlled folder access)."
+            } else {
+                "Check that you can write to this folder."
+            };
+            format!(
+                "Couldn't create the book at {path}. {cause} Choose another folder, or allow \
+                 MoneyKeep in your security settings."
+            )
+        } else {
+            format!(
+                "Couldn't open the book at {path}. Check that the file is still there and that \
+                 you can read and write its folder."
+            )
+        };
+        self.message = Some((text, true));
+        self.message_action = None;
+        self.message_details = Some(e.message.clone());
+    }
+
+    pub(crate) fn emit(&mut self, e: AppEvent) {
+        self.events.push(e);
+    }
+
+    pub fn navigate(&mut self, view: View) {
+        if view != self.view {
+            self.back.push(std::mem::replace(&mut self.view, view));
+            self.forward.clear();
+        }
+    }
+
+    pub(crate) fn go_back(&mut self) {
+        if let Some(v) = self.back.pop() {
+            self.forward.push(std::mem::replace(&mut self.view, v));
+        }
+    }
+
+    pub(crate) fn go_forward(&mut self) {
+        if let Some(v) = self.forward.pop() {
+            self.back.push(std::mem::replace(&mut self.view, v));
+        }
+    }
+
+    // ----- book lifecycle (called by the app shell) ---------------------------------
+
+    /// Create a book at `path` (after the save dialog) and show the main window.
+    pub fn create_book(&mut self, path: &str, name: &str, currency: &str) {
+        let description = std::mem::take(&mut self.start.description);
+        if self.start.protect {
+            let password = std::mem::take(&mut self.start.password);
+            self.start.confirm.clear();
+            let recovery = !self.start.no_recovery;
+            match self
+                .backend
+                .create_protected_book(path, name, currency, &password, recovery)
+            {
+                Ok(key) => {
+                    self.start.protect = false;
+                    self.set_new_description(&description);
+                    self.opened(path);
+                    if let Some(k) = key {
+                        self.security.recovery_key = Some((k, false));
+                    }
+                }
+                Err(e) => self.notify_file_error(true, path, &e),
+            }
+            return;
+        }
+        match self.backend.create_book(path, name, currency) {
+            Ok(()) => {
+                self.set_new_description(&description);
+                self.opened(path);
+            }
+            Err(e) => self.notify_file_error(true, path, &e),
+        }
+    }
+
+    fn set_new_description(&mut self, description: &str) {
+        if description.trim().is_empty() {
+            return;
+        }
+        if let Err(e) = self
+            .backend
+            .invoke("book.update_profile", json!({"description": description}))
+        {
+            self.notify_error(&e);
+        }
+    }
+
+    /// A book is open: remember it and show the main window.
+    pub(crate) fn opened(&mut self, path: &str) {
+        self.open_errors.retain(|(p, _)| p != path);
+        self.remember(path);
+        self.security.book_path = Some(path.to_owned());
+        self.screen = Screen::Main;
+        self.after_open();
+    }
+
+    /// Open the book at `path` and show the main window. On failure the path stays
+    /// in the recent list with its error.
+    pub fn open_book(&mut self, path: &str) {
+        if self.backend.is_protected_file(path) == Some(true) {
+            if self.screen == Screen::Main {
+                self.close_book();
+            }
+            self.prompt_unlock(path);
+            return;
+        }
+        match self.backend.open_book(path) {
+            Ok(()) => self.opened(path),
+            Err(e) => {
+                self.open_errors.retain(|(p, _)| p != path);
+                self.open_errors.push((path.to_owned(), e.display()));
+                self.notify_file_error(false, path, &e);
+            }
+        }
+    }
+
+    pub fn close_book(&mut self) {
+        self.backend.close_book();
+        self.emit(AppEvent::BookClosed);
+        self.security.book_path = None;
+        self.profile_name = None;
+        self.settings.profile = settings::ProfileState::default();
+        self.screen = Screen::Start;
+        self.view = View::Home;
+        self.back.clear();
+        self.forward.clear();
+        if self.watching {
+            self.watching = false;
+            self.emit(AppEvent::Watch(false));
+        }
+    }
+
+    fn remember(&mut self, path: &str) {
+        let tile = self
+            .config
+            .recent
+            .iter()
+            .find(|r| r.path == path)
+            .and_then(|r| r.tile.clone());
+        self.config.recent.retain(|r| r.path != path);
+        self.config.recent.insert(
+            0,
+            RecentBook {
+                path: path.to_owned(),
+                tile,
+            },
+        );
+        for gone in self
+            .config
+            .recent
+            .split_off(10.min(self.config.recent.len()))
+        {
+            self.backend.save_tile_image(&gone.path, None);
+        }
+        self.emit(AppEvent::ConfigChanged);
+    }
+
+    /// Refresh the open book's profile name and its tile cache (revision 26).
+    pub(crate) fn refresh_tile(&mut self) {
+        let Ok(info) = self.backend.invoke("book.info", json!({})) else {
+            return;
+        };
+        self.profile_name = info.get("name").and_then(Value::as_str).map(str::to_owned);
+        let Some(path) = self.security.book_path.clone() else {
+            return;
+        };
+        let Some(tile) = recent::tile_from_info(&info) else {
+            return;
+        };
+        let image = if tile.icon == TileIcon::Image {
+            use base64::Engine;
+            info.at("icon")
+                .get("image_png_base64")
+                .and_then(Value::as_str)
+                .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        } else {
+            None
+        };
+        self.backend.save_tile_image(&path, image.as_deref());
+        self.tile_pictures.remove(&path);
+        if let Some(entry) = self.config.recent.iter_mut().find(|r| r.path == path)
+            && entry.tile.as_ref() != Some(&tile)
+        {
+            entry.tile = Some(tile);
+            self.emit(AppEvent::ConfigChanged);
+        }
+    }
+
+    /// Remove a book from the recent list with its tile cache.
+    pub(crate) fn forget_recent(&mut self, path: &str) {
+        self.config.recent.retain(|r| r.path != path);
+        self.open_errors.retain(|(p, _)| p != path);
+        self.backend.save_tile_image(path, None);
+        self.tile_pictures.remove(path);
+        self.emit(AppEvent::ConfigChanged);
+    }
+
+    /// Set the open book's icon picture from an image file (after
+    /// [`AppEvent::ChooseBookIconFile`]).
+    pub fn set_book_icon(&mut self, bytes: &[u8]) {
+        settings::set_picture(self, bytes);
+    }
+
+    fn after_open(&mut self) {
+        self.refresh_tile();
+        self.view = View::Home;
+        self.generation += 1;
+        self.clear_message();
+        self.run_due();
+        self.refresh_history_hints();
+    }
+
+    /// Enter due occurrences of auto-enter schedules.
+    fn run_due(&mut self) {
+        self.schedule_failures.clear();
+        let today = self.today();
+        let Ok(r) = self
+            .backend
+            .invoke("schedule.run_due", json!({"today": today}))
+        else {
+            return;
+        };
+        let n = r.list("entered").len();
+        for f in r.list("failed") {
+            self.schedule_failures.push(format!(
+                "Couldn't enter {} due {}: {}",
+                f.str("name"),
+                crate::fmt::date(f.str("due")),
+                f.at("error").str("message")
+            ));
+        }
+        if n > 0 {
+            self.generation += 1;
+            let text = if n == 1 {
+                "Entered 1 scheduled transaction".to_owned()
+            } else {
+                format!("Entered {n} scheduled transactions")
+            };
+            self.notify_with(text, MessageAction::Show(View::History));
+        }
+    }
+
+    /// The watch loop reported files; refresh what depends on staged batches.
+    pub fn watch_reported(&mut self, text: &str) {
+        self.generation += 1;
+        self.notify(text.to_owned());
+    }
+
+    pub(crate) fn refresh_history_hints(&mut self) {
+        let Ok(list) = self
+            .backend
+            .invoke("history.list", json!({"limit": 200, "actor": "app"}))
+        else {
+            return;
+        };
+        let rows = list.as_array().cloned().unwrap_or_default();
+        let cmd = |e: &Value| crate::views::describe_command(e.str("command"));
+        self.undo_hint = rows
+            .iter()
+            .find(|e| e.at("undoes").is_null() && e.at("undone_by").is_null())
+            .map(cmd);
+        self.redo_hint = rows
+            .iter()
+            .find(|e| e.at("redoes").is_null())
+            .filter(|e| !e.at("undoes").is_null())
+            .and_then(|e| e.at("undoes").as_i64())
+            .and_then(|seq| rows.iter().find(|x| x.at("seq").as_i64() == Some(seq)))
+            .map(cmd);
+    }
+
+    pub(crate) fn undo(&mut self) {
+        match self.run("history.undo", json!({})) {
+            Ok(v) => self.notify(format!(
+                "Undid {}",
+                crate::views::describe_command(v.str("command"))
+            )),
+            Err(e) => self.notify_error(&e),
+        }
+    }
+
+    pub(crate) fn redo(&mut self) {
+        match self.run("history.redo", json!({})) {
+            Ok(v) => self.notify(format!(
+                "Redid {}",
+                crate::views::describe_command(v.str("command"))
+            )),
+            Err(e) => self.notify_error(&e),
+        }
+    }
+
+    // ----- files from the app shell -------------------------------------------------
+
+    /// Stage an import file the app read (dialog or drop) and open its review.
+    pub fn import_file(&mut self, name: &str, _bytes: &[u8]) {
+        self.notify(format!(
+            "Importing {name} is not available in this view yet."
+        ));
+    }
+
+    /// Files dropped on the window.
+    pub fn drop_files(&mut self, files: Vec<PickedFile>) {
+        for f in files {
+            if self.screen != Screen::Main {
+                self.notify("Open a book before importing files.");
+                break;
+            }
+            self.import_file(&f.name.clone(), &f.bytes.unwrap_or_default());
+        }
+    }
+
+    /// Add receipt files the app read after [`AppEvent::ChooseReceiptFiles`].
+    pub fn add_receipt_files(&mut self, _target: ReceiptTarget, _files: Vec<PickedFile>) {}
+
+    /// Set the watched folder chosen in the folder picker.
+    pub fn set_watch_folder(&mut self, path: &str) {
+        settings::set_core(self, "import.watch_folder", json!(path));
+    }
+
+    // ----- the window ---------------------------------------------------------------
+
+    /// The view model for the window.
+    pub fn vm(&mut self) -> Vm {
+        self.pass(None).0
+    }
+
+    /// The user did `ev` to item `id` (with `value`).
+    pub fn act(&mut self, id: &str, ev: Ev, value: &str) {
+        match ev {
+            Ev::Focus => self.focused = Some(id.to_owned()),
+            Ev::Blur if self.focused.as_deref() == Some(id) => self.focused = None,
+            _ => {}
+        }
+        self.pass(Some(Action::new(id, ev, value)));
+    }
+
+    /// A key no element took: `item` is the focused item that saw it first (empty
+    /// for none), `name` the key ("ctrl+n", "escape"). Returns whether it was used.
+    pub fn key(&mut self, item: &str, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        if item.is_empty() && self.shortcut(name) {
+            return true;
+        }
+        self.pass(Some(Action::new(item, Ev::Key, name))).1
+    }
+
+    /// Advance the controller's clock to `now` seconds; returns whether the window
+    /// should refresh.
+    pub fn tick(&mut self, now: f64) -> bool {
+        self.now = now;
+        let mut changed = false;
+        if self.security.unlock.as_ref().is_some_and(|u| u.unlocking) {
+            security::finish_unlock(self);
+            changed = true;
+        }
+        changed |= security::lock_if_idle(self);
+        changed |= rail::tick(self);
+        changed |= self.flush_config();
+        changed
+    }
+
+    /// Note user input (for the idle lock).
+    pub fn note_input(&mut self) {
+        self.security.last_input = Some(self.now);
+    }
+
+    /// Persist debounced config changes (panel widths) after a short pause.
+    fn flush_config(&mut self) -> bool {
+        if let Some(t) = self.config_dirty_since
+            && crate::layout::elapsed(self.now, t, 0.5)
+        {
+            self.config_dirty_since = None;
+            self.emit(AppEvent::ConfigChanged);
+            return true;
+        }
+        false
+    }
+
+    /// Build every part of the window, answering `action` on the way. Returns the
+    /// view model and whether the action was answered.
+    fn pass(&mut self, action: Option<Action>) -> (Vm, bool) {
+        self.sync_dates();
+        let mut used = false;
+        let main = self.screen == Screen::Main;
+        let mut vm = Vm {
+            main,
+            ..Vm::default()
+        };
+        if main {
+            let (p, u) = self.build(&action, |app, ui| {
+                ui.scope("top", |ui| shell::top_bar(app, ui))
+            });
+            vm.top = p
+                .sections
+                .into_iter()
+                .flat_map(|s| s.rows)
+                .flat_map(|r| r.items)
+                .collect();
+            used |= u;
+            let (p, u) = self.build(&action, |app, ui| {
+                ui.scope("msg", |ui| shell::banner(app, ui))
+            });
+            vm.banner = p.sections;
+            used |= u;
+            let (p, u) = self.build(&action, |app, ui| {
+                ui.scope("rail", |ui| rail::tabs(app, ui))
+            });
+            vm.rail = p
+                .sections
+                .into_iter()
+                .flat_map(|s| s.rows)
+                .flat_map(|r| r.items)
+                .collect();
+            used |= u;
+            let (p, u) = self.build(&action, |app, ui| {
+                ui.scope("pane", |ui| rail::pane(app, ui))
+            });
+            vm.pane = PaneVm {
+                open: self.pane.open,
+                pinned: self.pane.pinned,
+                title: p.title,
+                width: self.pane_width(),
+                tools: p.toolbar,
+                sections: p.sections,
+            };
+            used |= u;
+        }
+        let (page, u) = self.build(&action, |app, ui| {
+            match app.screen {
+                Screen::Start => start::screen(app, ui),
+                Screen::Main => shell::main_view(app, ui),
+            }
+            security::dialogs(app, ui);
+            about::dialog(app, ui);
+        });
+        used |= u;
+        vm.page = page;
+        vm.display = DisplayVm {
+            theme: match self.config.theme {
+                crate::Theme::System => 0,
+                crate::Theme::Light => 1,
+                crate::Theme::Dark => 2,
+            },
+            text_size: self.text_size(),
+            ui_font: self.active_fonts().0,
+            number_font: self.active_fonts().1,
+            scroll_width: self.scroll_bar_width(),
+        };
+        vm.focus_root = self.focus_root;
+        (vm, used)
+    }
+
+    /// Run one builder over the state.
+    fn build(
+        &mut self,
+        action: &Option<Action>,
+        f: impl FnOnce(&mut App, &mut Ui),
+    ) -> (Page, bool) {
+        let mut ui = Ui::new(action.clone());
+        ui.want_focus(self.focus_want.clone());
+        ui.want_select(self.select_want.clone());
+        ui.focus_serial = self.serial + 1;
+        f(self, &mut ui);
+        let used = action.is_some() && !ui.acting();
+        if let Some(id) = ui.focus_requests.last().cloned() {
+            self.serial += 1;
+            self.focus_want = Some((id, self.serial));
+        }
+        if let Some(id) = ui.select_requests.last().cloned() {
+            self.serial += 1;
+            self.select_want = Some((id, self.serial));
+        }
+        (ui.finish(), used)
+    }
+
+    /// Window-wide shortcuts (keys no item took).
+    fn shortcut(&mut self, key: &str) -> bool {
+        self.note_input();
+        match key {
+            "ctrl+=" | "ctrl+shift+=" | "ctrl++" | "ctrl+shift++" => {
+                settings::set_text_size(self, crate::views::display::larger_size(self.text_size()));
+                true
+            }
+            "ctrl+-" => {
+                settings::set_text_size(
+                    self,
+                    crate::views::display::smaller_size(self.text_size()),
+                );
+                true
+            }
+            "ctrl+0" => {
+                settings::set_text_size(self, crate::views::display::DEFAULT_SIZE);
+                true
+            }
+            "ctrl+," if self.screen == Screen::Main => {
+                self.navigate(View::Settings);
+                true
+            }
+            "ctrl+z" if self.screen == Screen::Main => {
+                self.undo();
+                true
+            }
+            "ctrl+shift+z" | "ctrl+y" if self.screen == Screen::Main => {
+                self.redo();
+                true
+            }
+            "ctrl+b" if self.screen == Screen::Main => {
+                rail::toggle(self);
+                true
+            }
+            "escape" if self.pane.open && !self.pane.pinned => {
+                self.close_pane();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn date_order(&self) -> DateOrder {
+        self.config.date_order
+    }
+}

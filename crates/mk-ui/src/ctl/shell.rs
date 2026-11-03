@@ -1,0 +1,232 @@
+//! The main window's frame: top bar, message band, the main area's view switch
+//! and the Features menu (app-desktop.md revisions 5, 25, 26, 29).
+
+use super::ui::{Tone, Ui};
+use super::{App, MessageAction};
+use crate::{AppEvent, View};
+
+/// Whether two views are the same screen (for the navigation highlight).
+pub(crate) fn same_kind(a: &View, b: &View) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+impl App {
+    /// The screens of the modules that are on, alphabetically (revision 25).
+    pub(crate) fn feature_screens(&mut self) -> Vec<(&'static str, View)> {
+        let mut items = Vec::new();
+        if self.budgets_enabled() {
+            items.push(("Budget", View::Budget));
+        }
+        if self.module_on("bills") {
+            items.push(("Purchases", View::Purchases));
+        }
+        if self.module_on("expenses") {
+            items.push(("Expenses", View::Expenses));
+        }
+        if self.module_on("invoicing") {
+            items.push(("Sales", View::Sales));
+        }
+        if self.module_on("investments") {
+            items.push(("Securities", View::Securities));
+        }
+        items.sort_by_key(|(label, _)| *label);
+        items
+    }
+}
+
+/// The top bar.
+pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
+    ui.row(|ui| {
+        ui.enabled(!app.back.is_empty()).tip("Back");
+        if ui.icon_button("back", "Back", false).clicked() {
+            app.go_back();
+        }
+        ui.enabled(!app.forward.is_empty()).tip("Forward");
+        if ui.icon_button("forward", "Forward", false).clicked() {
+            app.go_forward();
+        }
+        // The profile name (revision 26), else the backend's (file) name.
+        let name = app
+            .profile_name
+            .clone()
+            .or_else(|| app.backend.book_name())
+            .unwrap_or_default();
+        ui.heading(name);
+        ui.separator();
+        let tip = app
+            .undo_hint
+            .as_ref()
+            .map_or_else(|| "Nothing to undo".to_owned(), |h| format!("Undo {h}"));
+        ui.enabled(app.undo_hint.is_some()).tip(tip);
+        if ui.icon_button("undo", "Undo", false).clicked() {
+            app.undo();
+        }
+        let tip = app
+            .redo_hint
+            .as_ref()
+            .map_or_else(|| "Nothing to redo".to_owned(), |h| format!("Redo {h}"));
+        ui.enabled(app.redo_hint.is_some()).tip(tip);
+        if ui.icon_button("redo", "Redo", false).clicked() {
+            app.redo();
+        }
+        ui.separator();
+        if ui.button("Import…").clicked() {
+            app.emit(AppEvent::ChooseImportFile);
+        }
+        if let View::Register { account } = app.view.clone()
+            && ui.button("Reconcile…").clicked()
+        {
+            app.navigate(View::Reconcile { account });
+        }
+        ui.separator();
+        let current = app.view.clone();
+        nav_items(
+            app,
+            ui,
+            &current,
+            &[("Home", View::Home), ("Scheduled", View::Scheduled)],
+        );
+        features_menu(app, ui, &current);
+        let mut items: Vec<(&str, View)> = vec![("Reports", View::Reports)];
+        match &current {
+            View::Register { .. } => items.push(("Register", current.clone())),
+            View::Reconcile { .. } => items.push(("Reconcile", current.clone())),
+            View::Import { .. } => items.push(("Import review", current.clone())),
+            _ => {}
+        }
+        items.extend([("Accounts", View::Accounts), ("History", View::History)]);
+        nav_items(app, ui, &current, &items);
+        ui.spacer();
+        let calc_open = app.calc_open();
+        ui.tip("Calculator");
+        if ui
+            .icon_button("calculator-key", "Calculator", calc_open)
+            .clicked()
+        {
+            app.toggle_calculator();
+        }
+        let settings = matches!(current, View::Settings);
+        ui.tip("Settings");
+        if ui.icon_button("gear-key", "Settings", settings).clicked() && !settings {
+            app.navigate(View::Settings);
+        }
+        ui.tip("Close book");
+        if ui.icon_button("close-book", "Close book", false).clicked() {
+            app.close_book();
+        }
+        ui.tip("About MoneyKeep");
+        if ui.icon_button("info", "About MoneyKeep", false).clicked() {
+            super::about::open(app);
+        }
+    });
+}
+
+/// Navigation items as tabs; the current view's is selected.
+fn nav_items(app: &mut App, ui: &mut Ui, current: &View, items: &[(&str, View)]) {
+    for (label, view) in items {
+        let selected = same_kind(current, view);
+        if ui.tab(*label, selected).clicked() && !selected {
+            app.navigate(view.clone());
+        }
+    }
+}
+
+/// The Features drop-down: hidden when no module screen is on; selected while
+/// one of its screens is open, which is checked in the menu.
+fn features_menu(app: &mut App, ui: &mut Ui, current: &View) {
+    let items = app.feature_screens();
+    if items.is_empty() {
+        return;
+    }
+    let names: Vec<String> = items.iter().map(|(l, _)| (*l).to_owned()).collect();
+    let checked = items.iter().position(|(_, v)| same_kind(current, v));
+    let resp = ui.menu("Features", &names);
+    if let Some(it) = ui.last() {
+        it.value = "check".into();
+        it.index = checked.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
+        it.checked = checked.is_some();
+    }
+    if let Some(i) = resp.chosen
+        && let Some((_, view)) = items.get(i)
+        && Some(i) != checked
+    {
+        app.navigate(view.clone());
+    }
+}
+
+/// The message band under the top bar.
+pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
+    let Some((text, is_error)) = app.message.clone() else {
+        return;
+    };
+    let tone = if is_error { Tone::Error } else { Tone::Accent };
+    ui.banner(tone, |ui| {
+        ui.row(|ui| {
+            ui.next().grow();
+            if is_error {
+                ui.error_text(&text);
+            } else {
+                ui.label(&text);
+            }
+            match app.message_action.clone() {
+                Some(MessageAction::Show(view)) => {
+                    if ui.link("Show").clicked() {
+                        app.navigate(view);
+                    }
+                }
+                Some(MessageAction::Undo) if ui.link("Undo").clicked() => app.undo(),
+                Some(MessageAction::Undo) => {}
+                None => {}
+            }
+            if ui.button("Dismiss").clicked() {
+                app.clear_message();
+            }
+        });
+        if let Some(d) = app.message_details.clone() {
+            let mut open = app.message_details_open;
+            if ui
+                .link(if open { "Hide details" } else { "Details" })
+                .clicked()
+            {
+                open = !open;
+            }
+            app.message_details_open = open;
+            if open {
+                ui.secondary(d);
+            }
+        }
+    });
+}
+
+/// The main area: the current view.
+pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
+    match app.view.clone() {
+        View::Settings => super::settings::view(app, ui),
+        other => pending(ui, &other),
+    }
+}
+
+/// A view not rebuilt yet in this step of the move to Slint screens.
+fn pending(ui: &mut Ui, view: &View) {
+    let name = match view {
+        View::Home => "Home",
+        View::Dashboard { .. } => "Dashboard",
+        View::Register { .. } => "Register",
+        View::Import { .. } => "Import review",
+        View::Reconcile { .. } => "Reconcile",
+        View::Accounts => "Accounts",
+        View::Settings => "Settings",
+        View::History => "History",
+        View::Scheduled => "Scheduled",
+        View::Budget => "Budget",
+        View::Reports => "Reports",
+        View::Securities => "Securities",
+        View::Sales => "Sales",
+        View::Purchases => "Purchases",
+        View::Expenses => "Expenses",
+    };
+    ui.title(name);
+    ui.card("", |ui| {
+        ui.secondary("This screen is being rebuilt with Slint components.");
+    });
+}

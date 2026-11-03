@@ -2,7 +2,7 @@
 //! shortcuts.
 //! Each view lives in its own module.
 
-mod about;
+pub(crate) mod about;
 mod accounts;
 mod budget;
 mod calculator;
@@ -14,33 +14,33 @@ mod corporate;
 mod dashboard;
 mod definitions;
 mod dimensions;
-mod display;
+pub(crate) mod display;
 mod expenses;
 mod history;
-mod home;
+pub(crate) mod home;
 mod icons;
 mod iif;
 mod import;
 mod inv_import;
 mod investments;
 mod period_table;
-mod profile;
+pub(crate) mod profile;
 mod purchases;
 mod rail;
 mod receipts;
-mod recent;
+pub(crate) mod recent;
 mod reconcile;
 mod register;
 mod reports;
 mod sales;
 mod scheduled;
-mod security;
+pub(crate) mod security;
 mod settings;
 mod statements;
 mod tags;
 mod templates;
-mod tiles;
-mod widgets;
+pub(crate) mod tiles;
+pub(crate) mod widgets;
 
 use serde_json::{Value, json};
 
@@ -53,6 +53,16 @@ pub use import::FileRequest;
 pub use rail::AccountsPaneConfig;
 pub use receipts::{MAX_RECEIPT_BYTES, PickedFile, ReceiptTarget, TOO_BIG};
 pub use recent::{RecentBook, TileCache, TileIcon};
+
+/// Commands that change the book (shared with the new controller).
+pub(crate) fn is_mutating_command(command: &str) -> bool {
+    is_mutating(command)
+}
+
+/// Today's date from the clock, YYYY-MM-DD.
+pub(crate) fn today_iso() -> String {
+    register::today()
+}
 
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq)]

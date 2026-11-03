@@ -1,0 +1,18 @@
+// The floating calculator (app-desktop.md revision 25). Filled in by a later step.
+
+import { Theme } from "theme.slint";
+
+export struct CalcVm {
+    display: string,
+    expression: string,
+    x: length,
+    y: length,
+    pinned: bool,
+    focus: int,
+}
+
+export component CalculatorView inherits Rectangle {
+    in property <CalcVm> calc;
+    in property <length> area-width;
+    in property <length> area-height;
+}

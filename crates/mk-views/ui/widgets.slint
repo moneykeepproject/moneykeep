@@ -1,0 +1,352 @@
+// MoneyKeep's own small components, built on Slint's Fluent widgets: cards, icon
+// buttons, tabs, chips, the menu overlay and the tooltip.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Act } from "vm.slint";
+
+// The one menu shown at a time (drop-downs, the Features menu, row menus and
+// suggestions). It lives at the window's top so nothing clips it.
+export global Overlay {
+    in-out property <bool> open: false;
+    // The item the choice is reported to.
+    in-out property <string> id;
+    in-out property <[string]> options;
+    // Entries show a check mark on `current` (the Features menu).
+    in-out property <bool> checks;
+    // 0 menu, 1 drop-down list, 2 suggestions (no focus taken), 3 context menu.
+    in-out property <int> kind: 0;
+    in-out property <int> current: -1;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w: 200px;
+    // Role tag for accessibility ids of the entries.
+    in-out property <string> role: "menuitem";
+
+    public function show(id: string, options: [string], checks: bool, kind: int, current: int, x: length, y: length, w: length, role: string) {
+        self.id = id;
+        self.options = options;
+        self.checks = checks;
+        self.kind = kind;
+        self.current = current;
+        self.x = x;
+        self.y = y;
+        self.w = w;
+        self.role = role;
+        self.open = true;
+    }
+    public function close() {
+        self.open = false;
+    }
+}
+
+// A rounded surface with a subtle border (cards, tiles, dialogs).
+export component Card inherits Rectangle {
+    in property <bool> hoverable: false;
+    in property <bool> hovered: false;
+    in property <bool> pressed: false;
+    in property <bool> selected: false;
+    background: selected ? Theme.accent-soft : pressed ? Theme.pressed : hovered && hoverable ? Theme.hover : Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: selected ? Theme.accent : Theme.border;
+    drop-shadow-blur: hoverable && hovered ? 8px : 2px;
+    drop-shadow-offset-y: hoverable && hovered ? 2px : 1px;
+    drop-shadow-color: Theme.shadow;
+    animate background { duration: Theme.quick; }
+    animate drop-shadow-blur { duration: Theme.quick; }
+}
+
+// A tinted SVG icon.
+export component Icon inherits Image {
+    in property <string> name;
+    in property <color> tint: Theme.text;
+    source: Icons.get(name);
+    colorize: tint;
+    image-fit: contain;
+    image-rendering: smooth;
+    accessible-role: none;
+    width: 18px;
+    height: 18px;
+}
+
+// A square button showing an icon; `name` is its accessible name.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <bool> checkable: false;
+    in property <string> aid;
+    in property <length> size: 32px;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: Theme.radius-small;
+    background: !enabled ? transparent : ta.pressed ? Theme.pressed : checked ? Theme.accent-soft : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-checkable: checkable;
+    accessible-checked: checked;
+    accessible-action-default => { if enabled { clicked(); } }
+    Icon {
+        name: icon;
+        tint: !enabled ? Theme.text-secondary.with-alpha(0.5) : checked ? Theme.accent : Theme.text;
+        width: size * 0.56;
+        height: size * 0.56;
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { clicked(); }
+        changed has-hover => {
+            if self.has-hover && tip != "" {
+                Act.tip = tip;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if !self.has-hover && Act.tip == tip {
+                Act.tip = "";
+            }
+        }
+    }
+    // Focus ring.
+    fs := FocusScope {
+        enabled: enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { clicked(); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.focus;
+    }
+}
+
+// A selectable tab / navigation entry / chip.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> name: text;
+    in property <string> tip;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <string> aid;
+    in property <bool> tab-marker: false;
+    in property <string> icon;
+    callback clicked();
+    min-height: Theme.control-height;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    border-radius: Theme.radius-small;
+    background: selected ? Theme.accent-soft : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-item-selected: selected;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { if enabled { clicked(); } }
+    opacity: enabled ? 1 : 0.5;
+    lay := HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s1 + 2px;
+        alignment: start;
+        if icon != "": Icon {
+            name: icon;
+            tint: selected ? Theme.accent : Theme.text;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            color: selected ? Theme.accent : Theme.text;
+            font-weight: selected ? 600 : 400;
+            font-size: Theme.body-size;
+            accessible-role: none;
+        }
+    }
+    // Selected marker.
+    Rectangle {
+        y: parent.height - 3px;
+        x: Theme.s3;
+        width: parent.width - 2 * Theme.s3;
+        height: 2px;
+        border-radius: 1px;
+        background: selected && tab-marker ? Theme.accent : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { clicked(); }
+        changed has-hover => {
+            if self.has-hover && tip != "" {
+                Act.tip = tip;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if !self.has-hover && Act.tip == tip {
+                Act.tip = "";
+            }
+        }
+    }
+}
+
+export component ChipTab inherits Chip {
+    tab-marker: true;
+    accessible-role: tab;
+}
+
+export component ChipCheck inherits Chip {
+    accessible-role: checkbox;
+}
+
+// A text link.
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <string> name: text;
+    in property <bool> enabled: true;
+    in property <string> aid;
+    in property <string> tip;
+    in property <int> align: 0;
+    callback clicked();
+    min-width: t.min-width;
+    preferred-width: t.preferred-width;
+    min-height: max(t.preferred-height, 22px);
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    t := Text {
+        width: 100%;
+        text: text;
+        color: enabled ? Theme.accent : Theme.text-secondary;
+        font-size: Theme.body-size;
+        horizontal-alignment: align == 2 ? right : align == 1 ? center : left;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        y: (parent.height + t.preferred-height) / 2 - 1px;
+        height: 1px;
+        x: align == 2 ? parent.width - t.preferred-width : align == 1 ? (parent.width - t.preferred-width) / 2 : 0;
+        width: min(t.preferred-width, parent.width);
+        background: ta.has-hover ? Theme.accent : transparent;
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { clicked(); }
+    }
+}
+
+// The menu overlay, placed by the window over everything else.
+export component MenuOverlay inherits Rectangle {
+    callback chosen(string, int);
+    visible: Overlay.open;
+    // Clicking outside closes the menu.
+    TouchArea {
+        enabled: Overlay.open && Overlay.kind != 2;
+        clicked => { Overlay.close(); }
+    }
+    panel := Rectangle {
+        x: min(Overlay.x, root.width - self.width - 8px);
+        y: Overlay.y + self.height > root.height - 8px ? max(8px, Overlay.y - self.height - 40px) : Overlay.y;
+        width: max(Overlay.w, 160px);
+        height: min(col.preferred-height, root.height * 0.6);
+        background: Theme.surface;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        opacity: Overlay.open ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        Flickable {
+            content-height: col.preferred-height;
+            col := VerticalLayout {
+                padding: Theme.s1;
+                for opt[i] in Overlay.options: Rectangle {
+                    height: max(32px, label.preferred-height + 12px);
+                    border-radius: Theme.radius-small;
+                    background: ta.has-hover || (i == Overlay.current && Overlay.kind == 2) ? Theme.hover : (i == Overlay.current && Overlay.kind == 1 && !Overlay.checks) ? Theme.accent-soft : transparent;
+                    accessible-role: list-item;
+                    accessible-label: opt;
+                    accessible-id: Overlay.role + "|" + Overlay.id + "@" + i;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: i == Overlay.current;
+                    accessible-checkable: Overlay.checks;
+                    accessible-checked: Overlay.checks && i == Overlay.current;
+                    accessible-action-default => { chosen(Overlay.id, i); }
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        spacing: Theme.s2;
+                        if Overlay.checks: Rectangle {
+                            width: 16px;
+                            Icon {
+                                name: "check";
+                                width: 14px;
+                                height: 14px;
+                                tint: Theme.accent;
+                                visible: i == Overlay.current;
+                            }
+                        }
+                        label := Text {
+                            text: opt;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: Theme.body-size;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { chosen(Overlay.id, i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The tooltip bubble.
+export component TipBubble inherits Rectangle {
+    in property <length> area-width;
+    in property <length> area-height;
+    visible: Act.tip != "";
+    x: min(Act.tip-x, area-width - self.width - 8px);
+    y: Act.tip-y + self.height > area-height ? Act.tip-y - self.height - 40px : Act.tip-y;
+    width: min(t.preferred-width + 2 * Theme.s2, 360px);
+    height: t.preferred-height + 2 * Theme.s1 + 4px;
+    background: Theme.dark ? #3d3a36 : #33302c;
+    border-radius: Theme.radius-small;
+    drop-shadow-blur: 6px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: none;
+    t := Text {
+        x: Theme.s2;
+        width: parent.width - 2 * Theme.s2;
+        text: Act.tip;
+        color: #f4f2ef;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}

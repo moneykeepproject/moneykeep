@@ -42,6 +42,9 @@ const RULES: &[(&str, &[&str])] = &[
     ("mk-gui-slint", &["mk-gui"]),
     // Desktop UI: views and widgets over registry commands; no storage, no file IO.
     ("mk-ui", &["mk-capture-api", "mk-core", "mk-gui"]),
+    // The views (ui-slint.md revision 2): .slint files, icons and the glue that
+    // shows mk-ui's view models; no business logic.
+    ("mk-views", &["mk-core", "mk-ui"]),
     // Desktop app: window, dialogs, config, worker thread.
     (
         "moneykeep-app",
@@ -104,9 +107,9 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     ("wasm-bindgen", &["moneykeep-capture"]),
     // The UI toolkit (Slint, Royalty-free License 2.0): drawn through mk-gui; the
     // desktop shell reaches the window (winit) and the system clipboard itself.
-    ("slint", &["mk-gui-slint", "moneykeep-app"]),
-    ("slint-build", &["mk-gui-slint"]),
-    ("i-slint-backend-testing", &["mk-gui-slint"]),
+    ("slint", &["mk-gui-slint", "mk-views", "moneykeep-app"]),
+    ("slint-build", &["mk-gui-slint", "mk-views"]),
+    ("i-slint-backend-testing", &["mk-gui-slint", "mk-views"]),
     ("arboard", &["moneykeep-app"]),
 ];
 

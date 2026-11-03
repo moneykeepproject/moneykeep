@@ -1,0 +1,431 @@
+//! From the controller's view model to Slint models.
+//!
+//! Lists are kept in long-lived `VecModel`s and updated row by row, only where
+//! something changed, so repeated components (a field being typed into, a focused
+//! button) stay the same instances and keep their focus and caret.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use mk_ui::ctl::ui::{Chart, Column, Dialog, Item, Page, Picture, Row, Section};
+use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+
+use crate::sl;
+
+fn rgb(c: u32) -> Color {
+    let [_, r, g, b] = c.to_be_bytes();
+    Color::from_rgb_u8(r, g, b)
+}
+
+fn s(text: &str) -> SharedString {
+    SharedString::from(text)
+}
+
+fn px(n: i32) -> f32 {
+    // Pixels as Slint lengths (whole numbers, exact in f32).
+    #[allow(clippy::cast_precision_loss)]
+    {
+        n as f32
+    }
+}
+
+/// Pictures turned into Slint images, kept while they are shown.
+#[derive(Default)]
+pub(crate) struct Images {
+    cache: HashMap<usize, (Rc<Picture>, Image)>,
+    used: Vec<usize>,
+}
+
+impl Images {
+    fn get(&mut self, p: &Rc<Picture>) -> Image {
+        let key = Rc::as_ptr(p) as usize;
+        self.used.push(key);
+        if let Some((_, img)) = self.cache.get(&key) {
+            return img.clone();
+        }
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.rgba, p.width, p.height);
+        let img = Image::from_rgba8(buf);
+        self.cache.insert(key, (p.clone(), img.clone()));
+        img
+    }
+
+    /// Drop pictures not used since the last call.
+    pub(crate) fn sweep(&mut self) {
+        let used = std::mem::take(&mut self.used);
+        self.cache.retain(|k, _| used.contains(k));
+    }
+}
+
+fn chart(c: &Chart) -> sl::ChartVm {
+    let paths: Vec<sl::ChartPathVm> = c
+        .paths
+        .iter()
+        .map(|p| sl::ChartPathVm {
+            commands: s(&p.commands),
+            fill: p.fill.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+            stroke: p.stroke.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+            stroke_width: px(p.stroke_width),
+            series: p.series,
+            series_fill: p.series >= 0 && p.fill.is_some(),
+            series_stroke: p.series >= 0 && p.stroke.is_some(),
+            label: s(&p.label),
+        })
+        .collect();
+    let labels: Vec<sl::ChartLabelVm> = c
+        .labels
+        .iter()
+        .map(|l| sl::ChartLabelVm {
+            text: s(&l.text),
+            x: px(l.x),
+            y: px(l.y),
+            align: l.align as i32,
+        })
+        .collect();
+    let legend: Vec<sl::LegendVm> = c
+        .legend
+        .iter()
+        .map(|l| sl::LegendVm {
+            color: rgb(l.color),
+            series: l.series,
+            text: s(&l.text),
+        })
+        .collect();
+    sl::ChartVm {
+        paths: ModelRc::new(VecModel::from(paths)),
+        labels: ModelRc::new(VecModel::from(labels)),
+        legend: ModelRc::new(VecModel::from(legend)),
+        height: px(c.height),
+    }
+}
+
+/// One item.
+pub(crate) fn item(it: &Item, images: &mut Images) -> sl::ItemVm {
+    let options: Vec<SharedString> = it.options.iter().map(|o| s(o)).collect();
+    let (picture, has_picture) = match &it.picture {
+        Some(p) => (images.get(p), true),
+        None => (Image::default(), false),
+    };
+    sl::ItemVm {
+        kind: it.kind as i32,
+        id: s(&it.id),
+        text: s(&it.text),
+        label: s(&it.label),
+        value: s(&it.value),
+        desc: s(&it.desc),
+        placeholder: s(&it.placeholder),
+        options: ModelRc::new(VecModel::from(options)),
+        index: it.index,
+        icon: s(&it.icon),
+        checked: it.checked,
+        enabled: it.enabled,
+        tone: it.tone as i32,
+        align: it.align as i32,
+        mono: it.mono,
+        bold: it.bold,
+        strike: it.strike,
+        width: px(it.width),
+        grow: it.grow,
+        focus: it.focus,
+        select: it.select,
+        picture,
+        has_picture,
+        chart: it.chart.as_deref().map(chart).unwrap_or_default(),
+        number: it.number,
+        minimum: it.minimum,
+        maximum: it.maximum,
+        error: s(&it.error),
+        color: it.color.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+    }
+}
+
+fn column(c: &Column) -> sl::ColumnVm {
+    sl::ColumnVm {
+        title: s(&c.title),
+        align: c.align as i32,
+        width: px(c.width),
+        sort: c.sort,
+        id: s(&c.id),
+    }
+}
+
+/// Bring `model` to `new`, converting changed entries with `conv`.
+fn sync_flat<T: PartialEq + Clone, S: Clone + 'static>(
+    model: &VecModel<S>,
+    prev: &mut Vec<T>,
+    new: &[T],
+    mut conv: impl FnMut(&T) -> S,
+) {
+    for (i, n) in new.iter().enumerate() {
+        match prev.get(i) {
+            Some(p) if p == n => {}
+            Some(_) => {
+                model.set_row_data(i, conv(n));
+                if let Some(slot) = prev.get_mut(i) {
+                    *slot = n.clone();
+                }
+            }
+            None => {
+                model.push(conv(n));
+                prev.push(n.clone());
+            }
+        }
+    }
+    while model.row_count() > new.len() {
+        model.remove(model.row_count() - 1);
+    }
+    prev.truncate(new.len());
+}
+
+/// A list of items.
+#[derive(Default)]
+pub(crate) struct Items {
+    model: Rc<VecModel<sl::ItemVm>>,
+    prev: Vec<Item>,
+}
+
+impl Items {
+    pub(crate) fn sync(&mut self, new: &[Item], images: &mut Images) -> ModelRc<sl::ItemVm> {
+        sync_flat(&self.model, &mut self.prev, new, |it| item(it, images));
+        // Pictures of unchanged items stay in use.
+        for it in new {
+            if let Some(p) = &it.picture {
+                images.used.push(Rc::as_ptr(p) as usize);
+            }
+        }
+        ModelRc::from(self.model.clone())
+    }
+}
+
+/// A list of rows (each with its items).
+#[derive(Default)]
+pub(crate) struct Rows {
+    model: Rc<VecModel<sl::RowVm>>,
+    prev: Vec<Row>,
+    kids: Vec<Items>,
+    fills: Vec<bool>,
+}
+
+impl Rows {
+    pub(crate) fn sync(&mut self, new: &[Row], images: &mut Images) -> ModelRc<sl::RowVm> {
+        for (i, r) in new.iter().enumerate() {
+            if self.kids.len() <= i {
+                self.kids.push(Items::default());
+            }
+            let items = match self.kids.get_mut(i) {
+                Some(k) => k.sync(&r.items, images),
+                None => ModelRc::default(),
+            };
+            let filler = !r
+                .items
+                .iter()
+                .any(|it| it.grow || it.kind == mk_ui::ctl::ui::Kind::Spacer);
+            let meta = Row {
+                items: Vec::new(),
+                ..r.clone()
+            };
+            let conv = |m: &Row| sl::RowVm {
+                filler,
+                kind: m.kind as i32,
+                id: s(&m.id),
+                caption: s(&m.caption),
+                label: s(&m.label),
+                selected: m.selected,
+                indent: m.indent,
+                items: items.clone(),
+                menu: ModelRc::new(VecModel::from(
+                    m.menu.iter().map(|x| s(x)).collect::<Vec<_>>(),
+                )),
+                tone: m.tone as i32,
+            };
+            let same_fill = self.fills.get(i) == Some(&filler);
+            if self.fills.len() <= i {
+                self.fills.push(filler);
+            } else if let Some(f) = self.fills.get_mut(i) {
+                *f = filler;
+            }
+            match self.prev.get(i) {
+                Some(p) if *p == meta && same_fill => {}
+                Some(_) => {
+                    self.model.set_row_data(i, conv(&meta));
+                    if let Some(slot) = self.prev.get_mut(i) {
+                        *slot = meta;
+                    }
+                }
+                None => {
+                    self.model.push(conv(&meta));
+                    self.prev.push(meta);
+                }
+            }
+        }
+        while self.model.row_count() > new.len() {
+            self.model.remove(self.model.row_count() - 1);
+        }
+        self.prev.truncate(new.len());
+        self.kids.truncate(new.len());
+        self.fills.truncate(new.len());
+        ModelRc::from(self.model.clone())
+    }
+}
+
+/// A list of sections.
+#[derive(Default)]
+pub(crate) struct Sections {
+    model: Rc<VecModel<sl::SectionVm>>,
+    prev: Vec<Section>,
+    kids: Vec<Rows>,
+}
+
+impl Sections {
+    pub(crate) fn sync(&mut self, new: &[Section], images: &mut Images) -> ModelRc<sl::SectionVm> {
+        for (i, sec) in new.iter().enumerate() {
+            if self.kids.len() <= i {
+                self.kids.push(Rows::default());
+            }
+            let rows = match self.kids.get_mut(i) {
+                Some(k) => k.sync(&sec.rows, images),
+                None => ModelRc::default(),
+            };
+            let meta = Section {
+                rows: Vec::new(),
+                ..sec.clone()
+            };
+            let conv = |m: &Section| sl::SectionVm {
+                kind: m.kind as i32,
+                id: s(&m.id),
+                title: s(&m.title),
+                subtitle: s(&m.subtitle),
+                open: m.open,
+                columns: ModelRc::new(VecModel::from(
+                    m.columns.iter().map(column).collect::<Vec<_>>(),
+                )),
+                rows: rows.clone(),
+                visible_rows: m.visible_rows,
+                tone: m.tone as i32,
+                width: px(m.width),
+                center: m.center,
+            };
+            match self.prev.get(i) {
+                Some(p) if *p == meta => {}
+                Some(_) => {
+                    self.model.set_row_data(i, conv(&meta));
+                    if let Some(slot) = self.prev.get_mut(i) {
+                        *slot = meta;
+                    }
+                }
+                None => {
+                    self.model.push(conv(&meta));
+                    self.prev.push(meta);
+                }
+            }
+        }
+        while self.model.row_count() > new.len() {
+            self.model.remove(self.model.row_count() - 1);
+        }
+        self.prev.truncate(new.len());
+        self.kids.truncate(new.len());
+        ModelRc::from(self.model.clone())
+    }
+}
+
+/// The dialogs.
+#[derive(Default)]
+pub(crate) struct Dialogs {
+    model: Rc<VecModel<sl::DialogVm>>,
+    prev: Vec<Dialog>,
+    kids: Vec<Sections>,
+}
+
+impl Dialogs {
+    pub(crate) fn sync(&mut self, new: &[Dialog], images: &mut Images) -> ModelRc<sl::DialogVm> {
+        for (i, d) in new.iter().enumerate() {
+            // A different dialog in this slot starts fresh.
+            if self.prev.get(i).is_some_and(|p| p.id != d.id) {
+                self.kids.truncate(i);
+                while self.model.row_count() > i {
+                    self.model.remove(self.model.row_count() - 1);
+                }
+                self.prev.truncate(i);
+            }
+            if self.kids.len() <= i {
+                self.kids.push(Sections::default());
+            }
+            let sections = match self.kids.get_mut(i) {
+                Some(k) => k.sync(&d.sections, images),
+                None => ModelRc::default(),
+            };
+            let meta = Dialog {
+                sections: Vec::new(),
+                ..d.clone()
+            };
+            let conv = |m: &Dialog| sl::DialogVm {
+                id: s(&m.id),
+                title: s(&m.title),
+                sections: sections.clone(),
+                width: px(m.width),
+            };
+            match self.prev.get(i) {
+                Some(p) if *p == meta => {}
+                Some(_) => {
+                    self.model.set_row_data(i, conv(&meta));
+                    if let Some(slot) = self.prev.get_mut(i) {
+                        *slot = meta;
+                    }
+                }
+                None => {
+                    self.model.push(conv(&meta));
+                    self.prev.push(meta);
+                }
+            }
+        }
+        while self.model.row_count() > new.len() {
+            self.model.remove(self.model.row_count() - 1);
+        }
+        self.prev.truncate(new.len());
+        self.kids.truncate(new.len());
+        ModelRc::from(self.model.clone())
+    }
+}
+
+/// A page (title, toolbar, side list, sections).
+#[derive(Default)]
+pub(crate) struct PageCache {
+    toolbar: Items,
+    side: Sections,
+    main: Sections,
+    prev: Option<(String, i32, bool)>,
+    /// A different screen starts with fresh models.
+    key: String,
+}
+
+impl PageCache {
+    /// Update; returns the page struct when its own fields changed.
+    pub(crate) fn sync(
+        &mut self,
+        page: &Page,
+        key: &str,
+        images: &mut Images,
+    ) -> Option<sl::PageVm> {
+        if self.key != key {
+            *self = PageCache {
+                key: key.to_owned(),
+                ..PageCache::default()
+            };
+        }
+        let toolbar = self.toolbar.sync(&page.toolbar, images);
+        let side = self.side.sync(&page.side, images);
+        let sections = self.main.sync(&page.sections, images);
+        let meta = (page.title.clone(), page.side_width, page.scroll);
+        if self.prev.as_ref() == Some(&meta) {
+            return None;
+        }
+        self.prev = Some(meta);
+        Some(sl::PageVm {
+            title: s(&page.title),
+            toolbar,
+            side,
+            side_width: px(page.side_width),
+            sections,
+            scroll: page.scroll,
+        })
+    }
+}

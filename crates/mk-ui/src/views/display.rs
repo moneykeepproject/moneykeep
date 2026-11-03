@@ -18,6 +18,14 @@ pub fn clamp_size(percent: u32) -> u32 {
     percent.clamp(90, 200)
 }
 
+pub(crate) fn larger_size(p: u32) -> u32 {
+    larger(p)
+}
+
+pub(crate) fn smaller_size(p: u32) -> u32 {
+    smaller(p)
+}
+
 fn larger(p: u32) -> u32 {
     STEPS.iter().copied().find(|s| *s > p).unwrap_or(200)
 }

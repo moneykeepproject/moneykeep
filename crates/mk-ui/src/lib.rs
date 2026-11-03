@@ -11,6 +11,7 @@ extern crate mk_gui as gui;
 
 mod app_icon;
 mod calc;
+pub mod ctl;
 pub mod fmt;
 mod layout;
 pub mod theme;

@@ -1,0 +1,273 @@
+// The desktop window (ui-slint.md revision 2): the start screen, or the main
+// window with its top bar, message band, accounts rail with the slide-out pane,
+// the current page and its dialogs; the menu overlay and tooltips on top.
+
+import { ScrollView, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, K, E, Act, Keys } from "vm.slint";
+import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble } from "widgets.slint";
+import { ItemView, RowView, SectionView, Sections, PageView, DialogView, Tile } from "blocks.slint";
+import { CalculatorView, CalcVm } from "calculator.slint";
+
+export { Theme, Act, Overlay, ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, CalcVm }
+
+// The pane's content (shared by its pinned and sliding forms).
+component PaneContent inherits VerticalLayout {
+in property <string> pane-title;
+in property <[ItemVm]> pane-tools;
+in property <[SectionVm]> pane-sections;
+    padding: Theme.s3;
+    spacing: Theme.s2;
+    accessible-role: region;
+    accessible-label: "Accounts pane";
+    HorizontalLayout {
+        spacing: Theme.s1;
+        Text {
+            text: pane-title;
+            font-size: Theme.subtitle-size;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: pane-title;
+        }
+        for it in pane-tools: ItemView { item: it; }
+    }
+    psv := ScrollView {
+        vertical-stretch: 1;
+        content-width: psv.visible-width;
+        content-height: pl.preferred-height;
+        pl := Sections {
+            width: psv.visible-width - Theme.s1;
+            spacing: Theme.s2;
+            sections: pane-sections;
+        }
+    }
+}
+
+// A tab of the accounts rail: an icon; its name (with the group total) is the
+// accessible name and the tooltip.
+component RailTab inherits Rectangle {
+    in property <ItemVm> item;
+    width: 48px;
+    height: 44px;
+    border-radius: Theme.radius-small;
+    background: item.checked ? Theme.accent-soft : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: tab;
+    accessible-label: item.label;
+    accessible-description: item.desc;
+    accessible-id: "tab|" + item.id;
+    accessible-item-selected: item.checked;
+    accessible-checkable: true;
+    accessible-checked: item.checked;
+    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height - 16px;
+        border-radius: 2px;
+        background: item.checked ? Theme.accent : transparent;
+    }
+    Icon {
+        name: item.icon;
+        width: 22px;
+        height: 22px;
+        tint: item.checked ? Theme.accent : Theme.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Act.act(item.id, E.click, ""); }
+        changed has-hover => {
+            if self.has-hover {
+                Act.tip = item.desc != "" ? item.desc : item.label;
+                Act.tip-x = root.absolute-position.x + root.width + 4px;
+                Act.tip-y = root.absolute-position.y + 10px;
+            } else {
+                Act.tip = "";
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "MoneyKeep";
+    min-width: 800px;
+    min-height: 560px;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    background: Theme.page;
+    default-font-size: Theme.body-size;
+
+    // 0: start screen, 1: main window.
+    in property <int> screen: 0;
+    in property <PageVm> page;
+    in property <[DialogVm]> dialogs;
+    in property <[ItemVm]> top-items;
+    in property <[SectionVm]> banner;
+    in property <[ItemVm]> rail-items;
+    in property <bool> pane-open;
+    in property <bool> pane-pinned;
+    in property <string> pane-title;
+    in property <length> pane-width: 280px;
+    in property <[ItemVm]> pane-tools;
+    in property <[SectionVm]> pane-sections;
+    in property <bool> calc-open;
+    in property <CalcVm> calc;
+    in property <int> theme-choice: 0;
+    in property <string> ui-font: "";
+    in property <string> number-font: "";
+    in property <length> scroll-width: 14px;
+    in property <int> focus-root: 0;
+
+    callback pane-resized(length);
+
+    changed theme-choice => { apply-theme(); }
+    changed number-font => { Theme.number-font = number-font; }
+    init => {
+        apply-theme();
+        Theme.number-font = number-font;
+        keys.focus();
+    }
+    changed focus-root => { keys.focus(); }
+    function apply-theme() {
+        Theme.choice = theme-choice;
+        Palette.color-scheme = theme-choice == 1 ? ColorScheme.light : theme-choice == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    default-font-family: ui-font;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if Act.key("\n" + Keys.name(e)) { return accept; }
+            reject
+        }
+
+        // ---- start screen -----------------------------------------------------
+        if screen == 0: Rectangle {
+            sv := ScrollView {
+                content-width: sv.visible-width;
+                content-height: max(startcol.preferred-height, sv.visible-height);
+                startcol := VerticalLayout {
+                    width: sv.visible-width;
+                    padding-top: Theme.s6 + Theme.s4;
+                    padding-bottom: Theme.s5;
+                    padding-left: Theme.s5;
+                    padding-right: Theme.s5;
+                    spacing: Theme.s5;
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: center;
+                        Sections {
+                            width: min(sv.visible-width - 2 * Theme.s5, 960px);
+                            spacing: Theme.s5;
+                            sections: page.sections;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- main window --------------------------------------------------------
+        if screen == 1: VerticalLayout {
+            // Top bar.
+            Rectangle {
+                background: Theme.surface;
+                min-height: top.min-height;
+                top := HorizontalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    padding-top: Theme.s2;
+                    padding-bottom: Theme.s2;
+                    spacing: Theme.s1;
+                    for it in top-items: ItemView { item: it; }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            // Messages.
+            if banner.length > 0: VerticalLayout {
+                padding-left: Theme.s3;
+                padding-right: Theme.s3;
+                padding-top: Theme.s2;
+                Sections { sections: banner; spacing: Theme.s2; }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // The accounts rail.
+                Rectangle {
+                    width: 56px;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        padding: Theme.s1;
+                        spacing: Theme.s1;
+                        alignment: start;
+                        for it in rail-items: RailTab { item: it; }
+                    }
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                }
+                // A pinned pane takes room beside the page.
+                if pane-pinned && pane-open: Rectangle {
+                    width: pane-width;
+                    background: Theme.surface;
+                    PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    PageView {
+                        page: page;
+                    }
+                    // An unpinned pane slides out over the page.
+                    slide := Rectangle {
+                        property <bool> shown: pane-open && !pane-pinned;
+                        x: shown ? 0px : -pane-width - 24px;
+                        width: pane-width;
+                        visible: self.x > -pane-width - 24px;
+                        background: Theme.surface;
+                        drop-shadow-blur: 18px;
+                        drop-shadow-offset-x: 4px;
+                        drop-shadow-color: Theme.shadow;
+                        animate x { duration: Theme.normal; easing: ease-out; }
+                        if slide.visible: PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
+                    }
+                }
+            }
+        }
+
+        // Dialogs over everything else.
+        for d in dialogs: DialogView {
+            width: root.width;
+            height: root.height;
+            dialog: d;
+        }
+        if calc-open && screen == 1: CalculatorView {
+            calc: calc;
+            area-width: root.width;
+            area-height: root.height;
+        }
+        MenuOverlay {
+            width: root.width;
+            height: root.height;
+            chosen(id, i) => {
+                let kind = Overlay.kind;
+                Overlay.close();
+                Act.act(id, kind == 3 ? E.secondary : E.select, i);
+            }
+        }
+        TipBubble { area-width: root.width; area-height: root.height; }
+    }
+}

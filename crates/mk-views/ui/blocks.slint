@@ -1,0 +1,1127 @@
+// The building blocks screens are made of: items (texts, buttons, fields …), rows,
+// sections (cards, tables, tile grids) and pages with dialogs. Every interactive
+// element reports through `Act.act(id, event, value)`; its accessibility id is
+// "<role>|<id>" so tests can tell what it is.
+
+import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator, Spinner, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, K, E, Act, Keys } from "vm.slint";
+import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay } from "widgets.slint";
+
+// Hover text: show the description of whatever the pointer rests on.
+component TipArea inherits TouchArea {
+    in property <string> tip;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    changed has-hover => {
+        if tip == "" { return; }
+        if self.has-hover {
+            Act.tip = tip;
+            Act.tip-x = anchor-x;
+            Act.tip-y = anchor-y;
+        } else if Act.tip == tip {
+            Act.tip = "";
+        }
+    }
+}
+
+// A single-line field whose text the controller owns.
+component Field inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> model-text: item.value;
+    property <int> model-focus: item.focus;
+    property <int> model-select: item.select;
+    spacing: 2px;
+    le := LineEdit {
+        min-width: item.width > 0 ? item.width : 160px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        text: item.value;
+        placeholder-text: item.placeholder;
+        enabled: item.enabled;
+        input-type: item.kind == K.password ? InputType.password : InputType.text;
+        horizontal-alignment: item.align == 2 ? right : item.align == 1 ? center : left;
+        accessible-label: item.label != "" ? item.label : item.text;
+        accessible-id: (item.kind == K.password ? "password|" : "input|") + item.id;
+        accessible-description: item.desc;
+        edited(t) => { Act.act(item.id, E.edit, t); }
+        accepted(t) => { Act.act(item.id, E.enter, t); }
+        changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+        key-pressed(e) => {
+            if e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.Escape || e.text == Key.PageUp || e.text == Key.PageDown {
+                if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+            }
+            reject
+        }
+    }
+    if item.error != "": Text {
+        text: item.error;
+        color: Theme.error;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: item.error;
+    }
+    changed model-text => { if le.text != model-text { le.text = model-text; } }
+    changed model-focus => { if model-focus > 0 { le.focus(); } }
+    changed model-select => { if model-select > 0 { le.select-all(); } }
+    init => {
+        if model-focus > 0 { le.focus(); }
+        if model-select > 0 { le.select-all(); }
+    }
+}
+
+// A field with suggestions below it (categories, payees, accounts).
+component SuggestField inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> model-text: item.value;
+    property <int> model-focus: item.focus;
+    property <int> model-select: item.select;
+    property <bool> showing: le.has-focus && item.options.length > 0;
+    spacing: 2px;
+    function show() {
+        if showing {
+            Overlay.show(item.id, item.options, false, 2, Overlay.id == item.id && Overlay.current < item.options.length ? max(0, Overlay.current) : 0, le.absolute-position.x, le.absolute-position.y + le.height + 2px, le.width, "suggestion");
+        } else if Overlay.id == item.id {
+            Overlay.close();
+        }
+    }
+    le := LineEdit {
+        min-width: item.width > 0 ? item.width : 180px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        text: item.value;
+        placeholder-text: item.placeholder;
+        enabled: item.enabled;
+        accessible-label: item.label != "" ? item.label : item.text;
+        accessible-id: "input|" + item.id;
+        accessible-description: item.desc;
+        edited(t) => { Act.act(item.id, E.edit, t); }
+        accepted(t) => {
+            if Overlay.open && Overlay.id == item.id && Overlay.current >= 0 {
+                Act.act(item.id, E.select, Overlay.current);
+                Overlay.close();
+            }
+            Act.act(item.id, E.enter, t);
+        }
+        changed has-focus => {
+            Act.act(item.id, self.has-focus ? E.focus : E.blur, "");
+            show();
+        }
+        key-pressed(e) => {
+            if Overlay.open && Overlay.id == item.id {
+                if e.text == Key.DownArrow { Overlay.current = Math.min(Overlay.current + 1, item.options.length - 1); return accept; }
+                if e.text == Key.UpArrow { Overlay.current = Math.max(Overlay.current - 1, 0); return accept; }
+                if e.text == Key.Escape { Overlay.close(); return accept; }
+                if e.text == Key.Tab && !e.modifiers.shift && Overlay.current >= 0 {
+                    Act.act(item.id, E.select, Overlay.current);
+                    Overlay.close();
+                    return reject;
+                }
+            }
+            if e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.Escape || e.text == Key.PageUp || e.text == Key.PageDown {
+                if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+            }
+            reject
+        }
+    }
+    if item.error != "": Text {
+        text: item.error;
+        color: Theme.error;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+    changed model-text => { if le.text != model-text { le.text = model-text; } }
+    changed model-focus => { if model-focus > 0 { le.focus(); } }
+    changed model-select => { if model-select > 0 { le.select-all(); } }
+    changed showing => { show(); }
+    property <int> option-count: item.options.length;
+    changed option-count => { show(); }
+    init => {
+        if model-focus > 0 { le.focus(); }
+        if model-select > 0 { le.select-all(); }
+    }
+}
+
+// A multi-line field.
+component MultiField inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> model-text: item.value;
+    property <int> model-focus: item.focus;
+    spacing: 2px;
+    te := TextEdit {
+        min-width: item.width > 0 ? item.width : 240px;
+        min-height: 72px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        text: item.value;
+        placeholder-text: item.placeholder;
+        enabled: item.enabled;
+        wrap: word-wrap;
+        accessible-label: item.label != "" ? item.label : item.text;
+        accessible-id: "multiline|" + item.id;
+        accessible-description: item.desc;
+        edited(t) => { Act.act(item.id, E.edit, t); }
+        changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+    }
+    if item.error != "": Text {
+        text: item.error;
+        color: Theme.error;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+    }
+    changed model-text => { if te.text != model-text { te.text = model-text; } }
+    changed model-focus => { if model-focus > 0 { te.focus(); } }
+    init => { if model-focus > 0 { te.focus(); } }
+}
+
+// A drop-down list: a button showing the choice; the list opens in the overlay.
+component DropDown inherits Rectangle {
+    in property <ItemVm> item;
+    min-width: max(item.width > 0 ? item.width : 160px, lay.min-width);
+    preferred-width: max(item.width > 0 ? item.width : 160px, lay.preferred-width);
+    horizontal-stretch: item.grow ? 1 : 0;
+    min-height: Theme.control-height;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.focus : Theme.border;
+    background: !item.enabled ? Theme.surface-alt : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.surface;
+    opacity: item.enabled ? 1 : 0.6;
+    accessible-role: combobox;
+    accessible-label: item.label != "" ? item.label : item.text;
+    accessible-value: item.value;
+    accessible-id: "combo|" + item.id;
+    accessible-description: item.desc;
+    accessible-enabled: item.enabled;
+    accessible-expandable: true;
+    accessible-expanded: Overlay.open && Overlay.id == item.id;
+    accessible-action-default => { open(); }
+    function open() {
+        if !item.enabled { return; }
+        Overlay.show(item.id, item.options, false, 1, item.index, root.absolute-position.x, root.absolute-position.y + root.height + 2px, root.width, "option");
+    }
+    lay := HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s2;
+        spacing: Theme.s2;
+        Text {
+            text: item.value;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Icon { name: "chevron-small"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; }
+    }
+    ta := TouchArea {
+        enabled: item.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); open(); }
+    }
+    fs := FocusScope {
+        enabled: item.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return || (e.text == Key.DownArrow && e.modifiers.alt) { open(); return accept; }
+            if e.text == Key.DownArrow && item.index < item.options.length - 1 { Act.act(item.id, E.select, item.index + 1); return accept; }
+            if e.text == Key.UpArrow && item.index > 0 { Act.act(item.id, E.select, item.index - 1); return accept; }
+            reject
+        }
+    }
+}
+
+// A button opening a menu.
+component MenuButton inherits Rectangle {
+    in property <ItemVm> item;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    min-height: Theme.control-height;
+    border-radius: Theme.radius-small;
+    background: item.checked ? Theme.accent-soft : ta.pressed ? Theme.pressed : ta.has-hover || (Overlay.open && Overlay.id == item.id) ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: item.label != "" ? item.label : item.text;
+    accessible-id: "menu|" + item.id;
+    accessible-description: item.desc;
+    accessible-enabled: item.enabled;
+    accessible-expandable: true;
+    accessible-expanded: Overlay.open && Overlay.id == item.id;
+    accessible-action-default => { toggle(); }
+    function toggle() {
+        if Overlay.open && Overlay.id == item.id {
+            Overlay.close();
+        } else {
+            Overlay.show(item.id, item.options, item.value == "check", 0, item.index, root.absolute-position.x, root.absolute-position.y + root.height + 2px, 200px, item.value == "check" ? "menucheck" : "menuitem");
+        }
+    }
+    lay := HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s2;
+        spacing: Theme.s1;
+        if item.icon != "": Icon { name: item.icon; y: (parent.height - self.height) / 2; }
+        if item.text != "": Text {
+            text: item.text;
+            vertical-alignment: center;
+            color: item.checked ? Theme.accent : Theme.text;
+            font-size: Theme.body-size;
+            accessible-role: none;
+        }
+        Icon { name: "chevron-small"; width: 12px; height: 12px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; }
+    }
+    ta := TouchArea {
+        enabled: item.enabled;
+        mouse-cursor: pointer;
+        clicked => { toggle(); }
+    }
+}
+
+// A radio button.
+component Radio inherits Rectangle {
+    in property <ItemVm> item;
+    min-height: 28px;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    accessible-role: radio-button;
+    accessible-label: item.label != "" ? item.label : item.text;
+    accessible-id: "radio|" + item.id;
+    accessible-checkable: true;
+    accessible-checked: item.checked;
+    accessible-enabled: item.enabled;
+    accessible-description: item.desc;
+    accessible-action-default => { if item.enabled { Act.act(item.id, E.click, ""); } }
+    opacity: item.enabled ? 1 : 0.5;
+    lay := HorizontalLayout {
+        spacing: Theme.s2;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            border-width: item.checked ? 5px : 1px;
+            border-color: item.checked ? Theme.accent : fs.has-focus ? Theme.focus : Theme.text-secondary;
+            background: Theme.surface;
+            animate border-width { duration: Theme.quick; }
+        }
+        Text {
+            text: item.text;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            accessible-role: none;
+        }
+    }
+    TouchArea {
+        enabled: item.enabled;
+        clicked => { fs.focus(); Act.act(item.id, E.click, ""); }
+    }
+    fs := FocusScope {
+        enabled: item.enabled;
+        key-pressed(e) => {
+            if e.text == " " { Act.act(item.id, E.click, ""); return accept; }
+            reject
+        }
+    }
+}
+
+// A status light (phone capture): a coloured dot.
+component Light inherits Rectangle {
+    in property <ItemVm> item;
+    width: item.width > 0 ? item.width : 18px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: item.value == "green" ? #2e9d4a : item.value == "yellow" ? #e0a800 : item.value == "red" ? #d0342c : #8a857e;
+    border-width: 2px;
+    border-color: ta.has-hover ? Theme.text : Theme.surface;
+    accessible-role: button;
+    accessible-label: item.label;
+    accessible-id: "light|" + item.id;
+    accessible-description: item.desc;
+    accessible-value: item.value;
+    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+}
+
+// A chart: paths in a 1000 × 1000 box stretched over the item, labels and legend.
+export component ChartView inherits VerticalLayout {
+    in property <ChartVm> chart;
+    in property <string> name;
+    spacing: Theme.s2;
+    accessible-role: image;
+    accessible-label: name;
+    box := Rectangle {
+        min-height: chart.height > 0 ? chart.height : 180px;
+        min-width: 160px;
+        for p in chart.paths: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: p.commands;
+            fill: p.series-fill ? Theme.series(p.series) : p.fill;
+            stroke: p.series-stroke ? Theme.series(p.series) : p.stroke;
+            stroke-width: p.stroke-width * 1px;
+            accessible-role: none;
+        }
+        for l in chart.labels: Text {
+            x: l.align == 2 ? box.width * l.x / 1000 - self.preferred-width : l.align == 1 ? box.width * l.x / 1000 - self.preferred-width / 2 : box.width * l.x / 1000;
+            y: box.height * l.y / 1000 - self.preferred-height / 2;
+            text: l.text;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            accessible-role: text;
+            accessible-label: l.text;
+        }
+    }
+    if chart.legend.length > 0: HorizontalLayout {
+        spacing: Theme.s3;
+        alignment: start;
+        for entry in chart.legend: HorizontalLayout {
+            spacing: Theme.s1;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 2px;
+                background: entry.series >= 0 ? Theme.series(entry.series) : entry.color;
+            }
+            Text {
+                text: entry.text;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// A book or feature tile: a coloured square with a letter, symbol or picture, the
+// name centred under it.
+export component Tile inherits Rectangle {
+    in property <ItemVm> item;
+    width: 168px;
+    height: 176px;
+    accessible-role: button;
+    accessible-label: item.label != "" ? item.label : item.text;
+    accessible-description: item.desc;
+    accessible-id: "tile|" + item.id;
+    accessible-enabled: item.enabled;
+    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    card := Card {
+        hoverable: true;
+        hovered: ta.has-hover || fs.has-focus;
+        pressed: ta.pressed;
+        opacity: item.checked ? 0.55 : 1;
+        VerticalLayout {
+            padding: Theme.s3;
+            spacing: Theme.s2;
+            alignment: start;
+            Rectangle {
+                height: 104px;
+                Rectangle {
+                    width: 96px;
+                    height: 96px;
+                    border-radius: Theme.radius;
+                    background: item.color;
+                    border-width: item.kind == K.tile && item.value == "+" ? 2px : 0px;
+                    border-color: Theme.border;
+                    clip: true;
+                    if item.has-picture: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: item.picture;
+                        image-fit: cover;
+                        accessible-role: none;
+                    }
+                    if !item.has-picture && item.icon != "": Icon {
+                        name: item.icon;
+                        width: 56px;
+                        height: 56px;
+                        tint: item.value == "+" ? Theme.accent : #ffffff;
+                    }
+                    if !item.has-picture && item.icon == "": Text {
+                        text: item.value;
+                        color: item.value == "+" ? Theme.accent : #ffffff;
+                        font-size: 40px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+                if item.strike: Rectangle {
+                    x: parent.width / 2 + 30px;
+                    y: 70px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Icon { name: "lock"; width: 16px; height: 16px; }
+                }
+            }
+            name-text := Text {
+                text: item.text;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                color: Theme.text;
+                font-size: Theme.body-size;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+                height: 40px;
+                accessible-role: none;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); Act.act(item.id, E.click, ""); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up && item.options.length > 0 {
+                Overlay.show(item.id, item.options, false, 3, -1, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y, 200px, "menuitem");
+            }
+        }
+        changed has-hover => {
+            if item.desc == "" { return; }
+            if self.has-hover {
+                Act.tip = item.desc;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if Act.tip == item.desc {
+                Act.tip = "";
+            }
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.UpArrow || e.text == Key.DownArrow {
+                if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+            }
+            reject
+        }
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.focus;
+    }
+}
+
+// One item.
+export component ItemView inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> name: item.label != "" ? item.label : item.text;
+    horizontal-stretch: item.grow || item.kind == K.spacer ? 1 : 0;
+    alignment: center;
+
+    // Texts.
+    if item.kind == K.text || item.kind == K.title || item.kind == K.subtitle || item.kind == K.caption || item.kind == K.amount: Rectangle {
+        min-width: item.kind == K.amount ? max(t.min-width, item.width) : item.width > 0 ? item.width : t.min-width;
+        preferred-width: max(t.preferred-width, item.width);
+        min-height: t.min-height;
+        preferred-height: t.preferred-height;
+        accessible-role: text;
+        accessible-label: name;
+        accessible-id: (item.kind == K.title || item.kind == K.subtitle ? "heading|" : "label|") + item.id;
+        accessible-description: item.desc;
+        t := Text {
+            width: 100%;
+            text: item.text;
+            color: item.kind == K.caption && item.tone == 0 ? Theme.text-secondary : Theme.tone(item.tone);
+            font-size: item.kind == K.title ? Theme.title-size : item.kind == K.subtitle ? Theme.subtitle-size : item.kind == K.caption ? Theme.caption-size : Theme.body-size;
+            font-weight: item.kind == K.title || item.kind == K.subtitle || item.bold ? 600 : 400;
+            font-family: item.kind == K.amount || item.mono ? Theme.number-font : "";
+            horizontal-alignment: item.align == 2 ? right : item.align == 1 ? center : left;
+            vertical-alignment: center;
+            wrap: item.kind == K.amount || item.mono ? no-wrap : word-wrap;
+            accessible-role: none;
+        }
+        if item.strike: Rectangle {
+            y: parent.height / 2;
+            height: 1px;
+            x: item.align == 2 ? parent.width - min(t.preferred-width, parent.width) : 0;
+            width: min(t.preferred-width, parent.width);
+            background: Theme.tone(item.tone);
+        }
+        if item.desc != "": TipArea {
+            tip: item.desc;
+            anchor-x: parent.absolute-position.x;
+            anchor-y: parent.absolute-position.y + parent.height + 4px;
+        }
+    }
+    if item.kind == K.badge: Rectangle {
+        min-width: bt.preferred-width + 2 * Theme.s2;
+        height: bt.preferred-height + 4px;
+        border-radius: self.height / 2;
+        background: Theme.tone-bg(item.tone);
+        accessible-role: text;
+        accessible-label: name;
+        accessible-id: "label|" + item.id;
+        bt := Text {
+            text: item.text;
+            color: Theme.tone(item.tone);
+            font-size: Theme.caption-size;
+            font-weight: 600;
+            accessible-role: none;
+        }
+    }
+    if item.kind == K.button || item.kind == K.primary: Button {
+        text: item.text;
+        primary: item.kind == K.primary;
+        enabled: item.enabled;
+        checkable: false;
+        min-width: item.width > 0 ? item.width : 0px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        icon: item.icon != "" ? Icons.get(item.icon) : @image-url("");
+        colorize-icon: true;
+        accessible-label: name;
+        accessible-id: "button|" + item.id;
+        accessible-description: item.desc;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.link: LinkText {
+        text: item.text;
+        name: name;
+        enabled: item.enabled;
+        align: item.align;
+        aid: "link|" + item.id;
+        tip: item.desc;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.field || item.kind == K.password: Field { item: item; }
+    if item.kind == K.suggest: SuggestField { item: item; }
+    if item.kind == K.multiline: MultiField { item: item; }
+    if item.kind == K.check: CheckBox {
+        property <bool> model-checked: item.checked;
+        text: item.text;
+        checked: item.checked;
+        enabled: item.enabled;
+        accessible-label: name;
+        accessible-id: "check|" + item.id;
+        accessible-description: item.desc;
+        changed model-checked => { if self.checked != self.model-checked { self.checked = self.model-checked; } }
+        toggled => {
+            // The controller decides; put the box back until it answers.
+            self.checked = !self.checked;
+            Act.act(item.id, E.click, "");
+        }
+    }
+    if item.kind == K.switch: Switch {
+        property <bool> model-checked: item.checked;
+        text: item.text;
+        checked: item.checked;
+        enabled: item.enabled;
+        accessible-label: name;
+        accessible-id: "switch|" + item.id;
+        accessible-description: item.desc;
+        changed model-checked => { if self.checked != self.model-checked { self.checked = self.model-checked; } }
+        toggled => {
+            self.checked = !self.checked;
+            Act.act(item.id, E.click, "");
+        }
+    }
+    if item.kind == K.radio: Radio { item: item; }
+    if item.kind == K.combo: DropDown { item: item; }
+    if item.kind == K.menu: MenuButton { item: item; }
+    if item.kind == K.tab: ChipTab {
+        text: item.text;
+        name: name;
+        tip: item.desc;
+        selected: item.checked;
+        enabled: item.enabled;
+        icon: item.icon;
+        aid: "tab|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.toggle && item.color.alpha > 0: Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: Theme.radius-small;
+        border-width: item.checked ? 2px : 0px;
+        border-color: Theme.text;
+        accessible-role: button;
+        accessible-label: name;
+        accessible-id: "toggle|" + item.id;
+        accessible-description: item.desc;
+        accessible-checkable: true;
+        accessible-checked: item.checked;
+        accessible-action-default => { Act.act(item.id, E.click, ""); }
+        Rectangle {
+            width: parent.width - 6px;
+            height: parent.height - 6px;
+            border-radius: Theme.radius-small - 1px;
+            background: item.color;
+            if item.checked: Icon { name: "check"; width: 16px; height: 16px; tint: #ffffff; }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Act.act(item.id, E.click, ""); }
+        }
+    }
+    if item.kind == K.toggle && item.color.alpha == 0: Chip {
+        text: item.text;
+        name: name;
+        tip: item.desc;
+        selected: item.checked;
+        enabled: item.enabled;
+        icon: item.icon;
+        aid: "toggle|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.menu-check: ChipCheck {
+        text: item.text;
+        name: name;
+        tip: item.desc;
+        selected: item.checked;
+        enabled: item.enabled;
+        icon: item.checked ? "check" : "";
+        aid: "menucheck|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.icon-button: IconButton {
+        icon: item.icon;
+        name: name;
+        tip: item.desc != "" ? item.desc : name;
+        enabled: item.enabled;
+        checked: item.checked;
+        checkable: item.checked;
+        aid: "button|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.icon: Icon { name: item.icon; tint: Theme.tone(item.tone); }
+    if item.kind == K.separator: Rectangle {
+        min-height: 1px;
+        max-height: 1px;
+        min-width: 1px;
+        background: Theme.border;
+    }
+    if item.kind == K.spacer: Rectangle {
+        min-width: item.width;
+        horizontal-stretch: 1;
+    }
+    if item.kind == K.progress && item.number >= 0: ProgressIndicator {
+        min-width: item.width > 0 ? item.width : 160px;
+        progress: item.number / 100;
+        accessible-label: name;
+        accessible-id: "progress|" + item.id;
+    }
+    if item.kind == K.progress && item.number < 0: Spinner {
+        indeterminate: true;
+        width: 24px;
+        height: 24px;
+        accessible-label: name;
+    }
+    if item.kind == K.image: Rectangle {
+        width: item.width > 0 ? item.width : 160px;
+        height: item.width > 0 ? item.width * (img.source.height > 0 ? img.source.height / max(1, img.source.width) : 1) : 160px;
+        accessible-role: image;
+        accessible-label: name;
+        accessible-id: "image|" + item.id;
+        accessible-description: item.desc;
+        accessible-action-default => { Act.act(item.id, E.click, ""); }
+        border-radius: Theme.radius-small;
+        clip: true;
+        img := Image {
+            width: 100%;
+            height: 100%;
+            source: item.picture;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        TouchArea { clicked => { Act.act(item.id, E.click, ""); } }
+    }
+    if item.kind == K.chart: ChartView { chart: item.chart; name: name; }
+    if item.kind == K.tile: Tile { item: item; }
+    if item.kind == K.light: Light { item: item; }
+    if item.kind == K.slider: HorizontalLayout {
+        spacing: Theme.s2;
+        sl := Slider {
+            min-width: item.width > 0 ? item.width : 200px;
+            minimum: item.minimum;
+            maximum: item.maximum;
+            value: item.number;
+            enabled: item.enabled;
+            accessible-label: name;
+            accessible-id: "slider|" + item.id;
+            changed(v) => { Act.act(item.id, E.edit, Math.round(v)); }
+        }
+    }
+    if item.kind == K.about-slint: AboutSlint {
+        accessible-role: image;
+        accessible-label: "About Slint";
+        accessible-id: "aboutslint|" + item.id;
+        min-height: 100px;
+    }
+}
+
+// One row of items.
+export component RowView inherits Rectangle {
+    in property <RowVm> line;
+    in property <[ColumnVm]> columns;
+    property <bool> clickable: line.id != "";
+    min-height: lay.min-height;
+    preferred-height: lay.preferred-height;
+    min-width: lay.min-width;
+    border-radius: line.kind == 4 ? Theme.radius-small : 0px;
+    background: line.selected ? Theme.accent-soft : clickable && ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: none;
+    accessible-label: line.kind == 4 || (line.kind == 3 && clickable) ? line.label : "";
+    accessible-id: line.kind == 4 ? "listitem|" + line.id : (line.kind == 3 && clickable) ? "row|" + line.id : "";
+    accessible-item-selectable: line.kind == 4;
+    accessible-item-selected: line.selected;
+    accessible-action-default => { if clickable { Act.act(line.id, E.click, ""); } }
+    ta := TouchArea {
+        enabled: clickable || line.menu.length > 0;
+        mouse-cursor: clickable ? pointer : default;
+        clicked => { if clickable { Act.act(line.id, E.click, ""); } }
+        double-clicked => { if clickable { Act.act(line.id, E.enter, ""); } }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up && line.menu.length > 0 {
+                Overlay.show(line.id != "" ? line.id : line.label, line.menu, false, 3, -1, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y, 200px, "menuitem");
+            }
+        }
+    }
+    lay := HorizontalLayout {
+        padding-left: line.indent * 16px + (line.kind == 4 || line.kind == 3 ? Theme.s2 : 0px);
+        padding-right: line.kind == 4 || line.kind == 3 ? Theme.s2 : 0px;
+        padding-top: line.kind == 4 ? 6px : line.kind == 3 ? 4px : 0px;
+        padding-bottom: line.kind == 4 ? 6px : line.kind == 3 ? 4px : 0px;
+        spacing: line.kind == 3 ? Theme.s3 : Theme.s2;
+        alignment: line.kind == 5 ? end : stretch;
+        if line.kind == 1: Text {
+            width: 168px;
+            text: line.caption;
+            color: Theme.text-secondary;
+            font-size: Theme.body-size;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: line.caption;
+        }
+        if line.kind == 3: HorizontalLayout {
+            spacing: Theme.s3;
+            for it[i] in line.items: Rectangle {
+                horizontal-stretch: i < columns.length && columns[i].width > 0 ? 0 : 1;
+                min-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 40px;
+                max-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 100000px;
+                min-height: cell.min-height;
+                cell := ItemView {
+                    width: 100%;
+                    item: {
+                        kind: it.kind, id: it.id, text: it.text, label: it.label, value: it.value, desc: it.desc,
+                        placeholder: it.placeholder, options: it.options, index: it.index, icon: it.icon,
+                        checked: it.checked, enabled: it.enabled, tone: it.tone,
+                        align: it.align != 0 ? it.align : i < columns.length ? columns[i].align : 0,
+                        mono: it.mono, bold: it.bold, strike: it.strike, width: it.width, grow: true,
+                        focus: it.focus, select: it.select, picture: it.picture, has-picture: it.has-picture,
+                        chart: it.chart, number: it.number, minimum: it.minimum, maximum: it.maximum,
+                        error: it.error, color: it.color,
+                    };
+                }
+            }
+        }
+        if line.kind != 3 && line.kind != 5: HorizontalLayout {
+            spacing: Theme.s2;
+            horizontal-stretch: 1;
+            for it in line.items: ItemView { item: it; }
+            if line.filler: Rectangle { horizontal-stretch: 1; }
+        }
+        if line.kind == 5: HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: end;
+            for it in line.items: ItemView { item: it; }
+        }
+    }
+}
+
+// A clickable list entry.
+export component ListRowView inherits RowView {
+    accessible-role: list-item;
+}
+
+// A row of either kind.
+component AnyRow inherits VerticalLayout {
+    in property <RowVm> line;
+    in property <[ColumnVm]> columns;
+    if line.kind == 4: ListRowView { line: line; columns: columns; }
+    if line.kind != 4: RowView { line: line; columns: columns; }
+}
+
+component TableHeader inherits Rectangle {
+    in property <[ColumnVm]> columns;
+    min-height: 32px;
+    border-width: 0px;
+    HorizontalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        spacing: Theme.s3;
+        for c in columns: Rectangle {
+            horizontal-stretch: c.width > 0 ? 0 : 1;
+            min-width: c.width > 0 ? c.width : 40px;
+            max-width: c.width > 0 ? c.width : 100000px;
+            accessible-role: text;
+            accessible-label: c.title;
+            accessible-id: c.id != "" ? "header|" + c.id : "";
+            accessible-action-default => { if c.id != "" { Act.act(c.id, E.click, ""); } }
+            HorizontalLayout {
+                spacing: Theme.s1;
+                alignment: c.align == 2 ? end : start;
+                Text {
+                    text: c.title;
+                    color: Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if c.sort != 0: Text {
+                    text: c.sort == 1 ? "▲" : "▼";
+                    color: Theme.accent;
+                    font-size: 9px;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            TouchArea {
+                enabled: c.id != "";
+                mouse-cursor: c.id != "" ? pointer : default;
+                clicked => { Act.act(c.id, E.click, ""); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+// A block of rows: plain, card, table, tile grid, folding card or banner.
+export component SectionView inherits VerticalLayout {
+    in property <SectionVm> section;
+    property <bool> carded: section.kind == 1 || section.kind == 2 || section.kind == 4;
+    max-width: section.width > 0 ? section.width : 100000px;
+    if section.kind == 0: VerticalLayout {
+        spacing: Theme.s2;
+        for r in section.rows: AnyRow { line: r; }
+    }
+    if section.kind == 5: Rectangle {
+        border-radius: Theme.radius;
+        background: Theme.tone-bg(section.tone);
+        min-height: bl.min-height;
+        bl := VerticalLayout {
+            padding-left: Theme.s4;
+            padding-right: Theme.s3;
+            padding-top: Theme.s2;
+            padding-bottom: Theme.s2;
+            spacing: Theme.s1;
+            for r in section.rows: AnyRow { line: r; }
+        }
+    }
+    if carded: Card {
+        min-height: cl.min-height;
+        cl := VerticalLayout {
+            padding: Theme.s4;
+            spacing: Theme.s2;
+            if section.title != "" && section.kind != 4: Text {
+                text: section.title;
+                font-size: Theme.subtitle-size;
+                font-weight: 600;
+                color: Theme.text;
+                accessible-role: text;
+                accessible-label: section.title;
+            }
+            if section.kind == 4: Rectangle {
+                min-height: 28px;
+                accessible-role: button;
+                accessible-label: section.title;
+                accessible-id: "disclosure|" + section.id;
+                accessible-expandable: true;
+                accessible-expanded: section.open;
+                accessible-action-default => { Act.act(section.id, E.click, ""); }
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    Icon {
+                        name: section.open ? "chevron-small" : "forward";
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        tint: Theme.text-secondary;
+                    }
+                    Text {
+                        text: section.title;
+                        font-size: Theme.body-size;
+                        font-weight: 600;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Act.act(section.id, E.click, ""); }
+                }
+            }
+            if section.subtitle != "": Text {
+                text: section.subtitle;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+            if section.kind == 2 && section.columns.length > 0: TableHeader { columns: section.columns; }
+            if section.kind == 2 && section.visible-rows > 0 && section.rows.length > section.visible-rows: ListView {
+                height: section.visible-rows * 36px;
+                for r in section.rows: AnyRow { line: r; columns: section.columns; }
+            }
+            if !(section.kind == 2 && section.visible-rows > 0 && section.rows.length > section.visible-rows) && (section.kind != 4 || section.open): VerticalLayout {
+                spacing: section.kind == 2 ? 0px : Theme.s2;
+                for r in section.rows: AnyRow { line: r; columns: section.columns; }
+            }
+        }
+    }
+    if section.kind == 3: Rectangle {
+        property <length> tile-w: 168px;
+        property <length> tile-h: 176px;
+        property <length> gap: Theme.s4;
+        property <int> cols: max(1, Math.floor((self.width + gap) / (tile-w + gap)));
+        property <int> count: section.rows.length > 0 ? section.rows[0].items.length : 0;
+        min-width: tile-w;
+        min-height: Math.ceil(count / cols) * (tile-h + gap) - (count > 0 ? gap : 0px);
+        accessible-role: list;
+        accessible-label: section.title;
+        property <int> used: min(cols, count);
+        property <length> offset: section.center ? max(0px, (self.width - used * tile-w - (used - 1) * gap) / 2) : 0px;
+        if section.rows.length > 0: Rectangle {
+            for t[i] in section.rows[0].items: Tile {
+                x: offset + Math.mod(i, cols) * (tile-w + gap);
+                y: Math.floor(i / cols) * (tile-h + gap);
+                item: t;
+            }
+        }
+    }
+}
+
+// The content of a page or dialog: its sections, one under the other.
+export component Sections inherits VerticalLayout {
+    in property <[SectionVm]> sections;
+    spacing: Theme.s4;
+    for s in sections: SectionView { section: s; }
+}
+
+// A page: title with toolbar, an optional side list, the sections.
+export component PageView inherits Rectangle {
+    in property <PageVm> page;
+    VerticalLayout {
+        padding-left: Theme.s5;
+        padding-right: Theme.s5;
+        padding-top: Theme.s4;
+        padding-bottom: Theme.s4;
+        spacing: Theme.s4;
+        if page.title != "" || page.toolbar.length > 0: HorizontalLayout {
+            spacing: Theme.s2;
+            if page.title != "": Text {
+                text: page.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: text;
+                accessible-label: page.title;
+                accessible-id: "heading|page-title";
+            }
+            Rectangle { horizontal-stretch: 1; }
+            for it in page.toolbar: ItemView { item: it; }
+        }
+        HorizontalLayout {
+            spacing: Theme.s4;
+            vertical-stretch: 1;
+            if page.side.length > 0: Card {
+                width: page.side-width > 0 ? page.side-width : 200px;
+                ScrollView {
+                    sl := VerticalLayout {
+                        padding: Theme.s2;
+                        spacing: Theme.s1;
+                        alignment: start;
+                        for s in page.side: SectionView { section: s; }
+                    }
+                }
+            }
+            if page.scroll: sv := ScrollView {
+                horizontal-stretch: 1;
+                content-width: sv.visible-width;
+                content-height: max(body.preferred-height, sv.visible-height);
+                body := Sections {
+                    width: sv.visible-width - Theme.s3;
+                    height: max(self.preferred-height, sv.visible-height);
+                    alignment: start;
+                    sections: page.sections;
+                }
+            }
+            if !page.scroll: Sections {
+                horizontal-stretch: 1;
+                sections: page.sections;
+            }
+        }
+    }
+}
+
+// A dialog over the page: a scrim and a centred card.
+export component DialogView inherits Rectangle {
+    in property <DialogVm> dialog;
+    background: Theme.scrim;
+    // Clicks on the scrim do nothing (the dialog is modal).
+    TouchArea { }
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { Act.act(dialog.id, E.click, ""); return accept; }
+            reject
+        }
+    }
+    panel := Card {
+        width: min(dialog.width > 0 ? dialog.width : 480px, root.width - 32px);
+        height: min(dl.preferred-height, root.height - 48px);
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        dl := VerticalLayout {
+            padding: Theme.s5;
+            spacing: Theme.s4;
+            HorizontalLayout {
+                spacing: Theme.s2;
+                Text {
+                    text: dialog.title;
+                    font-size: Theme.subtitle-size + 2px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: dialog.title;
+                    accessible-id: "heading|" + dialog.id;
+                }
+                IconButton {
+                    icon: "close";
+                    name: "Close dialog";
+                    aid: "button|" + dialog.id;
+                    size: 28px;
+                    clicked => { Act.act(dialog.id, E.click, ""); }
+                }
+            }
+            dsv := ScrollView {
+                content-width: dsv.visible-width;
+                content-height: inner.preferred-height;
+                preferred-height: inner.preferred-height;
+                inner := Sections {
+                    width: dsv.visible-width - Theme.s1;
+                    sections: dialog.sections;
+                }
+            }
+        }
+    }
+}

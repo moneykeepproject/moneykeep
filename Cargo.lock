@@ -3469,6 +3469,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mk-views"
+version = "0.0.1"
+dependencies = [
+ "i-slint-backend-testing",
+ "mk-commands",
+ "mk-connect",
+ "mk-core",
+ "mk-import",
+ "mk-store",
+ "mk-ui",
+ "mk-views",
+ "moneykeep-server",
+ "png",
+ "rqrr",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "tempfile",
+]
+
+[[package]]
 name = "mk-watch"
 version = "0.0.1"
 dependencies = [

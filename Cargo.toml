@@ -146,3 +146,8 @@ opt-level = 3
 # multi-megapixel photos in tests.
 [profile.dev.package.mk-import]
 opt-level = 3
+
+# Dependencies (Slint above all) build without debug information in development
+# builds: it keeps the target folder small; MoneyKeep's own crates keep theirs.
+[profile.dev.package."*"]
+debug = false

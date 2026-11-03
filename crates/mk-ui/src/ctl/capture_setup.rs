@@ -251,7 +251,6 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
     let mut go: Option<usize> = None;
     let mut close = ui.dialog_closed("capture-setup") || ui.key("escape");
     ui.dialog("capture-setup", "Set up phone capture", 820, |ui| {
-        ui.close_label("Close");
         // The steps, with a check mark on the done ones.
         ui.wrap(|ui| {
             let d = &app.capture.setup;

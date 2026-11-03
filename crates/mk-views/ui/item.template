@@ -73,7 +73,7 @@ component Field inherits VerticalLayout {
             visible: self.x + self.preferred-width < le.width - 8px;
             text: item.text;
             color: Theme.text-secondary;
-            accessible-role: none;
+            accessible-role: text;
             accessible-id: "guide|" + item.id;
             accessible-label: self.visible ? item.text : "";
         }

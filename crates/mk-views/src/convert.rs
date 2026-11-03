@@ -246,6 +246,38 @@ impl Items {
 }
 
 /// A list of rows (each with its items).
+
+/// A wrapping row's estimated widest item and total width (logical pixels): the
+/// view lays it out on one line when it fits, else as a grid of equal cells.
+fn wrap_estimate(r: &Row) -> (f32, f32) {
+    use mk_ui::ctl::ui::Kind;
+    if r.kind != mk_ui::ctl::ui::RowKind::Wrap {
+        return (0.0, 0.0);
+    }
+    let est = |it: &mk_ui::ctl::ui::Item| -> f32 {
+        let text = if it.text.is_empty() { &it.label } else { &it.text };
+        #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+        let chars = text.chars().count().min(200) as f32 * 7.6;
+        #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+        let fixed = if it.width > 0 { it.width as f32 } else { 0.0 };
+        #[allow(clippy::float_arithmetic)]
+        let w = match it.kind {
+            Kind::IconButton | Kind::Icon => 32.0,
+            Kind::Button | Kind::Primary | Kind::Menu | Kind::Tab | Kind::Toggle => chars + 34.0,
+            Kind::Check | Kind::Radio | Kind::Switch => chars + 34.0,
+            Kind::Field | Kind::Combo | Kind::Suggest | Kind::Password => 160.0,
+            Kind::Spacer | Kind::Separator => 0.0,
+            _ => chars + 4.0,
+        };
+        w.max(fixed)
+    };
+    let widths: Vec<f32> = r.items.iter().map(est).collect();
+    let cell = widths.iter().copied().fold(0.0_f32, f32::max);
+    #[allow(clippy::float_arithmetic, clippy::cast_precision_loss)]
+    let total = widths.iter().sum::<f32>() + 8.0 * widths.len().saturating_sub(1) as f32;
+    (cell, total)
+}
+
 #[derive(Default)]
 pub(crate) struct Rows {
     model: Rc<VecModel<sl::RowVm>>,
@@ -272,8 +304,11 @@ impl Rows {
                 items: Vec::new(),
                 ..r.clone()
             };
+            let (wrap_cell, wrap_total) = wrap_estimate(r);
             let conv = |m: &Row| sl::RowVm {
                 filler,
+                wrap_cell,
+                wrap_total,
                 kind: m.kind as i32,
                 id: s(&m.id),
                 caption: s(&m.caption),
@@ -371,6 +406,7 @@ impl WindowRows {
                 )),
                 tone: r.tone as i32,
                 filler: false,
+                ..sl::RowVm::default()
             }
         };
         if old_total != total {

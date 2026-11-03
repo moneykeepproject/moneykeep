@@ -104,6 +104,9 @@ export struct RowVm {
     tone: int,
     // No item takes the spare width (a filler does).
     filler: bool,
+    // A wrapping row: the estimated widest item and the whole row's width.
+    wrap-cell: length,
+    wrap-total: length,
 }
 
 export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int, over: string }

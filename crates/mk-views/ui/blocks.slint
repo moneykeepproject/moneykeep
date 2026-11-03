@@ -115,11 +115,41 @@ export component RowView inherits Rectangle {
                 }
             }
         }
-        if line.kind != 3 && line.kind != 5: HorizontalLayout {
+        if line.kind != 3 && line.kind != 5 && line.kind != 2: HorizontalLayout {
             spacing: Theme.s2;
             horizontal-stretch: 1;
             for it in line.items: ItemView { item: it; }
             if line.filler: Rectangle { horizontal-stretch: 1; }
+        }
+        // A wrapping row: one line when it fits (by the glue's estimate), else a
+        // grid of equal cells. Its width never depends on the choice.
+        if line.kind == 2: Rectangle {
+            horizontal-stretch: 1;
+            min-width: min(line.wrap-cell, 160px);
+            preferred-width: line.wrap-total;
+            property <bool> one-line: line.wrap-total <= self.width;
+            property <length> cell: min(self.width, line.wrap-cell);
+            property <int> cols: max(1, Math.floor((self.width + Theme.s2) / (cell + Theme.s2)));
+            property <length> rowh: Theme.control-height;
+            min-height: one-line ? wl.min-height : Math.ceil(line.items.length / cols) * (rowh + Theme.s2) - Theme.s2;
+            preferred-height: self.min-height;
+            wl := HorizontalLayout {
+                visible: one-line;
+                width: parent.width;
+                height: one-line ? parent.height : self.min-height;
+                spacing: Theme.s2;
+                for it in line.items: ItemView { item: it; }
+                if line.filler: Rectangle { horizontal-stretch: 1; }
+            }
+            if !one-line: Rectangle {
+                for it[i] in line.items: ItemView {
+                    item: it;
+                    x: Math.mod(i, cols) * (cell + Theme.s2);
+                    y: Math.floor(i / cols) * (rowh + Theme.s2);
+                    width: cell;
+                    height: rowh;
+                }
+            }
         }
         if line.kind == 5: HorizontalLayout {
             spacing: Theme.s2;

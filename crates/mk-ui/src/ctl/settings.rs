@@ -160,7 +160,10 @@ pub(crate) fn set_text_size(app: &mut App, percent: u32) {
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.title("Settings");
     let invoicing = app.module_on("invoicing");
-    let feeds = app.module_on("bank-feeds");
+    // Connections serve bank feeds, payment processors and brokerages.
+    let feeds = app.module_on("bank-feeds")
+        || app.module_on("payment-processing")
+        || app.module_on("investments");
     let expenses = app.module_on("expenses");
     let sections: Vec<&str> = SECTIONS
         .iter()

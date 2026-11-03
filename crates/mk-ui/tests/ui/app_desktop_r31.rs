@@ -65,6 +65,13 @@ fn edit_layout(h: &mut H) {
     click(h, "Edit layout");
 }
 
+/// The Dashboards pane, opened with its rail tab unless it is already showing.
+fn show_dashboards(h: &mut H) {
+    if !has(h, "+ New dashboard") {
+        open_pane(h, "Dashboards");
+    }
+}
+
 fn show(h: &mut H, name: &str) {
     h.state_mut().open_view_spec(&format!("dashboard:{name}"));
     h.run();
@@ -456,7 +463,7 @@ fn dashboards_at11_set_as_startup_reopen_and_delete() {
     h.run();
     assert_eq!(h.state().view(), &View::Home);
     assert!(has(&h, "Church"), "the book opens on Church");
-    open_pane(&mut h, "Dashboards");
+    show_dashboards(&mut h);
     click(&mut h, "Menu for dashboard Church");
     click(&mut h, "Delete…");
     click(&mut h, "Delete");
@@ -527,7 +534,9 @@ fn app_desktop_at186_dashboards_tab_opens_the_list() {
         .to_owned();
     assert_eq!(h.state().view(), &View::Dashboard { id: office });
     // Clicking a name opens it; Home is the startup dashboard (the Home view).
-    open_pane(&mut h, "Dashboards");
+    // (Whether the unpinned pane has slid away by now depends on the harness's
+    // timing; the Dashboards tab opens it when it has.)
+    show_dashboards(&mut h);
     click(&mut h, "Dashboard Home");
     assert_eq!(h.state().view(), &View::Home);
 }

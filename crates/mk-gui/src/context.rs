@@ -1611,7 +1611,10 @@ fn resolve(c: &mut Inner, e: RawEvent) {
         RawEvent::Focus(id) => c.mem.request_focus(id),
         RawEvent::Pointer(p) => {
             let p = p.map(|p| pos2(p.x / c.zoom, p.y / c.zoom));
-            if let (Some(old), Some(new)) = (c.input.pointer.pos, p) {
+            // While dragging, the window reports the movement itself.
+            if c.drag.is_none()
+                && let (Some(old), Some(new)) = (c.input.pointer.pos, p)
+            {
                 c.input.pointer.delta += new - old;
             }
             c.input.pointer.pos = p;

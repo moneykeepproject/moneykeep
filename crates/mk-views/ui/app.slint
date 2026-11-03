@@ -105,6 +105,9 @@ component RailTab inherits Rectangle {
         height: 22px;
         tint: item.checked ? Theme.accent : Theme.text;
     }
+    // Focus asked for by the controller (keyboard tests, Ctrl+B).
+    property <int> model-focus: item.focus;
+    changed model-focus => { if model-focus > 0 { fs.focus(); } }
     // Tab reaches the rail; Enter or Space opens the tab's pane.
     fs := FocusScope {
         key-pressed(e) => {
@@ -175,7 +178,14 @@ export component AppWindow inherits Window {
     property <bool> over-rail;
     property <bool> over-slide;
     property <bool> over-pane: over-rail || over-slide;
+    // A pinned pane docks beside the page; in a narrow window (large text) it
+    // floats over the page so the page keeps its room (app-desktop.md revision 23).
+    property <bool> docked: pane-pinned && root.width >= 860px;
+    // At most half the window wide.
+    property <length> pane-w: min(pane-width, root.width / 2);
     changed over-pane => { Act.act("pane", E.key, over-pane ? "enter" : "leave"); }
+    // A pane opened without the pointer over it (keyboard, Ctrl+B) counts as left.
+    changed pane-open => { if pane-open && !over-pane { Act.act("pane", E.key, "leave"); } }
     init => {
         apply-theme();
         Theme.number-font = number-font;
@@ -274,8 +284,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 // A pinned pane takes room beside the page.
-                if pane-pinned && pane-open: Rectangle {
-                    width: pane-width;
+                if docked && pane-open: Rectangle {
+                    width: pane-w;
                     background: Theme.surface;
                     PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
                     Rectangle {
@@ -283,7 +293,7 @@ export component AppWindow inherits Window {
                         width: 1px;
                         background: Theme.border;
                     }
-                    PaneGrip { current: pane-width; }
+                    PaneGrip { current: pane-w; }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
@@ -293,10 +303,10 @@ export component AppWindow inherits Window {
                     }
                     // An unpinned pane slides out over the page.
                     slide := Rectangle {
-                        property <bool> shown: pane-open && !pane-pinned;
-                        x: shown ? 0px : -pane-width - 24px;
-                        width: pane-width;
-                        visible: self.x > -pane-width - 24px;
+                        property <bool> shown: pane-open && !docked;
+                        x: shown ? 0px : -pane-w - 24px;
+                        width: pane-w;
+                        visible: self.x > -pane-w - 24px;
                         background: Theme.surface;
                         drop-shadow-blur: 18px;
                         drop-shadow-offset-x: 4px;
@@ -306,7 +316,7 @@ export component AppWindow inherits Window {
                             changed has-hover => { root.over-slide = self.has-hover; }
                             if slide.visible: PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
                         }
-                        if slide.shown: PaneGrip { current: pane-width; }
+                        if slide.shown: PaneGrip { current: pane-w; }
                     }
                 }
             }

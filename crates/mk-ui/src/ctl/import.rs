@@ -387,8 +387,17 @@ fn row(app: &mut App, ui: &mut Ui, b: &Value, i: usize, r: &Value, staged: bool,
             Tone::Normal
         });
         ui.amount(fmt::group(&amount));
-        ui.tip(warnings.clone()).named(label.clone());
-        ui.badge(format!("{chip}{mark}"), chip_tone(chip));
+        // The status chip, and "cleaned" (its tooltip lists what was removed);
+        // the row's own name says both.
+        ui.row(|ui| {
+            ui.tip(warnings.clone());
+            ui.badge(chip, chip_tone(chip));
+            if !mark.is_empty() {
+                let notes: Vec<&str> = cleaned.iter().filter_map(Value::as_str).collect();
+                ui.tip(notes.join("\n"));
+                ui.caption("cleaned");
+            }
+        });
         category_cell(app, ui, b, i, r, staged, resolved);
         let mut skip = resolved && r.str("action") == "skip";
         let was = skip;

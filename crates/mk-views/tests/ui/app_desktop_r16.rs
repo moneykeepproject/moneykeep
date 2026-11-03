@@ -522,7 +522,11 @@ fn app_desktop_at104_iif_accounts_mapping() {
     h.state_mut().import_file("books.iif", AT10_IIF.as_bytes());
     h.run();
     assert!(has(&h, "Accounts in this file"));
-    let maps = labels_containing(&h, "Map ");
+    // The table's column headers are named now ("Map to"); the pickers are counted.
+    let maps: Vec<String> = labels_containing(&h, "Map ")
+        .into_iter()
+        .filter(|l| l != "Map to")
+        .collect();
     assert_eq!(
         maps,
         ["Map Bank Checking", "Map Office Supplies", "Map Postage"],

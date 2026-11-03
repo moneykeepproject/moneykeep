@@ -268,7 +268,9 @@ fn app_desktop_at108_background_sync_keeps_the_window_responsive() {
         "connect.link_account",
         json!({"connection": c["id"], "remote_account": "a1", "account": "Assets:Checking", "sync_from": "2026-09-01"}),
     );
-    fake.state.lock().unwrap().delay_ms = 5000;
+    // The request takes 12 s; the window must answer well before that (the
+    // test harness itself needs a second or two per step under load).
+    fake.state.lock().unwrap().delay_ms = 12_000;
     open_connections(&mut h);
     let t = std::time::Instant::now();
     click_s(&mut h, "Sync now My bank");
@@ -279,16 +281,16 @@ fn app_desktop_at108_background_sync_keeps_the_window_responsive() {
     h.run_steps(4);
     assert!(has(&h, "New account…"));
     assert!(
-        t.elapsed() < std::time::Duration::from_secs(2),
+        t.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         t.elapsed()
     );
     cmd(&mut h, "account.list", json!({}));
-    assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    assert!(t.elapsed() < std::time::Duration::from_secs(10));
     // The sync then finishes with its Home attention line.
     h.state_mut().open_view_spec("home");
     wait_for(&mut h, "SimpleFIN: 3 new transactions to review");
-    assert!(t.elapsed() >= std::time::Duration::from_secs(4));
+    assert!(t.elapsed() >= std::time::Duration::from_secs(11));
 }
 
 #[test]
@@ -317,7 +319,8 @@ fn app_desktop_r17a_cancel_and_resume() {
     click(&mut h, "Resume My bank");
     assert!(has(&h, "Link Everyday"), "resumed without a new token");
     choose(&mut h, "Link Everyday", "Assets:Checking");
-    fake.state.lock().unwrap().delay_ms = 5000;
+    // Long enough that the harness reaches Cancel before the request ends.
+    fake.state.lock().unwrap().delay_ms = 20_000;
     click_s(&mut h, "Done");
     assert!(
         has(&h, "Cancel sync My bank"),

@@ -64,6 +64,17 @@ export component RowView inherits Rectangle {
                 min-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 40px;
                 max-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 100000px;
                 min-height: cell.min-height;
+                // A click on a cell opens the row at that column.
+                if clickable: TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Act.act(line.id, E.click, i); }
+                    double-clicked => { Act.act(line.id, E.enter, i); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up && line.menu.length > 0 {
+                            Overlay.show(line.id, line.menu, false, 3, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, 200px, "menuitem");
+                        }
+                    }
+                }
                 cell := ItemView {
                     width: 100%;
                     item: {

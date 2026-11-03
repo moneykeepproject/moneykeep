@@ -15,6 +15,7 @@ mod budget;
 mod calculator;
 mod charts;
 mod dashboard;
+mod expenses;
 mod form;
 mod history;
 mod iif;
@@ -27,6 +28,7 @@ mod purchases;
 mod rail;
 mod reconcile;
 mod register;
+mod receipts;
 mod reports;
 mod sales;
 mod scheduled;
@@ -166,6 +168,8 @@ pub struct App {
     pub(crate) budget: budget::BudgetState,
     pub(crate) sales: sales::SalesState,
     pub(crate) purchases: purchases::PurchasesState,
+    pub(crate) expenses: expenses::ExpensesState,
+    pub(crate) receipts: receipts::ReceiptsState,
     pub(crate) statements: statements::StatementsState,
     /// Expenses: open on the Inbox tab; open a new expense (from a shortcut).
     pub(crate) expenses_tab_inbox: bool,
@@ -250,6 +254,8 @@ impl App {
             budget: budget::BudgetState::default(),
             sales: sales::SalesState::default(),
             purchases: purchases::PurchasesState::default(),
+            expenses: expenses::ExpensesState::default(),
+            receipts: receipts::ReceiptsState::default(),
             statements: statements::StatementsState::default(),
             expenses_tab_inbox: false,
             expenses_new: false,
@@ -831,6 +837,13 @@ impl App {
 
     /// Files dropped on the window.
     pub fn drop_files(&mut self, files: Vec<PickedFile>) {
+        if self.screen == Screen::Main
+            && self.module_on(expenses::MODULE)
+            && let Some(target) = receipts::drop_target(self)
+        {
+            receipts::add_files(self, target, files);
+            return;
+        }
         for f in files {
             if self.screen != Screen::Main {
                 self.notify("Open a book before importing files.");
@@ -841,7 +854,15 @@ impl App {
     }
 
     /// Add receipt files the app read after [`AppEvent::ChooseReceiptFiles`].
-    pub fn add_receipt_files(&mut self, _target: ReceiptTarget, _files: Vec<PickedFile>) {}
+    pub fn add_receipt_files(&mut self, target: ReceiptTarget, files: Vec<PickedFile>) {
+        receipts::add_files(self, target, files);
+    }
+
+    /// The expense report PDF was written after [`AppEvent::SaveExpenseReport`]:
+    /// mark its expenses reported (one undo step).
+    pub fn expense_report_saved(&mut self, expenses: &[String]) {
+        expenses::report_saved(self, expenses);
+    }
 
     /// Set the watched folder chosen in the folder picker.
     pub fn set_watch_folder(&mut self, path: &str) {

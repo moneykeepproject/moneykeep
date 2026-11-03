@@ -115,6 +115,9 @@ pub(crate) struct Popup {
     pub added: usize,
     pub split: Option<SplitEditor>,
     pub receipts_pending: Vec<String>,
+    /// The category split's class / location / fund (revision 16).
+    pub tags: super::tags::Tags,
+    pub tags_on: super::tags::TagsOn,
     /// A suggestion was just taken (the Enter that follows moves on, not saves).
     accepted: bool,
 }
@@ -176,6 +179,10 @@ pub(crate) fn open(app: &mut App, i: usize, r: &Value, col: usize) {
         entry: e,
         ..Popup::default()
     };
+    p.tags_on = super::tags::options(app);
+    if p.tags_on.any() && p.lines.is_none() {
+        p.tags = category_tags(app, r);
+    }
     let mut f = field_for_column(col, first_inc);
     if (p.lines.is_some() && f == Field::Category) || !p.editable(f) {
         f = Field::Payee;
@@ -193,7 +200,39 @@ pub(crate) fn open_new(app: &mut App) {
         .last_date
         .clone()
         .unwrap_or_else(|| app.today());
-    app.register.popup = Some(new_form(&date, 0));
+    let mut p = new_form(&date, 0);
+    p.tags_on = super::tags::options(app);
+    app.register.popup = Some(p);
+}
+
+/// The tags of the transaction's other (category) split.
+fn category_tags(app: &mut App, r: &Value) -> super::tags::Tags {
+    let account = app.register.header.at("account").str("id").to_owned();
+    app.read("txn.get", json!({"id": r.str("txn")}))
+        .and_then(|t| {
+            t.list("splits")
+                .iter()
+                .find(|s| s.str("account") != account)
+                .map(|s| super::tags::Tags::from_names(s.at("tag_names")))
+        })
+        .unwrap_or_default()
+}
+
+/// The receipts the pop-up shows (`None` while the expenses module is off).
+fn receipt_items(app: &mut App, p: &Popup) -> Option<Vec<Value>> {
+    if !app.module_on("expenses") {
+        return None;
+    }
+    let mut list: Vec<Value> = match &p.entry.editing {
+        Some(t) => super::util::array(app.backend.invoke("receipt.list", json!({"transaction": t})).ok()),
+        None => Vec::new(),
+    };
+    if !p.receipts_pending.is_empty() {
+        list.extend(
+            super::expenses::inbox(app).into_iter().filter(|r| p.receipts_pending.iter().any(|x| x == r.str("id"))),
+        );
+    }
+    Some(list)
 }
 
 fn new_form(iso: &str, added: usize) -> Popup {
@@ -445,6 +484,9 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         Mode::Edit => ("Edit transaction", "Edit"),
     };
     let focus = p.focus.take();
+    let receipts = receipt_items(app, &p);
+    let mut receipt_act = None;
+    let mut add_receipt = false;
     if ui.dialog_closed("txn") {
         act.cancel = true;
     }
@@ -499,7 +541,8 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         ui.mono();
                     }
                     if f == Field::Date {
-                        ui.hint(fmt::date_style().pattern());
+                        let pattern = fmt::date_style().pattern();
+                        ui.hint(pattern).tip(format!("Date, format {pattern}"));
                     }
                     let before = entry_text(&mut p.entry, f).clone();
                     let resp = match f {
@@ -532,6 +575,12 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         Field::Memo => ui.multiline(&name, &mut p.entry.memo),
                         _ => ui.field(&name, entry_text(&mut p.entry, f)),
                     };
+                    if f == Field::Date {
+                        // The rest of the pattern after the typed text (drawn greyed).
+                        let typed = p.entry.date.clone();
+                        let guide = if typed.is_empty() { None } else { fmt::date_style().guide(&typed) };
+                        ui.set_last_text(guide.unwrap_or(""));
+                    }
                     if resp.focused && matches!(f, Field::Date | Field::Decrease | Field::Increase)
                     {
                         app.request_select(&f.id());
@@ -612,6 +661,27 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                     ui.radio(&mut r, true, "Reconciled");
                 }
             });
+            if p.lines.is_none() && p.tags_on.any() {
+                // A voided row keeps its tags.
+                let before = p.tags.clone();
+                let on = p.tags_on.clone();
+                if super::tags::rows(ui, &on, &mut p.tags, prefix) && p.voided {
+                    p.tags = before;
+                }
+            }
+            if let Some(items) = &receipts {
+                ui.form("Receipts", |ui| {
+                    ui.label("");
+                });
+                receipt_act = super::receipts::strip(app, ui, items, !p.voided);
+                if !p.voided {
+                    ui.form("", |ui| {
+                        if ui.button("Add receipt…").clicked() {
+                            add_receipt = true;
+                        }
+                    });
+                }
+            }
             if p.entry.error_field.is_none()
                 && let Some(err) = p.entry.error.clone()
             {
@@ -707,6 +777,23 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         act.cancel = true;
     }
     split_editor(ui, header, &mut p, &mut act);
+    if add_receipt {
+        app.emit(AppEvent::ChooseReceiptFiles { target: crate::ReceiptTarget::TransactionPopup });
+    }
+    match receipt_act {
+        Some(super::receipts::StripAction::View(r)) => super::receipts::view(app, &r),
+        Some(super::receipts::StripAction::Remove(id)) => {
+            let cmd = if p.receipts_pending.iter().any(|x| *x == id) { "receipt.delete" } else { "receipt.unlink" };
+            match app.run(cmd, json!({"receipt": id})) {
+                Ok(_) => {
+                    p.receipts_pending.retain(|x| *x != id);
+                    super::receipts::forget(app, &id);
+                }
+                Err(e) => p.entry.error = Some(e.display()),
+            }
+        }
+        None => {}
+    }
     finish(app, header, p, &act);
 }
 
@@ -826,7 +913,9 @@ fn finish(app: &mut App, header: &Value, mut p: Popup, act: &Actions) {
             app.register.last_date = Some(iso.clone());
             if app.config.fast_entry {
                 let added = p.added + usize::from(p.mode == Mode::New);
+                let tags_on = p.tags_on.clone();
                 p = new_form(&iso, added);
+                p.tags_on = tags_on;
                 false
             } else {
                 true
@@ -890,7 +979,16 @@ fn save(
     p: &Popup,
     lines: Option<&[SplitLine]>,
 ) -> Result<(), FieldError> {
-    let (cmd, args) = txn_args(header, &p.entry, lines)?;
+    let (cmd, mut args) = txn_args(header, &p.entry, lines)?;
+    if lines.is_none() && p.tags_on.any() {
+        if let Some(m) = super::tags::missing(&p.tags_on, &p.tags) {
+            return Err((m, None));
+        }
+        // The category split is the second one.
+        if let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1)) {
+            p.tags.apply(split, &p.tags_on);
+        }
+    }
     let out = run_value(app, cmd, args)?;
     let id = p
         .entry

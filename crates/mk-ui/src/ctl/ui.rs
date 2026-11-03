@@ -492,6 +492,8 @@ pub struct Resp {
     pub chosen_text: Option<String>,
     /// A key pressed while focused.
     pub key: Option<String>,
+    /// The value sent with a click (a table row: the column clicked).
+    pub value: String,
 }
 
 impl Resp {
@@ -1165,7 +1167,10 @@ impl Ui {
             return r;
         }
         match a.ev {
-            Ev::Click => r.clicked = true,
+            Ev::Click => {
+                r.clicked = true;
+                r.value = a.value.clone();
+            }
             Ev::Edit => r.changed = true,
             Ev::Enter => r.submitted = true,
             Ev::Focus => r.focused = true,

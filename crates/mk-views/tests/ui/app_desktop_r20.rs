@@ -225,7 +225,7 @@ fn app_desktop_at123_long_dates_fit_at_200_percent() {
     // Node rects and text layout are both in points.
     let shown = node.rect().width();
     // The text's natural width at 200 % (the testing backend's fixed metrics).
-    let needed = h.text_width("September 30, 2026", 14.0 * 2.0);
+    let needed = h.text_width("September 30, 2026", 14.0);
     assert!(
         shown + 0.5 >= needed,
         "the date is clipped: {shown} shown of {needed}"

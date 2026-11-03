@@ -420,6 +420,64 @@ component SearchBox inherits VerticalLayout {
     }
 }
 
+// A vertical scroll bar beside a scroll view whose own bar is off: always
+// visible while there is more to see, `Theme.scroll-width` wide, a solid
+// handle on a solid track. `offset` is the view's content-y (zero or negative).
+export component VBar inherits Rectangle {
+    in-out property <length> offset;
+    in property <length> total;
+    in property <length> view;
+    in property <string> aid;
+    property <length> range: max(0px, total - view);
+    property <length> handle-h: max(24px, min(self.height, self.height * view / max(1px, total)));
+    property <length> travel: max(1px, self.height - handle-h);
+    // The gutter is always kept, so content does not jump when the bar appears.
+    width: Theme.scroll-width;
+    visible: range > 0.5px;
+    background: Theme.scroll-track;
+    accessible-role: slider;
+    accessible-label: "Scroll bar";
+    accessible-id: "scrollbar|" + aid;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: range / 1px;
+    accessible-value: -offset / 1px;
+    accessible-action-set-value(v) => {
+        offset = -max(0px, min(range, v.to-float() * 1px));
+    }
+    TouchArea {
+        // A click on the track moves a page towards it.
+        clicked => {
+            if self.mouse-y < handle.y {
+                offset = min(0px, offset + view);
+            } else if self.mouse-y > handle.y + handle.height {
+                offset = max(-range, offset - view);
+            }
+        }
+        scroll-event(e) => {
+            offset = max(-range, min(0px, offset + e.delta-y));
+            accept
+        }
+    }
+    handle := Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        y: range > 0 ? (-offset / range) * travel : 0px;
+        height: handle-h;
+        border-radius: self.width / 2;
+        background: hta.pressed ? Theme.text : hta.has-hover ? Theme.text-secondary : Theme.scroll-handle;
+        hta := TouchArea {
+            mouse-cursor: default;
+            // The handle moves with the pointer, so the distance from where it
+            // was pressed is the step since the last move.
+            moved => {
+                if self.pressed {
+                    offset = max(-range, min(0px, offset - (self.mouse-y - self.pressed-y) / travel * range));
+                }
+            }
+        }
+    }
+}
+
 // The menu overlay, placed by the window over everything else.
 export component MenuOverlay inherits Rectangle {
     callback chosen(string, int);
@@ -444,7 +502,19 @@ export component MenuOverlay inherits Rectangle {
         clip: true;
         opacity: Overlay.open ? 1 : 0;
         animate opacity { duration: Theme.quick; }
-        Flickable {
+        menubar := VBar {
+            x: parent.width - self.width;
+            height: parent.height;
+            offset <=> fl.content-y;
+            total: col.preferred-height;
+            view: fl.height;
+            aid: "menu";
+            visible: col.preferred-height > fl.height + 0.5px;
+        }
+        fl := Flickable {
+            // The bar's gutter is always kept (no layout loop with the text).
+            width: parent.width - menubar.width;
+            x: 0;
             content-height: col.preferred-height;
             col := VerticalLayout {
                 padding: Theme.s1;
@@ -516,61 +586,9 @@ export component TipBubble inherits Rectangle {
         font-size: Theme.caption-size;
         wrap: word-wrap;
         vertical-alignment: center;
-        accessible-role: none;
+        accessible-role: text;
+        accessible-label: Act.tip;
+        accessible-id: "tooltip|tip";
     }
 }
 
-// A vertical scroll bar beside a scroll view whose own bar is off: always
-// visible while there is more to see, `Theme.scroll-width` wide, a solid
-// handle on a solid track. `offset` is the view's content-y (zero or negative).
-export component VBar inherits Rectangle {
-    in-out property <length> offset;
-    in property <length> total;
-    in property <length> view;
-    in property <string> aid;
-    property <length> range: max(0px, total - view);
-    property <length> handle-h: max(24px, min(self.height, self.height * view / max(1px, total)));
-    property <length> travel: max(1px, self.height - handle-h);
-    // The gutter is always kept, so content does not jump when the bar appears.
-    width: Theme.scroll-width;
-    visible: range > 0.5px;
-    background: Theme.scroll-track;
-    accessible-role: slider;
-    accessible-label: "Scroll bar";
-    accessible-id: "scrollbar|" + aid;
-    accessible-value-minimum: 0;
-    accessible-value-maximum: range / 1px;
-    accessible-value: -offset / 1px;
-    TouchArea {
-        // A click on the track moves a page towards it.
-        clicked => {
-            if self.mouse-y < handle.y {
-                offset = min(0px, offset + view);
-            } else if self.mouse-y > handle.y + handle.height {
-                offset = max(-range, offset - view);
-            }
-        }
-        scroll-event(e) => {
-            offset = max(-range, min(0px, offset + e.delta-y));
-            accept
-        }
-    }
-    handle := Rectangle {
-        x: 2px;
-        width: parent.width - 4px;
-        y: range > 0 ? (-offset / range) * travel : 0px;
-        height: handle-h;
-        border-radius: self.width / 2;
-        background: hta.pressed ? Theme.text : hta.has-hover ? Theme.text-secondary : Theme.scroll-handle;
-        hta := TouchArea {
-            mouse-cursor: default;
-            // The handle moves with the pointer, so the distance from where it
-            // was pressed is the step since the last move.
-            moved => {
-                if self.pressed {
-                    offset = max(-range, min(0px, offset - (self.mouse-y - self.pressed-y) / travel * range));
-                }
-            }
-        }
-    }
-}

@@ -480,7 +480,7 @@ pub(crate) fn module_settings(app: &mut App, ui: &mut Ui, module: &str) {
     };
     let accounts = array(app.read("account.list", json!({})));
     let rates = if module == "sales-tax" || module == "invoicing" {
-        array(app.read("tax_rate.list", json!({})))
+        array(app.backend.invoke("tax_rate.list", json!({})).ok())
     } else {
         Vec::new()
     };

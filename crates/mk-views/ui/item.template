@@ -780,7 +780,7 @@ export component ItemView inherits VerticalLayout {
         enabled: item.enabled;
         checked: item.checked;
         checkable: item.checked;
-        aid: "button|" + item.id;
+        aid: "iconbutton|" + item.id;
         clicked => { Act.act(item.id, E.click, ""); }
     }
     if item.kind == K.icon: Icon { name: item.icon; tint: Theme.tone(item.tone); }

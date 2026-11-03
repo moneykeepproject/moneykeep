@@ -62,7 +62,7 @@ pub enum Role {
 
 fn role_of_tag(tag: &str) -> Role {
     match tag {
-        "button" | "toggle" | "menu" | "tile" | "disclosure" | "light" => Role::Button,
+        "button" | "iconbutton" | "toggle" | "menu" | "tile" | "disclosure" | "light" => Role::Button,
         "input" => Role::TextInput,
         "password" => Role::PasswordInput,
         "multiline" => Role::MultilineTextInput,
@@ -70,7 +70,7 @@ fn role_of_tag(tag: &str) -> Role {
         "switch" => Role::Switch,
         "radio" => Role::RadioButton,
         "combo" => Role::ComboBox,
-        "tab" => Role::Tab,
+        "tab" | "railtab" => Role::Tab,
         "menuitem" => Role::MenuItem,
         "menucheck" => Role::MenuItemCheckBox,
         "option" | "suggestion" => Role::ListBoxOption,
@@ -453,7 +453,7 @@ impl Harness {
         let mut h = Harness {
             views,
             time: 0.0,
-            step_ms: 50,
+            step_ms: 250,
             max_steps: 4,
             select_all: Cell::new(None),
             instantiate: Cell::new(true),
@@ -509,6 +509,10 @@ impl Harness {
             .nodes()
             .into_iter()
             .filter_map(|n| {
+                // Icon buttons and rail tabs draw a picture, not text.
+                if matches!(n.tag.as_str(), "iconbutton" | "railtab" | "toggle") {
+                    return Some(Shape { kind: "image", text: n.label.clone(), rect: n.rect, size: 14.0, elided: false });
+                }
                 let kind = match n.role {
                     Role::Image => "image",
                     Role::Label
@@ -832,6 +836,16 @@ impl Harness {
     }
 
     fn matching(&self, label: &str, contains: bool, role: Option<Role>) -> Vec<Node<'_>> {
+        let found = |h: &Harness| -> bool {
+            h.nodes().iter().any(|n| {
+                let ok = if contains { n.label.contains(label) } else { n.label == label };
+                ok && role.is_none_or(|r| n.role == r)
+            })
+        };
+        if !found(self) {
+            // Like a person looking for it: scroll the views until it shows.
+            self.reveal(&found);
+        }
         self.nodes()
             .into_iter()
             .filter(|n| {
@@ -843,6 +857,41 @@ impl Harness {
                 ok && role.is_none_or(|r| n.role == r)
             })
             .collect()
+    }
+
+    /// Scroll each scroll bar through its range until `found` holds; leaves the
+    /// view where it was found (or where it was, when nowhere).
+    #[allow(clippy::float_arithmetic)]
+    fn reveal(&self, found: &dyn Fn(&Harness) -> bool) {
+        let bars: Vec<(ElementHandle, f32, f32)> = self
+            .nodes()
+            .into_iter()
+            .filter(|n| n.role == Role::ScrollBar)
+            .map(|n| {
+                let max = n.el.accessible_value_maximum().unwrap_or(0.0);
+                let now = n.el.accessible_value().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                (n.el.clone(), max, now)
+            })
+            .collect();
+        for (bar, max, now) in bars {
+            let mut at = 0.0;
+            while at <= max + 0.5 {
+                bar.set_accessible_value(format!("{at}"));
+                self.settle();
+                if found(self) {
+                    return;
+                }
+                at += 240.0;
+            }
+            bar.set_accessible_value(format!("{now}"));
+            self.settle();
+        }
+    }
+
+    /// Let the window lay out after a change made from the harness.
+    fn settle(&self) {
+        self.invalidate();
+        slint::platform::update_timers_and_animations();
     }
 
     #[track_caller]
@@ -1055,6 +1104,16 @@ impl Node<'_> {
         }
         match self.role {
             Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => self.focus(),
+            // A text has no action of its own: click where it is drawn (a table
+            // cell opens its row).
+            Role::Label if !self.tag.is_empty() || self.item.is_empty() => {
+                let c = self.rect.center();
+                let w = self.harness.window();
+                let p = LogicalPosition::new(c.x, c.y);
+                w.dispatch_event(WindowEvent::PointerMoved { position: p });
+                w.dispatch_event(WindowEvent::PointerPressed { position: p, button: PointerEventButton::Left });
+                w.dispatch_event(WindowEvent::PointerReleased { position: p, button: PointerEventButton::Left });
+            }
             _ => self.el.invoke_accessible_default_action(),
         }
     }

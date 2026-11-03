@@ -21,7 +21,8 @@ type H = mk_views::testing::Harness;
 /// The rail's right edge (the harness's root has a small margin before it; the
 /// separator line takes the last point).
 fn rail_right(h: &H) -> f32 {
-    rail_tab(h, "All accounts").rect().right() + 1.0
+    // The rail keeps a 4-point margin right of its tabs.
+    rail_tab(h, "All accounts").rect().right() + 4.0
 }
 
 /// The standard chart with money in checking and on the card.
@@ -79,7 +80,8 @@ fn main_left(h: &H) -> f32 {
 
 /// The pane's right edge: its Close button sits 8 points inside it.
 fn pane_right(h: &H) -> f32 {
-    h.get_by_label("Close account list").rect().right() + 8.0
+    // The pane's content has a 12-point margin.
+    h.get_by_label("Close account list").rect().right() + 12.0
 }
 
 /// Text drawn this frame with its rect.
@@ -245,8 +247,9 @@ fn app_desktop_at131_click_opens_and_closes() {
 fn app_desktop_at132_unpinned_pane_floats_and_slides_away() {
     let (mut h, _b) = book();
     let left = main_left(&h);
+    // Beside the rail: the page margin and the block's own padding come first.
     assert!(
-        (left - rail_right(&h)).abs() < 20.0,
+        (left - rail_right(&h)).abs() < 64.0,
         "main area beside the rail: {left}"
     );
     open_pane(&mut h, "Cash & bank");

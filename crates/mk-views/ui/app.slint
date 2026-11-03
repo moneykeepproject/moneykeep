@@ -17,14 +17,15 @@ export { Theme, Act, Overlay, ItemVm, RowVm, SectionVm, PageVm, DialogVm, Column
 // The pane's right edge: dragging it sets the pane's width.
 component PaneGrip inherits Rectangle {
     in property <length> current;
-    x: current - 4px;
-    width: 8px;
+    x: current - 6px;
+    width: 12px;
     accessible-role: none;
     ta := TouchArea {
         mouse-cursor: ew-resize;
         moved => {
             if self.pressed {
-                Act.act("pane-resize", E.key, "w:" + Math.round((current + self.mouse-x - self.pressed-x) / 1px));
+                // The pane's edge follows the pointer (the grip starts 6 px inside it).
+                Act.act("pane-resize", E.key, "w:" + Math.round((current - 6px + self.mouse-x) / 1px));
             }
         }
         pointer-event(e) => {
@@ -32,7 +33,7 @@ component PaneGrip inherits Rectangle {
         }
     }
     Rectangle {
-        x: 3px;
+        x: 5px;
         width: 2px;
         background: ta.has-hover || ta.pressed ? Theme.accent : transparent;
     }
@@ -85,7 +86,7 @@ component RailTab inherits Rectangle {
     accessible-role: tab;
     accessible-label: item.label;
     accessible-description: item.desc;
-    accessible-id: "tab|" + item.id;
+    accessible-id: "railtab|" + item.id;
     accessible-item-selected: item.checked;
     accessible-checkable: true;
     accessible-checked: item.checked;
@@ -166,6 +167,11 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(e) => {
+            // Esc first dismisses a tooltip.
+            if e.text == Key.Escape && Act.tip != "" {
+                Act.tip = "";
+                return accept;
+            }
             if Act.key("\n" + Keys.name(e)) { return accept; }
             reject
         }

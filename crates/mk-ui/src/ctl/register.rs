@@ -454,10 +454,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         popup::open_new(app);
     }
     keys(app, ui);
+    // The date column fits the longest date in the chosen format.
+    let longest = mk_core::Date::from_ymd(2026, 9, 30).map(|d| fmt::date_style().format(d)).unwrap_or_default();
+    let date_w = super::period_table::text_width(&longest).max(110);
     let mut columns = vec![
         Column {
             title: "Date".into(),
-            width: 110,
+            width: date_w,
             ..Column::default()
         },
         Column {
@@ -659,7 +662,9 @@ fn row_ui(app: &mut App, ui: &mut Ui, i: usize, r: &Value, cols: &[Column], firs
     ui.row_menu(&row_menu_entries(app, r));
     if resp.clicked() && app.register.popup.is_none() {
         app.register.selected = Some(i);
-        popup::open(app, i, r, 2);
+        // The column clicked decides the field that takes the focus.
+        let col = resp.value.parse::<usize>().unwrap_or(2);
+        popup::open(app, i, r, col);
     }
     if let Some(Some(entry)) = resp.secondary {
         app.register.selected = Some(i);

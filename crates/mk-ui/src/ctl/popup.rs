@@ -1042,7 +1042,7 @@ mod tests {
     fn plus_and_minus_move_a_complete_date() {
         crate::fmt::set_dates(
             mk_core::datefmt::DateStyle::parse("YYYY-MM-DD").unwrap_or_default(),
-            None,
+            mk_core::Date::from_ymd(2026, 10, 22).ok(),
         );
         assert_eq!(
             date_step("2026-10-05", "2026-10-05+").as_deref(),

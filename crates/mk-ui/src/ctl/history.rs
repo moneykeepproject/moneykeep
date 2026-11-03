@@ -25,7 +25,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.table("History", cols, |ui| {
         for (i, e) in entries.iter().enumerate() {
             let when = crate::fmt::date(&e.str("at").get(..16).unwrap_or("").replace('T', " "));
-            let mut what = crate::views::describe_command(e.str("command"));
+            let mut what = crate::base::describe_command(e.str("command"));
             let args = e.at("args");
             if !args.str("sha256").is_empty() && !args.str("name").is_empty() {
                 let sha = args.str("sha256");

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use mk_core::Decimal;
 
-pub(crate) use crate::views::charts::ticks;
+pub(crate) use crate::base::period::ticks;
 
 use super::ui::{Align, Chart, ChartLabel, ChartPath, LegendEntry, Ui};
 use crate::fmt;
@@ -157,7 +157,7 @@ fn text_w(t: &str) -> f64 {
 /// labelled point and each new year's first month, never overlapping, the last
 /// point always labelled.
 fn x_labels(g: &Geo, plot: Plot, labels: &[String], centers: &[f64], c: &mut Chart) {
-    let heads = crate::views::period_table::headers(labels);
+    let heads = crate::base::period::headers(labels);
     let (lo, hi) = (plot.left - 4.0, plot.right + 6.0);
     let place = |text: &str, x: f64| {
         let w = text_w(text);

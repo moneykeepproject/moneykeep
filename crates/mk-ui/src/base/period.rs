@@ -1,6 +1,8 @@
 //! The report and period helpers shared by the views: period labels and chart ticks.
 #![allow(clippy::float_arithmetic)]
 
+use crate::fmt;
+
 /// What a row is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Kind {

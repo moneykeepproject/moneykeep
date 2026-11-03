@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{App, AppEvent};
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array};
-use crate::views::home::{GROUPS, first_amount, group_of, members_where};
+use crate::base::accounts::{GROUPS, first_amount, group_of, members_where};
 use crate::{AccountsPaneConfig, View};
 
 /// A rail tab: `None` = All accounts, `Some(i)` = group `i`, `Some(DASHBOARDS)`.

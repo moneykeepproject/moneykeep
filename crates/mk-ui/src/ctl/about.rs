@@ -5,7 +5,7 @@
 
 use super::App;
 use super::ui::Ui;
-use crate::views::about::{THIRD_PARTY, build_text};
+use crate::base::about::{THIRD_PARTY, build_text};
 
 pub(crate) fn open(app: &mut App) {
     app.about_open = true;

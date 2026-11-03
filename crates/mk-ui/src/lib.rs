@@ -1,4 +1,7 @@
-//! MoneyKeep desktop UI (spec: app-desktop.md), drawn with Slint (ui-slint.md).
+//! MoneyKeep's UI controller (specs: app-desktop.md, ui-slint.md revision 2): the
+//! application state, the view models the `.slint` views in mk-views show, and the
+//! registry command calls. No toolkit here: it builds plain Rust view models and
+//! answers user actions, and its logic is tested natively.
 //!
 //! The UI never touches storage and never computes business results. Every change to
 //! a book goes through a [`Backend`], which runs registry commands (actor `app`); the
@@ -6,24 +9,22 @@
 //! commands on a worker thread and owns files, dialogs and config; tests use an
 //! in-process backend.
 
-// The immediate-mode UI layer over Slint, under a short name in every module.
-extern crate mk_gui as gui;
-
 mod app_icon;
+pub mod base;
 mod calc;
 pub mod ctl;
 pub mod fmt;
 mod layout;
 pub mod theme;
-mod views;
 
 pub use app_icon::{APP_ICON_SIZE, app_icon_on, app_icon_rgba};
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
 pub use theme::{Density, Theme};
-pub use views::{
-    AccountsPaneConfig, App, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
+pub use base::{
+    AccountsPaneConfig, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
     PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
 };
+pub use ctl::App;
 
 /// An installed font family offered in Settings → Display.
 #[derive(Debug, Clone, PartialEq, Eq)]

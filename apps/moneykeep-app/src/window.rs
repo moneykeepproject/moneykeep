@@ -120,18 +120,14 @@ impl Debounce {
         self.since.get_or_insert_with(Instant::now);
     }
 
-    /// Whether to save now; asks for a repaint while waiting.
-    pub fn due(&mut self, ctx: &gui::Context) -> bool {
+    /// Whether to save now (the app's timer asks again while waiting).
+    pub fn due(&mut self) -> bool {
         match self.since {
             Some(t) if t.elapsed() >= Duration::from_secs(1) => {
                 self.since = None;
                 true
             }
-            Some(_) => {
-                ctx.request_repaint_after(Duration::from_millis(250));
-                false
-            }
-            None => false,
+            _ => false,
         }
     }
 }

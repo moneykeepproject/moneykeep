@@ -3370,20 +3370,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mk-gui"
-version = "0.0.1"
-
-[[package]]
-name = "mk-gui-slint"
-version = "0.0.1"
-dependencies = [
- "i-slint-backend-testing",
- "mk-gui",
- "slint",
- "slint-build",
-]
-
-[[package]]
 name = "mk-import"
 version = "0.0.1"
 dependencies = [
@@ -3455,8 +3441,6 @@ dependencies = [
  "mk-commands",
  "mk-connect",
  "mk-core",
- "mk-gui",
- "mk-gui-slint",
  "mk-import",
  "mk-store",
  "moneykeep-server",
@@ -3472,7 +3456,9 @@ dependencies = [
 name = "mk-views"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "i-slint-backend-testing",
+ "mk-capture-api",
  "mk-commands",
  "mk-connect",
  "mk-core",
@@ -3509,9 +3495,8 @@ dependencies = [
  "mk-commands",
  "mk-connect",
  "mk-core",
- "mk-gui",
- "mk-gui-slint",
  "mk-ui",
+ "mk-views",
  "mk-watch",
  "rfd",
  "serde_json",
@@ -3526,8 +3511,9 @@ dependencies = [
  "base64 0.22.1",
  "js-sys",
  "mk-capture-api",
- "mk-gui",
- "mk-gui-slint",
+ "mk-ui",
+ "mk-views",
+ "png",
  "serde",
  "serde_json",
  "wasm-bindgen",

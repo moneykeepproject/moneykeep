@@ -13,7 +13,7 @@ use super::{App, AppEvent};
 use crate::View;
 use crate::fmt;
 
-pub(crate) use crate::views::reports::REPORTS;
+pub(crate) use crate::base::reports::REPORTS;
 
 pub(crate) const PRESETS: [(&str, &str); 9] = [
     ("this_month", "This month"),
@@ -694,7 +694,7 @@ fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
     }
     rows.push(Row { name: "Net worth".into(), indent: 0, cells: strs(d.at("net_worth")), total: None, kind: Kind::Total });
     // The last date stays visible on the right while earlier periods scroll.
-    let (last_year, last_title) = labels.last().map(|l| crate::views::period_table::short_label(l)).unwrap_or_default();
+    let (last_year, last_title) = labels.last().map(|l| crate::base::period::short_label(l)).unwrap_or_default();
     let n = labels.len();
     for r in &mut rows {
         if r.cells.len() == n && n > 0 {

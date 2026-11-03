@@ -35,13 +35,9 @@ const RULES: &[(&str, &[&str])] = &[
     ("mk-mcp", &["mk-commands", "mk-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mk-watch", &["mk-commands", "mk-store"]),
-    // The immediate-mode UI layer (ui-slint.md): no dependencies at all.
-    ("mk-gui", &[]),
-    // Shows mk-gui frames in a Slint window; the toolkit's runtime stays out of the
-    // views.
-    ("mk-gui-slint", &["mk-gui"]),
-    // Desktop UI: views and widgets over registry commands; no storage, no file IO.
-    ("mk-ui", &["mk-capture-api", "mk-core", "mk-gui"]),
+    // The UI controller (ui-slint.md revision 2): app state and view models over
+    // registry commands; no toolkit, no storage, no file IO.
+    ("mk-ui", &["mk-capture-api", "mk-core"]),
     // The views (ui-slint.md revision 2): .slint files, icons and the glue that
     // shows mk-ui's view models; no business logic.
     ("mk-views", &["mk-core", "mk-ui"]),
@@ -52,9 +48,8 @@ const RULES: &[(&str, &[&str])] = &[
             "mk-core",
             "mk-commands",
             "mk-connect",
-            "mk-gui",
-            "mk-gui-slint",
             "mk-ui",
+            "mk-views",
             "mk-watch",
         ],
     ),
@@ -106,11 +101,11 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     // Browser bindings: the phone client only.
     ("web-sys", &["moneykeep-capture"]),
     ("wasm-bindgen", &["moneykeep-capture"]),
-    // The UI toolkit (Slint, Royalty-free License 2.0): drawn through mk-gui; the
+    // The UI toolkit (Slint, Royalty-free License 2.0): the views in mk-views; the
     // desktop shell reaches the window (winit) and the system clipboard itself.
-    ("slint", &["mk-gui-slint", "mk-views", "moneykeep-app"]),
-    ("slint-build", &["mk-gui-slint", "mk-views"]),
-    ("i-slint-backend-testing", &["mk-gui-slint", "mk-views"]),
+    ("slint", &["mk-views", "moneykeep-app"]),
+    ("slint-build", &["mk-views"]),
+    ("i-slint-backend-testing", &["mk-views"]),
     ("arboard", &["moneykeep-app"]),
 ];
 
@@ -192,7 +187,6 @@ const GUARDED: &[&str] = &[
     "mk-store",
     "mk-import",
     "mk-commands",
-    "mk-gui",
     "mk-ui",
     "mk-mcp",
     "mk-watch",

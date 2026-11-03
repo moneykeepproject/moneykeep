@@ -6,7 +6,7 @@ use super::App;
 use super::ui::{Item, Kind, Ui};
 use super::util::{png_picture, tile_color};
 use crate::AppEvent;
-use crate::views::recent::{TileCache, TileIcon, fallback_tile};
+use crate::base::recent::{TileCache, TileIcon, fallback_tile};
 
 #[derive(Debug)]
 pub(crate) struct StartState {
@@ -291,7 +291,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                 ui.next().grow();
                 let r = ui.field("Description (optional)", &mut app.start.description);
                 if r.changed {
-                    let max = crate::views::profile::MAX_DESCRIPTION;
+                    let max = crate::base::about::MAX_DESCRIPTION;
                     if app.start.description.chars().count() > max {
                         app.start.description = app.start.description.chars().take(max).collect();
                     }
@@ -307,7 +307,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                     ui.next().grow();
                     ui.password("Confirm password", &mut app.start.confirm);
                 });
-                ui.secondary(crate::views::security::PASSPHRASE_NOTE);
+                ui.secondary(crate::base::security::PASSPHRASE_NOTE);
                 let mut recovery = !app.start.no_recovery;
                 ui.checkbox(&mut recovery, "Create a recovery key");
                 app.start.no_recovery = !recovery;
@@ -327,7 +327,7 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                     .start
                     .protect
                     .then(|| {
-                        crate::views::security::new_password_problem(
+                        crate::base::security::new_password_problem(
                             &app.start.password,
                             &app.start.confirm,
                         )

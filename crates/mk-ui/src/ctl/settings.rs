@@ -11,9 +11,9 @@ use super::App;
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array, display_name, png_picture, tile_color};
 use crate::theme::{self, Density, Theme};
-use crate::views::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
-use crate::views::profile::MAX_DESCRIPTION;
-use crate::views::recent::{COLORS, SYMBOLS, TileIcon, tile_from_info};
+use crate::base::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
+use crate::base::about::MAX_DESCRIPTION;
+use crate::base::recent::{COLORS, SYMBOLS, TileIcon, tile_from_info};
 use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
@@ -943,7 +943,7 @@ fn book(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::views::recent::TileCache) {
+fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::recent::TileCache) {
     let current = match tile.icon {
         TileIcon::Letter { .. } => "letter",
         TileIcon::Symbol { .. } => "symbol",

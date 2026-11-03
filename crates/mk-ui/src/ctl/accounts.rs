@@ -10,7 +10,7 @@ use super::lists::names;
 use super::ui::{Align, Column, Tone, Ui};
 use super::util::{Json, array};
 use crate::View;
-use crate::views::home::{at_scale, group_of, members_where};
+use crate::base::accounts::{at_scale, group_of, members_where};
 
 pub(crate) const KINDS: [(&str, &str, &str); 13] = [
     ("Bank account", "asset", "bank"),

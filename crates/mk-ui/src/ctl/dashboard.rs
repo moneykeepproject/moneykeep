@@ -976,7 +976,7 @@ fn summary(ui: &mut Ui, data: &Value) {
 /// Every symbol a dashboard or shortcut button can show: the book-profile symbols
 /// and those dashboards add (dashboards.md revision 3).
 pub(crate) fn icon_symbols() -> Vec<&'static str> {
-    crate::views::recent::SYMBOLS
+    crate::base::recent::SYMBOLS
         .iter()
         .copied()
         .chain([
@@ -1467,7 +1467,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     combo(ui, "Show", &mut f.source, &[("groups", "Account groups"), ("accounts", "Chosen accounts")]);
                     if f.source == "groups" {
                         ui.label("Groups (none ticked: all but categories)");
-                        checklist(ui, &mut f.groups, crate::views::home::GROUPS.iter().copied());
+                        checklist(ui, &mut f.groups, crate::base::accounts::GROUPS.iter().copied());
                     } else {
                         checklist(ui, &mut f.accounts, accts.iter().map(|(_, n)| n.as_str()));
                     }

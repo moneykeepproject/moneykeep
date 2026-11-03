@@ -6,9 +6,6 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-// The immediate-mode UI layer over Slint, under a short name.
-extern crate mk_gui as gui;
-
 mod backend;
 mod config;
 mod fonts;
@@ -22,13 +19,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use mk_core::brand;
-use mk_ui::{App, AppEvent};
+use mk_ui::AppEvent;
+use mk_views::Views;
+use slint::ComponentHandle as _;
 
 /// The file dialogs' name for books.
 const BOOK_FILTER: &str = "MoneyKeep book";
 
 struct DesktopApp {
-    app: App,
+    /// The window with the controller (`mk_ui::ctl::App`) inside.
+    views: Views,
     watch_handle: backend::WatchHandle,
     book_path: Option<String>,
     watch_stop: Option<Arc<AtomicBool>>,
@@ -40,25 +40,24 @@ struct DesktopApp {
 }
 
 impl DesktopApp {
-    fn new(ctx: &gui::Context) -> Self {
+    fn new() -> Result<Self, slint::PlatformError> {
         let config = config::load();
-        mk_ui::theme::apply(ctx, config.theme);
         let worker = backend::WorkerBackend::start();
         let watch_handle = worker.watch_handle();
-        let mut app = App::new(Box::new(worker), config);
+        let mut app = mk_ui::ctl::App::new(Box::new(worker), config);
         app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
-        // Text size and fonts before the first frame (no visible jump).
-        app.apply_startup_display(ctx);
         let book_path = review_start(&mut app);
-        Self {
-            app,
+        // The theme, text size and fonts are in the first view model (no jump).
+        let views = Views::new(app)?;
+        Ok(Self {
+            views,
             watch_handle,
             book_path,
             watch_stop: None,
             watch_rx: None,
             window_save: window::Debounce::default(),
             pdf_copies: receipt_viewer::TempCopies::start(),
-        }
+        })
     }
 
     fn handle(&mut self, ev: AppEvent) {
@@ -69,7 +68,7 @@ impl DesktopApp {
                     .set_file_name(format!("{name}.{}", brand::BOOK_EXTENSION))
                     .save_file();
                 if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
-                    self.app.create_book(&p, &name, &currency);
+                    self.views.app_mut().create_book(&p, &name, &currency);
                     self.book_path = Some(p);
                 }
             }
@@ -78,7 +77,7 @@ impl DesktopApp {
                     .add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION])
                     .pick_file();
                 if let Some(p) = file.and_then(|p| p.to_str().map(str::to_owned)) {
-                    self.app.open_book(&p);
+                    self.views.app_mut().open_book(&p);
                     self.book_path = Some(p);
                 }
             }
@@ -96,8 +95,8 @@ impl DesktopApp {
                         .unwrap_or("file")
                         .to_owned();
                     match std::fs::read(&p) {
-                        Ok(bytes) => self.app.import_file(&name, &bytes),
-                        Err(e) => self.app.watch_reported(&format!("Cannot read {name}: {e}")),
+                        Ok(bytes) => self.views.app_mut().import_file(&name, &bytes),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -112,8 +111,8 @@ impl DesktopApp {
                         .unwrap_or("prices.csv")
                         .to_owned();
                     match std::fs::read(&p) {
-                        Ok(bytes) => self.app.import_prices(&name, &bytes),
-                        Err(e) => self.app.watch_reported(&format!("Cannot read {name}: {e}")),
+                        Ok(bytes) => self.views.app_mut().import_prices(&name, &bytes),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -131,8 +130,8 @@ impl DesktopApp {
                         .unwrap_or("definition")
                         .to_owned();
                     match std::fs::read(&p) {
-                        Ok(bytes) => self.app.open_definition(&name, &bytes),
-                        Err(e) => self.app.watch_reported(&format!("Cannot read {name}: {e}")),
+                        Ok(bytes) => self.views.app_mut().open_definition(&name, &bytes),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -141,11 +140,11 @@ impl DesktopApp {
                     .pick_folder()
                     .and_then(|p| p.to_str().map(str::to_owned))
                 {
-                    self.app.set_watch_folder(&p);
+                    self.views.app_mut().set_watch_folder(&p);
                 }
             }
             AppEvent::Watch(on) => self.watch(on),
-            AppEvent::ConfigChanged => config::save(&self.app.config),
+            AppEvent::ConfigChanged => config::save(&self.views.app_mut().config),
             AppEvent::SaveRecoveryKey { file_name, content } => {
                 // Suggest the documents (or home) folder, not the book's folder.
                 let mut dialog = rfd::FileDialog::new().set_file_name(&file_name);
@@ -155,12 +154,8 @@ impl DesktopApp {
                 }
                 if let Some(p) = dialog.save_file() {
                     match std::fs::write(&p, content) {
-                        Ok(()) => self
-                            .app
-                            .watch_reported(&format!("Saved the recovery key at {}", p.display())),
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved the recovery key at {}", p.display())),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -171,16 +166,14 @@ impl DesktopApp {
                     .save_file()
                     .and_then(|p| p.to_str().map(str::to_owned))
                 {
-                    self.app.save_unencrypted_copy(&p);
+                    self.views.app_mut().save_unencrypted_copy(&p);
                 }
             }
             AppEvent::SaveBytes { file_name, data } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, data) {
-                        Ok(()) => self.app.watch_reported(&format!("Saved {}", p.display())),
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -197,14 +190,13 @@ impl DesktopApp {
                         }
                     }
                     if failed.is_empty() {
-                        self.app.watch_reported(&format!(
+                        self.views.app_mut().watch_reported(&format!(
                             "Saved {} files in {}",
                             files.len(),
                             dir.display()
                         ));
                     } else {
-                        self.app
-                            .watch_reported(&format!("Couldn't save {}", failed.join("; ")));
+                        self.views.app_mut().watch_reported(&format!("Couldn't save {}", failed.join("; ")));
                     }
                 }
             }
@@ -214,10 +206,8 @@ impl DesktopApp {
                     .pick_file();
                 if let Some(p) = file {
                     match std::fs::read(&p) {
-                        Ok(bytes) => self.app.set_template_logo(&template, &bytes),
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
+                        Ok(bytes) => self.views.app_mut().set_template_logo(&template, &bytes),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
                 }
             }
@@ -234,10 +224,8 @@ impl DesktopApp {
                         std::fs::read(&p)
                     };
                     match bytes {
-                        Ok(bytes) => self.app.set_book_icon(&bytes),
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
+                        Ok(bytes) => self.views.app_mut().set_book_icon(&bytes),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
                 }
             }
@@ -266,15 +254,13 @@ impl DesktopApp {
                     })
                     .collect();
                 if !picked.is_empty() {
-                    self.app.add_receipt_files(target, picked);
+                    self.views.app_mut().add_receipt_files(target, picked);
                 }
             }
             AppEvent::OpenReceiptPdf { file_name, data } => {
                 match self.pdf_copies.open(&file_name, &data) {
                     Ok(()) => {}
-                    Err(e) => self
-                        .app
-                        .watch_reported(&format!("Couldn't open {file_name}: {e}")),
+                    Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't open {file_name}: {e}")),
                 }
             }
             AppEvent::SaveExpenseReport {
@@ -286,29 +272,24 @@ impl DesktopApp {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, data) {
                         Ok(()) => {
-                            self.app.watch_reported(&format!("Saved {}", p.display()));
-                            self.app.expense_report_saved(&expenses);
+                            self.views.app_mut().watch_reported(&format!("Saved {}", p.display()));
+                            self.views.app_mut().expense_report_saved(&expenses);
                         }
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
             AppEvent::BookClosed => self.pdf_copies.clear(),
             AppEvent::OpenLink { url } => {
                 if let Err(e) = open_link(&url) {
-                    self.app
-                        .watch_reported(&format!("Couldn't open {url}: {e}"));
+                    self.views.app_mut().watch_reported(&format!("Couldn't open {url}: {e}"));
                 }
             }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {
-                        Ok(()) => self.app.watch_reported(&format!("Saved {}", p.display())),
-                        Err(e) => self
-                            .app
-                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -391,15 +372,16 @@ impl DesktopApp {
 impl DesktopApp {
     /// Remember the window's size, position and maximised state (saved at most
     /// once a second; also on exit).
-    fn track_window(&mut self, win: &slint::Window, ctx: &gui::Context) {
-        let last = self.app.config.window.unwrap_or(window::DEFAULT);
+    fn track_window(&mut self) {
+        let win = self.views.window().window();
+        let last = self.views.app().config.window.unwrap_or(window::DEFAULT);
         let now = window::current(win, last);
-        if self.app.config.window != Some(now) {
-            self.app.config.window = Some(now);
+        if self.views.app().config.window != Some(now) {
+            self.views.app_mut().config.window = Some(now);
             self.window_save.touch();
         }
-        if self.window_save.due(ctx) {
-            config::save(&self.app.config);
+        if self.window_save.due() {
+            config::save(&self.views.app().config);
         }
     }
 }
@@ -407,7 +389,7 @@ impl DesktopApp {
 /// Review aid (no effect unless set): open a book and a view at start-up, e.g.
 /// `MONEYKEEP_OPEN=/path/book.moneykeep MONEYKEEP_VIEW=register:Assets:Checking`
 /// (or `import:/path/file.ofx`). Used for screenshots on a virtual display.
-fn review_start(app: &mut App) -> Option<String> {
+fn review_start(app: &mut mk_ui::ctl::App) -> Option<String> {
     let path = std::env::var("MONEYKEEP_OPEN").ok()?;
     app.open_book(&path);
     if let Ok(view) = std::env::var("MONEYKEEP_VIEW") {
@@ -429,24 +411,33 @@ fn review_start(app: &mut App) -> Option<String> {
 }
 
 impl DesktopApp {
-    /// One frame: watched-folder reports, the UI, its requests, the window state,
-    /// and text copied to the clipboard.
-    fn frame(&mut self, ui: &mut gui::Ui, win: &slint::Window) {
+    /// After user input or time passing: watched-folder reports, the controller's
+    /// requests, the window state, and text copied to the clipboard.
+    fn after(&mut self) {
         if let Some(rx) = &self.watch_rx {
             let msgs: Vec<String> = rx.try_iter().collect();
-            for m in msgs {
-                self.app.watch_reported(&m);
+            if !msgs.is_empty() {
+                self.views.with_app(|a| {
+                    for m in &msgs {
+                        a.watch_reported(m);
+                    }
+                });
             }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
         }
-        self.app.ui(ui);
-        for ev in self.app.take_events() {
-            self.handle(ev);
+        // Handling an event can raise another (a dialog result shows a message).
+        for _ in 0..4 {
+            let events = self.views.app_mut().take_events();
+            if events.is_empty() {
+                break;
+            }
+            for ev in events {
+                self.handle(ev);
+            }
+            self.views.refresh();
         }
-        let ctx = ui.ctx().clone();
-        self.track_window(win, &ctx);
-        for text in ctx.take_copied() {
+        self.track_window();
+        let copied = self.views.app_mut().take_copied();
+        for text in copied {
             if let Ok(mut c) = arboard::Clipboard::new() {
                 let _ = c.set_text(text);
             }
@@ -459,7 +450,7 @@ impl DesktopApp {
         if let Some(stop) = self.watch_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
-        config::save(&self.app.config);
+        config::save(&self.views.app().config);
         self.pdf_copies.clear();
     }
 }
@@ -468,17 +459,17 @@ impl DesktopApp {
 const MAX_DROPPED_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A file dropped onto the window, read for the UI.
-fn dropped(path: std::path::PathBuf) -> gui::DroppedFile {
-    let bytes = match std::fs::metadata(&path) {
+fn dropped(path: &std::path::Path) -> mk_ui::PickedFile {
+    let bytes = match std::fs::metadata(path) {
         Ok(m) if m.len() > MAX_DROPPED_BYTES => Err("the file is too large".to_owned()),
-        Ok(_) => std::fs::read(&path).map_err(|e| e.to_string()),
+        Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
-    gui::DroppedFile { path, bytes }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned();
+    mk_ui::PickedFile { name, bytes }
 }
 
 /// The window title.
-const TITLE: &str = brand::PRODUCT;
 
 /// MoneyKeep's own calculator icon for the window and taskbar (app-desktop.md
 /// revision 25), drawn by the UI crate at start-up: RGBA pixels and the side
@@ -505,56 +496,61 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     use slint::winit_030::{WinitWindowAccessor, winit};
-    let host = mk_gui_slint::Host::new()?;
-    host.ctx().set_title(TITLE);
+    // The Slint window with MoneyKeep's views (ui-slint.md revision 2).
+    let desktop = Rc::new(RefCell::new(DesktopApp::new()?));
+    let views = desktop.borrow().views.clone();
+    let win = views.window().window();
     let saved = config::load().window.unwrap_or(window::DEFAULT);
     // The saved size now; position, minimum size and the off-screen fallback once
     // the window exists and the screens are known.
-    window::apply(host.window(), &window::restore(&saved, &[]));
-    let app = Rc::new(RefCell::new(DesktopApp::new(host.ctx())));
-    let frame_app = Rc::clone(&app);
-    let frame_host = host.clone();
-    host.set_app(move |ui| frame_app.borrow_mut().frame(ui, frame_host.window()));
-    let exit_app = Rc::clone(&app);
-    host.window().on_close_requested(move || {
+    window::apply(win, &window::restore(&saved, &[]));
+    let after = Rc::downgrade(&desktop);
+    views.on_after_action(move || {
+        if let Some(d) = after.upgrade()
+            && let Ok(mut d) = d.try_borrow_mut()
+        {
+            d.after();
+        }
+    });
+    let exit_app = Rc::clone(&desktop);
+    win.on_close_requested(move || {
         exit_app.borrow_mut().exit();
         slint::CloseRequestResponse::HideWindow
     });
-    let setup_host = host.clone();
+    // The controller's clock: timers (idle lock, rail, syncs, phone capture).
+    let started = std::time::Instant::now();
+    let tick_app = Rc::downgrade(&desktop);
+    let ticker = slint::Timer::default();
+    ticker.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
+        if let Some(d) = tick_app.upgrade() {
+            let v = d.borrow().views.clone();
+            v.tick(started.elapsed().as_secs_f64());
+            if let Ok(mut d) = d.try_borrow_mut() {
+                d.after();
+            }
+        }
+    });
+    let setup_views = views.clone();
     slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-        let win = setup_host.window();
+        let win = setup_views.window().window();
         let known = window::screens(win);
         window::apply(win, &window::restore(&saved, &known));
         let (rgba, side) = window_icon();
         win.with_winit_window(|w| {
             w.set_window_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
         });
-        // Files dropped onto the window go to the UI.
-        let drop_host = setup_host.clone();
+        // Files dropped onto the window go to the controller.
+        let drop_views = setup_views.clone();
         win.on_winit_window_event(move |_, event| {
-            match event {
-                winit::event::WindowEvent::DroppedFile(path) => {
-                    drop_host.ctx().drop_file(dropped(path.clone()));
-                    drop_host.schedule();
-                }
-                // The UI follows the pointer (hover, panes that slide away).
-                winit::event::WindowEvent::CursorMoved { position, .. } => {
-                    let scale = drop_host.window().scale_factor();
-                    let logical = position.to_logical::<f32>(f64::from(scale));
-                    let p = gui::pos2(logical.x, logical.y);
-                    drop_host.ctx().pointer_moved(Some(p));
-                    drop_host.schedule();
-                }
-                winit::event::WindowEvent::CursorLeft { .. } => {
-                    drop_host.ctx().pointer_moved(None);
-                    drop_host.schedule();
-                }
-                _ => {}
+            if let winit::event::WindowEvent::DroppedFile(path) = event {
+                let file = dropped(&path);
+                drop_views.with_app(|a| a.drop_files(vec![file]));
             }
             slint::winit_030::EventResult::Propagate
         });
     });
-    host.run()
+    views.show()?;
+    slint::run_event_loop()
 }
 
 /// Open a Cloudflare page in the default browser (phone capture setup,
@@ -601,7 +597,9 @@ mod tests {
     /// MoneyKeep.
     #[test]
     fn branding_at10_title_and_version() {
-        assert_eq!(TITLE, "MoneyKeep");
+        // The title is set in the window's .slint file.
+        let ui = include_str!("../../../crates/mk-views/ui/app.slint");
+        assert!(ui.contains("title: \"MoneyKeep\";"));
         assert_eq!(
             version_text(),
             format!("MoneyKeep {}", env!("CARGO_PKG_VERSION"))

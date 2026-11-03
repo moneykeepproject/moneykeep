@@ -53,7 +53,7 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::views::recent;
+use crate::base::recent;
 use crate::{
     AppEvent, Backend, DateOrder, FontProvider, PickedFile, ReceiptTarget, RecentBook, Screen,
     TileIcon, UiError, UserConfig, View,
@@ -206,7 +206,7 @@ impl std::fmt::Debug for App {
 
 /// Commands that change the book (the generation goes up after them).
 pub(crate) fn is_mutating(command: &str) -> bool {
-    crate::views::is_mutating_command(command)
+    crate::base::is_mutating_command(command)
 }
 
 impl App {
@@ -282,7 +282,7 @@ impl App {
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
         };
-        app.config.text_size = crate::views::display::clamp_size(app.config.text_size);
+        app.config.text_size = crate::base::display::clamp_size(app.config.text_size);
         app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
         app.sync_dates();
         if app.screen == Screen::Main {
@@ -320,7 +320,7 @@ impl App {
     pub(crate) fn today(&self) -> String {
         self.today_override
             .clone()
-            .unwrap_or_else(crate::views::today_iso)
+            .unwrap_or_else(crate::base::today_iso)
     }
 
     /// Whether the budgets module is on (cached per generation).
@@ -403,7 +403,7 @@ impl App {
 
     /// Text size in percent.
     pub fn text_size(&self) -> u32 {
-        crate::views::display::clamp_size(self.config.text_size)
+        crate::base::display::clamp_size(self.config.text_size)
     }
 
     /// Scroll bar width in pixels.
@@ -802,7 +802,7 @@ impl App {
             return;
         };
         let rows = list.as_array().cloned().unwrap_or_default();
-        let cmd = |e: &Value| crate::views::describe_command(e.str("command"));
+        let cmd = |e: &Value| crate::base::describe_command(e.str("command"));
         self.undo_hint = rows
             .iter()
             .find(|e| e.at("undoes").is_null() && e.at("undone_by").is_null())
@@ -820,7 +820,7 @@ impl App {
         match self.run("history.undo", json!({})) {
             Ok(v) => self.notify(format!(
                 "Undid {}",
-                crate::views::describe_command(v.str("command"))
+                crate::base::describe_command(v.str("command"))
             )),
             Err(e) => self.notify_error(&e),
         }
@@ -830,7 +830,7 @@ impl App {
         match self.run("history.redo", json!({})) {
             Ok(v) => self.notify(format!(
                 "Redid {}",
-                crate::views::describe_command(v.str("command"))
+                crate::base::describe_command(v.str("command"))
             )),
             Err(e) => self.notify_error(&e),
         }
@@ -1089,18 +1089,18 @@ impl App {
         self.note_input();
         match key {
             "ctrl+=" | "ctrl+shift+=" | "ctrl++" | "ctrl+shift++" => {
-                settings::set_text_size(self, crate::views::display::larger_size(self.text_size()));
+                settings::set_text_size(self, crate::base::display::larger_size(self.text_size()));
                 true
             }
             "ctrl+-" => {
                 settings::set_text_size(
                     self,
-                    crate::views::display::smaller_size(self.text_size()),
+                    crate::base::display::smaller_size(self.text_size()),
                 );
                 true
             }
             "ctrl+0" => {
-                settings::set_text_size(self, crate::views::display::DEFAULT_SIZE);
+                settings::set_text_size(self, crate::base::display::DEFAULT_SIZE);
                 true
             }
             "ctrl+," if self.screen == Screen::Main => {

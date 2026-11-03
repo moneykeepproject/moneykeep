@@ -6,7 +6,7 @@
 use super::ui::{Align, Column, Tone, Ui};
 use crate::fmt;
 
-pub(crate) use crate::views::period_table::{Kind, Row, headers};
+pub(crate) use crate::base::period::{Kind, Row, headers};
 
 /// Estimated width of `text` at the body size in the number font, with padding.
 pub(crate) fn text_width(text: &str) -> i32 {

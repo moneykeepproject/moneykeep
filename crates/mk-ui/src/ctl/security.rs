@@ -3,13 +3,13 @@
 
 use super::App;
 use super::ui::Ui;
-use crate::views::security::{PASSPHRASE_NOTE, new_password_problem};
+use crate::base::security::{PASSPHRASE_NOTE, new_password_problem};
 use crate::{AppEvent, Screen, SecurityOp, UiError, UiSecret};
 
 const LEFTOVER_NOTE: &str =
     "Earlier unencrypted copies of this file may remain on the disk until they are overwritten.";
 
-use crate::views::security::LOCK_CHOICES;
+use crate::base::security::LOCK_CHOICES;
 
 #[derive(Debug, Default)]
 pub(crate) struct SecurityState {

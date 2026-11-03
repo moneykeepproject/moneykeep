@@ -18,6 +18,12 @@ export global Theme {
     out property <duration> quick: reduce-motion ? 0ms : 120ms;
     out property <duration> normal: reduce-motion ? 0ms : 180ms;
 
+    // A narrow window (large text sizes): tighter page margins and table gaps.
+    in property <bool> narrow: false;
+    out property <length> page-margin: narrow ? 8px : 24px;
+    out property <length> card-padding: narrow ? 8px : 16px;
+    out property <length> cell-gap: narrow ? 4px : 12px;
+
     // Spacing grid.
     out property <length> s1: 4px;
     out property <length> s2: 8px;

@@ -37,8 +37,10 @@ component Field inherits VerticalLayout {
     property <int> model-select: item.select;
     spacing: 2px;
     le := LineEdit {
-        min-width: item.width > 0 ? item.width : 160px;
-        horizontal-stretch: item.grow ? 1 : 0;
+        // In a narrow window fields may give up width.
+        min-width: Theme.narrow ? min(item.width > 0 ? item.width : 160px, 72px) : item.width > 0 ? item.width : 160px;
+        preferred-width: item.width > 0 ? item.width : 160px;
+        horizontal-stretch: item.grow ? 1 : Theme.narrow ? 1 : 0;
         text: item.value;
         placeholder-text: item.placeholder;
         enabled: item.enabled;
@@ -578,8 +580,10 @@ export component ActionTile inherits Rectangle {
 
 export component Tile inherits Rectangle {
     in property <ItemVm> item;
-    width: 168px;
-    height: 176px;
+    // Smaller in a narrow window (large text), so more fit on a line.
+    property <length> square: Theme.narrow ? 72px : 96px;
+    width: Theme.narrow ? 140px : 168px;
+    height: Theme.narrow ? 148px : 176px;
     accessible-role: button;
     accessible-label: item.label != "" ? item.label : item.text;
     accessible-description: item.desc;
@@ -596,10 +600,10 @@ export component Tile inherits Rectangle {
             spacing: Theme.s2;
             alignment: start;
             Rectangle {
-                height: 104px;
+                height: square + 8px;
                 Rectangle {
-                    width: 96px;
-                    height: 96px;
+                    width: square;
+                    height: square;
                     border-radius: Theme.radius;
                     background: item.color;
                     border-width: item.kind == K.tile && item.value == "+" ? 2px : 0px;
@@ -614,14 +618,14 @@ export component Tile inherits Rectangle {
                     }
                     if !item.has-picture && item.icon != "": Icon {
                         name: item.icon;
-                        width: 56px;
-                        height: 56px;
+                        width: square * 0.58;
+                        height: square * 0.58;
                         tint: item.value == "+" ? Theme.accent : #ffffff;
                     }
                     if !item.has-picture && item.icon == "": Text {
                         text: item.value;
                         color: item.value == "+" ? Theme.accent : #ffffff;
-                        font-size: 40px;
+                        font-size: square * 0.42;
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -731,6 +735,8 @@ export component ItemView inherits VerticalLayout {
         accessible-label: item.id == "~" ? "" : name;
         accessible-id: item.id == "~" ? "" : (item.kind == K.title || item.kind == K.subtitle ? "heading|" : "label|") + item.id;
         accessible-description: item.desc;
+        // A text named for its row: the words drawn stay readable as its value.
+        accessible-value: item.label != "" && item.label != item.text ? item.text : "";
         // A register status mark (app-desktop.md: empty, half-filled or filled
         // circle); the row's text names it.
         if is-status: Rectangle {

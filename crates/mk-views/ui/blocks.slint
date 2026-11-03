@@ -59,12 +59,12 @@ export component RowView inherits Rectangle {
             accessible-id: "label|";
         }
         if line.kind == 3: HorizontalLayout {
-            spacing: Theme.s3;
+            spacing: Theme.cell-gap;
             for it[i] in line.items: Rectangle {
                 property <bool> plain: it.kind == K.text || it.kind == K.caption || it.kind == K.amount || it.kind == K.badge || it.kind == K.icon || it.kind == K.title || it.kind == K.subtitle;
                 horizontal-stretch: i < columns.length && columns[i].width > 0 ? 0 : i < columns.length ? columns[i].weight : 1;
                 preferred-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 80px * (i < columns.length ? columns[i].weight : 1);
-                min-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 40px;
+                min-width: i < columns.length && columns[i].width > 0 ? columns[i].width : Theme.narrow ? 32px : 40px;
                 max-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 100000px;
                 min-height: cell.min-height;
                 // A click on a cell opens the row at that column.
@@ -254,11 +254,11 @@ component TableHeader inherits Rectangle {
     HorizontalLayout {
         padding-left: Theme.s2;
         padding-right: Theme.s2 + gutter;
-        spacing: Theme.s3;
+        spacing: Theme.cell-gap;
         for c in columns: Rectangle {
             horizontal-stretch: c.width > 0 ? 0 : c.weight;
             preferred-width: c.width > 0 ? c.width : 80px * c.weight;
-            min-width: c.width > 0 ? c.width : 40px;
+            min-width: c.width > 0 ? c.width : Theme.narrow ? 32px : 40px;
             max-width: c.width > 0 ? c.width : 100000px;
             accessible-role: text;
             accessible-label: c.title;
@@ -450,7 +450,7 @@ export component SectionView inherits VerticalLayout {
         border-width: section.flat ? 0px : 1px;
         drop-shadow-blur: section.flat ? 0px : 2px;
         cl := VerticalLayout {
-            padding: section.flat ? 0px : Theme.s4;
+            padding: section.flat ? 0px : Theme.card-padding;
             spacing: Theme.s2;
             if section.title != "" && section.kind != 4: Text {
                 text: section.title;
@@ -532,9 +532,9 @@ export component SectionView inherits VerticalLayout {
         }
     }
     if section.kind == 3 && !square: Rectangle {
-        property <length> tile-w: 168px;
-        property <length> tile-h: 176px;
-        property <length> gap: Theme.s4;
+        property <length> tile-w: Theme.narrow ? 140px : 168px;
+        property <length> tile-h: Theme.narrow ? 148px : 176px;
+        property <length> gap: Theme.narrow ? Theme.s2 : Theme.s4;
         property <int> cols: max(1, Math.floor((self.width + gap) / (tile-w + gap)));
         property <int> count: section.rows.length > 0 ? section.rows[0].items.length : 0;
         min-width: tile-w;
@@ -760,12 +760,12 @@ export component BoardView inherits Rectangle {
 export component PageView inherits Rectangle {
     in property <PageVm> page;
     VerticalLayout {
-        padding-left: Theme.s5;
-        padding-right: Theme.s5;
+        padding-left: Theme.page-margin;
+        padding-right: Theme.page-margin;
         padding-top: Theme.s4;
         padding-bottom: Theme.s4;
         spacing: Theme.s4;
-        if page.title != "" || page.toolbar.length > 0: HorizontalLayout {
+        if (page.title != "" || page.toolbar.length > 0) && !Theme.narrow: HorizontalLayout {
             spacing: Theme.s2;
             if page.title != "": Text {
                 text: page.title;
@@ -779,6 +779,25 @@ export component PageView inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             for it in page.toolbar: ItemView { item: it; }
+        }
+        // A narrow window: the toolbar goes under the title, its fields shrink.
+        if (page.title != "" || page.toolbar.length > 0) && Theme.narrow: VerticalLayout {
+            spacing: Theme.s2;
+            if page.title != "": Text {
+                text: page.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                color: Theme.text;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: page.title;
+                accessible-id: "heading|page-title";
+            }
+            if page.toolbar.length > 0: HorizontalLayout {
+                spacing: Theme.s2;
+                for it in page.toolbar: ItemView { item: it; }
+                Rectangle { horizontal-stretch: 1; }
+            }
         }
         HorizontalLayout {
             spacing: Theme.s4;

@@ -567,9 +567,15 @@ impl Harness {
                     "heading" => 17.0,
                     _ => 14.0,
                 };
+                // A text named for its row shows its words as its value.
+                let drawn = if n.role == Role::Label {
+                    n.el.accessible_value().map(|v| v.to_string()).filter(|v| !v.is_empty())
+                } else {
+                    None
+                };
                 Some(Shape {
                     kind,
-                    text: n.label.clone(),
+                    text: drawn.unwrap_or_else(|| n.label.clone()),
                     rect: n.rect,
                     size,
                     elided: false,
@@ -633,10 +639,15 @@ impl Harness {
 
     /// Steps until the window settled.
     pub fn run(&mut self) {
+        // Short steps (about a quarter second in all: animations settle, timers of
+        // a second or more do not fire); `run_steps` lets time pass.
+        let long = self.step_ms;
+        self.step_ms = 60;
         for i in 0..self.max_steps {
             self.instantiate.set(i < 1);
             self.step();
         }
+        self.step_ms = long;
         self.instantiate.set(true);
     }
 
@@ -1268,7 +1279,9 @@ impl Node<'_> {
             Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => self.focus(),
             // A text has no action of its own: click where it is drawn (a table
             // cell opens its row).
-            Role::Label if !self.tag.is_empty() || self.item.is_empty() => {
+            // A rail tab is clicked with the pointer too (the pane then closes a
+            // while after the pointer leaves it).
+            _ if self.tag == "railtab" || (self.role == Role::Label && (!self.tag.is_empty() || self.item.is_empty())) => {
                 let c = self.rect.center();
                 let w = self.harness.window();
                 let p = LogicalPosition::new(c.x, c.y);

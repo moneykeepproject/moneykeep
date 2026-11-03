@@ -128,6 +128,13 @@ fn status_glyph(state: &str) -> &'static str {
     }
 }
 
+/// A column width for `text` in the body font (about 8 px a character), at least
+/// `min`.
+fn narrow_width(text: &str, min: i32) -> i32 {
+    let n = i32::try_from(text.chars().count()).unwrap_or(40);
+    n.saturating_mul(8).saturating_add(12).max(min)
+}
+
 /// The view's status mark for a reconcile state.
 fn status_mark(state: &str) -> &'static str {
     match state {
@@ -480,7 +487,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     keys(app, ui);
     // The date column fits the longest date in the chosen format.
     let longest = mk_core::Date::from_ymd(2026, 9, 30).map(|d| fmt::date_style().format(d)).unwrap_or_default();
-    let date_w = super::period_table::text_width(&longest).max(110);
+    let date_w = narrow_width(&longest, 72);
+    // Amount columns fit the longest balance shown (the old toolkit measured the
+    // loaded amounts the same way), at least their title.
+    let amount_chars = ["closing_balance", "cleared_balance", "reconciled_balance"]
+        .iter()
+        .map(|k| fmt::group(header.str(k)).chars().count())
+        .max()
+        .unwrap_or(8)
+        .max(8);
+    let amount_w = narrow_width(&"0".repeat(amount_chars), 72);
     let mut columns = vec![
         Column {
             title: "Date".into(),
@@ -489,7 +505,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         },
         Column {
             title: "No.".into(),
-            width: 56,
+            width: 40,
             ..Column::default()
         },
         Column {
@@ -506,25 +522,25 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         },
         Column {
             title: "Status".into(),
-            width: 56,
+            width: 48,
             align: Align::Center,
             ..Column::default()
         },
         Column {
             title: first_title.into(),
-            width: 110,
+            width: amount_w.max(narrow_width(first_title, 0)),
             align: Align::Right,
             ..Column::default()
         },
         Column {
             title: second_title.into(),
-            width: 110,
+            width: amount_w.max(narrow_width(second_title, 0)),
             align: Align::Right,
             ..Column::default()
         },
         Column {
             title: "Balance".into(),
-            width: 120,
+            width: amount_w,
             align: Align::Right,
             ..Column::default()
         },

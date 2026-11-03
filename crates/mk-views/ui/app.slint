@@ -6,7 +6,7 @@ import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble } from "widgets.slint";
+import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble, VBar } from "widgets.slint";
 import { RowView, SectionView, Sections, PageView, DialogView } from "blocks.slint";
 import { ItemView, Tile } from "item.slint";
 import { CalculatorView, CalcVm } from "calculator.slint";
@@ -173,6 +173,7 @@ export component AppWindow inherits Window {
     changed theme-choice => { apply-theme(); }
     changed number-font => { Theme.number-font = number-font; }
     changed scroll-width => { Theme.scroll-width = scroll-width; }
+    changed width => { Theme.narrow = self.width < 860px; }
     // The pointer over the rail or the sliding pane (an unpinned pane closes a
     // while after it left both).
     property <bool> over-rail;
@@ -184,12 +185,11 @@ export component AppWindow inherits Window {
     // At most half the window wide.
     property <length> pane-w: min(pane-width, root.width / 2);
     changed over-pane => { Act.act("pane", E.key, over-pane ? "enter" : "leave"); }
-    // A pane opened without the pointer over it (keyboard, Ctrl+B) counts as left.
-    changed pane-open => { if pane-open && !over-pane { Act.act("pane", E.key, "leave"); } }
     init => {
         apply-theme();
         Theme.number-font = number-font;
         Theme.scroll-width = scroll-width;
+        Theme.narrow = self.width < 860px;
         keys.focus();
     }
     changed focus-root => { keys.focus(); }
@@ -213,6 +213,9 @@ export component AppWindow inherits Window {
         // ---- start screen -----------------------------------------------------
         if screen == 0: Rectangle {
             sv := ScrollView {
+                width: parent.width - startbar.width;
+                x: 0;
+                vertical-scrollbar-policy: always-off;
                 content-width: sv.visible-width;
                 content-height: max(startcol.preferred-height, sv.visible-height);
                 startcol := VerticalLayout {
@@ -232,6 +235,14 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+            }
+            startbar := VBar {
+                x: parent.width - self.width;
+                height: parent.height;
+                offset <=> sv.content-y;
+                total: sv.content-height;
+                view: sv.visible-height;
+                aid: "start";
             }
         }
 

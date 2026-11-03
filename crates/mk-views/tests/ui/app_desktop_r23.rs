@@ -513,7 +513,8 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
     // In a window this narrow the pinned pane floats instead of docking, so the main
     // area keeps all its room beside the rail (and the pane stays open).
     assert!(
-        (main_left(&h) - rail).abs() < 20.0,
+        // (the page margin and the block's padding: 8 + 8 + 12 points).
+        (main_left(&h) - rail).abs() < 32.0,
         "main area at {} beside the rail at {rail}",
         main_left(&h)
     );

@@ -275,6 +275,10 @@ impl Views {
                 .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                     scale_factor: want,
                 });
+            // The same pixels are fewer logical pixels now: lay out for them.
+            let size = w.window().size().to_logical(want);
+            w.window()
+                .dispatch_event(slint::platform::WindowEvent::Resized { size });
         }
         c.applied_scale = Some(want);
     }

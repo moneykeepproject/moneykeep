@@ -763,6 +763,16 @@ impl<'t> TextEdit<'t> {
             sync_req: sync,
             ..Default::default()
         };
+        // Enter finished editing: the field lets go of the focus now.
+        ui.ctx.with(|c| {
+            if c.mem.blur_after == Some(id) {
+                c.mem.blur_after = None;
+                if c.mem.focus == Some(id) {
+                    c.mem.focus = None;
+                    c.mem.blur_serial += 1;
+                }
+            }
+        });
         let mut response = ui.emit(item, Sense::click());
         response.set_changed(changed);
         let size = ui.ctx.measure(&text, &font, false, None);

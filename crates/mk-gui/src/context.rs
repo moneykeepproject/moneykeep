@@ -489,6 +489,12 @@ pub struct Memory {
     pub(crate) open: HashMap<Id, bool>,
     pub(crate) blur_serial: i32,
     pub(crate) tab_order: Vec<Id>,
+    /// Rectangles of the focusable widgets (arrow keys move between them).
+    pub(crate) focus_rects: Vec<(Id, Rect, bool)>,
+    /// A text field that finished editing (Enter) in this frame: it keeps the
+    /// focus until it is laid out, then lets go (code before it still sees it
+    /// focused, as the field itself handles Enter).
+    pub(crate) blur_after: Option<Id>,
     /// The text each field showed last frame (typing at its end becomes text
     /// input the UI code sees first).
     pub(crate) texts: HashMap<Id, String>,
@@ -1232,6 +1238,58 @@ impl Context {
                 // The widget that owned the open popup is gone.
                 c.mem.popup = None;
             }
+            if let Some(id) = c.mem.blur_after.take()
+                && c.mem.focus == Some(id)
+            {
+                c.mem.focus = None;
+                c.mem.blur_serial += 1;
+            }
+            c.mem.focus_rects = c
+                .out
+                .layers
+                .iter()
+                .flat_map(|l| l.items.iter())
+                .filter(|i| i.focusable && i.enabled)
+                .map(|i| (i.id, i.rect.intersect(i.clip), c.mem.text_states.contains_key(&i.id)))
+                .collect();
+            // Arrow keys nobody used move the focus between buttons and tiles by
+            // position.
+            let arrow = c.input.events.iter().find_map(|e| match e {
+                Event::Key { key, pressed: true, modifiers, .. }
+                    if modifiers.is_none()
+                        && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) =>
+                {
+                    Some(*key)
+                }
+                _ => None,
+            });
+            if let Some(key) = arrow
+                && let Some(f) = c.mem.focus
+                && !c.mem.text_states.contains_key(&f)
+                && let Some(from) = c.mem.focus_rects.iter().find(|r| r.0 == f).map(|r| r.1)
+            {
+                let fc = from.center();
+                let best = c
+                    .mem
+                    .focus_rects
+                    .iter()
+                    .filter(|(id, r, text)| *id != f && !*text && r.is_positive())
+                    .filter_map(|(id, r, _)| {
+                        let d = r.center() - fc;
+                        let (along, across) = match key {
+                            Key::ArrowRight => (d.x, d.y),
+                            Key::ArrowLeft => (-d.x, d.y),
+                            Key::ArrowDown => (d.y, d.x),
+                            _ => (-d.y, d.x),
+                        };
+                        (along > 1.0).then(|| (*id, along + across.abs() * 3.0))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((id, _)) = best {
+                    c.mem.request_focus(id);
+                    c.repaint = true;
+                }
+            }
             // Tab order: text fields and focusable items in output order.
             c.mem.tab_order = c
                 .out
@@ -1506,8 +1564,7 @@ fn resolve(c: &mut Inner, e: RawEvent) {
                         modifiers: c.input.modifiers,
                     });
                     if c.mem.focus == Some(id) {
-                        c.mem.focus = None;
-                        c.mem.blur_serial += 1;
+                        c.mem.blur_after = Some(id);
                     }
                 }
                 12 | 13 => {

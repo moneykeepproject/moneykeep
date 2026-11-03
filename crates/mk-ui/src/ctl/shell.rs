@@ -212,7 +212,12 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Reconcile { account } => super::reconcile::view(app, ui, &account),
         View::Import { batch } => super::import::view(app, ui, &batch),
         View::Scheduled => super::scheduled::view(app, ui),
+        View::Accounts => super::accounts::view(app, ui),
+        View::History => super::history::view(app, ui),
         other => pending(ui, &other),
+    }
+    if !matches!(app.view, View::Scheduled) {
+        super::scheduled::dialogs(app, ui);
     }
     super::iif::export_dialog(app, ui);
 }

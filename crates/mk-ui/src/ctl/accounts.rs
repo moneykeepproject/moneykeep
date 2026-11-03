@@ -1,0 +1,690 @@
+//! Accounts (app-desktop.md revisions 2, 16): the chart of accounts with kinds
+//! and balances, New account…, rename, move, archive, delete; the Classes,
+//! Locations and Funds tabs.
+
+use serde_json::{Value, json};
+
+use super::App;
+use super::form::{date_row, pick_row, put, set, text_row};
+use super::lists::names;
+use super::ui::{Align, Column, Tone, Ui};
+use super::util::{Json, array};
+use crate::View;
+use crate::views::home::{at_scale, group_of, members_where};
+
+pub(crate) const KINDS: [(&str, &str, &str); 13] = [
+    ("Bank account", "asset", "bank"),
+    ("Cash", "asset", "cash"),
+    ("Credit card", "liability", "credit-card"),
+    ("Brokerage account", "asset", "brokerage"),
+    ("Money owed to me", "asset", "receivable"),
+    ("Property or equipment", "asset", "fixed-asset"),
+    ("Other asset", "asset", "other-asset"),
+    ("Loan", "liability", "loan"),
+    ("Other debt", "liability", "other-liability"),
+    ("Income category", "income", "income"),
+    ("Expense category", "expense", "expense"),
+    ("Equity", "equity", "owner-equity"),
+    ("Cost of goods sold", "expense", "cost-of-goods"),
+];
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NewAccount {
+    pub name: String,
+    pub kind: usize,
+    pub parent: String,
+    pub opening: String,
+    pub opening_date: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AccountsState {
+    pub new: Option<NewAccount>,
+    pub moving: Option<(String, String)>,
+    pub renaming: Option<(String, String)>,
+    pub error: Option<String>,
+    pub tab: String,
+    pub dims: DimState,
+}
+
+/// A linked account: (account id, connection id, connection label, last sync).
+pub(crate) type Linked = (String, String, String, String);
+
+/// Whether connections (feeds, processors, brokers) are offered.
+pub(crate) fn connections_on(app: &mut App) -> bool {
+    app.module_on("bank-feeds") || app.module_on("payment-processing") || app.module_on("investments")
+}
+
+/// MoneyKeep accounts linked to a connection.
+pub(crate) fn linked_accounts(app: &mut App) -> Vec<Linked> {
+    if !connections_on(app) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for c in array(app.backend.invoke("connect.list", json!({})).ok()) {
+        for a in c.list("accounts") {
+            if a.at("active").as_bool() == Some(true) && !a.str("account").is_empty() {
+                out.push((
+                    a.str("account").to_owned(),
+                    c.str("id").to_owned(),
+                    c.str("label").to_owned(),
+                    c.str("last_sync_at").to_owned(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+const TREE_GROUPS: [&str; 8] = [
+    "Cash & bank",
+    "Credit cards",
+    "Investments",
+    "Other assets",
+    "Loans & other debts",
+    "Equity",
+    "Income",
+    "Expenses",
+];
+
+fn tree_group(a: &Value) -> usize {
+    match group_of(a) {
+        6 if a.str("type") == "income" => 6,
+        6 => 7,
+        g => g,
+    }
+}
+
+/// A friendly kind label; never the internal type or subtype slug.
+pub(crate) fn kind_label(a: &Value) -> &'static str {
+    if a.at("placeholder").as_bool() == Some(true) {
+        return "Group";
+    }
+    match (a.str("type"), a.str("subtype")) {
+        (_, "bank") => "Bank",
+        (_, "cash") => "Cash",
+        (_, "credit-card") => "Credit card",
+        (_, "brokerage") => "Brokerage",
+        (_, "security") => "Security",
+        (_, "receivable") => "Money owed to me",
+        (_, "fixed-asset") => "Property or equipment",
+        (_, "loan") => "Loan",
+        (_, "other-liability") => "Other debt",
+        (_, "opening-balances") => "Opening balances",
+        (_, "owner-equity") => "Equity",
+        (_, "cost-of-goods") => "Cost of goods sold",
+        ("asset", _) => "Other asset",
+        ("liability", _) => "Debt",
+        ("equity", _) => "Equity",
+        ("income", _) => "Income",
+        _ => "Expense",
+    }
+}
+
+/// The dimension tabs shown now (Accounts first).
+fn tabs(app: &mut App) -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![("", "Chart of accounts")];
+    for (dim, module, title, _) in DIMS {
+        if app.module_on(module) {
+            out.push((dim, title));
+        }
+    }
+    out
+}
+
+pub(crate) fn view(app: &mut App, ui: &mut Ui) {
+    ui.title("Accounts");
+    let tabs = tabs(app);
+    if !tabs.iter().any(|t| t.0 == app.accounts.tab) {
+        app.accounts.tab.clear();
+    }
+    if tabs.len() > 1 {
+        ui.wrap(|ui| {
+            for (dim, title) in &tabs {
+                let selected = app.accounts.tab == *dim;
+                if ui.tab(*title, selected).clicked() {
+                    app.accounts.tab = (*dim).to_owned();
+                }
+            }
+        });
+    }
+    if !app.accounts.tab.is_empty() {
+        let dim = app.accounts.tab.clone();
+        dim_view(app, ui, &dim);
+        dim_dialogs(app, ui);
+        return;
+    }
+    let investments = app.module_on("investments");
+    ui.toolbar(|ui| {
+        if ui.primary("New account…").clicked() {
+            app.accounts.new = Some(NewAccount::default());
+        }
+        if investments && ui.button("Securities").clicked() {
+            app.navigate(View::Securities);
+        }
+        if ui.button("Export IIF…").clicked() {
+            super::iif::open_export(app);
+        }
+    });
+    if let Some(e) = app.accounts.error.clone() {
+        ui.error_text(e);
+    }
+    account_tree(app, ui);
+    new_account_dialog(app, ui);
+    small_dialogs(app, ui);
+}
+
+fn account_tree(app: &mut App, ui: &mut Ui) {
+    let archived = app.pane.show_archived;
+    app.pane.show_archived = true;
+    let data = app.sidebar_data();
+    app.pane.show_archived = archived;
+    let list = data.list.clone();
+    let feeds = linked_accounts(app);
+    for (gi, group) in TREE_GROUPS.iter().enumerate() {
+        let members: Vec<Value> = members_where(&list, |a| tree_group(a) == gi).into_iter().cloned().collect();
+        if members.is_empty() {
+            continue;
+        }
+        let cols = vec![
+            Column { title: "Account".into(), weight: 3, ..Column::default() },
+            Column { title: "Kind".into(), width: 180, ..Column::default() },
+            Column { title: "Balance".into(), width: 140, align: Align::Right, ..Column::default() },
+            Column { title: "Actions".into(), width: 72, align: Align::Center, ..Column::default() },
+        ];
+        ui.table(group, cols, |ui| {
+            for a in &members {
+                let bal = data
+                    .balances
+                    .iter()
+                    .find(|(id, _)| id == a.str("id"))
+                    .map_or_else(|| "0".to_owned(), |(_, b)| b.clone());
+                let feed = feeds.iter().find(|f| f.0 == a.str("id")).cloned();
+                tree_row(app, ui, a, &at_scale(&bal, a.str("commodity")), feed.as_ref());
+            }
+        });
+    }
+}
+
+fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&Linked>) {
+    let depth = i32::try_from(a.at("depth").as_u64().unwrap_or(0)).unwrap_or(0);
+    let full = a.str("full_name").to_owned();
+    let id = a.str("id").to_owned();
+    let mut menu_pick = None;
+    ui.table_row(&format!("account-row:{id}"), false, false, |ui| {
+        ui.row(|ui| {
+            if depth > 0 {
+                ui.width(depth * 16);
+                ui.spacer();
+            }
+            let archived = a.at("archived").as_bool() == Some(true);
+            ui.tip(full.clone()).tone(if archived { Tone::Secondary } else { Tone::Normal });
+            if a.at("placeholder").as_bool() == Some(true) {
+                ui.bold();
+            }
+            ui.label(a.str("name"));
+            if let Some((_, _, label, last)) = feed {
+                let when = if last.is_empty() {
+                    "not synced yet".to_owned()
+                } else {
+                    format!(
+                        "last sync {}",
+                        crate::fmt::date(&last.get(..16).unwrap_or(last).replace('T', " "))
+                    )
+                };
+                ui.tip(format!("Bank feed {label}, {when}")).named(format!("Feed for {full}"));
+                ui.badge("feed", Tone::Accent);
+            }
+            let note = a.str("note");
+            if !note.is_empty() {
+                ui.named(format!("{full}: {note}"));
+                ui.secondary(note);
+            }
+        });
+        ui.secondary(kind_label(a));
+        ui.named(format!("Balance of {full}: {}", crate::fmt::group(balance)))
+            .tip(format!("{full} balance"))
+            .tone(if crate::fmt::is_negative(balance) { Tone::Decrease } else { Tone::Normal });
+        ui.amount(crate::fmt::group(balance));
+        let archived = a.at("archived").as_bool() == Some(true);
+        let entries: Vec<String> = [
+            "Open register",
+            "Rename…",
+            "Move to…",
+            if archived { "Unarchive" } else { "Archive" },
+            "Delete",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        ui.named(format!("Actions for {full}")).id(format!("actions:{id}"));
+        let resp = ui.menu("…", &entries);
+        if let Some(i) = resp.chosen {
+            menu_pick = entries.get(i).cloned();
+        }
+    });
+    ui.indent_last(0);
+    let run = |app: &mut App, cmd: &str| {
+        app.accounts.error = app.run(cmd, json!({"account": id})).err().map(|e| e.display());
+    };
+    match menu_pick.as_deref() {
+        Some("Open register") => app.navigate(View::Register { account: id.clone() }),
+        Some("Rename…") => app.accounts.renaming = Some((id.clone(), a.str("name").to_owned())),
+        Some("Move to…") => app.accounts.moving = Some((id.clone(), String::new())),
+        Some("Unarchive") => run(app, "account.unarchive"),
+        Some("Archive") => run(app, "account.archive"),
+        Some("Delete") => run(app, "account.delete"),
+        _ => {}
+    }
+}
+
+fn new_account_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(mut d) = app.accounts.new.clone() else {
+        return;
+    };
+    let mut close = ui.dialog_closed("new-account");
+    ui.dialog("new-account", "New account", 520, |ui| {
+        ui.group(|ui| {
+            text_row(ui, "Account name", &mut d.name, "");
+            ui.form("Kind", |ui| {
+                let kinds: Vec<&str> = KINDS.iter().map(|k| k.0).collect();
+                super::form::choice(ui, "Account kind", &mut d.kind, &kinds);
+            });
+            text_row(ui, "Parent account (optional)", &mut d.parent, "");
+            text_row(ui, "Opening balance (optional)", &mut d.opening, "");
+            date_row(ui, "Opening balance date", &mut d.opening_date);
+            if let Some(e) = &d.error {
+                ui.error_text(e.clone());
+            }
+        });
+        ui.actions(|ui| {
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+            if ui.primary("Create account").clicked() {
+                match create(app, &d) {
+                    Ok(()) => close = true,
+                    Err(e) => d.error = Some(e),
+                }
+            }
+        });
+    });
+    app.accounts.new = if close { None } else { Some(d) };
+}
+
+fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
+    let (_, ty, sub) = KINDS.get(d.kind).copied().ok_or("choose a kind")?;
+    let mut args = json!({"name": d.name, "type": ty, "subtype": sub});
+    if !d.parent.trim().is_empty() {
+        set(&mut args, "parent", json!(d.parent.trim()));
+    }
+    let opening = crate::fmt::parse_entry(&d.opening)?;
+    let date = crate::fmt::date_arg(&d.opening_date)?;
+    if opening.is_some() && date.is_empty() {
+        return Err("Give the opening balance a date.".into());
+    }
+    let created = app.run("account.create", args).map_err(|e| e.display())?;
+    if let Some(amount) = opening.filter(|a| !a.is_zero()) {
+        let opening_id = app
+            .read("book.info", json!({}))
+            .map(|i| i.str("opening_balances_account").to_owned())
+            .unwrap_or_default();
+        let raw = if matches!(ty, "asset" | "expense") { amount } else { -amount };
+        let res = app.run(
+            "txn.create",
+            json!({"date": date, "payee": "Opening balance", "splits": [
+            {"account": created.str("id"), "value": raw.to_string()},
+            {"account": opening_id, "value": (-raw).to_string()}]}),
+        );
+        if let Err(e) = res {
+            return Err(format!(
+                "The account was created, but its opening balance was not: {}",
+                e.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn small_dialogs(app: &mut App, ui: &mut Ui) {
+    if let Some((id, mut name)) = app.accounts.renaming.clone() {
+        let mut close = ui.dialog_closed("rename");
+        ui.dialog("rename", "Rename account", 440, |ui| {
+            text_row(ui, "New name", &mut name, "");
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+                if ui.primary("Rename").clicked() {
+                    match app.run("account.update", json!({"account": id, "name": name})) {
+                        Ok(_) => close = true,
+                        Err(e) => app.accounts.error = Some(e.display()),
+                    }
+                }
+            });
+        });
+        app.accounts.renaming = if close { None } else { Some((id, name)) };
+    }
+    if let Some((id, mut parent)) = app.accounts.moving.clone() {
+        let mut close = ui.dialog_closed("move");
+        ui.dialog("move", "Move account", 440, |ui| {
+            text_row(ui, "New parent (empty for top level)", &mut parent, "");
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+                if ui.primary("Move").clicked() {
+                    let p = if parent.trim().is_empty() { Value::Null } else { json!(parent.trim()) };
+                    match app.run("account.move", json!({"account": id, "parent": p})) {
+                        Ok(_) => close = true,
+                        Err(e) => app.accounts.error = Some(e.display()),
+                    }
+                }
+            });
+        });
+        app.accounts.moving = if close { None } else { Some((id, parent)) };
+    }
+}
+
+// ----- Classes, Locations, Funds (revision 16) ---------------------------------------
+
+pub(crate) const DIMS: [(&str, &str, &str, &str); 3] = [
+    ("class", "classes", "Classes", "class"),
+    ("location", "locations", "Locations", "location"),
+    ("fund", "funds", "Funds", "fund"),
+];
+
+const FUNCTIONS: [(&str, &str); 4] = [
+    ("", "Not assigned"),
+    ("program", "Program"),
+    ("management_general", "Management and general"),
+    ("fundraising", "Fundraising"),
+];
+
+const RESTRICTIONS: [(&str, &str); 2] = [
+    ("without_donor_restrictions", "Without donor restrictions"),
+    ("with_donor_restrictions", "With donor restrictions"),
+];
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DimForm {
+    pub dim: String,
+    pub editing: Option<String>,
+    pub name: String,
+    pub function: usize,
+    pub restriction: usize,
+    pub purpose: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FundMove {
+    pub transfer: bool,
+    pub from: String,
+    pub to: String,
+    pub amount: String,
+    pub date: String,
+    pub memo: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct DimState {
+    pub form: Option<DimForm>,
+    pub fund_move: Option<FundMove>,
+    pub error: Option<String>,
+}
+
+fn dim_list(app: &mut App, dim: &str) -> Vec<Value> {
+    let l = app.lists();
+    match dim {
+        "class" => l.classes.clone(),
+        "location" => l.locations.clone(),
+        _ => l.funds.clone(),
+    }
+}
+
+fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
+    let word = DIMS.iter().find(|d| d.0 == dim).map_or("fund", |d| d.3);
+    ui.toolbar(|ui| {
+        if ui.primary(format!("New {word}…")).clicked() {
+            app.accounts.dims.form = Some(DimForm {
+                dim: dim.to_owned(),
+                ..DimForm::default()
+            });
+        }
+        if dim == "fund" {
+            if ui.button("Release from restriction…").clicked() {
+                app.accounts.dims.fund_move = Some(FundMove {
+                    date: crate::fmt::date(&app.today()),
+                    to: "General".into(),
+                    ..FundMove::default()
+                });
+            }
+            if ui.button("Transfer between funds…").clicked() {
+                app.accounts.dims.fund_move = Some(FundMove {
+                    transfer: true,
+                    date: crate::fmt::date(&app.today()),
+                    ..FundMove::default()
+                });
+            }
+        }
+    });
+    if let Some(e) = app.accounts.dims.error.clone() {
+        ui.error_text(e);
+    }
+    let rows = dim_list(app, dim);
+    if rows.is_empty() {
+        ui.secondary(match dim {
+            "class" => "No classes yet.",
+            "location" => "No locations yet.",
+            _ => "No funds yet.",
+        });
+        return;
+    }
+    let head = match dim {
+        "class" => "Class",
+        "location" => "Location",
+        _ => "Fund",
+    };
+    let detail_title = match dim {
+        "class" => "Function",
+        "fund" => "Restriction",
+        _ => "",
+    };
+    let cols = vec![
+        Column { title: head.into(), weight: 2, ..Column::default() },
+        Column { title: detail_title.into(), width: 220, ..Column::default() },
+        Column { title: "Active".into(), width: 64, align: Align::Center, ..Column::default() },
+        Column { title: "Used".into(), width: 64, align: Align::Right, ..Column::default() },
+        Column { title: if dim == "fund" { "Net assets".into() } else { String::new() }, width: 200, align: Align::Right, ..Column::default() },
+        Column { title: String::new(), width: 90, ..Column::default() },
+    ];
+    let mut active_change = None;
+    let mut edit = None;
+    ui.table("Names", cols, |ui| {
+        for r in &rows {
+            let name = r.str("name").to_owned();
+            let level = i32::try_from(r.at("level").as_u64().unwrap_or(0)).unwrap_or(0);
+            let leaf = name.rsplit(':').next().unwrap_or(&name).to_owned();
+            ui.table_row(&format!("dim:{}", r.str("id")), false, false, |ui| {
+                ui.row(|ui| {
+                    if level > 0 {
+                        ui.width(level * 16);
+                        ui.spacer();
+                    }
+                    ui.tip(name.clone());
+                    ui.label(leaf);
+                });
+                let detail = match dim {
+                    "class" => FUNCTIONS.iter().find(|f| f.0 == r.str("function")).map_or("Not assigned", |f| f.1),
+                    "fund" => RESTRICTIONS.iter().find(|f| f.0 == r.str("restriction")).map_or("", |f| f.1),
+                    _ => "",
+                };
+                ui.label(detail);
+                let mut active = r.at("active").as_bool() != Some(false);
+                ui.tip("Inactive names are kept on old entries but not offered for new ones")
+                    .named(format!("Active {name}"));
+                if ui.checkbox(&mut active, "").clicked() {
+                    active_change = Some((r.str("id").to_owned(), active));
+                }
+                ui.amount(r.at("uses").as_u64().unwrap_or(0).to_string());
+                if dim == "fund" {
+                    ui.row(|ui| {
+                        ui.amount(crate::fmt::group(r.str("net_assets")));
+                        if r.at("overspent").as_bool() == Some(true) {
+                            let over = r.str("net_assets").trim_start_matches('-').to_owned();
+                            ui.error_text(format!("Overspent by {}", crate::fmt::group(&over)));
+                        }
+                    });
+                } else {
+                    ui.label("");
+                }
+                ui.named(format!("Edit {name}"));
+                if ui.button("Edit…").clicked() {
+                    edit = Some(r.clone());
+                }
+            });
+        }
+    });
+    if let Some((record, active)) = active_change {
+        app.accounts.dims.error = app
+            .run(&format!("{dim}.set_active"), json!({"record": record, "active": active}))
+            .err()
+            .map(|e| e.display());
+    }
+    if let Some(r) = edit {
+        app.accounts.dims.form = Some(DimForm {
+            dim: dim.to_owned(),
+            editing: Some(r.str("id").to_owned()),
+            name: r.str("name").to_owned(),
+            function: FUNCTIONS.iter().position(|f| f.0 == r.str("function")).unwrap_or(0),
+            restriction: RESTRICTIONS.iter().position(|f| f.0 == r.str("restriction")).unwrap_or(0),
+            purpose: r.str("purpose").to_owned(),
+            error: None,
+        });
+    }
+}
+
+fn dim_dialogs(app: &mut App, ui: &mut Ui) {
+    if let Some(mut f) = app.accounts.dims.form.take() {
+        let word = DIMS.iter().find(|d| d.0 == f.dim).map_or("fund", |d| d.3);
+        let title = if f.editing.is_some() { format!("Edit {word}") } else { format!("New {word}") };
+        let mut save = false;
+        let mut cancel = ui.dialog_closed("dimension-form");
+        ui.dialog("dimension-form", &title, 480, |ui| {
+            ui.group(|ui| {
+                text_row(ui, "Name", &mut f.name, "Parent:Child for a level below");
+                if f.dim == "class" {
+                    ui.form("Function", |ui| {
+                        let items: Vec<&str> = FUNCTIONS.iter().map(|x| x.1).collect();
+                        super::form::choice(ui, "Function", &mut f.function, &items);
+                    });
+                }
+                if f.dim == "fund" {
+                    ui.form("Restriction", |ui| {
+                        let items: Vec<&str> = RESTRICTIONS.iter().map(|x| x.1).collect();
+                        super::form::choice(ui, "Restriction", &mut f.restriction, &items);
+                    });
+                    text_row(ui, "Purpose", &mut f.purpose, "");
+                }
+                if let Some(e) = &f.error {
+                    ui.error_text(e.clone());
+                }
+            });
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.primary("Save").clicked() {
+                    save = true;
+                }
+            });
+        });
+        let mut done = false;
+        if save {
+            let mut a = json!({"name": f.name.trim()});
+            if f.dim == "class" {
+                set(&mut a, "function", json!(FUNCTIONS.get(f.function).map_or("", |x| x.0)));
+            }
+            if f.dim == "fund" {
+                set(&mut a, "restriction", json!(RESTRICTIONS.get(f.restriction).map_or("without_donor_restrictions", |x| x.0)));
+                set(&mut a, "purpose", json!(f.purpose));
+            }
+            let cmd = match &f.editing {
+                Some(id) => {
+                    set(&mut a, "record", json!(id));
+                    format!("{}.update", f.dim)
+                }
+                None => format!("{}.create", f.dim),
+            };
+            match app.run(&cmd, a) {
+                Ok(_) => done = true,
+                Err(e) => f.error = Some(e.display()),
+            }
+        }
+        if !cancel && !done {
+            app.accounts.dims.form = Some(f);
+        }
+    }
+    if let Some(mut m) = app.accounts.dims.fund_move.take() {
+        let funds = dim_list(app, "fund");
+        let restricted: Vec<String> = funds
+            .iter()
+            .filter(|f| f.str("restriction") == "with_donor_restrictions" && f.at("active").as_bool() != Some(false))
+            .map(|f| f.str("name").to_owned())
+            .collect();
+        let all = names(&funds, true);
+        let title = if m.transfer { "Transfer between funds" } else { "Release from restriction" };
+        let mut save = false;
+        let mut cancel = ui.dialog_closed("fund-move");
+        ui.dialog("fund-move", title, 480, |ui| {
+            ui.group(|ui| {
+                if m.transfer {
+                    pick_row(ui, "From fund", &mut m.from, &all, None);
+                    pick_row(ui, "To fund", &mut m.to, &all, None);
+                } else {
+                    pick_row(ui, "Fund", &mut m.from, &restricted, None);
+                }
+                text_row(ui, "Amount", &mut m.amount, "0.00");
+                date_row(ui, "Date", &mut m.date);
+                text_row(ui, "Memo", &mut m.memo, "");
+                if !m.transfer {
+                    ui.secondary("Moves the amount from the fund's restricted net assets to General.");
+                }
+                if let Some(e) = &m.error {
+                    ui.error_text(e.clone());
+                }
+            });
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.primary(if m.transfer { "Transfer" } else { "Release" }).clicked() {
+                    save = true;
+                }
+            });
+        });
+        let mut done = false;
+        if save {
+            let mut a = json!({"amount": super::form::amount_arg(&m.amount), "date": crate::fmt::date_arg_lenient(&m.date)});
+            put(&mut a, "memo", &m.memo);
+            let cmd = if m.transfer {
+                set(&mut a, "from", json!(m.from));
+                set(&mut a, "to", json!(m.to));
+                "fund.transfer"
+            } else {
+                set(&mut a, "from_fund", json!(m.from));
+                "fund.release"
+            };
+            match app.run(cmd, a) {
+                Ok(_) => done = true,
+                Err(e) => m.error = Some(e.display()),
+            }
+        }
+        if !cancel && !done {
+            app.accounts.dims.fund_move = Some(m);
+        }
+    }
+}

@@ -10,7 +10,10 @@
 pub mod ui;
 
 mod about;
+mod accounts;
 mod calculator;
+mod form;
+mod history;
 mod iif;
 mod import;
 mod inv_import;
@@ -25,6 +28,7 @@ mod security;
 mod settings;
 mod shell;
 mod start;
+mod tags;
 pub(crate) mod util;
 
 use std::collections::HashMap;
@@ -145,6 +149,8 @@ pub struct App {
     pub(crate) register: register::RegisterState,
     pub(crate) reconcile: reconcile::ReconcileState,
     pub(crate) import: import::ImportState,
+    pub(crate) accounts: accounts::AccountsState,
+    pub(crate) scheduled: scheduled::ScheduledState,
     pub(crate) iif: iif::IifState,
     pub(crate) lists: lists::Lists,
 }
@@ -213,6 +219,8 @@ impl App {
             register: register::RegisterState::default(),
             reconcile: reconcile::ReconcileState::default(),
             import: import::ImportState::default(),
+            accounts: accounts::AccountsState::default(),
+            scheduled: scheduled::ScheduledState::default(),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
         };

@@ -23,7 +23,7 @@ qrcodegen = "1.8"
 [dev-dependencies]
 # Decodes the pairing QR code in tests (mobile-capture.md AT26).
 rqrr = "0.10"
-mk-gui = { workspace = true, features = ["testing"] }
+mk-gui-slint = { workspace = true, features = ["testing"] }
 # Phone capture (revision 28, AT179): the real capture server on 127.0.0.1 and the
 # desktop's fetcher.
 mk-connect.workspace = true

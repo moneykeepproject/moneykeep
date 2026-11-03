@@ -35,9 +35,11 @@ const RULES: &[(&str, &[&str])] = &[
     ("mk-mcp", &["mk-commands", "mk-store"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mk-watch", &["mk-commands", "mk-store"]),
-    // The immediate-mode UI layer over Slint (ui-slint.md): no workspace crates, no
-    // book access, no IO.
+    // The immediate-mode UI layer (ui-slint.md): no dependencies at all.
     ("mk-gui", &[]),
+    // Shows mk-gui frames in a Slint window; the toolkit's runtime stays out of the
+    // views.
+    ("mk-gui-slint", &["mk-gui"]),
     // Desktop UI: views and widgets over registry commands; no storage, no file IO.
     ("mk-ui", &["mk-capture-api", "mk-core", "mk-gui"]),
     // Desktop app: window, dialogs, config, worker thread.
@@ -48,6 +50,7 @@ const RULES: &[(&str, &[&str])] = &[
             "mk-commands",
             "mk-connect",
             "mk-gui",
+            "mk-gui-slint",
             "mk-ui",
             "mk-watch",
         ],
@@ -71,7 +74,10 @@ const RULES: &[(&str, &[&str])] = &[
         &["mk-capture-api", "mk-core", "mk-import"],
     ),
     // Phone capture web client (wasm32): the shared API crate only.
-    ("moneykeep-capture", &["mk-capture-api", "mk-gui"]),
+    (
+        "moneykeep-capture",
+        &["mk-capture-api", "mk-gui", "mk-gui-slint"],
+    ),
     ("xtask", &[]),
 ];
 
@@ -98,9 +104,9 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     ("wasm-bindgen", &["moneykeep-capture"]),
     // The UI toolkit (Slint, Royalty-free License 2.0): drawn through mk-gui; the
     // desktop shell reaches the window (winit) and the system clipboard itself.
-    ("slint", &["mk-gui", "moneykeep-app"]),
-    ("slint-build", &["mk-gui"]),
-    ("i-slint-backend-testing", &["mk-gui"]),
+    ("slint", &["mk-gui-slint", "moneykeep-app"]),
+    ("slint-build", &["mk-gui-slint"]),
+    ("i-slint-backend-testing", &["mk-gui-slint"]),
     ("arboard", &["moneykeep-app"]),
 ];
 

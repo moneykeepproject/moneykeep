@@ -722,7 +722,7 @@ pub fn start() {
     }
     let _ = js_sys::Reflect::set(&window, &flag, &JsValue::TRUE);
     // Slint draws on the page's canvas (id "canvas").
-    let Ok(host) = gui::Host::new() else {
+    let Ok(host) = mk_gui_slint::Host::new() else {
         return;
     };
     let mut app = crate::ui::CaptureApp::new(WebPlatform::new());

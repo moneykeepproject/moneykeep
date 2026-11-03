@@ -9,7 +9,7 @@ use mk_gui::Role;
 use mk_ui::{App, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 const SET: &str = r#"{
   "errlist": [],

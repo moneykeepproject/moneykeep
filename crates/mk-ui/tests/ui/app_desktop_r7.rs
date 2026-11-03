@@ -5,7 +5,7 @@
 
 use crate::common::*;
 use mk_gui::Key;
-use mk_gui::testing::Harness;
+use mk_gui_slint::testing::Harness;
 use mk_ui::theme::{Density, Theme};
 use mk_ui::{App, AppEvent, FontBytes, FontInfo, FontProvider, UserConfig};
 use serde_json::json;

@@ -7,7 +7,7 @@ use mk_gui::Key;
 use mk_ui::App;
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// The common setup (VTI, brokerage funded, lots A and B); with `sale`, test 1's
 /// sale as well.

@@ -14,7 +14,7 @@ use mk_ui::{App, UserConfig};
 use moneykeep_server::testing::{LocalServer, call};
 use serde_json::{Value, json};
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn capture_app(server: &LocalServer) -> (H, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();

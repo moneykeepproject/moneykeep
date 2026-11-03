@@ -13,11 +13,11 @@ use std::rc::Rc;
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{PointerEventButton, WindowEvent};
 
-use crate::context::{RawEvent, Role};
-use crate::geom::{Pos2, Rect, Vec2, pos2, vec2};
 use crate::host::Host;
-use crate::input::{Event, Id, Key, Modifiers};
-use crate::ui::Ui;
+use mk_gui::Ui;
+use mk_gui::backend::{RawEvent, Role};
+use mk_gui::{Event, Id, Key, Modifiers};
+use mk_gui::{Pos2, Rect, Vec2, pos2, vec2};
 
 thread_local! {
     static BACKEND: Cell<bool> = const { Cell::new(false) };
@@ -92,15 +92,15 @@ pub struct Output {
 pub struct PaintedShape {
     pub kind: &'static str,
     pub rect: Rect,
-    pub fill: crate::style::Color32,
-    pub stroke: crate::style::Stroke,
+    pub fill: mk_gui::style::Color32,
+    pub stroke: mk_gui::style::Stroke,
     pub text: String,
     pub size: f32,
     pub layer: usize,
     /// Text that does not fit its rectangle (shown elided).
     pub elided: bool,
     /// The colour text is drawn in.
-    pub color: crate::style::Color32,
+    pub color: mk_gui::style::Color32,
 }
 
 type AppFn<'a, S> = Box<dyn FnMut(&mut Ui, &mut S) + 'a>;
@@ -108,7 +108,7 @@ type AppFn<'a, S> = Box<dyn FnMut(&mut Ui, &mut S) + 'a>;
 /// Runs a UI on the testing backend.
 pub struct Harness<'a, S> {
     /// The UI's context.
-    pub ctx: crate::Context,
+    pub ctx: mk_gui::Context,
     host: Host,
     state: S,
     app: AppFn<'a, S>,
@@ -162,7 +162,7 @@ impl<'a, S> Harness<'a, S> {
             .set_size(slint::LogicalSize::new(self.size.x, self.size.y));
     }
 
-    pub fn ctx(&self) -> &crate::Context {
+    pub fn ctx(&self) -> &mk_gui::Context {
         self.host.ctx()
     }
     pub fn state(&self) -> &S {
@@ -237,11 +237,11 @@ impl<'a, S> Harness<'a, S> {
             for (li, l) in out.layers.iter().enumerate() {
                 for s in &l.shapes {
                     let kind = match s.kind {
-                        crate::context::ShapeKind::Rect => "rect",
-                        crate::context::ShapeKind::Path => "path",
-                        crate::context::ShapeKind::Text => "text",
-                        crate::context::ShapeKind::Image => "image",
-                        crate::context::ShapeKind::None => continue,
+                        mk_gui::backend::ShapeKind::Rect => "rect",
+                        mk_gui::backend::ShapeKind::Path => "path",
+                        mk_gui::backend::ShapeKind::Text => "text",
+                        mk_gui::backend::ShapeKind::Image => "image",
+                        mk_gui::backend::ShapeKind::None => continue,
                     };
                     v.push(PaintedShape {
                         kind,
@@ -259,35 +259,35 @@ impl<'a, S> Harness<'a, S> {
                     if it.text.is_empty()
                         || !matches!(
                             it.kind,
-                            crate::context::ItemKind::Label
-                                | crate::context::ItemKind::Button
-                                | crate::context::ItemKind::Filled
-                                | crate::context::ItemKind::Link
-                                | crate::context::ItemKind::Checkbox
-                                | crate::context::ItemKind::Radio
-                                | crate::context::ItemKind::Combo
-                                | crate::context::ItemKind::LineEdit
-                                | crate::context::ItemKind::TextEdit
+                            mk_gui::backend::ItemKind::Label
+                                | mk_gui::backend::ItemKind::Button
+                                | mk_gui::backend::ItemKind::Filled
+                                | mk_gui::backend::ItemKind::Link
+                                | mk_gui::backend::ItemKind::Checkbox
+                                | mk_gui::backend::ItemKind::Radio
+                                | mk_gui::backend::ItemKind::Combo
+                                | mk_gui::backend::ItemKind::LineEdit
+                                | mk_gui::backend::ItemKind::TextEdit
                         )
                     {
                         continue;
                     }
                     let w = ctx.measure(&it.text, &it.font, it.bold, None).x;
                     let room = match it.kind {
-                        crate::context::ItemKind::Label | crate::context::ItemKind::Link => {
+                        mk_gui::backend::ItemKind::Label | mk_gui::backend::ItemKind::Link => {
                             it.rect.width()
                         }
-                        crate::context::ItemKind::Checkbox | crate::context::ItemKind::Radio => {
+                        mk_gui::backend::ItemKind::Checkbox | mk_gui::backend::ItemKind::Radio => {
                             it.rect.width() - 24.0
                         }
-                        crate::context::ItemKind::Combo => it.rect.width() - 28.0,
+                        mk_gui::backend::ItemKind::Combo => it.rect.width() - 28.0,
                         _ => it.rect.width() - 8.0,
                     };
                     v.push(PaintedShape {
                         kind: "text",
                         rect: it.rect,
                         fill: it.fill,
-                        stroke: crate::style::Stroke::NONE,
+                        stroke: mk_gui::style::Stroke::NONE,
                         text: it.text.clone(),
                         size: it.font.size,
                         layer: li,
@@ -386,7 +386,7 @@ impl<'a, S> Harness<'a, S> {
     }
 
     /// Queue a dropped file.
-    pub fn drop_file(&mut self, f: crate::input::DroppedFile) {
+    pub fn drop_file(&mut self, f: mk_gui::DroppedFile) {
         self.ctx().drop_file(f);
     }
 
@@ -397,15 +397,13 @@ impl<'a, S> Harness<'a, S> {
     /// Move the pointer to `p` (points).
     pub fn hover_at(&mut self, p: Pos2) {
         let lp = self.pointer(p);
-        self.ctx()
-            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
+        self.ctx().pointer_moved(Some(mk_gui::pos2(lp.x, lp.y)));
         self.dispatch(WindowEvent::PointerMoved { position: lp });
     }
     /// Press the primary button at `p`.
     pub fn drag_at(&mut self, p: Pos2) {
         let lp = self.pointer(p);
-        self.ctx()
-            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
+        self.ctx().pointer_moved(Some(mk_gui::pos2(lp.x, lp.y)));
         self.dispatch(WindowEvent::PointerPressed {
             position: self.pointer(p),
             button: PointerEventButton::Left,
@@ -414,8 +412,7 @@ impl<'a, S> Harness<'a, S> {
     /// Release the primary button at `p`.
     pub fn drop_at(&mut self, p: Pos2) {
         let lp = self.pointer(p);
-        self.ctx()
-            .pointer_moved(Some(crate::geom::pos2(lp.x, lp.y)));
+        self.ctx().pointer_moved(Some(mk_gui::pos2(lp.x, lp.y)));
         self.dispatch(WindowEvent::PointerMoved {
             position: self.pointer(p),
         });
@@ -655,8 +652,8 @@ impl Node<'_> {
         self.focused
     }
     /// Checked state of a check box (`None` for other widgets).
-    pub fn toggled(&self) -> Option<crate::accesskit::Toggled> {
-        use crate::accesskit::Toggled;
+    pub fn toggled(&self) -> Option<mk_gui::accesskit::Toggled> {
+        use mk_gui::accesskit::Toggled;
         let on = match self.role {
             Role::CheckBox | Role::MenuItemCheckBox | Role::RadioButton => {
                 Some(self.checked || self.selected)
@@ -672,9 +669,9 @@ impl Node<'_> {
     pub fn placeholder(&self) -> Option<&str> {
         Some(self.placeholder.as_str()).filter(|s| !s.is_empty())
     }
-    pub fn has_popup(&self) -> Option<crate::accesskit::HasPopup> {
+    pub fn has_popup(&self) -> Option<mk_gui::accesskit::HasPopup> {
         (self.has_popup || matches!(self.role, Role::ComboBox))
-            .then_some(crate::accesskit::HasPopup::Menu)
+            .then_some(mk_gui::accesskit::HasPopup::Menu)
     }
     /// A slider's value.
     pub fn numeric_value(&self) -> Option<f64> {
@@ -714,9 +711,7 @@ impl Node<'_> {
                 let c = self.rect.center();
                 let z = self.host.ctx().zoom_factor();
                 let p = slint::LogicalPosition::new(c.x * z, c.y * z);
-                self.host
-                    .ctx()
-                    .pointer_moved(Some(crate::geom::pos2(p.x, p.y)));
+                self.host.ctx().pointer_moved(Some(mk_gui::pos2(p.x, p.y)));
                 let w = self.host.window();
                 w.dispatch_event(WindowEvent::PointerMoved { position: p });
                 w.dispatch_event(WindowEvent::PointerPressed {
@@ -742,7 +737,7 @@ impl Node<'_> {
                 let z = self.host.ctx().zoom_factor();
                 self.host
                     .ctx()
-                    .pointer_moved(Some(crate::geom::pos2(c.x * z, c.y * z)));
+                    .pointer_moved(Some(mk_gui::pos2(c.x * z, c.y * z)));
                 for el in &self.els {
                     el.invoke_accessible_default_action();
                 }

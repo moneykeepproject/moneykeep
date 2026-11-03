@@ -8,7 +8,7 @@ use mk_gui::accesskit::{Role, Toggled};
 use mk_ui::{App, AppEvent, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn book() -> (H, TestBook) {
     book_with(iso_config())
@@ -60,7 +60,7 @@ fn adding(h: &H) -> bool {
     has(h, "New transaction")
 }
 
-fn fast_button<'h>(h: &'h H) -> mk_gui::testing::Node<'h> {
+fn fast_button<'h>(h: &'h H) -> mk_gui_slint::testing::Node<'h> {
     h.get_by_role_and_label(Role::Button, "Fast entry")
 }
 
@@ -254,7 +254,7 @@ fn app_desktop_at141_voided_row_read_only_with_unvoid() {
 
 /// The voided pop-up's bottom-row Close button (the title bar's × is also named
 /// "Close", revision 27).
-fn close_button<'h>(h: &'h H) -> mk_gui::testing::Node<'h> {
+fn close_button<'h>(h: &'h H) -> mk_gui_slint::testing::Node<'h> {
     h.query_all_by_role_and_label(Role::Button, "Close")
         .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
         .unwrap()

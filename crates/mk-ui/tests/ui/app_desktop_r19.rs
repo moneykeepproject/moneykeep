@@ -11,7 +11,7 @@ use mk_gui::Role;
 use mk_ui::{App, UserConfig};
 use serde_json::{Value, json};
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// 2026-10-04 00:00 UTC.
 const NOW: i64 = 1_791_072_000;

@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use slint::{Color, Model, ModelRc, VecModel};
 
-use crate::context::{Context, FrameOut, HandleInfo, ItemKind, ItemOut, ShapeKind, ShapeOut};
-use crate::geom::Rect;
-use crate::input::Id;
 use crate::sl::{GItem, GShape, GuiWindow};
-use crate::style::Color32;
+use mk_gui::Color32;
+use mk_gui::Id;
+use mk_gui::Rect;
+use mk_gui::backend::{Context, FrameOut, HandleInfo, ItemKind, ItemOut, ShapeKind, ShapeOut};
 
 fn color(c: Color32) -> Color {
     Color::from_argb_u8(c.a(), c.r(), c.g(), c.b())
@@ -272,9 +272,9 @@ impl Renderer {
             rotation: s.rotation,
             wrap: s.wrap,
             align: match s.align {
-                crate::geom::Align::Min => 0,
-                crate::geom::Align::Center => 1,
-                crate::geom::Align::Max => 2,
+                mk_gui::Align::Min => 0,
+                mk_gui::Align::Center => 1,
+                mk_gui::Align::Max => 2,
             },
         }
     }
@@ -315,9 +315,9 @@ fn order(layer: usize, index: usize) -> usize {
     layer * 1_000_000 + index
 }
 
-fn family_of(f: &crate::style::FontId) -> slint::SharedString {
+fn family_of(f: &mk_gui::style::FontId) -> slint::SharedString {
     match &f.family {
-        crate::style::FontFamily::Name(n) => n.as_ref().into(),
+        mk_gui::style::FontFamily::Name(n) => n.as_ref().into(),
         _ => slint::SharedString::default(),
     }
 }
@@ -414,9 +414,9 @@ fn convert(it: &ItemOut, handle: i32, zoom: f32, screen: Rect, img: Option<slint
         hover_fill: color(it.hover_fill),
         stroke: color(it.stroke),
         align: match it.align {
-            crate::geom::Align::Min => 0,
-            crate::geom::Align::Center => 1,
-            crate::geom::Align::Max => 2,
+            mk_gui::Align::Min => 0,
+            mk_gui::Align::Center => 1,
+            mk_gui::Align::Max => 2,
         },
         wrap: it.wrap,
         enabled: it.enabled,

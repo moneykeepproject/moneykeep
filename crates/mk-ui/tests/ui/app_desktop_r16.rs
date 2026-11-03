@@ -7,7 +7,7 @@ use mk_gui::Role;
 use mk_ui::App;
 use serde_json::{Value, json};
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn choose(h: &mut H, combo: &str, option: &str) {
     click(h, combo);

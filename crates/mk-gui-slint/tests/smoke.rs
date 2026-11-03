@@ -2,8 +2,8 @@
 //! accessible names, clicks and typing reach the UI code.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use mk_gui::testing::Harness;
 use mk_gui::{ComboBox, Grid, Role, ScrollArea, TextEdit, vec2};
+use mk_gui_slint::testing::Harness;
 
 #[derive(Default)]
 struct State {

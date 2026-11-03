@@ -6,7 +6,7 @@ use crate::common::*;
 use mk_ui::{App, PanelWidths, ScreenRect, UserConfig, WindowState, place_window};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn xs(h: &H, label: &str) -> mk_gui::Rect {
     h.get_by_label(label).rect()

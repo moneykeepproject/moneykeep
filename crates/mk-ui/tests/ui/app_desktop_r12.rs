@@ -7,7 +7,7 @@ use mk_gui::Role;
 use mk_ui::{App, AppEvent};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 const BANNER: &str = "Definition files contain import layouts, rules, categories and securities. They cannot run programs or change your transactions. Review what will be added before installing.";
 

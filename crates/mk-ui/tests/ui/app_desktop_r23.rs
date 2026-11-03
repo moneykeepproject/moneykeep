@@ -15,7 +15,7 @@ use mk_gui::{Key, Modifiers, pos2};
 use mk_ui::{AccountsPaneConfig, App, AppEvent, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// The rail's right edge (the harness's root has a small margin before it; the
 /// separator line takes the last point).

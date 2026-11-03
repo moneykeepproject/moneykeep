@@ -505,7 +505,7 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     use slint::winit_030::{WinitWindowAccessor, winit};
-    let host = gui::Host::new()?;
+    let host = mk_gui_slint::Host::new()?;
     host.ctx().set_title(TITLE);
     let saved = config::load().window.unwrap_or(window::DEFAULT);
     // The saved size now; position, minimum size and the off-screen fallback once

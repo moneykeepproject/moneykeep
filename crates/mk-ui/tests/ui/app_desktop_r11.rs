@@ -6,7 +6,7 @@ use crate::common::*;
 use mk_ui::App;
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 const JSON_FILE: &str = r#"{"data":{"transactions":[{"tradeDate":"10/01/2026","activity":"Bought","symbol":"VTI","shares":"10","price":"200","fees":"5","netAmount":"-2005.00","id":"T1"}]}}"#;
 const JSON_FILE_2: &str = r#"{"data":{"transactions":[{"tradeDate":"10/05/2026","activity":"Bought","symbol":"VTI","shares":"2","price":"210","fees":"0","netAmount":"-420.00","id":"T9"}]}}"#;

@@ -16,7 +16,7 @@ use mk_gui::accesskit::{Role, Toggled};
 use mk_ui::{App, AppEvent, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 struct T {
     h: H,

@@ -8,7 +8,7 @@ use mk_gui::Role;
 use mk_ui::App;
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn book(today: &str) -> (H, TestBook) {
     let (mut h, b) = harness_with_chart();

@@ -9,7 +9,7 @@ use mk_gui::Key;
 use mk_ui::App;
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn rect(h: &H, label: &str) -> mk_gui::Rect {
     h.get_by_label(label).rect()

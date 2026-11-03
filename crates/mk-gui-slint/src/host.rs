@@ -6,13 +6,13 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use crate::context::{Context, LayerId, RawEvent};
-use crate::geom::{Vec2, vec2};
-use crate::input::{Id, Modifiers};
 use crate::render::Renderer;
 use crate::sl::GuiWindow;
-use crate::style::ThemePreference;
-use crate::ui::Ui;
+use mk_gui::ThemePreference;
+use mk_gui::Ui;
+use mk_gui::backend::{Context, LayerId, RawEvent};
+use mk_gui::{Id, Modifiers};
+use mk_gui::{Vec2, vec2};
 
 type AppFn = Box<dyn FnMut(&mut Ui)>;
 
@@ -221,9 +221,9 @@ impl Host {
             // Clicks on empty space close menus and end text editing.
             self.ctx.add_item(
                 0,
-                crate::context::ItemOut {
+                mk_gui::backend::ItemOut {
                     id: Id::new("mk-gui-background"),
-                    kind: crate::context::ItemKind::Hit,
+                    kind: mk_gui::backend::ItemKind::Hit,
                     rect: screen,
                     clip: screen,
                     enabled: true,
@@ -292,12 +292,12 @@ impl Host {
     }
 
     #[cfg(feature = "testing")]
-    pub(crate) fn last_nodes(&self) -> Vec<(i32, crate::context::ItemOut)> {
+    pub(crate) fn last_nodes(&self) -> Vec<(i32, mk_gui::backend::ItemOut)> {
         self.state.borrow().renderer.nodes.clone()
     }
 
     #[cfg(feature = "testing")]
-    pub(crate) fn with_last<R>(&self, f: impl FnOnce(&crate::context::FrameOut) -> R) -> R {
+    pub(crate) fn with_last<R>(&self, f: impl FnOnce(&mk_gui::backend::FrameOut) -> R) -> R {
         f(&self.state.borrow().renderer.last)
     }
 

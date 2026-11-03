@@ -1,44 +1,32 @@
 //! MoneyKeep's immediate-mode UI layer over Slint (ui-slint.md).
 //!
 //! Views describe each frame in Rust (`ui.label(..)`, `ui.button(..)`, text fields,
-//! grids, scroll areas, dialogs); this crate lays the frame out and hands it to a
-//! Slint window (`ui/gui.slint`, Fluent style) as flat lists of shapes and widgets.
-//! Widgets are Slint's Fluent widgets with accessible roles and names, so screen
-//! readers and the tests (Slint's testing backend) find them by name.
+//! grids, scroll areas, dialogs); this crate lays the frame out as flat lists of
+//! shapes and widgets with accessible roles and names. `mk-gui-slint` shows them in
+//! a Slint window (Fluent style) and runs the tests on Slint's testing backend.
+//! This crate has no dependencies: the views (`mk-ui`) never reach the toolkit's
+//! runtime (dynamic loading, D-Bus), only the app shells do.
 //!
 //! Geometry is the one place floating point is the right type: this crate is
 //! screen layout only and never touches amounts.
 #![allow(clippy::float_arithmetic)]
 
-mod sl {
-    #![allow(
-        clippy::all,
-        clippy::pedantic,
-        clippy::restriction,
-        clippy::nursery,
-        missing_debug_implementations,
-        unused_qualifications
-    )]
-    slint::include_modules!();
-}
-
 pub mod accesskit;
 mod containers;
 mod context;
+/// What a window host needs from a frame (used by `mk-gui-slint`).
+pub mod backend {
+    pub use crate::context::*;
+}
 mod geom;
-mod host;
 mod image;
 mod input;
 mod painter;
-mod render;
 mod response;
 pub mod style;
 pub mod text;
 mod ui;
 mod widgets;
-
-#[cfg(feature = "testing")]
-pub mod testing;
 
 pub use containers::{
     Area, CentralPanel, CollapsingHeader, CollapsingResponse, ComboBox, Frame, Grid, Modal,
@@ -52,7 +40,6 @@ pub use geom::{
     Align, Align2, CornerRadius, Direction, Margin, Pos2, Rect, Vec2, clamp, lerp, pos2, remap,
     remap_clamp, vec2,
 };
-pub use host::Host;
 pub use image::{ColorImage, ImageSource, SizedTexture, TextureHandle, TextureId, TextureOptions};
 pub use input::{
     DroppedFile, Event, EventFilter, Id, InputState, Key, KeyboardShortcut, Modifiers,

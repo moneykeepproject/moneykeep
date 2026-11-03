@@ -4,7 +4,7 @@
 use crate::common::*;
 use mk_gui::Role;
 
-fn about_shown(h: &mk_gui::testing::Harness<'static, mk_ui::App>) {
+fn about_shown(h: &mk_gui_slint::testing::Harness<'static, mk_ui::App>) {
     assert!(
         h.query_by_role_and_label(Role::Label, "About MoneyKeep")
             .is_some(),
@@ -63,7 +63,7 @@ fn ui_slint_at3_follows_system_theme_with_fluent_style() {
     h.ctx.set_system_dark(false);
     assert!(!h.ctx.dark_mode());
     h.run();
-    let build = include_str!("../../../mk-gui/build.rs");
+    let build = include_str!("../../../mk-gui-slint/build.rs");
     assert!(
         build.contains("with_style(\"fluent\".into())"),
         "Fluent style"

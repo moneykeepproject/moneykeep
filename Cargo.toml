@@ -9,6 +9,7 @@ members = [
     "crates/mk-core",
     "crates/mk-store",
     "crates/mk-gui",
+    "crates/mk-gui-slint",
     "crates/mk-ui",
     "crates/mk-commands",
     "crates/mk-connect",
@@ -39,6 +40,7 @@ mk-mcp = { path = "crates/mk-mcp" }
 mk-watch = { path = "crates/mk-watch" }
 mk-ui = { path = "crates/mk-ui" }
 mk-gui = { path = "crates/mk-gui" }
+mk-gui-slint = { path = "crates/mk-gui-slint" }
 mk-connect = { path = "crates/mk-connect" }
 mk-capture-api = { path = "crates/mk-capture-api" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }

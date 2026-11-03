@@ -14,7 +14,7 @@ use mk_gui::Role;
 use mk_ui::{App, AppEvent, PickedFile, ReceiptTarget, View};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// A file dropped on the window.
 fn drop_file(h: &mut H, name: &str, bytes: Vec<u8>) {
@@ -65,7 +65,7 @@ fn book() -> (H, TestBook) {
     (h, b)
 }
 
-fn by_role<'h>(h: &'h H, role: Role, label: &'h str) -> mk_gui::testing::Node<'h> {
+fn by_role<'h>(h: &'h H, role: Role, label: &'h str) -> mk_gui_slint::testing::Node<'h> {
     h.get_by_role_and_label(role, label)
 }
 

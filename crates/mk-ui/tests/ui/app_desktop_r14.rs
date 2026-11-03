@@ -6,7 +6,7 @@ use mk_gui::Role;
 use mk_ui::{App, AppEvent};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// business-sales.md's setup through commands.
 fn sales_book() -> (H, TestBook) {

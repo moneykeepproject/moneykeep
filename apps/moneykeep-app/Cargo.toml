@@ -16,6 +16,7 @@ path = "src/main.rs"
 directories.workspace = true
 fontdb.workspace = true
 mk-gui.workspace = true
+mk-gui-slint.workspace = true
 slint = { workspace = true, features = ["unstable-winit-030"] }
 # Copied text to the system clipboard (app-desktop.md revision 30).
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

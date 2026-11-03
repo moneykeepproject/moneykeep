@@ -13,7 +13,7 @@ use mk_gui::{Key, Modifiers};
 use mk_ui::{App, View};
 use serde_json::{Value, json};
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 const TODAY: &str = "2026-10-20";
 

@@ -14,7 +14,7 @@ use mk_gui::{Key, Modifiers, Pos2, pos2, vec2};
 use mk_ui::{App, UserConfig, View};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// Let `secs` of egui time pass (the harness steps a quarter second at a time).
 fn wait(h: &mut H, secs: usize) {
@@ -22,15 +22,15 @@ fn wait(h: &mut H, secs: usize) {
 }
 
 /// The top bar's control with this accessible name and role.
-fn control<'h>(h: &'h H, role: Role, name: &'h str) -> mk_gui::testing::Node<'h> {
+fn control<'h>(h: &'h H, role: Role, name: &'h str) -> mk_gui_slint::testing::Node<'h> {
     h.get_by_role_and_label(role, name)
 }
 
-fn gear(h: &H) -> mk_gui::testing::Node<'_> {
+fn gear(h: &H) -> mk_gui_slint::testing::Node<'_> {
     control(h, Role::Tab, "Settings")
 }
 
-fn toggled(n: &mk_gui::testing::Node<'_>) -> bool {
+fn toggled(n: &mk_gui_slint::testing::Node<'_>) -> bool {
     n.accesskit_node().toggled() == Some(Toggled::True)
 }
 

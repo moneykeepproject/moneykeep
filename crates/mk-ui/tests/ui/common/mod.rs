@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use mk_commands::{KdfParams, Secret, Session};
-use mk_gui::testing::Harness;
+use mk_gui_slint::testing::Harness;
 use mk_ui::{App, AppEvent, Backend, SecurityOp, UiError, UiSecret, UserConfig};
 use serde_json::{Value, json};
 
@@ -345,7 +345,7 @@ pub fn add_txn(h: &mut Harness<'static, App>, fields: &[(&str, &str)]) {
 
 /// A rail tab by its group name ("All accounts", "Cash & bank", …); group tabs'
 /// accessible names carry the total after a comma.
-pub fn rail_tab<'h>(h: &'h Harness<'static, App>, group: &str) -> mk_gui::testing::Node<'h> {
+pub fn rail_tab<'h>(h: &'h Harness<'static, App>, group: &str) -> mk_gui_slint::testing::Node<'h> {
     let prefix = format!("{group},");
     h.query_all_by_role(mk_gui::Role::Tab)
         .find(|n| {
@@ -374,7 +374,9 @@ pub fn pinned_config(mut config: UserConfig) -> UserConfig {
 }
 
 /// The top bar's Features menu button (revision 25), when shown.
-pub fn features_button<'h>(h: &'h Harness<'static, App>) -> Option<mk_gui::testing::Node<'h>> {
+pub fn features_button<'h>(
+    h: &'h Harness<'static, App>,
+) -> Option<mk_gui_slint::testing::Node<'h>> {
     h.query_by_role_and_label(mk_gui::Role::Button, "Features")
 }
 

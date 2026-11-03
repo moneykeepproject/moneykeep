@@ -1826,7 +1826,7 @@ mod tests {
     #[test]
     fn at40_menu_button_first_at_the_left() {
         let app = paired_app(true);
-        let mut h = mk_gui::testing::Harness::builder()
+        let mut h = mk_gui_slint::testing::Harness::builder()
             .with_size(gui::vec2(400.0, 800.0))
             .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
         h.run_steps(3);
@@ -1871,7 +1871,7 @@ mod tests {
         app.form = Some(f);
         app.save_form(false);
         assert_eq!(app.outbox.items.len(), 1);
-        let mut h = mk_gui::testing::Harness::builder()
+        let mut h = mk_gui_slint::testing::Harness::builder()
             .with_size(gui::vec2(400.0, 800.0))
             .build_ui_state(|ui, app: &mut CaptureApp<Fake>| app.ui(ui), app);
         h.run_steps(3);

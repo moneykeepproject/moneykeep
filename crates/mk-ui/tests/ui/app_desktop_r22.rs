@@ -6,7 +6,7 @@ use crate::common::*;
 use mk_ui::{App, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// A book on 2026-10-22 with a checking account, some income and the given format.
 fn book(format: &str) -> (H, TestBook) {

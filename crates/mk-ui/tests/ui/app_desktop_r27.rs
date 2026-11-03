@@ -14,7 +14,7 @@ use mk_gui::accesskit::{Role, Toggled};
 use mk_ui::{App, AppEvent, DateOrder, Theme, UserConfig, View};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 /// A book with the standard chart and three Checking transactions entered out of
 /// date order: 10-01 (+1,000.00), 10-05 (−50.00), 10-03 (−20.00).

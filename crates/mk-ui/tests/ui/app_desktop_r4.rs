@@ -9,7 +9,7 @@
 
 use crate::common::*;
 use mk_gui::Key;
-use mk_gui::testing::Harness;
+use mk_gui_slint::testing::Harness;
 use mk_ui::{App, AppEvent, UserConfig};
 use serde_json::{Value, json};
 

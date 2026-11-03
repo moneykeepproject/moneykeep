@@ -7,7 +7,7 @@ use mk_gui::Key;
 use mk_ui::{App, AppEvent, UserConfig};
 use serde_json::json;
 
-type H = mk_gui::testing::Harness<'static, App>;
+type H = mk_gui_slint::testing::Harness<'static, App>;
 
 fn config(format: &str) -> UserConfig {
     UserConfig {

@@ -89,7 +89,7 @@ fn app_desktop_at2_new_account_with_opening_balance() {
 /// pop-up): Ctrl+N, then the Date's text is selected, Tab between fields, Enter
 /// saves.
 fn enter_keyboard(
-    h: &mut mk_gui::testing::Harness<'static, App>,
+    h: &mut mk_gui_slint::testing::Harness<'static, App>,
     date: &str,
     payee: &str,
     cat_prefix: &str,
@@ -121,7 +121,7 @@ fn enter_keyboard(
     key(h, Key::Enter);
 }
 
-fn opening(h: &mut mk_gui::testing::Harness<'static, App>, amount: &str) {
+fn opening(h: &mut mk_gui_slint::testing::Harness<'static, App>, amount: &str) {
     cmd(
         h,
         "txn.create",
@@ -216,7 +216,7 @@ fn app_desktop_at5_invalid_entry_shows_error_and_keeps_values() {
 
 /// Select a row without editing it: a click opens the pop-up (revision 24) and
 /// Esc closes it, leaving the row selected.
-fn select_row(h: &mut mk_gui::testing::Harness<'static, App>, part: &str) {
+fn select_row(h: &mut mk_gui_slint::testing::Harness<'static, App>, part: &str) {
     h.get_by_label_contains(part).click();
     h.run();
     key(h, Key::Escape);
@@ -620,7 +620,7 @@ fn app_desktop_at17_watch_cli_uses_mc_watch() {
 
 // ----- Revision 2 -----------------------------------------------------------------
 
-fn spend(h: &mut mk_gui::testing::Harness<'static, App>, date: &str, payee: &str, amt: &str) {
+fn spend(h: &mut mk_gui_slint::testing::Harness<'static, App>, date: &str, payee: &str, amt: &str) {
     cmd(
         h,
         "txn.create",
@@ -629,7 +629,7 @@ fn spend(h: &mut mk_gui::testing::Harness<'static, App>, date: &str, payee: &str
     );
 }
 
-fn inside(h: &mk_gui::testing::Harness<'static, App>, label: &str, size: mk_gui::Vec2) {
+fn inside(h: &mk_gui_slint::testing::Harness<'static, App>, label: &str, size: mk_gui::Vec2) {
     let r = h.get_by_label(label).rect();
     let window = mk_gui::Rect::from_min_size(mk_gui::Pos2::ZERO, size);
     assert!(
@@ -638,7 +638,7 @@ fn inside(h: &mk_gui::testing::Harness<'static, App>, label: &str, size: mk_gui:
     );
 }
 
-fn stage_checking_import(h: &mut mk_gui::testing::Harness<'static, App>) {
+fn stage_checking_import(h: &mut mk_gui_slint::testing::Harness<'static, App>) {
     let bytes = fixture("ofx/checking-v1.ofx");
     h.state_mut().import_file("checking-v1.ofx", &bytes);
     h.run();
@@ -669,7 +669,7 @@ fn app_desktop_at18_everything_fits_from_1000x700() {
 }
 
 /// The left/right edges of a node.
-fn xs(h: &mk_gui::testing::Harness<'static, App>, label: &str) -> mk_gui::Rect {
+fn xs(h: &mk_gui_slint::testing::Harness<'static, App>, label: &str) -> mk_gui::Rect {
     h.get_by_label(label).rect()
 }
 
@@ -877,7 +877,7 @@ fn app_desktop_at22_matched_import_row_is_one_line() {
     );
 }
 
-fn focused_count(h: &mk_gui::testing::Harness<'static, App>) -> usize {
+fn focused_count(h: &mk_gui_slint::testing::Harness<'static, App>) -> usize {
     h.query_all_by(|n| n.is_focused()).count()
 }
 
@@ -924,7 +924,7 @@ fn app_desktop_at23_one_focus_after_save() {
     assert!(focused_count(&h) <= 1);
 }
 
-fn tab_selected(h: &mk_gui::testing::Harness<'static, App>, label: &str) -> Option<bool> {
+fn tab_selected(h: &mk_gui_slint::testing::Harness<'static, App>, label: &str) -> Option<bool> {
     h.query_all_by_label(label)
         .find_map(|n| n.accesskit_node().toggled())
         .map(|t| t == mk_gui::accesskit::Toggled::True)
@@ -957,7 +957,7 @@ fn app_desktop_at24_top_bar_highlights_current_view() {
 }
 
 /// Every text shape of the last frame, with its smallest font size.
-fn smallest_text(h: &mk_gui::testing::Harness<'static, App>) -> Vec<(String, f32)> {
+fn smallest_text(h: &mk_gui_slint::testing::Harness<'static, App>) -> Vec<(String, f32)> {
     let mut out = Vec::new();
     for c in &h.output().shapes {
         if c.kind == "text" && !c.text.trim().is_empty() {
@@ -967,7 +967,7 @@ fn smallest_text(h: &mk_gui::testing::Harness<'static, App>) -> Vec<(String, f32
     out
 }
 
-fn assert_min_text(h: &mk_gui::testing::Harness<'static, App>, view: &str) {
+fn assert_min_text(h: &mk_gui_slint::testing::Harness<'static, App>, view: &str) {
     let all = smallest_text(h);
     assert!(!all.is_empty(), "{view}: no text drawn");
     let small: Vec<_> = all

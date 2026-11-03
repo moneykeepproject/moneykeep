@@ -26,7 +26,7 @@ pub enum Order {
 impl Order {
     /// The window layer index (0 main, 1 floating areas, 2 modal dialogs, 3 menus and
     /// tooltips).
-    pub(crate) fn layer(self) -> usize {
+    pub fn layer(self) -> usize {
         match self {
             Order::Background => 0,
             Order::Middle => 1,
@@ -41,7 +41,7 @@ impl Order {
 pub struct LayerId {
     pub order: Order,
     pub id: Id,
-    pub(crate) index: usize,
+    pub index: usize,
 }
 
 impl LayerId {
@@ -55,14 +55,14 @@ impl LayerId {
     pub fn background() -> Self {
         LayerId::new(Order::Background, Id::new("background"))
     }
-    pub(crate) fn modal(id: Id) -> Self {
+    pub fn modal(id: Id) -> Self {
         LayerId {
             order: Order::Foreground,
             id,
             index: 2,
         }
     }
-    pub(crate) fn popup(id: Id) -> Self {
+    pub fn popup(id: Id) -> Self {
         LayerId {
             order: Order::Foreground,
             id,
@@ -190,7 +190,7 @@ impl Role {
             .unwrap_or(Role::Unknown)
     }
     /// The Slint accessible role used for an area with this role (see gui.slint).
-    pub(crate) fn hit_role(self) -> i32 {
+    pub fn hit_role(self) -> i32 {
         match self {
             Role::Button | Role::Link | Role::MenuItem | Role::Row | Role::Cell => 1,
             Role::Image => 2,
@@ -305,7 +305,7 @@ impl std::ops::BitOr for Sense {
 
 /// What an item is drawn as (matches the `kind` numbers in gui.slint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ItemKind {
+pub enum ItemKind {
     #[default]
     None,
     Label,
@@ -326,7 +326,7 @@ pub(crate) enum ItemKind {
 
 /// One widget in the frame output.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ItemOut {
+pub struct ItemOut {
     pub id: Id,
     pub kind: ItemKind,
     pub role: Role,
@@ -379,14 +379,14 @@ pub(crate) struct ItemOut {
 }
 
 impl ItemOut {
-    pub(crate) fn is_hit(&self) -> bool {
+    pub fn is_hit(&self) -> bool {
         self.kind == ItemKind::Hit
     }
 }
 
 /// What a shape is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ShapeKind {
+pub enum ShapeKind {
     #[default]
     None,
     Rect,
@@ -397,7 +397,7 @@ pub(crate) enum ShapeKind {
 
 /// One painted shape in the frame output.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ShapeOut {
+pub struct ShapeOut {
     pub kind: ShapeKind,
     pub rect: Rect,
     pub clip: Rect,
@@ -413,21 +413,20 @@ pub(crate) struct ShapeOut {
     pub rotation: f32,
     pub wrap: bool,
     /// Cut short (the window elides it itself; tests read it).
-    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
     pub elided: bool,
     pub align: crate::geom::Align,
 }
 
 /// The output of one layer.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct LayerOut {
+pub struct LayerOut {
     pub shapes: Vec<ShapeOut>,
     pub items: Vec<ItemOut>,
 }
 
 /// The output of one frame.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FrameOut {
+pub struct FrameOut {
     pub layers: [LayerOut; 4],
     pub cursor: CursorIcon,
 }
@@ -478,33 +477,33 @@ impl IdTypeMap {
 #[derive(Debug, Default)]
 pub struct Memory {
     pub data: IdTypeMap,
-    pub(crate) focus: Option<Id>,
-    pub(crate) focus_at_start: Option<Id>,
-    pub(crate) focus_serial: HashMap<Id, i32>,
-    pub(crate) select_serial: HashMap<Id, i32>,
-    pub(crate) serial: i32,
-    pub(crate) popup: Option<Id>,
-    pub(crate) text_states: HashMap<Id, TextEditState>,
-    pub(crate) sizes: HashMap<Id, Vec2>,
-    pub(crate) rects: HashMap<Id, Rect>,
-    pub(crate) floats: HashMap<Id, f32>,
-    pub(crate) offsets: HashMap<Id, Vec2>,
-    pub(crate) grids: HashMap<Id, Vec<f32>>,
-    pub(crate) grid_rows: HashMap<Id, Vec<f32>>,
-    pub(crate) open: HashMap<Id, bool>,
-    pub(crate) blur_serial: i32,
-    pub(crate) tab_order: Vec<Id>,
+    pub focus: Option<Id>,
+    pub focus_at_start: Option<Id>,
+    pub focus_serial: HashMap<Id, i32>,
+    pub select_serial: HashMap<Id, i32>,
+    pub serial: i32,
+    pub popup: Option<Id>,
+    pub text_states: HashMap<Id, TextEditState>,
+    pub sizes: HashMap<Id, Vec2>,
+    pub rects: HashMap<Id, Rect>,
+    pub floats: HashMap<Id, f32>,
+    pub offsets: HashMap<Id, Vec2>,
+    pub grids: HashMap<Id, Vec<f32>>,
+    pub grid_rows: HashMap<Id, Vec<f32>>,
+    pub open: HashMap<Id, bool>,
+    pub blur_serial: i32,
+    pub tab_order: Vec<Id>,
     /// Rectangles of the focusable widgets (arrow keys move between them).
-    pub(crate) focus_rects: Vec<(Id, Rect, bool)>,
+    pub focus_rects: Vec<(Id, Rect, bool)>,
     /// A text field that finished editing (Enter) in this frame: it keeps the
     /// focus until it is laid out, then lets go (code before it still sees it
     /// focused, as the field itself handles Enter).
-    pub(crate) blur_after: Option<Id>,
+    pub blur_after: Option<Id>,
     /// The text each field showed last frame (typing at its end becomes text
     /// input the UI code sees first).
-    pub(crate) texts: HashMap<Id, String>,
+    pub texts: HashMap<Id, String>,
     /// Bumped to make the window show a field's text again.
-    pub(crate) text_sync: HashMap<Id, i32>,
+    pub text_sync: HashMap<Id, i32>,
 }
 
 impl Memory {
@@ -552,7 +551,7 @@ impl Memory {
             self.popup = Some(id);
         }
     }
-    pub(crate) fn select_all(&mut self, id: Id) {
+    pub fn select_all(&mut self, id: Id) {
         self.serial += 1;
         self.select_serial.insert(id, self.serial);
     }
@@ -561,7 +560,7 @@ impl Memory {
 /// What the window knows about an item it shows: its widget, where it is, whether
 /// it takes clicks, its layer and its paint order.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct HandleInfo {
+pub struct HandleInfo {
     pub id: Id,
     pub rect: Rect,
     pub click: bool,
@@ -571,7 +570,7 @@ pub(crate) struct HandleInfo {
 
 /// A raw event from the window, by item handle.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RawEvent {
+pub enum RawEvent {
     Act {
         handle: i32,
         what: i32,
@@ -596,7 +595,7 @@ pub(crate) enum RawEvent {
 
 /// Events for widgets in the current frame, resolved to ids.
 #[derive(Debug, Default)]
-pub(crate) struct WidgetEvents {
+pub struct WidgetEvents {
     pub clicked: HashSet<Id>,
     pub secondary: HashSet<Id>,
     pub double: HashSet<Id>,
@@ -612,14 +611,14 @@ pub(crate) struct WidgetEvents {
 
 /// A texture registered with the context.
 #[derive(Debug, Clone)]
-pub(crate) struct TextureData {
+pub struct TextureData {
     pub size: [usize; 2],
     pub rgba: Arc<Vec<u8>>,
 }
 
 type Measure = Box<dyn FnMut(&str, f32, bool, bool, Option<f32>) -> Vec2>;
 
-pub(crate) struct Inner {
+pub struct Inner {
     pub frame: u64,
     pub light: Arc<Style>,
     pub dark: Arc<Style>,
@@ -667,7 +666,7 @@ impl std::fmt::Debug for Inner {
 
 /// The context shared by every [`crate::Ui`] of a window. Cheap to clone.
 #[derive(Clone)]
-pub struct Context(pub(crate) Rc<RefCell<Inner>>);
+pub struct Context(pub Rc<RefCell<Inner>>);
 
 impl std::fmt::Debug for Context {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -757,7 +756,7 @@ impl Context {
         })))
     }
 
-    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+    pub fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         f(&mut self.0.borrow_mut())
     }
 
@@ -919,10 +918,10 @@ impl Context {
                 .is_some_and(|f| c.mem.text_states.contains_key(&f))
         })
     }
-    pub(crate) fn load_text_state(&self, id: Id) -> Option<TextEditState> {
+    pub fn load_text_state(&self, id: Id) -> Option<TextEditState> {
         self.with(|c| c.mem.text_states.get(&id).cloned())
     }
-    pub(crate) fn store_text_state(&self, id: Id, state: TextEditState) {
+    pub fn store_text_state(&self, id: Id, state: TextEditState) {
         self.with(|c| {
             let all = state
                 .cursor
@@ -1036,7 +1035,7 @@ impl Context {
     /// Whether the tooltip of `id` is due: the pointer has rested on it for half a
     /// second since it came (and nothing was clicked). Asks for a frame when the
     /// time comes.
-    pub(crate) fn tooltip_due(&self, id: Id) -> bool {
+    pub fn tooltip_due(&self, id: Id) -> bool {
         self.with(|c| match c.hover_since.get(&id).copied() {
             Some(since) => {
                 let wait = since + 0.5 - c.input.time;
@@ -1104,10 +1103,10 @@ impl Context {
             }
         })
     }
-    pub(crate) fn texture(&self, id: u64) -> Option<TextureData> {
+    pub fn texture(&self, id: u64) -> Option<TextureData> {
         self.with(|c| c.textures.get(&id).cloned())
     }
-    pub(crate) fn set_texture(&self, id: u64, image: crate::image::ColorImage) {
+    pub fn set_texture(&self, id: u64, image: crate::image::ColorImage) {
         self.with(|c| {
             c.textures.insert(
                 id,
@@ -1122,7 +1121,7 @@ impl Context {
     // ----- text measurement --------------------------------------------------------
 
     /// Install the text measurer (the window measures with its fonts).
-    pub(crate) fn set_measurer(&self, m: Measure) {
+    pub fn set_measurer(&self, m: Measure) {
         self.with(|c| {
             c.measure = Some(m);
             c.measure_cache.clear();
@@ -1181,7 +1180,7 @@ impl Context {
 
     // ----- frame lifecycle (used by the window host and tests) ---------------------
 
-    pub(crate) fn push_raw(&self, e: RawEvent) {
+    pub fn push_raw(&self, e: RawEvent) {
         self.with(|c| c.pending.push(e));
     }
 
@@ -1206,7 +1205,7 @@ impl Context {
     }
 
     /// Start a frame: resolve the window's events into input and widget events.
-    pub(crate) fn begin_frame(&self, screen_px: Vec2) {
+    pub fn begin_frame(&self, screen_px: Vec2) {
         self.with(|c| {
             c.frame += 1;
             c.discard = false;
@@ -1237,7 +1236,7 @@ impl Context {
     }
 
     /// End a frame: hand back the output.
-    pub(crate) fn end_frame(&self) -> FrameOut {
+    pub fn end_frame(&self) -> FrameOut {
         self.with(|c| {
             if !c.popup_seen && c.mem.popup.is_some() {
                 // The widget that owned the open popup is gone.
@@ -1321,72 +1320,72 @@ impl Context {
         })
     }
 
-    pub(crate) fn wants_another_frame(&self) -> bool {
+    pub fn wants_another_frame(&self) -> bool {
         self.with(|c| c.discard || c.repaint || !c.pending.is_empty())
     }
 
-    pub(crate) fn set_handles(&self, h: HashMap<i32, HandleInfo>) {
+    pub fn set_handles(&self, h: HashMap<i32, HandleInfo>) {
         self.with(|c| c.handles = h);
     }
 
     // ----- widget events -----------------------------------------------------------
 
-    pub(crate) fn clicked(&self, id: Id) -> bool {
+    pub fn clicked(&self, id: Id) -> bool {
         self.with(|c| c.events.clicked.contains(&id))
     }
-    pub(crate) fn hovered(&self, id: Id) -> bool {
+    pub fn hovered(&self, id: Id) -> bool {
         self.with(|c| c.hovered.contains(&id))
     }
-    pub(crate) fn take_edit(&self, id: Id) -> Option<String> {
+    pub fn take_edit(&self, id: Id) -> Option<String> {
         self.with(|c| c.events.edits.remove(&id))
     }
-    pub(crate) fn take_toggle(&self, id: Id) -> Option<bool> {
+    pub fn take_toggle(&self, id: Id) -> Option<bool> {
         self.with(|c| c.events.toggled.remove(&id))
     }
-    pub(crate) fn take_slider(&self, id: Id) -> Option<f32> {
+    pub fn take_slider(&self, id: Id) -> Option<f32> {
         self.with(|c| c.events.slider.remove(&id))
     }
-    pub(crate) fn take_wheel(&self, id: Id) -> Option<Vec2> {
+    pub fn take_wheel(&self, id: Id) -> Option<Vec2> {
         self.with(|c| c.events.wheel.remove(&id))
     }
 
     /// Add an item to a layer's output; returns its index.
-    pub(crate) fn add_item(&self, layer: usize, item: ItemOut) -> usize {
+    pub fn add_item(&self, layer: usize, item: ItemOut) -> usize {
         self.with(|c| {
             let l = layer_mut(&mut c.out, layer);
             l.items.push(item);
             l.items.len() - 1
         })
     }
-    pub(crate) fn add_shape(&self, layer: usize, shape: ShapeOut) -> usize {
+    pub fn add_shape(&self, layer: usize, shape: ShapeOut) -> usize {
         self.with(|c| {
             let l = layer_mut(&mut c.out, layer);
             l.shapes.push(shape);
             l.shapes.len() - 1
         })
     }
-    pub(crate) fn edit_item(&self, layer: usize, index: usize, f: impl FnOnce(&mut ItemOut)) {
+    pub fn edit_item(&self, layer: usize, index: usize, f: impl FnOnce(&mut ItemOut)) {
         self.with(|c| {
             if let Some(it) = layer_mut(&mut c.out, layer).items.get_mut(index) {
                 f(it);
             }
         });
     }
-    pub(crate) fn edit_shape(&self, layer: usize, index: usize, f: impl FnOnce(&mut ShapeOut)) {
+    pub fn edit_shape(&self, layer: usize, index: usize, f: impl FnOnce(&mut ShapeOut)) {
         self.with(|c| {
             if let Some(s) = layer_mut(&mut c.out, layer).shapes.get_mut(index) {
                 f(s);
             }
         });
     }
-    pub(crate) fn counts(&self, layer: usize) -> (usize, usize) {
+    pub fn counts(&self, layer: usize) -> (usize, usize) {
         self.with(|c| {
             let l = layer_mut(&mut c.out, layer);
             (l.shapes.len(), l.items.len())
         })
     }
     /// Narrow the clip of everything added to `layer` since `from`.
-    pub(crate) fn clip_since(&self, layer: usize, from: (usize, usize), clip: Rect) {
+    pub fn clip_since(&self, layer: usize, from: (usize, usize), clip: Rect) {
         self.with(|c| {
             let l = layer_mut(&mut c.out, layer);
             for s in l.shapes.iter_mut().skip(from.0) {
@@ -1398,7 +1397,7 @@ impl Context {
         });
     }
     /// Move everything added to `layer` since `from` by `delta`.
-    pub(crate) fn translate_since(&self, layer: usize, from: (usize, usize), delta: Vec2) {
+    pub fn translate_since(&self, layer: usize, from: (usize, usize), delta: Vec2) {
         self.with(|c| {
             let l = layer_mut(&mut c.out, layer);
             for s in l.shapes.iter_mut().skip(from.0) {
@@ -1411,10 +1410,10 @@ impl Context {
             }
         });
     }
-    pub(crate) fn description_of(&self, id: Id) -> Option<String> {
+    pub fn description_of(&self, id: Id) -> Option<String> {
         self.with(|c| c.descriptions.get(&id).cloned())
     }
-    pub(crate) fn mark_popup_seen(&self) {
+    pub fn mark_popup_seen(&self) {
         self.with(|c| c.popup_seen = true);
     }
 }

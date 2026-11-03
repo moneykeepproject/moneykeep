@@ -4,7 +4,7 @@
   (`moneykeep-capture`)
 - **Spec writer:** Claude session 2026-11-02 (spec-writer role)
 - **Date:** 2026-11-02
-- **Status:** draft
+- **Status:** revision 2 (2026-11-02)
 
 ## Sources
 
@@ -100,3 +100,92 @@ egui default fonts) are removed from `deny.toml` when no longer used.
    tests pass natively.
 6. Every previously numbered UI acceptance test has a Slint counterpart or a listed
    reason.
+
+## Revision 2 (owner decision 2026-11-02): real Slint screens
+
+The first pass (branch `slint`) kept the egui-era view code and drew it through an
+immediate-mode layer (`mk-gui`, `mk-gui-slint`) in one Slint window. It works and its
+tests pass, but the look barely changed. The owner chose to **rebuild the screens as real
+Slint components** for a fully modern look. This revision replaces the "Desktop app"
+and "Phone app" sections above where they differ.
+
+### Structure
+
+- **Views are declared in `.slint` files**, using Slint's layouts (`VerticalLayout`,
+  `HorizontalLayout`, `GridLayout`) and the Fluent std-widgets (`Button`, `LineEdit`,
+  `TextEdit`, `ComboBox`, `CheckBox`, `Switch`, `SpinBox`, `Slider`, `TabWidget`,
+  `ScrollView`, `ListView`, `StandardTableView`, `PopupWindow`, `ProgressIndicator`,
+  `DatePickerPopup` where it fits) plus MoneyKeep's own components built from them.
+  Rust supplies data through properties, models (`ModelRc`/`VecModel` or custom
+  `Model` implementations) and global singletons, and receives user actions through
+  callbacks. No screen is drawn by an immediate-mode layer.
+- **Crates:**
+  - `mk-ui` becomes the **toolkit-free controller**: application state, view models
+    (plain Rust structs and lists), formatting, validation messages and registry
+    command calls. It does not depend on Slint and its logic is unit-tested natively.
+  - **`mk-views` (new)** holds the `.slint` files, the SVG icons and the glue that binds
+    controller view models to Slint models and callbacks. It may depend on `slint`
+    (and `slint-build` at build time), `mk-ui` and `mk-core`. It holds no business
+    logic: anything that decides something lives in `mk-ui` or the registry.
+  - `moneykeep-app` creates the main window from `mk-views`.
+  - `mk-gui` and `mk-gui-slint` are **removed** when the last screen has moved. They
+    may serve as a temporary bridge while screens move, but not in the delivered
+    result.
+  - The layering check is updated to this structure; `slint` remains allowed only in
+    `mk-views` and `moneykeep-app` (and the phone app).
+- **Phone app:** its screens are `.slint` components too (same structure: logic in
+  plain Rust, views in `.slint`).
+
+### Look and feel
+
+The goal is a clean, modern Fluent look, not a copy of the old drawing:
+
+- An 8 px spacing grid (4 px for tight places), generous padding, aligned edges.
+- A type scale: title, subtitle, body, caption, with the number font for amounts.
+- **Cards**: book tiles, dashboard blocks, phone tiles, settings groups and report
+  panels are cards with rounded corners (8 px), a subtle border or shadow, and hover
+  and pressed states. Tile labels are centred under or inside their tile.
+- **Icons**: MoneyKeep's own SVG drawings in one consistent line style, tinted to the
+  theme; the same meaning and accessible names as the painted icons.
+- **Motion**: Slint `animate` for the accounts slide-out pane, pop-ups and menus
+  (short, 120-200 ms); nothing animates when the OS asks for reduced motion if Slint
+  exposes it.
+- Light and dark follow the OS (revision 1). The accent colour, focus ring, right-
+  aligned amounts and no-clipping rules still apply.
+- **Registers** use `StandardTableView` or a `ListView` of row components:
+  virtualised, so 100,000 rows scroll smoothly; sorting and column widths as specified.
+- Behaviour, field names, messages, shortcuts and accessible names stay as the specs
+  define them (Principle above). Where Slint's standard widget behaves slightly
+  differently from the egui version (for example the caret or selection details),
+  the Slint behaviour is acceptable unless a spec states otherwise.
+
+### Phone app
+
+- Phone About screen with the `AboutSlint` widget (still missing after the first pass).
+- The wasm build cannot be compiled in the implementer's environment (the target
+  cannot be downloaded there). Keep the browser-only code small and behind a clear
+  module boundary, check it with `cargo check` on native where possible, and follow
+  Slint's documented wasm setup exactly. The owner's PC performs the first real wasm
+  build (`cargo xtask dist-capture`); the delivery notes say so.
+
+### Tests
+
+- Controller logic in `mk-ui` is tested natively without Slint.
+- UI acceptance tests drive the real `.slint` UI through Slint's testing backend
+  (pinned exact version): find elements by accessible label, click, type, check
+  values. Every numbered AT keeps a counterpart, as in the first pass.
+- **Screenshots for review:** the implementer renders the main screens (start, book
+  tiles, register, transaction pop-up, accounts pane, dashboard, settings, a report,
+  calculator, About, phone home and phone form) in light and dark with Slint's
+  software renderer or a virtual display, and reports where they are. They are
+  review material, not committed.
+
+### Acceptance tests (revision 2)
+
+7. No crate named `mk-gui` or `mk-gui-slint` remains; `mk-ui` has no Slint
+   dependency; `slint` appears only where the layering check allows it.
+8. Every screen listed in `app-desktop.md`, `dashboards.md`, `expenses.md` and
+   `mobile-capture.md` exists as a `.slint` component.
+9. Book tile labels are centred; cards, spacing and type scale follow this revision
+   (checked by element geometry in tests where practical, and by the screenshots).
+10. The phone app has an About screen with the `AboutSlint` widget.

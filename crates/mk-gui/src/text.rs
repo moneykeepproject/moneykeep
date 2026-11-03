@@ -314,7 +314,14 @@ pub struct Galley {
     pub font: FontId,
     pub color: Color32,
     pub size: Vec2,
+    /// Where the text sits relative to the paint position (centred and
+    /// right-aligned text extends to the left of it).
     pub rect: Rect,
+    /// Laid out on several lines.
+    pub wrapped: bool,
+    /// Cut short with "…".
+    pub elided: bool,
+    pub halign: crate::geom::Align,
 }
 
 impl Galley {
@@ -331,6 +338,9 @@ impl Galley {
             color,
             size,
             rect: Rect::from_min_size(pos2(0.0, 0.0), size),
+            wrapped: false,
+            elided: false,
+            halign: crate::geom::Align::Min,
         }
     }
 }

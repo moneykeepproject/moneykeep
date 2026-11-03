@@ -888,10 +888,16 @@ impl Panel {
             Side::Bottom => Rect::from_min_max(pos2(area.left(), area.bottom() - size), area.max),
         };
         let bg = frame.reserve(ui);
-        let inner = Rect::from_min_max(
+        let mut inner = Rect::from_min_max(
             rect.min + frame.inner_margin.left_top(),
             rect.max - vec2(frame.inner_margin.right, frame.inner_margin.bottom),
         );
+        // The separator line takes the panel's last point.
+        if self.separator && self.side == Side::Left {
+            inner.max.x -= 1.0;
+        } else if self.separator && self.side == Side::Right {
+            inner.min.x += 1.0;
+        }
         let mut child = ui.child(inner, Layout::top_down(Align::Min), Some(id));
         child.set_clip_rect(ui.clip.intersect(rect));
         let r = add(&mut child);

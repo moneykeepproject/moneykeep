@@ -14,6 +14,7 @@ export struct GShape {
     text: string, size: length, mono: bool, bold: bool, italic: bool, family: string,
     img: image,
     rotation: angle,
+    wrap: bool, align: int,
 }
 
 export struct GItem {
@@ -53,7 +54,9 @@ component ShapeView inherits Rectangle {
         accessible-role: none;
         text: s.text; color: s.fill; font-size: s.size; font-weight: s.bold ? 700 : 400; font-italic: s.italic;
         font-family: s.family != "" ? s.family : s.mono ? mono-family : "";
-        vertical-alignment: center; wrap: no-wrap;
+        horizontal-alignment: s.align == 2 ? right : s.align == 1 ? center : left;
+        vertical-alignment: s.wrap ? top : center; wrap: s.wrap ? word-wrap : no-wrap;
+        overflow: elide;
     }
     if s.kind == 4: Image {
         x: s.x - s.cx; y: s.y - s.cy; width: s.w; height: s.h;

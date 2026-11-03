@@ -394,13 +394,22 @@ impl Painter {
     /// Paint a laid-out text with its top-left corner at `pos`.
     pub fn galley(&self, pos: Pos2, galley: Arc<Galley>, color: Color32) {
         let color = if color.a() == 0 { galley.color } else { color };
+        let rect = galley.rect.translate(pos.to_vec2());
+        let rect = if galley.wrapped {
+            rect
+        } else {
+            Rect::from_min_size(rect.min, rect.size() + vec2(2.0, 0.0))
+        };
         self.push(ShapeOut {
             kind: ShapeKind::Text,
-            rect: Rect::from_min_size(pos, galley.size + vec2(2.0, 0.0)),
+            rect,
             clip: self.clip,
             fill: color,
             text: galley.text.clone(),
             font: galley.font.clone(),
+            wrap: galley.wrapped,
+            elided: galley.elided,
+            align: galley.halign,
             ..Default::default()
         });
     }

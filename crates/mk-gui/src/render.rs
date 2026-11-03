@@ -270,6 +270,12 @@ impl Renderer {
             italic: s.italic,
             img: image,
             rotation: s.rotation,
+            wrap: s.wrap,
+            align: match s.align {
+                crate::geom::Align::Min => 0,
+                crate::geom::Align::Center => 1,
+                crate::geom::Align::Max => 2,
+            },
         }
     }
 }

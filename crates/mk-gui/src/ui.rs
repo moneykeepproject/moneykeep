@@ -1496,7 +1496,39 @@ impl Fonts {
             .first()
             .map(|s| (s.format.font_id.clone(), s.format.color))
             .unwrap_or_default();
-        self.layout_no_wrap(job.text, font, color)
+        let wrap = job.wrap.max_width.min(if job.wrap_width > 0.0 {
+            job.wrap_width
+        } else {
+            f32::INFINITY
+        });
+        if !wrap.is_finite() {
+            let mut g = (*self.layout_no_wrap(job.text, font, color)).clone();
+            g.halign = job.halign;
+            g.rect = g.rect.translate(vec2(-g.size.x * job.halign.to_factor(), 0.0));
+            return Arc::new(g);
+        }
+        let line = self.ctx.measure("Ag", &font, false, None).y.max(1.0);
+        let one = self.ctx.measure(&job.text, &font, false, None);
+        let mut size = if one.x <= wrap {
+            one
+        } else {
+            self.ctx.measure(&job.text, &font, false, Some(wrap))
+        };
+        size.x = size.x.min(wrap);
+        let rows = (size.y / line).round().max(1.0);
+        #[allow(clippy::cast_precision_loss)]
+        let max_rows = job.wrap.max_rows.min(10_000) as f32;
+        let elided = rows > max_rows;
+        if elided {
+            size.y = line * max_rows;
+            size.x = wrap;
+        }
+        let mut g = crate::text::Galley::new(job.text, font, color, size);
+        g.wrapped = rows > 1.0;
+        g.elided = elided;
+        g.halign = job.halign;
+        g.rect = g.rect.translate(vec2(-size.x * job.halign.to_factor(), 0.0));
+        Arc::new(g)
     }
     pub fn row_height(&self, font: &FontId) -> f32 {
         self.ctx.measure("Ag", font, false, None).y

@@ -247,7 +247,7 @@ impl<'a, S> Harness<'a, S> {
                         text: s.text.clone(),
                         size: s.font.size,
                         layer: li,
-                        elided: false,
+                        elided: s.elided,
                         color: s.fill,
                     });
                 }

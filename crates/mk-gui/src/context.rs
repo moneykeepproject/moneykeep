@@ -411,6 +411,9 @@ pub(crate) struct ShapeOut {
     pub italic: bool,
     pub image: Option<u64>,
     pub rotation: f32,
+    pub wrap: bool,
+    pub elided: bool,
+    pub align: crate::geom::Align,
 }
 
 /// The output of one layer.

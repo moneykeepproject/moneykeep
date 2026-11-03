@@ -748,7 +748,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                 ui.spacer();
                 ui.tip(if fast { FAST_ON_TIP } else { FAST_OFF_TIP });
                 if ui
-                    .icon_button(
+                    .icon_toggle(
                         if fast { "foot-filled" } else { "foot" },
                         "Fast entry",
                         fast,
@@ -807,6 +807,7 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
     }
     let (first_title, second_title, first_inc) = titles(header);
     ui.dialog("split", "Split transaction", 640, |ui| {
+        ui.close_label("Close");
         ui.group(|ui| {
             ui.row(|ui| {
                 let e = &mut p.entry;

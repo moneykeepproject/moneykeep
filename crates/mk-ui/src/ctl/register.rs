@@ -177,6 +177,8 @@ fn sync(app: &mut App, account: &str) {
         st.scroll_to(row);
     };
     let switched = app.register.account != account;
+    // A new order without a selected row opens at the newest row too.
+    let reorder = !switched && app.register.desc != desc && app.register.selected.is_none();
     if switched {
         app.register.selected = None;
         app.register.popup = None;
@@ -227,7 +229,7 @@ fn sync(app: &mut App, account: &str) {
         );
     }
     app.register.header = h;
-    if switched {
+    if switched || reorder {
         let n = total(&app.register);
         newest(&mut app.register, n, 0);
     }

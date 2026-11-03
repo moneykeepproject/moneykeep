@@ -52,7 +52,8 @@ fn spend(h: &mut H, date: &str, payee: &str, memo: &str, amount: &str) -> String
 fn rows_top_to_bottom(h: &H) -> Vec<String> {
     let mut rows: Vec<(f32, String)> = h
         .query_all_by_label_contains("Row ")
-        .filter(|n| n.accesskit_node().role() == Role::Button)
+        // Register rows are table rows on Slint (buttons on the old toolkit).
+        .filter(|n| n.accesskit_node().role() == Role::Row)
         .map(|n| {
             (
                 n.rect().min.y,
@@ -187,8 +188,9 @@ fn app_desktop_r27_ascending_opens_at_the_newest_row() {
     open_register(&mut h, "Assets:Checking");
     h.run();
     // The newest (10-28) row is on screen, the oldest scrolled away above.
-    assert!(has_contains(&h, "2026-10-28 Corner Grocery"));
-    assert!(!has_contains(&h, "2026-10-01 Opening balance"));
+    // (On screen now: the harness's queries would scroll to find a row.)
+    assert!(h.on_screen_contains("2026-10-28 Corner Grocery"));
+    assert!(!h.on_screen_contains("2026-10-01 Opening balance"));
     // Descending opens at the top: the newest first.
     h.state_mut().config.date_order = DateOrder::Descending;
     h.state_mut().navigate(View::Home);
@@ -306,10 +308,11 @@ fn app_desktop_at172_scroll_bar_width_setting() {
     let old: UserConfig = serde_json::from_str(r#"{"recent": []}"#).unwrap();
     assert_eq!(old.scroll_bar_width, 14);
     for (saved, used) in [(2, 6), (100, 30), (6, 6), (30, 30)] {
-        let (mut app, _b) = new_book_app();
-        app.config.scroll_bar_width = saved;
-        assert_eq!(app.scroll_bar_width(), used);
-        let mut h = harness(app);
+        let (mut h, _b) = harness_with_chart_config(UserConfig {
+            scroll_bar_width: saved,
+            ..iso_config()
+        });
+        assert_eq!(h.state().scroll_bar_width(), used);
         for d in 6..29 {
             spend(&mut h, &format!("2026-10-{d:02}"), "Corner Grocery", "", "1.00");
         }

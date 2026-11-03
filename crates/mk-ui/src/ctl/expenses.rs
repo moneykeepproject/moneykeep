@@ -556,7 +556,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             }
             ui.spacer();
             ui.tip("Fast entry: after saving, a new blank expense opens.");
-            if ui.icon_button(if fast { "foot-filled" } else { "foot" }, "Fast entry", fast).clicked() {
+            if ui.icon_toggle(if fast { "foot-filled" } else { "foot" }, "Fast entry", fast).clicked() {
                 act.toggle_fast = true;
             }
             if ui.primary("Save").clicked() {

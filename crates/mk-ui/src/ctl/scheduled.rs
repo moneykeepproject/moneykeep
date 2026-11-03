@@ -159,6 +159,7 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         Some(n) if soon_days.iter().all(|x| x == n) => format!("Due in the next {n} days"),
         _ => "Due soon".to_owned(),
     };
+    let mut header_done = false;
     for (when, title) in [
         ("overdue", "Overdue".to_owned()),
         ("due_soon", soon_title),
@@ -168,14 +169,17 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         if group.is_empty() {
             continue;
         }
+        // One header row for all groups (the later groups share its columns).
+        let first = !std::mem::replace(&mut header_done, true);
+        let t = |s: &str| if first { s.to_owned() } else { String::new() };
         let cols = vec![
-            Column { title: "Due".into(), width: 110, ..Column::default() },
-            Column { title: "Payee".into(), weight: 3, ..Column::default() },
-            Column { title: "Account".into(), weight: 2, ..Column::default() },
-            Column { title: "Category".into(), weight: 2, ..Column::default() },
-            Column { title: "Amount".into(), width: 120, align: Align::Right, ..Column::default() },
-            Column { title: "Repeats".into(), weight: 2, ..Column::default() },
-            Column { title: "Actions".into(), width: 200, align: Align::Center, ..Column::default() },
+            Column { title: t("Due"), width: 110, ..Column::default() },
+            Column { title: t("Payee"), weight: 3, ..Column::default() },
+            Column { title: t("Account"), weight: 2, ..Column::default() },
+            Column { title: t("Category"), weight: 2, ..Column::default() },
+            Column { title: t("Amount"), width: 120, align: Align::Right, ..Column::default() },
+            Column { title: t("Repeats"), weight: 2, ..Column::default() },
+            Column { title: t("Actions"), width: 200, align: Align::Center, ..Column::default() },
         ];
         ui.table(&title, cols, |ui| {
             for o in &group {

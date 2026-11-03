@@ -25,6 +25,8 @@ component TipArea inherits TouchArea {
             Act.tip = "";
         }
     }
+    // The text changed under the pointer (a toggle's tip follows its state).
+    changed tip => { if self.has-hover && tip != "" { Act.tip = tip; } }
 }
 
 // A single-line field whose text the controller owns.
@@ -603,8 +605,9 @@ export component ItemView inherits VerticalLayout {
         min-height: t.min-height;
         preferred-height: t.preferred-height;
         accessible-role: text;
-        accessible-label: name;
-        accessible-id: (item.kind == K.title || item.kind == K.subtitle ? "heading|" : "label|") + item.id;
+        // "~": part of the row's own name (a list entry), not read twice.
+        accessible-label: item.id == "~" ? "" : name;
+        accessible-id: item.id == "~" ? "" : (item.kind == K.title || item.kind == K.subtitle ? "heading|" : "label|") + item.id;
         accessible-description: item.desc;
         if item.icon != "": Rectangle {
             x: parent.width - 18px;
@@ -666,18 +669,30 @@ export component ItemView inherits VerticalLayout {
         tip: item.desc;
         clicked => { Act.act(item.id, E.click, ""); }
     }
-    if item.kind == K.button: Button {
-        text: item.text;
-        enabled: item.enabled;
-        checkable: false;
-        min-width: item.width > 0 ? item.width : 0px;
+    // The button sits in a hover area for its tooltip (the area sees the
+    // pointer over its child; clicks stay with the button).
+    if item.kind == K.button: TipArea {
+        min-width: max(item.width, fb.min-width);
+        preferred-width: max(item.width, fb.preferred-width);
+        min-height: fb.min-height;
+        preferred-height: fb.preferred-height;
         horizontal-stretch: item.grow ? 1 : 0;
-        icon: item.icon != "" ? Icons.get(item.icon) : @image-url("");
-        colorize-icon: true;
-        accessible-label: name;
-        accessible-id: "button|" + item.id;
-        accessible-description: item.desc;
-        clicked => { Act.act(item.id, E.click, ""); }
+        tip: item.desc;
+        anchor-x: self.absolute-position.x;
+        anchor-y: self.absolute-position.y + self.height + 4px;
+        fb := Button {
+            width: 100%;
+            height: 100%;
+            text: item.text;
+            enabled: item.enabled;
+            checkable: false;
+            icon: item.icon != "" ? Icons.get(item.icon) : @image-url("");
+            colorize-icon: true;
+            accessible-label: name;
+            accessible-id: "button|" + item.id;
+            accessible-description: item.desc;
+            clicked => { Act.act(item.id, E.click, ""); }
+        }
     }
     if item.kind == K.link: LinkText {
         text: item.text;
@@ -779,7 +794,7 @@ export component ItemView inherits VerticalLayout {
         tip: item.desc != "" ? item.desc : name;
         enabled: item.enabled;
         checked: item.checked;
-        checkable: item.checked;
+        checkable: item.checked || item.value == "toggle";
         aid: "iconbutton|" + item.id;
         clicked => { Act.act(item.id, E.click, ""); }
     }
@@ -853,6 +868,9 @@ export component ItemView inherits VerticalLayout {
     if item.kind == K.tile: Tile { item: item; }
     if item.kind == K.light: Light { item: item; }
     if item.kind == K.slider: HorizontalLayout {
+        property <int> model-focus: item.focus;
+        changed model-focus => { if model-focus > 0 { sl.focus(); } }
+        init => { if model-focus > 0 { sl.focus(); } }
         spacing: Theme.s2;
         sl := Slider {
             min-width: item.width > 0 ? item.width : 200px;

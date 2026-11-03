@@ -25,7 +25,7 @@ export component RowView inherits Rectangle {
     accessible-role: none;
     accessible-label: line.kind == 4 || (line.kind == 3 && clickable) ? line.label : "";
     accessible-id: line.kind == 4 ? "listitem|" + line.id : (line.kind == 3 && clickable) ? "row|" + line.id : "";
-    accessible-item-selectable: line.kind == 4;
+    accessible-item-selectable: line.kind == 4 || (line.kind == 3 && clickable);
     accessible-item-selected: line.selected;
     accessible-action-default => { if clickable { Act.act(line.id, E.click, ""); } }
     ta := TouchArea {
@@ -53,19 +53,22 @@ export component RowView inherits Rectangle {
             font-size: Theme.body-size;
             vertical-alignment: center;
             wrap: word-wrap;
-            // The field after it carries the name.
-            accessible-role: none;
+            // A label naming the field after it (which carries the name too).
+            accessible-role: text;
+            accessible-label: line.caption;
+            accessible-id: "label|";
         }
         if line.kind == 3: HorizontalLayout {
             spacing: Theme.s3;
             for it[i] in line.items: Rectangle {
+                property <bool> plain: it.kind == K.text || it.kind == K.caption || it.kind == K.amount || it.kind == K.badge || it.kind == K.icon || it.kind == K.title || it.kind == K.subtitle;
                 horizontal-stretch: i < columns.length && columns[i].width > 0 ? 0 : i < columns.length ? columns[i].weight : 1;
                 preferred-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 80px * (i < columns.length ? columns[i].weight : 1);
                 min-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 40px;
                 max-width: i < columns.length && columns[i].width > 0 ? columns[i].width : 100000px;
                 min-height: cell.min-height;
                 // A click on a cell opens the row at that column.
-                if clickable: TouchArea {
+                if clickable && !plain: TouchArea {
                     mouse-cursor: pointer;
                     clicked => { Act.act(line.id, E.click, i); }
                     double-clicked => { Act.act(line.id, E.enter, i); }
@@ -87,6 +90,28 @@ export component RowView inherits Rectangle {
                         chart: it.chart, number: it.number, minimum: it.minimum, maximum: it.maximum,
                         error: it.error, color: it.color, children: it.children,
                     };
+                }
+                // Over a plain text the click target is on top (texts with a
+                // tooltip would take the click); it shows the tooltip itself.
+                if clickable && plain: TouchArea {
+                    changed has-hover => {
+                        if it.desc == "" { return; }
+                        if self.has-hover {
+                            Act.tip = it.desc;
+                            Act.tip-x = self.absolute-position.x;
+                            Act.tip-y = self.absolute-position.y + self.height + 4px;
+                        } else if Act.tip == it.desc {
+                            Act.tip = "";
+                        }
+                    }
+                    mouse-cursor: pointer;
+                    clicked => { Act.act(line.id, E.click, i); }
+                    double-clicked => { Act.act(line.id, E.enter, i); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up && line.menu.length > 0 {
+                            Overlay.show(line.id, line.menu, false, 3, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, 200px, "menuitem");
+                        }
+                    }
                 }
             }
         }
@@ -135,6 +160,7 @@ component WindowTable inherits Rectangle {
         x: 0;
         height: 100%;
         vertical-scrollbar-policy: always-off;
+        horizontal-scrollbar-policy: always-off;
         for r in section.rows: AnyRow {
             height: rh;
             line: r;
@@ -149,15 +175,43 @@ component WindowTable inherits Rectangle {
         height: parent.height;
         offset <=> lv.content-y;
         total: section.total-rows * rh;
-        view: lv.visible-height;
+        view: root.height;
         aid: section.id;
     }
+    // The last offset set for a request: until the reader scrolls, a change of
+    // height (the first layouts) scrolls again so the row stays in view.
+    property <length> set-y: 1px;
+    property <bool> follow;
     function scroll() {
-        let target = section.scroll-row * rh - lv.visible-height / 2 + rh / 2;
-        let most = Math.max(0px, section.total-rows * rh - lv.visible-height);
-        lv.content-y = -Math.max(0px, Math.min(most, target));
+        let target = section.scroll-row * rh - root.height / 2 + rh / 2;
+        let most = Math.max(0px, section.total-rows * rh - root.height);
+        set-y = -Math.max(0px, Math.min(most, target));
+        follow = true;
+        settle = true;
+        lv.content-y = set-y;
+        vh-at-set = vh;
     }
+    property <length> vh-at-set;
+    // The list re-reads its rows after the jump (the controller sends the rows
+    // around it) and may pull the offset back while it does: put it once more.
+    property <bool> settle;
+    Timer {
+        interval: 40ms;
+        running: settle;
+        triggered => {
+            settle = false;
+            if follow && cy != set-y { lv.content-y = set-y; }
+        }
+    }
+    property <length> vh: root.height;
+    property <length> cy: lv.content-y;
+    property <length> vph: lv.viewport-height;
+    // (While the list still estimates its height it clamps the offset itself;
+    // only a change after that is the reader's.)
+    changed cy => { if cy != set-y && vh == vh-at-set && vph >= section.total-rows * rh - 0.5px { follow = false; } }
     changed serial => { scroll(); }
+    changed vh => { if follow { scroll(); } }
+    changed vph => { if follow { scroll(); } }
     init => { if section.scroll-serial > 0 { scroll(); } }
 }
 
@@ -767,6 +821,7 @@ export component DialogView inherits Rectangle {
                 IconButton {
                     icon: "close";
                     name: dialog.close-label;
+                    tip: dialog.close-label;
                     aid: "button|" + dialog.id;
                     size: 28px;
                     clicked => { Act.act(dialog.id, E.click, ""); }

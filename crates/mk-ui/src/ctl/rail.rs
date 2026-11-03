@@ -401,7 +401,7 @@ pub(crate) fn pane(app: &mut App, ui: &mut Ui) {
     };
     ui.toolbar(|t| {
         t.tip(tip);
-        if t.icon_button(if pinned { "pin-filled" } else { "pin" }, tip, pinned)
+        if t.icon_toggle(if pinned { "pin-filled" } else { "pin" }, tip, pinned)
             .clicked()
         {
             app.pane.pinned = !pinned;

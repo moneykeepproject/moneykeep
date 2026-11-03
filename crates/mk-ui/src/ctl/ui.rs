@@ -277,6 +277,9 @@ pub enum RowKind {
     Actions = 5,
 }
 
+/// The id of a text that is part of its row's accessible name (not exposed on its own).
+pub const QUIET: &str = "~";
+
 /// A line of items.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
@@ -654,7 +657,21 @@ impl Ui {
         }
     }
 
-    fn push_row(&mut self, row: Row) {
+    fn push_row(&mut self, mut row: Row) {
+        // A list entry's own texts are part of its accessible name (like a
+        // selectable label): they are not read a second time.
+        if row.kind == RowKind::List && !row.label.is_empty() {
+            for it in &mut row.items {
+                if matches!(it.kind, Kind::Text | Kind::Caption | Kind::Amount)
+                    && it.id.is_empty()
+                    && it.label.is_empty()
+                    && !it.text.is_empty()
+                    && row.label.contains(it.text.as_str())
+                {
+                    it.id = QUIET.to_owned();
+                }
+            }
+        }
         if self.section.is_none() {
             self.sections().push(Section::default());
             let n = self.sections().len();
@@ -1468,6 +1485,20 @@ impl Ui {
                 icon: icon.to_owned(),
                 label: name.to_owned(),
                 checked,
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// An icon button that turns something on and off (exposed as checkable).
+    pub fn icon_toggle(&mut self, icon: &str, name: &str, on: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::IconButton,
+                icon: icon.to_owned(),
+                label: name.to_owned(),
+                value: "toggle".to_owned(),
+                checked: on,
                 ..Item::default()
             },
             true,

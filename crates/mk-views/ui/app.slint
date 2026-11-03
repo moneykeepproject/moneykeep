@@ -153,9 +153,11 @@ export component AppWindow inherits Window {
 
     changed theme-choice => { apply-theme(); }
     changed number-font => { Theme.number-font = number-font; }
+    changed scroll-width => { Theme.scroll-width = scroll-width; }
     init => {
         apply-theme();
         Theme.number-font = number-font;
+        Theme.scroll-width = scroll-width;
         keys.focus();
     }
     changed focus-root => { keys.focus(); }

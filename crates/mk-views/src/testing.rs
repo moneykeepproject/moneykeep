@@ -846,7 +846,8 @@ impl Harness {
             // Like a person looking for it: scroll the views until it shows.
             self.reveal(&found);
         }
-        self.nodes()
+        let v: Vec<Node<'_>> = self
+            .nodes()
             .into_iter()
             .filter(|n| {
                 let ok = if contains {
@@ -856,7 +857,30 @@ impl Harness {
                 };
                 ok && role.is_none_or(|r| n.role == r)
             })
-            .collect()
+            .collect();
+        // Like AccessKit's labelled-by (and testing-library's getByLabelText): a
+        // static text that names a control is the control's label, not a second
+        // match, so a control with the same name wins over plain text.
+        let is_text = |n: &Node<'_>| matches!(n.role, Role::Label | Role::Heading);
+        let is_control = |n: &Node<'_>| {
+            !matches!(
+                n.role,
+                Role::Label
+                    | Role::Heading
+                    | Role::Image
+                    | Role::Unknown
+                    | Role::Row
+                    | Role::ListItem
+                    | Role::ColumnHeader
+                    | Role::ProgressIndicator
+                    | Role::ScrollBar
+                    | Role::TitleBar
+            )
+        };
+        if !contains && role.is_none() && v.iter().any(is_control) && v.iter().any(is_text) {
+            return v.into_iter().filter(|n| !is_text(n)).collect();
+        }
+        v
     }
 
     /// Scroll each scroll bar through its range until `found` holds; leaves the
@@ -915,7 +939,12 @@ impl Harness {
 
     #[track_caller]
     pub fn query_by_label(&self, label: &str) -> Option<Node<'_>> {
-        self.one(self.matching(label, false, None), label)
+        let mut v = self.matching(label, false, None);
+        // A tooltip repeating a text under the pointer is not a second match.
+        if v.len() > 1 && v.iter().any(|n| n.tag != "tooltip") {
+            v.retain(|n| n.tag != "tooltip");
+        }
+        self.one(v, label)
     }
     #[track_caller]
     pub fn get_by_label(&self, label: &str) -> Node<'_> {
@@ -981,6 +1010,10 @@ impl Harness {
         self.nodes().into_iter().filter(move |n| f(n))
     }
     /// Labels of every element (for failure messages).
+    /// Whether a text containing `part` is on screen now (no scrolling to find it).
+    pub fn on_screen_contains(&self, part: &str) -> bool {
+        self.nodes().iter().any(|n| n.label.contains(part))
+    }
     pub fn all_labels(&self) -> Vec<String> {
         self.nodes()
             .into_iter()
@@ -1064,6 +1097,10 @@ impl Node<'_> {
             }
             _ if self.el.accessible_checkable() == Some(true) => {
                 Some(self.el.accessible_checked().unwrap_or(false))
+            }
+            // A selectable row: its selection.
+            Role::Row | Role::ListItem if self.el.accessible_item_selectable() == Some(true) => {
+                Some(self.el.accessible_item_selected().unwrap_or(false))
             }
             _ => None,
         };

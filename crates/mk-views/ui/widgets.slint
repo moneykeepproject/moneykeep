@@ -124,6 +124,8 @@ export component IconButton inherits Rectangle {
             }
         }
     }
+    // The text changed under the pointer (a toggle's tip follows its state).
+    changed tip => { if ta.has-hover && tip != "" { Act.tip = tip; } }
     // Focus ring.
     fs := FocusScope {
         enabled: enabled;
@@ -210,6 +212,8 @@ export component Chip inherits Rectangle {
             }
         }
     }
+    // The text changed under the pointer (a toggle's tip follows its state).
+    changed tip => { if ta.has-hover && tip != "" { Act.tip = tip; } }
 }
 
 export component ChipTab inherits Chip {
@@ -285,7 +289,18 @@ export component PrimaryButton inherits Rectangle {
         enabled: enabled;
         mouse-cursor: pointer;
         clicked => { fs.focus(); root.clicked(); }
+        changed has-hover => {
+            if self.has-hover && tip != "" {
+                Act.tip = tip;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if !self.has-hover && Act.tip == tip {
+                Act.tip = "";
+            }
+        }
     }
+    // The text changed under the pointer (a toggle's tip follows its state).
+    changed tip => { if ta.has-hover && tip != "" { Act.tip = tip; } }
 }
 
 // A check box in the brand style.

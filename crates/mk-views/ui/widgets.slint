@@ -112,10 +112,11 @@ export component IconButton inherits Rectangle {
         width: size * 0.56;
         height: size * 0.56;
     }
+    // Enabled even when the button is not, so a dimmed button still shows its
+    // tooltip ("Nothing to redo"); clicks then do nothing.
     ta := TouchArea {
-        enabled: enabled;
-        mouse-cursor: pointer;
-        clicked => { clicked(); }
+        mouse-cursor: enabled ? pointer : default;
+        clicked => { if enabled { clicked(); } }
         changed has-hover => {
             if self.has-hover && tip != "" {
                 Act.tip = tip;

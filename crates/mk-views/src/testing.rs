@@ -942,11 +942,16 @@ impl Harness {
         // A dialog is modal: what is behind it is out of reach (as a screen reader
         // treats a modal dialog), except the menus and tooltips over it and the
         // floating calculator.
-        let top = out.iter().filter(|f| f.tag == "dialog").map(|f| f.rect).last();
+        let top_dialog = out.iter().filter(|f| f.tag == "dialog").last().map(|f| (f.rect, f.item.clone()));
         out.retain(|f| f.tag != "dialog");
-        if let Some(d) = top {
+        if let Some((d, top_id)) = top_dialog {
+            // The controls of a dialog under the top one are behind it even where
+            // the top one covers them.
+            let under = |f: &Found| {
+                f.item.starts_with("dialog:") && !top_id.is_empty() && !f.item.starts_with(top_id.as_str())
+            };
             for f in &mut out {
-                f.behind = !(d.expand(1.0).contains_rect(f.rect)
+                f.behind = under(f) || !(d.expand(1.0).contains_rect(f.rect)
                     || matches!(f.tag.as_str(), "menuitem" | "menucheck" | "option" | "suggestion" | "tooltip" | "titlebar" | "guide")
                     || f.item.starts_with("calc/")
                     || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect)));

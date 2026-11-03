@@ -331,6 +331,9 @@ component MenuButton inherits Rectangle {
     accessible-id: "menu|" + item.id;
     accessible-description: item.desc;
     accessible-enabled: item.enabled;
+    // Selected while one of its screens is open (the Features menu).
+    accessible-item-selectable: true;
+    accessible-item-selected: item.checked;
     accessible-expandable: true;
     accessible-expanded: Overlay.open && Overlay.id == item.id;
     accessible-action-default => { toggle(); }

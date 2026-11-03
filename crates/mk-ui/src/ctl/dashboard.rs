@@ -297,7 +297,11 @@ fn go(app: &mut App, t: &Value) {
             app.navigate(View::Accounts);
         }
         (_, "expenses") => {
+            // The inbox, or the expense list (phone expenses to review).
             app.expenses_tab_inbox = t.str("tab") == "inbox";
+            if !app.expenses_tab_inbox {
+                app.expenses.tab = super::expenses::Tab::Expenses;
+            }
             app.navigate(View::Expenses);
         }
         (_, "settings") => {

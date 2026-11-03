@@ -156,7 +156,8 @@ fn app_desktop_at176_dropped_jpeg_save_and_post_paperclip_and_receipts_row() {
     assert!(has(&h, "Has receipts"));
     let row = h
         .query_all_by_label_contains("Row 1:")
-        .find(|n| n.accesskit_node().role() == Role::Button)
+        // Register rows are table rows (ui-slint.md revision 2).
+        .find(|n| matches!(n.accesskit_node().role(), Role::Button | Role::Row))
         .unwrap();
     assert!(
         row.accesskit_node()
@@ -359,8 +360,9 @@ fn receipts_dropped_on_the_screen_go_to_the_inbox_and_home_attention() {
     // New expense from an inbox receipt carries it into the pop-up.
     click(&mut h, "New expense from b.jpg");
     assert!(has(&h, "New expense"));
-    // In the pop-up's strip (and still in the inbox behind it until saved).
-    assert_eq!(h.query_all_by_label("Receipt thumbnail b.jpg").count(), 2);
+    // In the pop-up's strip (the inbox behind the modal pop-up is out of reach
+    // for assistive technology; it is checked again after the pop-up closes).
+    assert_eq!(h.query_all_by_label("Receipt thumbnail b.jpg").count(), 1);
     type_field(&mut h, "Merchant", "Hardware");
     click(&mut h, "Save");
     let e = cmd(&mut h, "expense.list", json!({}));
@@ -398,7 +400,8 @@ fn register_popup_adds_receipts_from_the_dialog_and_hides_without_the_module() {
     open_register(&mut h, "Assets:Checking");
     assert!(!has(&h, "Has receipts"));
     h.query_all_by_label_contains("Row 1:")
-        .find(|n| n.accesskit_node().role() == Role::Button)
+        // Register rows are table rows (ui-slint.md revision 2).
+        .find(|n| matches!(n.accesskit_node().role(), Role::Button | Role::Row))
         .unwrap()
         .click();
     h.run();
@@ -434,7 +437,8 @@ fn register_popup_adds_receipts_from_the_dialog_and_hides_without_the_module() {
     h.run();
     assert!(!has(&h, "Has receipts"));
     h.query_all_by_label_contains("Row 1:")
-        .find(|n| n.accesskit_node().role() == Role::Button)
+        // Register rows are table rows (ui-slint.md revision 2).
+        .find(|n| matches!(n.accesskit_node().role(), Role::Button | Role::Row))
         .unwrap()
         .click();
     h.run();

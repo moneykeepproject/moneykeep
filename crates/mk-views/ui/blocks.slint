@@ -869,7 +869,9 @@ export component DialogView inherits Rectangle {
     // shrinks (app-desktop.md revision 10b).
     property <length> top: max(16px, min(72px, root.height * 0.06));
     panel := Card {
-        width: min(dialog.width > 0 ? dialog.width : 480px, root.width - 32px);
+        // Its own width, or wider when its content needs it (a split editor's
+        // lines), never wider than the window.
+        width: min(max(dialog.width > 0 ? dialog.width : 480px, inner.min-width + 2 * Theme.s5 + Theme.scroll-width + Theme.s1), root.width - 32px);
         y: top;
         // The dialog's group (what is behind it is out of reach; the title above
         // names it).

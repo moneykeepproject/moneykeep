@@ -624,16 +624,30 @@ impl ScrollArea {
         let scroll_to = ui
             .ctx
             .with(|c| c.mem.rects.get(&Id::new("mk-gui-scroll-to")).copied());
+        let content_right = content_rect.left() + content_size.x.max(content_w);
+        let fits_x = r_fits(scroll_to, viewport_rect.left(), viewport_rect.right());
         if let Some(r) = scroll_to
-            && r.left() >= viewport_rect.left() - 1.0
-            && r.right() <= viewport_rect.right() + 1.0
             && r.top() >= content_rect.top() - 1.0
             && r.bottom() <= content_rect.top() + content_size.y + 1.0
+            && if self.horizontal {
+                r.left() >= content_rect.left() - 1.0 && r.right() <= content_right + 1.0
+            } else {
+                fits_x
+            }
         {
-            if r.top() < viewport_rect.top() {
-                new_offset.y -= viewport_rect.top() - r.top();
-            } else if r.bottom() > viewport_rect.bottom() {
-                new_offset.y += r.bottom() - viewport_rect.bottom();
+            if self.vertical {
+                if r.top() < viewport_rect.top() {
+                    new_offset.y -= viewport_rect.top() - r.top();
+                } else if r.bottom() > viewport_rect.bottom() {
+                    new_offset.y += r.bottom() - viewport_rect.bottom();
+                }
+            }
+            if self.horizontal {
+                if r.left() < viewport_rect.left() {
+                    new_offset.x -= viewport_rect.left() - r.left();
+                } else if r.right() > viewport_rect.right() {
+                    new_offset.x += r.right() - viewport_rect.right();
+                }
             }
             ui.ctx
                 .with(|c| c.mem.rects.remove(&Id::new("mk-gui-scroll-to")));
@@ -761,6 +775,11 @@ impl ScrollArea {
             inner_rect: viewport_rect,
         }
     }
+}
+
+/// Whether `r` lies within `left..=right` (with a point to spare).
+fn r_fits(r: Option<Rect>, left: f32, right: f32) -> bool {
+    r.is_some_and(|r| r.left() >= left - 1.0 && r.right() <= right + 1.0)
 }
 
 // ----- Panels -------------------------------------------------------------------------

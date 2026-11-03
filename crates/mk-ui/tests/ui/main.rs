@@ -34,4 +34,3 @@ mod app_desktop_r9;
 mod branding;
 mod common;
 mod ui_slint;
-mod dbg;

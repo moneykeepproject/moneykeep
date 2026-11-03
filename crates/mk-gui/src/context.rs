@@ -1253,14 +1253,27 @@ impl Context {
                 .iter()
                 .flat_map(|l| l.items.iter())
                 .filter(|i| i.focusable && i.enabled)
-                .map(|i| (i.id, i.rect.intersect(i.clip), c.mem.text_states.contains_key(&i.id)))
+                .map(|i| {
+                    (
+                        i.id,
+                        i.rect.intersect(i.clip),
+                        c.mem.text_states.contains_key(&i.id),
+                    )
+                })
                 .collect();
             // Arrow keys nobody used move the focus between buttons and tiles by
             // position.
             let arrow = c.input.events.iter().find_map(|e| match e {
-                Event::Key { key, pressed: true, modifiers, .. }
-                    if modifiers.is_none()
-                        && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown) =>
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+                    && matches!(
+                        key,
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                    ) =>
                 {
                     Some(*key)
                 }

@@ -206,7 +206,11 @@ impl<'a, S> Harness<'a, S> {
             // steps, as with egui's test harness.
             let again = self.host.ctx().wants_another_frame()
                 || self.host.ctx().with(|c| !c.pending.is_empty())
-                || self.host.ctx().repaint_at().is_some_and(|t| t <= self.time.get() + self.step_dt);
+                || self
+                    .host
+                    .ctx()
+                    .repaint_at()
+                    .is_some_and(|t| t <= self.time.get() + self.step_dt);
             if !again || n >= limit {
                 break;
             }

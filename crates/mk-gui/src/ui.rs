@@ -1504,7 +1504,9 @@ impl Fonts {
         if !wrap.is_finite() {
             let mut g = (*self.layout_no_wrap(job.text, font, color)).clone();
             g.halign = job.halign;
-            g.rect = g.rect.translate(vec2(-g.size.x * job.halign.to_factor(), 0.0));
+            g.rect = g
+                .rect
+                .translate(vec2(-g.size.x * job.halign.to_factor(), 0.0));
             return Arc::new(g);
         }
         let line = self.ctx.measure("Ag", &font, false, None).y.max(1.0);
@@ -1527,7 +1529,9 @@ impl Fonts {
         g.wrapped = rows > 1.0;
         g.elided = elided;
         g.halign = job.halign;
-        g.rect = g.rect.translate(vec2(-size.x * job.halign.to_factor(), 0.0));
+        g.rect = g
+            .rect
+            .translate(vec2(-size.x * job.halign.to_factor(), 0.0));
         Arc::new(g)
     }
     pub fn row_height(&self, font: &FontId) -> f32 {

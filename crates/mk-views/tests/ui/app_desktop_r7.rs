@@ -107,14 +107,14 @@ fn app_desktop_at52_text_size_persists_and_follows_shortcuts() {
     let mut h = harness(app);
     h.run();
     assert!(
-        (h.ctx.zoom_factor() - 1.5).abs() < 1e-6,
+        (h.zoom() - 1.5).abs() < 1e-6,
         "zoom {}",
-        h.ctx.zoom_factor()
+        h.zoom()
     );
     h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, Key::Plus);
     h.run();
     assert_eq!(h.state().text_size(), 175);
-    assert!((h.ctx.zoom_factor() - 1.75).abs() < 1e-6);
+    assert!((h.zoom() - 1.75).abs() < 1e-6);
     click(&mut h, "Settings");
     click(&mut h, "Display");
     assert!(has(&h, "Text size 175 %"));
@@ -182,12 +182,12 @@ fn app_desktop_at54_number_font_lists_only_monospace() {
 /// 700×450 points.
 #[allow(clippy::float_arithmetic)]
 fn window(h: &H, size: mk_views::testing::Vec2) -> mk_views::testing::Rect {
-    let ppp = h.ctx.pixels_per_point();
+    let ppp = h.zoom();
     let w = mk_views::testing::Rect::from_min_size(mk_views::testing::Pos2::ZERO, size / ppp);
     assert!(
-        (h.ctx.content_rect().width() - w.width()).abs() < 1.0,
+        (h.window_rect().width() - w.width()).abs() < 1.0,
         "{w:?} / {:?}",
-        h.ctx.content_rect()
+        h.window_rect()
     );
     w
 }
@@ -312,7 +312,7 @@ fn app_desktop_at57_reset_display_settings() {
         h.state().active_fonts(),
         (Some("Test Sans".into()), Some("Test Mono".into()))
     );
-    assert!((h.ctx.zoom_factor() - 1.3).abs() < 1e-6);
+    assert!((h.zoom() - 1.3).abs() < 1e-6);
     display_settings(&mut h);
     click(&mut h, "Reset display settings");
     h.run();
@@ -323,7 +323,7 @@ fn app_desktop_at57_reset_display_settings() {
     assert_eq!(c.ui_font, None);
     assert_eq!(c.number_font, None);
     assert_eq!(h.state().active_fonts(), (None, None));
-    assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-6);
+    assert!((h.zoom() - 1.0).abs() < 1e-6);
 }
 
 // ----- Revision 7a -----------------------------------------------------------------

@@ -8,7 +8,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, BlockVm, K, E, Act, Keys } from "vm.slint";
 import { ItemView, ChartView, Tile } from "item.slint";
-import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay } from "widgets.slint";
+import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, VBar } from "widgets.slint";
 
 
 // One row of items.
@@ -120,8 +120,10 @@ component WindowTable inherits Rectangle {
     property <length> rh: section.row-height > 0 ? section.row-height : 36px;
     min-height: rh * 5;
     lv := ListView {
-        width: 100%;
+        width: parent.width - rbar.width;
+        x: 0;
         height: 100%;
+        vertical-scrollbar-policy: always-off;
         for r in section.rows: AnyRow {
             height: rh;
             line: r;
@@ -130,6 +132,14 @@ component WindowTable inherits Rectangle {
         changed content-y => {
             Act.act(section.id, E.key, "scroll:" + Math.max(0, Math.floor(-self.content-y / rh)));
         }
+    }
+    rbar := VBar {
+        x: parent.width - self.width;
+        height: parent.height;
+        offset <=> lv.content-y;
+        total: section.total-rows * rh;
+        view: lv.visible-height;
+        aid: section.id;
     }
     function scroll() {
         let target = section.scroll-row * rh - lv.visible-height / 2 + rh / 2;
@@ -142,11 +152,13 @@ component WindowTable inherits Rectangle {
 
 component TableHeader inherits Rectangle {
     in property <[ColumnVm]> columns;
+    // Room kept for the scroll bar of the rows below (windowed tables).
+    in property <length> gutter;
     min-height: 32px;
     border-width: 0px;
     HorizontalLayout {
         padding-left: Theme.s2;
-        padding-right: Theme.s2;
+        padding-right: Theme.s2 + gutter;
         spacing: Theme.s3;
         for c in columns: Rectangle {
             horizontal-stretch: c.width > 0 ? 0 : c.weight;
@@ -392,7 +404,7 @@ export component SectionView inherits VerticalLayout {
                 wrap: word-wrap;
             }
             if section.kind == 2 && section.frozen > 0: PeriodTable { section: section; }
-            if section.kind == 2 && section.frozen == 0 && section.header: TableHeader { columns: section.columns; }
+            if section.kind == 2 && section.frozen == 0 && section.header: TableHeader { columns: section.columns; gutter: section.total-rows > 0 ? Theme.scroll-width : 0px; }
             if section.kind == 2 && section.total-rows > 0: WindowTable { section: section; vertical-stretch: 1; }
             if section.kind == 2 && section.total-rows == 0 && section.visible-rows > 0 && section.rows.length > section.visible-rows: ListView {
                 height: section.visible-rows * 36px;
@@ -667,12 +679,16 @@ export component PageView inherits Rectangle {
                     }
                 }
             }
-            if page.scroll: sv := ScrollView {
-                horizontal-stretch: 1;
+            if page.scroll: Rectangle {
+              horizontal-stretch: 1;
+              sv := ScrollView {
+                width: parent.width - pbar.width;
+                x: 0;
+                vertical-scrollbar-policy: always-off;
                 content-width: sv.visible-width;
                 content-height: max(body.preferred-height, sv.visible-height);
                 body := VerticalLayout {
-                    width: sv.visible-width - Theme.s3;
+                    width: sv.visible-width - Theme.s2;
                     height: max(self.preferred-height, sv.visible-height);
                     alignment: start;
                     spacing: Theme.s4;
@@ -685,6 +701,15 @@ export component PageView inherits Rectangle {
                         rows: page.board-rows;
                     }
                 }
+              }
+              pbar := VBar {
+                x: parent.width - self.width;
+                height: parent.height;
+                offset <=> sv.content-y;
+                total: sv.content-height;
+                view: sv.visible-height;
+                aid: "page";
+              }
             }
             if !page.scroll: Sections {
                 horizontal-stretch: 1;
@@ -736,13 +761,26 @@ export component DialogView inherits Rectangle {
                     clicked => { Act.act(dialog.id, E.click, ""); }
                 }
             }
-            dsv := ScrollView {
-                content-width: dsv.visible-width;
-                content-height: inner.preferred-height;
+            Rectangle {
                 preferred-height: inner.preferred-height;
-                inner := Sections {
-                    width: dsv.visible-width - Theme.s1;
-                    sections: dialog.sections;
+                dsv := ScrollView {
+                    width: parent.width - dbar.width;
+                    x: 0;
+                    vertical-scrollbar-policy: always-off;
+                    content-width: dsv.visible-width;
+                    content-height: inner.preferred-height;
+                    inner := Sections {
+                        width: dsv.visible-width - Theme.s1;
+                        sections: dialog.sections;
+                    }
+                }
+                dbar := VBar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    offset <=> dsv.content-y;
+                    total: dsv.content-height;
+                    view: dsv.visible-height;
+                    aid: dialog.id;
                 }
             }
         }

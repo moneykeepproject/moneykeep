@@ -55,6 +55,8 @@ pub enum Role {
     ColumnHeader,
     Slider,
     ProgressIndicator,
+    ScrollBar,
+    TitleBar,
     Unknown,
 }
 
@@ -81,6 +83,8 @@ fn role_of_tag(tag: &str) -> Role {
         "header" => Role::ColumnHeader,
         "slider" => Role::Slider,
         "progress" => Role::ProgressIndicator,
+        "scrollbar" => Role::ScrollBar,
+        "titlebar" => Role::TitleBar,
         _ => Role::Unknown,
     }
 }
@@ -263,6 +267,31 @@ pub struct Pos2 {
 
 impl Pos2 {
     pub const ZERO: Pos2 = Pos2 { x: 0.0, y: 0.0 };
+    pub fn to_vec2(self) -> Vec2 {
+        vec2(self.x, self.y)
+    }
+}
+
+impl Vec2 {
+    pub fn to_pos2(self) -> Pos2 {
+        pos2(self.x, self.y)
+    }
+}
+
+impl std::ops::Add<Vec2> for Pos2 {
+    type Output = Pos2;
+    #[allow(clippy::float_arithmetic)]
+    fn add(self, v: Vec2) -> Pos2 {
+        pos2(self.x + v.x, self.y + v.y)
+    }
+}
+
+impl std::ops::Div<f32> for Vec2 {
+    type Output = Vec2;
+    #[allow(clippy::float_arithmetic)]
+    fn div(self, d: f32) -> Vec2 {
+        vec2(self.x / d, self.y / d)
+    }
 }
 
 /// A size in logical pixels.
@@ -323,6 +352,9 @@ impl Rect {
             (self.min.x + self.max.x) / 2.0,
             (self.min.y + self.max.y) / 2.0,
         )
+    }
+    pub fn shrink(&self, by: f32) -> Rect {
+        self.expand(-by)
     }
     pub fn expand(&self, by: f32) -> Rect {
         Rect {
@@ -620,6 +652,65 @@ impl Harness {
         });
     }
 
+    /// Press the left button at `p` (a drag starts).
+    pub fn drag_at(&mut self, p: Pos2) {
+        let p = LogicalPosition::new(p.x, p.y);
+        self.dispatch(WindowEvent::PointerMoved { position: p });
+        self.dispatch(WindowEvent::PointerPressed {
+            position: p,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    /// Release the left button at `p` (a drag ends).
+    pub fn drop_at(&mut self, p: Pos2) {
+        let p = LogicalPosition::new(p.x, p.y);
+        self.dispatch(WindowEvent::PointerMoved { position: p });
+        self.dispatch(WindowEvent::PointerReleased {
+            position: p,
+            button: PointerEventButton::Left,
+        });
+    }
+
+    /// Move the pointer out of the window.
+    pub fn remove_cursor(&mut self) {
+        self.dispatch(WindowEvent::PointerExited);
+    }
+
+    /// The window's scale factor (the text size: 1.5 at 150 %).
+    pub fn zoom(&self) -> f32 {
+        self.window().scale_factor()
+    }
+
+    /// The window's content area in logical pixels.
+    pub fn window_rect(&self) -> Rect {
+        let s = self.size();
+        Rect::from_min_size(Pos2::ZERO, s)
+    }
+
+    /// A theme colour as 0xRRGGBB (the window's `Theme` global): `scroll-track`,
+    /// `scroll-handle`, `page`, `surface`, `accent`.
+    pub fn theme_color(&self, name: &str) -> u32 {
+        use crate::sl::Theme;
+        use slint::ComponentHandle;
+        let t = self.views.window().global::<Theme>();
+        let c = match name {
+            "scroll-track" => t.get_scroll_track(),
+            "scroll-handle" => t.get_scroll_handle(),
+            "page" => t.get_page(),
+            "surface" => t.get_surface(),
+            _ => t.get_accent(),
+        };
+        (u32::from(c.red()) << 16) | (u32::from(c.green()) << 8) | u32::from(c.blue())
+    }
+
+    /// Whether the window shows the dark theme.
+    pub fn is_dark(&self) -> bool {
+        use crate::sl::Theme;
+        use slint::ComponentHandle;
+        self.views.window().global::<Theme>().get_dark()
+    }
+
     /// Click at `p`.
     pub fn click_at(&mut self, p: Pos2) {
         let p = LogicalPosition::new(p.x, p.y);
@@ -637,6 +728,22 @@ impl Harness {
     // ----- queries -----------------------------------------------------------------
 
     /// Every element with an accessible name or an accessibility id, once each.
+    /// An estimate of a text's natural width at `size` pixels (half an em per
+    /// character, a little over the interface font's average).
+    #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+    pub fn text_width(&self, text: &str, size: f32) -> f32 {
+        text.chars().count() as f32 * size * 0.5
+    }
+
+    /// The date-format guide drawn in the focused field ("" when none shows).
+    pub fn date_guide(&self) -> String {
+        self.nodes()
+            .into_iter()
+            .find(|n| n.tag == "guide" && !n.label.is_empty())
+            .map(|n| n.label.clone())
+            .unwrap_or_default()
+    }
+
     pub fn nodes(&self) -> Vec<Node<'_>> {
         if self.cache.borrow().is_none() {
             let found = self.find();

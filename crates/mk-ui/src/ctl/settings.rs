@@ -297,7 +297,7 @@ fn reset_display(app: &mut App) {
     app.pane.pinned = false;
     app.pane.open = false;
     app.pane.group = None;
-    app.config.calculator = crate::CalculatorConfig::default();
+    app.reset_calculator();
     app.emit(AppEvent::ConfigChanged);
 }
 

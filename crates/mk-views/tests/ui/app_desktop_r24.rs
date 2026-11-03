@@ -5,7 +5,6 @@
 use crate::common::*;
 use mk_views::testing::Key;
 use mk_views::testing::{Role, Toggled};
-use mk_ui::ctl::App;
 use mk_ui::{AppEvent, UserConfig};
 use serde_json::json;
 

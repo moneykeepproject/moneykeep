@@ -42,7 +42,7 @@ component Field inherits VerticalLayout {
         enabled: item.enabled;
         input-type: item.kind == K.password ? InputType.password : InputType.text;
         horizontal-alignment: item.align == 2 ? right : item.align == 1 ? center : left;
-        accessible-label: item.label != "" ? item.label : item.text;
+        accessible-label: item.label;
         accessible-id: (item.kind == K.password ? "password|" : "input|") + item.id;
         accessible-description: item.desc;
         edited(t) => { Act.act(item.id, E.edit, t); }
@@ -53,6 +53,27 @@ component Field inherits VerticalLayout {
                 if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
             }
             reject
+        }
+    }
+    // A date field's format guide: the rest of the pattern, greyed, right after
+    // the typed text while the field has focus (`text` carries it for fields).
+    measure := Text {
+        text: le.text;
+        visible: false;
+        height: 0px;
+        accessible-role: none;
+    }
+    if item.text != "" && le.has-focus && item.kind == K.field: Rectangle {
+        height: 0px;
+        guide := Text {
+            x: 11px + measure.preferred-width;
+            y: -le.height / 2 - 2px - self.preferred-height / 2;
+            visible: self.x + self.preferred-width < le.width - 8px;
+            text: item.text;
+            color: Theme.text-secondary;
+            accessible-role: none;
+            accessible-id: "guide|" + item.id;
+            accessible-label: self.visible ? item.text : "";
         }
     }
     if item.error != "": Text {

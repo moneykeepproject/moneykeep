@@ -405,8 +405,14 @@ pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String) -> super::u
         Err(m) if !text.trim().is_empty() => Some(m),
         _ => None,
     };
-    ui.hint(pattern).width(140).error(problem);
-    ui.field(name, text)
+    let style = fmt::date_style();
+    // The rest of the pattern after what is typed (the field draws it greyed
+    // while focused; it is never part of the value).
+    let guide = if text.is_empty() { None } else { style.guide(text) }.unwrap_or("").to_owned();
+    ui.hint(pattern.clone()).width(140).error(problem).tip(format!("Date, format {pattern}"));
+    let r = ui.field(name, text);
+    ui.set_last_text(&guide);
+    r
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {

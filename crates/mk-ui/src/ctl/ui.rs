@@ -1547,6 +1547,19 @@ impl Ui {
         resp
     }
 
+    /// The pending action on an absolute `id` (an element of the shell that is not
+    /// an item, such as the pane's resize grip).
+    pub fn raw(&mut self, id: &str) -> Resp {
+        self.respond(id, true)
+    }
+
+    /// Set the last item's text (a date field's format guide).
+    pub fn set_last_text(&mut self, text: &str) {
+        if let Some(it) = self.last_item() {
+            text.clone_into(&mut it.text);
+        }
+    }
+
     fn last_item(&mut self) -> Option<&mut Item> {
         if self.in_toolbar {
             return self.toolbar_items().last_mut();

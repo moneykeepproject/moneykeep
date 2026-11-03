@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::App;
+use super::{App, AppEvent};
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array};
 use crate::views::home::{GROUPS, first_amount, group_of, members_where};
@@ -20,8 +20,8 @@ const HOVER_OPEN_SECS: f64 = 3.0;
 /// Seconds after the pointer leaves an unpinned pane before it closes.
 const AUTO_CLOSE_SECS: f64 = 1.0;
 /// Default and smallest pane widths in pixels.
-const DEFAULT_WIDTH: i32 = 280;
-const MIN_WIDTH: i32 = 180;
+const DEFAULT_WIDTH: i32 = 260;
+const MIN_WIDTH: i32 = 160;
 
 fn tab_of(name: &str) -> Tab {
     if name == "Dashboards" {
@@ -381,6 +381,16 @@ fn account_line(app: &mut App, ui: &mut Ui, a: &Value, balances: &[(String, Stri
 pub(crate) fn pane(app: &mut App, ui: &mut Ui) {
     if !app.pane.open {
         return;
+    }
+    // The pane's right edge is dragged: "w:<px>" while dragging, "done" at the end.
+    if let Some(k) = ui.raw("pane-resize").key {
+        ui.consume();
+        if let Some(w) = k.strip_prefix("w:").and_then(|w| w.parse::<i32>().ok()) {
+            let max = (app.window_width / 2).max(MIN_WIDTH);
+            app.config.panels.sidebar = u32::try_from(w.clamp(MIN_WIDTH, max)).ok();
+        } else if k == "done" {
+            app.emit(AppEvent::ConfigChanged);
+        }
     }
     ui.title(tab_name(app.pane.group));
     let pinned = app.pane.pinned;

@@ -4,7 +4,6 @@
 
 use crate::common::*;
 use mk_views::testing::Key;
-use mk_ui::ctl::App;
 use mk_ui::{AppEvent, UserConfig};
 use serde_json::json;
 
@@ -175,7 +174,7 @@ fn app_desktop_at121_format_guide() {
     assert_eq!(value(&h, "New date"), "");
     let node = h.get_by_label("New date");
     assert_eq!(
-        node.accesskit_node().placeholder(),
+        node.accesskit_node().placeholder().as_deref(),
         Some("MM-DD-YYYY"),
         "greyed pattern"
     );
@@ -185,18 +184,12 @@ fn app_desktop_at121_format_guide() {
     );
     h.get_by_label("New date").type_text("10-2");
     h.run();
-    let guide: Option<String> = h
-        .ctx
-        .data(|d| d.get_temp(mk_gui::Id::unique("mk-date-guide")));
-    assert_eq!(guide.as_deref(), Some("D-YYYY"));
+    assert_eq!(h.date_guide(), "D-YYYY");
     assert_eq!(value(&h, "New date"), "10-2", "the guide is not the value");
     // Text that no longer fits the pattern hides the guide.
     h.get_by_label("New date").type_text("x");
     h.run();
-    let guide: Option<String> = h
-        .ctx
-        .data(|d| d.get_temp(mk_gui::Id::unique("mk-date-guide")));
-    assert_eq!(guide.as_deref(), Some(""));
+    assert_eq!(h.date_guide(), "");
 }
 
 #[test]
@@ -231,17 +224,8 @@ fn app_desktop_at123_long_dates_fit_at_200_percent() {
     let node = h.get_by_label("September 30, 2026");
     // Node rects and text layout are both in points.
     let shown = node.rect().width();
-    let font = mk_gui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let font: mk_gui::FontId = font;
-    let needed = h.ctx.fonts_mut(|f| {
-        f.layout_no_wrap(
-            "September 30, 2026".to_owned(),
-            font,
-            mk_gui::Color32::WHITE,
-        )
-        .size()
-        .x
-    });
+    // The text's natural width at 200 % (the testing backend's fixed metrics).
+    let needed = h.text_width("September 30, 2026", 14.0 * 2.0);
     assert!(
         shown + 0.5 >= needed,
         "the date is clipped: {shown} shown of {needed}"

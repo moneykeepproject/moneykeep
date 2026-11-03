@@ -23,16 +23,19 @@ mod inv_import;
 mod lists;
 mod period_table;
 mod popup;
+mod purchases;
 mod rail;
 mod reconcile;
 mod register;
 mod reports;
+mod sales;
 mod scheduled;
 mod scheduled_hooks;
 mod security;
 mod settings;
 mod shell;
 mod start;
+mod statements;
 mod tags;
 pub(crate) mod util;
 
@@ -79,6 +82,8 @@ pub struct CalcVm {
     pub open: bool,
     pub display: String,
     pub expression: String,
+    /// The display holds an error message (not a number).
+    pub error: bool,
     pub x: i32,
     pub y: i32,
     pub pinned: bool,
@@ -159,11 +164,15 @@ pub struct App {
     pub(crate) reports: reports::ReportsState,
     pub(crate) dash: dashboard::DashState,
     pub(crate) budget: budget::BudgetState,
+    pub(crate) sales: sales::SalesState,
+    pub(crate) purchases: purchases::PurchasesState,
+    pub(crate) statements: statements::StatementsState,
     /// Expenses: open on the Inbox tab; open a new expense (from a shortcut).
     pub(crate) expenses_tab_inbox: bool,
     pub(crate) expenses_new: bool,
-    /// Window width in logical pixels (chart geometry).
+    /// Window size in logical pixels (chart geometry, the calculator's place).
     pub(crate) window_width: i32,
+    pub(crate) window_height: i32,
     /// Feature modules on, per generation.
     modules: (u64, HashMap<String, bool>),
     pub(crate) iif: iif::IifState,
@@ -239,9 +248,13 @@ impl App {
             reports: reports::ReportsState::default(),
             dash: dashboard::DashState::default(),
             budget: budget::BudgetState::default(),
+            sales: sales::SalesState::default(),
+            purchases: purchases::PurchasesState::default(),
+            statements: statements::StatementsState::default(),
             expenses_tab_inbox: false,
             expenses_new: false,
             window_width: 1400,
+            window_height: 900,
             modules: (u64::MAX, HashMap::new()),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
@@ -316,6 +329,11 @@ impl App {
     /// Tell the controller the window's width in logical pixels.
     pub fn set_window_width(&mut self, width: i32) {
         self.window_width = width.max(320);
+    }
+
+    /// Tell the controller the window's height in logical pixels.
+    pub fn set_window_height(&mut self, height: i32) {
+        self.window_height = height.max(240);
     }
 
     /// The width a chart gets in the main area beside a side list of `side` pixels.
@@ -850,6 +868,9 @@ impl App {
             Ev::Edit if self.all_selected.as_deref() == Some(id) => self.all_selected = None,
             _ => {}
         }
+        if self.calc_act(id, value) {
+            return;
+        }
         self.pass(Some(Action::new(id, ev, value)));
     }
 
@@ -858,6 +879,9 @@ impl App {
     pub fn key(&mut self, item: &str, name: &str) -> bool {
         if name.is_empty() {
             return false;
+        }
+        if item == "calc/display" {
+            return self.calc_key(name) || self.shortcut(name);
         }
         if item.is_empty() && self.shortcut(name) {
             return true;
@@ -883,6 +907,13 @@ impl App {
     /// Note user input (for the idle lock).
     pub fn note_input(&mut self) {
         self.security.last_input = Some(self.now);
+    }
+
+    /// Tests: pretend `by` passed without input (the idle lock's clock).
+    #[allow(clippy::float_arithmetic)]
+    pub fn advance_clock_for_tests(&mut self, by: std::time::Duration) {
+        let last = self.security.last_input.unwrap_or(self.now);
+        self.security.last_input = Some(last - by.as_secs_f64());
     }
 
     /// Persist debounced config changes (panel widths) after a short pause.
@@ -968,6 +999,7 @@ impl App {
             scroll_width: self.scroll_bar_width(),
         };
         vm.focus_root = self.focus_root;
+        vm.calc = self.calc_vm();
         (vm, used)
     }
 

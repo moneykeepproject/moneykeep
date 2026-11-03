@@ -180,6 +180,11 @@ impl Views {
                     if width > 0 {
                         app.set_window_width(width);
                     }
+                    #[allow(clippy::float_arithmetic, clippy::cast_possible_truncation)]
+                    let height = (win.size().height as f32 / scale) as i32;
+                    if height > 0 {
+                        app.set_window_height(height);
+                    }
                     Some((app.vm(), page_key(&app)))
                 }
                 Err(_) => None,
@@ -222,6 +227,16 @@ impl Views {
             w.set_pane_open(false);
         }
         w.set_calc_open(vm.calc.open);
+        #[allow(clippy::cast_precision_loss)]
+        w.set_calc(sl::CalcVm {
+            display: vm.calc.display.as_str().into(),
+            expression: vm.calc.expression.as_str().into(),
+            error: vm.calc.error,
+            x: vm.calc.x as f32,
+            y: vm.calc.y as f32,
+            pinned: vm.calc.pinned,
+            focus: vm.calc.focus,
+        });
         if c.last.as_ref().map(|l| &l.display) != Some(&vm.display) {
             w.set_theme_choice(vm.display.theme);
             w.set_ui_font(vm.display.ui_font.clone().unwrap_or_default().into());

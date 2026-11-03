@@ -12,7 +12,8 @@
 use crate::common::*;
 use mk_views::testing::Role;
 use mk_views::testing::{Key, Modifiers, pos2};
-use mk_ui::{AccountsPaneConfig, App, AppEvent, UserConfig};
+use mk_ui::ctl::App;
+use mk_ui::{AccountsPaneConfig, AppEvent, UserConfig};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -432,7 +433,7 @@ fn app_desktop_at136_reset_display_settings() {
     click(&mut h, "Display");
     click(&mut h, "Reset display settings");
     h.run();
-    let c = &h.state().config;
+    let c = h.state().config.clone();
     assert_eq!(c.accounts_pane, AccountsPaneConfig::default());
     assert_eq!(c.panels.sidebar, None);
     assert!(!listed(&h, "Liabilities:Visa"), "closed");
@@ -458,7 +459,7 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
     }
     h.run();
     // Node rects are in points: at 200 % the window is 700×450 points.
-    let window = h.ctx.content_rect();
+    let window = h.window_rect();
     assert!((window.width() - 700.0).abs() < 1.0, "{window:?}");
     let rail = rail_right(&h);
     // Rail tabs: inside the window and the rail, none overlapping another.

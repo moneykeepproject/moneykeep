@@ -13,6 +13,31 @@ import { CalculatorView, CalcVm } from "calculator.slint";
 
 export { Theme, Act, Overlay, ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, CalcVm }
 
+
+// The pane's right edge: dragging it sets the pane's width.
+component PaneGrip inherits Rectangle {
+    in property <length> current;
+    x: current - 4px;
+    width: 8px;
+    accessible-role: none;
+    ta := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                Act.act("pane-resize", E.key, "w:" + Math.round((current + self.mouse-x - self.pressed-x) / 1px));
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up { Act.act("pane-resize", E.key, "done"); }
+        }
+    }
+    Rectangle {
+        x: 3px;
+        width: 2px;
+        background: ta.has-hover || ta.pressed ? Theme.accent : transparent;
+    }
+}
+
 // The pane's content (shared by its pinned and sliding forms).
 component PaneContent inherits VerticalLayout {
 in property <string> pane-title;
@@ -225,6 +250,7 @@ export component AppWindow inherits Window {
                         width: 1px;
                         background: Theme.border;
                     }
+                    PaneGrip { current: pane-width; }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
@@ -244,6 +270,7 @@ export component AppWindow inherits Window {
                         drop-shadow-color: Theme.shadow;
                         animate x { duration: Theme.normal; easing: ease-out; }
                         if slide.visible: PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
+                        if slide.shown: PaneGrip { current: pane-width; }
                     }
                 }
             }

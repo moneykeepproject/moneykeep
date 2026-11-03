@@ -11,17 +11,22 @@ pub mod ui;
 
 mod about;
 mod accounts;
+mod budget;
 mod calculator;
+mod charts;
+mod dashboard;
 mod form;
 mod history;
 mod iif;
 mod import;
 mod inv_import;
 mod lists;
+mod period_table;
 mod popup;
 mod rail;
 mod reconcile;
 mod register;
+mod reports;
 mod scheduled;
 mod scheduled_hooks;
 mod security;
@@ -151,6 +156,16 @@ pub struct App {
     pub(crate) import: import::ImportState,
     pub(crate) accounts: accounts::AccountsState,
     pub(crate) scheduled: scheduled::ScheduledState,
+    pub(crate) reports: reports::ReportsState,
+    pub(crate) dash: dashboard::DashState,
+    pub(crate) budget: budget::BudgetState,
+    /// Expenses: open on the Inbox tab; open a new expense (from a shortcut).
+    pub(crate) expenses_tab_inbox: bool,
+    pub(crate) expenses_new: bool,
+    /// Window width in logical pixels (chart geometry).
+    pub(crate) window_width: i32,
+    /// Feature modules on, per generation.
+    modules: (u64, HashMap<String, bool>),
     pub(crate) iif: iif::IifState,
     pub(crate) lists: lists::Lists,
 }
@@ -221,6 +236,13 @@ impl App {
             import: import::ImportState::default(),
             accounts: accounts::AccountsState::default(),
             scheduled: scheduled::ScheduledState::default(),
+            reports: reports::ReportsState::default(),
+            dash: dashboard::DashState::default(),
+            budget: budget::BudgetState::default(),
+            expenses_tab_inbox: false,
+            expenses_new: false,
+            window_width: 1400,
+            modules: (u64::MAX, HashMap::new()),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
         };
@@ -276,10 +298,30 @@ impl App {
 
     /// Whether a feature module is on.
     pub(crate) fn module_on(&mut self, module: &str) -> bool {
-        self.backend
+        if self.modules.0 != self.generation {
+            self.modules = (self.generation, HashMap::new());
+        }
+        if let Some(on) = self.modules.1.get(module) {
+            return *on;
+        }
+        let on = self
+            .backend
             .invoke("setting.get", json!({"module": module, "key": "enabled"}))
             .ok()
-            .is_some_and(|v| v.at("value").as_bool() == Some(true))
+            .is_some_and(|v| v.at("value").as_bool() == Some(true));
+        self.modules.1.insert(module.to_owned(), on);
+        on
+    }
+
+    /// Tell the controller the window's width in logical pixels.
+    pub fn set_window_width(&mut self, width: i32) {
+        self.window_width = width.max(320);
+    }
+
+    /// The width a chart gets in the main area beside a side list of `side` pixels.
+    pub(crate) fn chart_width(&self, side: i32) -> i32 {
+        let side = if side > 0 { side + 16 } else { 0 };
+        (self.window_width - 64 - 48 - 32 - side).max(240)
     }
 
     /// Events for the app shell since the last call.

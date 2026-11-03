@@ -57,7 +57,11 @@ export global Theme {
     out property <color> shadow: dark ? #00000080 : #0000002a;
 
     // Series colours for charts.
+    // Negative indices: -2 grid lines, -3 muted marks, -4 the text colour.
     public pure function series(i: int) -> color {
+        if i == -2 { return border; }
+        if i == -3 { return text-secondary; }
+        if i == -4 { return text; }
         if Math.mod(i, 8) == 0 { return dark ? #4FB3AE : #0F5E5C; }
         if Math.mod(i, 8) == 1 { return dark ? #f2a65a : #c26a14; }
         if Math.mod(i, 8) == 2 { return dark ? #8fa8f0 : #3956b8; }

@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay } from "widgets.slint";
+import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark } from "widgets.slint";
 // @leaf-import
 
 // Hover text: show the description of whatever the pointer rests on.
@@ -297,8 +297,8 @@ component MenuButton inherits Rectangle {
         }
     }
     lay := HorizontalLayout {
-        padding-left: Theme.s3;
-        padding-right: Theme.s2;
+        padding-left: item.text != "" ? Theme.s3 : Theme.s1;
+        padding-right: item.text != "" ? Theme.s2 : Theme.s1;
         spacing: Theme.s1;
         if item.icon != "": Icon { name: item.icon; y: (parent.height - self.height) / 2; }
         if item.text != "": Text {
@@ -308,7 +308,8 @@ component MenuButton inherits Rectangle {
             font-size: Theme.body-size;
             accessible-role: none;
         }
-        Icon { name: "chevron-small"; width: 12px; height: 12px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; }
+        // An icon-only menu (⋯) needs no chevron.
+        if item.text != "": Icon { name: "chevron-small"; width: 12px; height: 12px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; }
     }
     ta := TouchArea {
         enabled: item.enabled;
@@ -403,6 +404,9 @@ export component ChartView inherits VerticalLayout {
             viewbox-y: 0;
             viewbox-width: 1000;
             viewbox-height: 1000;
+            // Stretch the 0–1000 box to the chart (the controller laid it out
+            // for this aspect).
+            fit: fill;
             commands: p.commands;
             fill: p.series-fill ? Theme.series(p.series) : p.fill;
             stroke: p.series-stroke ? Theme.series(p.series) : p.stroke;
@@ -419,6 +423,12 @@ export component ChartView inherits VerticalLayout {
             accessible-label: l.text;
         }
     }
+    if chart.note != "": Text {
+        height: 1px;
+        text: "";
+        accessible-role: text;
+        accessible-label: chart.note;
+    }
     if chart.legend.length > 0: HorizontalLayout {
         spacing: Theme.s3;
         alignment: start;
@@ -429,13 +439,15 @@ export component ChartView inherits VerticalLayout {
                 height: 10px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 2px;
-                background: entry.series >= 0 ? Theme.series(entry.series) : entry.color;
+                background: entry.series != -1 ? Theme.series(entry.series) : entry.color;
             }
             Text {
                 text: entry.text;
                 color: Theme.text-secondary;
                 font-size: Theme.caption-size;
                 vertical-alignment: center;
+                // The chart's description already names the series.
+                accessible-role: none;
             }
         }
     }
@@ -621,9 +633,20 @@ export component ItemView inherits VerticalLayout {
             accessible-role: none;
         }
     }
-    if item.kind == K.button || item.kind == K.primary: Button {
+    if item.kind == K.primary: PrimaryButton {
         text: item.text;
-        primary: item.kind == K.primary;
+        enabled: item.enabled;
+        min-width: item.width > 0 ? item.width : 0px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        has-icon: item.icon != "";
+        icon: item.icon != "" ? Icons.get(item.icon) : @image-url("");
+        name: name;
+        aid: "button|" + item.id;
+        tip: item.desc;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.button: Button {
+        text: item.text;
         enabled: item.enabled;
         checkable: false;
         min-width: item.width > 0 ? item.width : 0px;
@@ -647,20 +670,15 @@ export component ItemView inherits VerticalLayout {
     if item.kind == K.field || item.kind == K.password: Field { item: item; }
     if item.kind == K.suggest: SuggestField { item: item; }
     if item.kind == K.multiline: MultiField { item: item; }
-    if item.kind == K.check: CheckBox {
-        property <bool> model-checked: item.checked;
+    if item.kind == K.check: CheckMark {
+        // The controller decides; the box shows its answer.
         text: item.text;
         checked: item.checked;
         enabled: item.enabled;
-        accessible-label: name;
-        accessible-id: "check|" + item.id;
-        accessible-description: item.desc;
-        changed model-checked => { if self.checked != self.model-checked { self.checked = self.model-checked; } }
-        toggled => {
-            // The controller decides; put the box back until it answers.
-            self.checked = !self.checked;
-            Act.act(item.id, E.click, "");
-        }
+        name: name;
+        aid: "check|" + item.id;
+        tip: item.desc;
+        toggled => { Act.act(item.id, E.click, ""); }
     }
     if item.kind == K.switch: Switch {
         property <bool> model-checked: item.checked;
@@ -755,11 +773,35 @@ export component ItemView inherits VerticalLayout {
         min-width: item.width;
         horizontal-stretch: 1;
     }
-    if item.kind == K.progress && item.number >= 0: ProgressIndicator {
-        min-width: item.width > 0 ? item.width : 160px;
-        progress: item.number / 100;
+    if item.kind == K.progress && item.number >= 0: Rectangle {
+        min-width: item.width > 0 ? item.width : 96px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        min-height: 20px;
+        accessible-role: progress-indicator;
         accessible-label: name;
+        accessible-description: item.desc;
+        accessible-value: item.number + "%";
         accessible-id: "progress|" + item.id;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.surface-alt;
+            border-width: 1px;
+            border-color: Theme.border;
+            Rectangle {
+                x: 0;
+                width: parent.width * min(100, max(0, item.number)) / 100;
+                border-radius: 4px;
+                background: item.tone == 6 ? Theme.tone(6) : Theme.accent;
+                animate width { duration: Theme.normal; }
+            }
+        }
+        if item.desc != "": TipArea {
+            tip: item.desc;
+            anchor-x: parent.absolute-position.x;
+            anchor-y: parent.absolute-position.y + parent.height + 4px;
+        }
     }
     if item.kind == K.progress && item.number < 0: Spinner {
         indeterminate: true;

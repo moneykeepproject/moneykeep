@@ -127,6 +127,8 @@ pub struct Chart {
     pub height: i32,
     /// Legend entries.
     pub legend: Vec<LegendEntry>,
+    /// An accessible note read with the chart (the axis ticks).
+    pub note: String,
 }
 
 /// A legend entry: a series colour (or a colour of its own) and its text.
@@ -326,6 +328,8 @@ pub struct Column {
     pub id: String,
     /// Share of the spare width for a column without a width (0 counts as 1).
     pub weight: i32,
+    /// A second, smaller line above the title (period tables: the year).
+    pub over: String,
 }
 
 /// A block of rows.
@@ -355,6 +359,11 @@ pub struct Section {
     pub scroll_serial: i32,
     /// Row height in pixels for windowed tables.
     pub row_height: i32,
+    /// Period tables: 0 an ordinary table; 1 the first column stays put while the
+    /// others scroll sideways; 2 the last column (Total) stays put too.
+    pub frozen: i32,
+    /// Drawn without a card of its own (inside a dashboard block).
+    pub flat: bool,
 }
 
 /// A dialog (modal window over the page).
@@ -382,7 +391,36 @@ pub struct Page {
     pub dialogs: Vec<Dialog>,
     /// Scroll the content (false for pages holding their own scrolling table).
     pub scroll: bool,
+    /// Dashboard blocks on a snap grid, after the sections.
+    pub board: Vec<Block>,
+    /// The board is being edited (blocks drag and resize).
+    pub board_edit: bool,
 }
+
+/// A dashboard block: a cell on the grid (columns of [`BOARD_COLUMNS`], rows of
+/// [`BOARD_ROW`] pixels), a title bar with items, and its own sections.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Block {
+    /// Action id of the title bar (drag handle, keyboard moves).
+    pub id: String,
+    pub title: String,
+    /// The title opens something (a click on it acts on `id`).
+    pub title_link: bool,
+    /// Items at the right of the title bar.
+    pub head: Vec<Item>,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Where a dragged or resized block would land.
+    pub ghost: Option<(i32, i32, i32, i32)>,
+    pub sections: Vec<Section>,
+}
+
+/// Board grid columns.
+pub const BOARD_COLUMNS: i32 = 12;
+/// Board row height in pixels (about four text lines).
+pub const BOARD_ROW: i32 = 96;
 
 /// What the user did to an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,6 +529,7 @@ enum Target {
     Main,
     Side,
     Dialog(usize),
+    Block(usize),
 }
 
 /// Builds a page and answers the pending action.
@@ -590,6 +629,20 @@ impl Ui {
                 Some(d) => &mut d.sections,
                 None => &mut self.page.sections,
             },
+            Target::Block(i) => match self.page.board.get_mut(i) {
+                Some(b) => &mut b.sections,
+                None => &mut self.page.sections,
+            },
+        }
+    }
+
+    fn toolbar_items(&mut self) -> &mut Vec<Item> {
+        match self.target {
+            Target::Block(i) if i < self.page.board.len() => match self.page.board.get_mut(i) {
+                Some(b) => &mut b.head,
+                None => &mut self.page.toolbar,
+            },
+            _ => &mut self.page.toolbar,
         }
     }
 
@@ -642,11 +695,13 @@ impl Ui {
     pub fn begin_section(&mut self, kind: SectionKind, title: &str) -> usize {
         self.end_row();
         let id = self.make_id(&format!("section:{title}"));
+        let flat = matches!(self.target, Target::Block(_));
         self.sections().push(Section {
             kind,
             id,
             title: title.to_owned(),
             open: true,
+            flat,
             ..Section::default()
         });
         let n = self.sections().len().saturating_sub(1);
@@ -822,6 +877,30 @@ impl Ui {
         r
     }
 
+    /// A table whose first column (and, with `total`, last column) stays put while
+    /// the period columns between scroll sideways when they do not fit.
+    pub fn period_table<R>(
+        &mut self,
+        title: &str,
+        columns: Vec<Column>,
+        total: bool,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        self.begin_section(SectionKind::Table, title);
+        if let Some(s) = self.section_mut() {
+            // The scrolling part's width rides in `row_height` (periods plus gaps).
+            let end = if total { columns.len().saturating_sub(1) } else { columns.len() };
+            let periods = columns.get(1..end).unwrap_or(&[]);
+            let gaps = i32::try_from(periods.len().saturating_sub(1)).unwrap_or(0) * 12;
+            s.row_height = periods.iter().map(|c| c.width).sum::<i32>() + gaps;
+            s.columns = columns;
+            s.frozen = if total { 2 } else { 1 };
+        }
+        let r = f(self);
+        self.end_section();
+        r
+    }
+
     /// Make the current table windowed: `total` rows, of which `rows` hold the
     /// ones from `first`; ask to scroll to `scroll` (row, serial).
     pub fn window(&mut self, total: usize, first: usize, scroll: (i32, i32), row_height: i32) {
@@ -963,6 +1042,52 @@ impl Ui {
         self.target = t;
         self.section = s;
         r
+    }
+
+    /// A dashboard block at `cell` (x, y, w, h in grid cells). Inside, `toolbar`
+    /// fills the title bar's right side and everything else the body.
+    pub fn block<R>(
+        &mut self,
+        key: &str,
+        title: &str,
+        cell: (i32, i32, i32, i32),
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> (Resp, R) {
+        self.end_row();
+        let (t, s) = (self.target, self.section);
+        let id = self.make_id(&format!("block:{key}"));
+        let resp = self.respond(&id, true);
+        self.page.board.push(Block {
+            id,
+            title: title.to_owned(),
+            x: cell.0,
+            y: cell.1,
+            w: cell.2,
+            h: cell.3,
+            ..Block::default()
+        });
+        self.target = Target::Block(self.page.board.len().saturating_sub(1));
+        self.section = None;
+        self.scope.push(format!("block:{key}"));
+        let r = f(self);
+        self.scope.pop();
+        self.end_row();
+        self.target = t;
+        self.section = s;
+        (resp, r)
+    }
+
+    /// The last block: its title opens something; where it would land.
+    pub fn block_extra(&mut self, title_link: bool, ghost: Option<(i32, i32, i32, i32)>) {
+        if let Some(b) = self.page.board.last_mut() {
+            b.title_link = title_link;
+            b.ghost = ghost;
+        }
+    }
+
+    /// The board is in edit mode.
+    pub fn board_edit(&mut self, on: bool) {
+        self.page.board_edit = on;
     }
 
     /// Name the current dialog's × button (default "Close dialog").
@@ -1222,7 +1347,7 @@ impl Ui {
             item.select = *serial;
         }
         if self.in_toolbar {
-            self.page.toolbar.push(item);
+            self.toolbar_items().push(item);
             return resp;
         }
         match &mut self.row {
@@ -1424,7 +1549,7 @@ impl Ui {
 
     fn last_item(&mut self) -> Option<&mut Item> {
         if self.in_toolbar {
-            return self.page.toolbar.last_mut();
+            return self.toolbar_items().last_mut();
         }
         if self.row.is_some() {
             return self.row.as_mut().and_then(|r| r.items.last_mut());

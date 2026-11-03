@@ -1099,6 +1099,9 @@ fn app_desktop_at28_reconcile_start_without_statement_has_no_or_line() {
 #[test]
 fn app_desktop_at29_accounts_view_kinds_and_balances() {
     let (mut h, _book) = harness_with_chart();
+    // Tall enough that every account group is on screen (queries see only what
+    // is drawn).
+    h.set_size(vec2(1400.0, 2400.0));
     opening(&mut h, "1000.00");
     spend(&mut h, "2026-10-03", "Shop", "42.50");
     click(&mut h, "Accounts");

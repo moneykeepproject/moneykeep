@@ -221,6 +221,140 @@ export component ChipCheck inherits Chip {
     accessible-role: checkbox;
 }
 
+
+// The primary action button in the accent colour (the brand teal, not the
+// platform accent).
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <string> aid;
+    in property <string> tip;
+    callback clicked();
+    min-height: Theme.control-height;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    border-radius: Theme.radius-small;
+    background: !enabled ? Theme.border : ta.pressed ? Theme.accent.darker(0.25) : ta.has-hover ? Theme.accent.darker(0.12) : Theme.accent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    fs := FocusScope {
+        enabled: enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: -3px; y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.radius-small + 3px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+    lay := HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s4;
+        spacing: Theme.s1;
+        alignment: center;
+        if has-icon: Image {
+            source: icon;
+            colorize: Theme.on-accent;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: none;
+        }
+        Text {
+            text: root.text;
+            color: enabled ? Theme.on-accent : Theme.text-secondary;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+}
+
+// A check box in the brand style.
+export component CheckMark inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <string> aid;
+    in property <string> tip;
+    callback toggled();
+    min-height: 24px;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    accessible-role: checkbox;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { if enabled { toggled(); } }
+    fs := FocusScope {
+        enabled: enabled;
+        key-pressed(e) => {
+            if e.text == " " { toggled(); return accept; }
+            reject
+        }
+    }
+    lay := HorizontalLayout {
+        spacing: Theme.s2;
+        box := Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            border-width: checked ? 0px : 1.5px;
+            border-color: fs.has-focus ? Theme.focus : ta.has-hover ? Theme.text-secondary : Theme.border.darker(0.2);
+            background: !enabled ? Theme.border : checked ? Theme.accent : Theme.surface;
+            animate background { duration: Theme.quick; }
+            if checked: Icon {
+                name: "check";
+                tint: Theme.on-accent;
+                width: 14px;
+                height: 14px;
+            }
+            if fs.has-focus: Rectangle {
+                x: -3px; y: -3px;
+                width: parent.width + 6px;
+                height: parent.height + 6px;
+                border-radius: 6px;
+                border-width: 2px;
+                border-color: Theme.focus;
+            }
+        }
+        if text != "": Text {
+            text: root.text;
+            color: enabled ? Theme.text : Theme.text-secondary;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.toggled(); }
+    }
+}
+
 // A text link.
 export component LinkText inherits Rectangle {
     in property <string> text;

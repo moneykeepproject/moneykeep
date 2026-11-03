@@ -6,7 +6,7 @@
 import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator, Spinner, ScrollView, ListView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, K, E, Act, Keys } from "vm.slint";
+import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, BlockVm, K, E, Act, Keys } from "vm.slint";
 import { ItemView, ChartView, Tile } from "item.slint";
 import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay } from "widgets.slint";
 
@@ -190,6 +190,129 @@ component TableHeader inherits Rectangle {
     }
 }
 
+
+// One cell of a period table.
+component PeriodCell inherits Rectangle {
+    in property <ItemVm> it;
+    in property <int> align;
+    height: 28px;
+    ItemView {
+        width: 100%;
+        y: (parent.height - self.height) / 2;
+        item: {
+            kind: it.kind, id: it.id, text: it.text, label: it.label, value: it.value, desc: it.desc,
+            placeholder: it.placeholder, options: it.options, index: it.index, icon: it.icon,
+            checked: it.checked, enabled: it.enabled, tone: it.tone,
+            align: it.align != 0 ? it.align : align,
+            mono: it.mono, bold: it.bold, strike: it.strike, width: it.width, grow: true,
+            focus: it.focus, select: it.select, picture: it.picture, has-picture: it.has-picture,
+            chart: it.chart, number: it.number, minimum: it.minimum, maximum: it.maximum,
+            error: it.error, color: it.color, children: it.children,
+        };
+    }
+}
+
+// A two-line period header: the year (when it changes) over the short label.
+component PeriodHead inherits VerticalLayout {
+    in property <ColumnVm> c;
+    height: 40px;
+    alignment: end;
+    if c.over != "": Text {
+        text: c.over;
+        horizontal-alignment: c.align == 2 ? right : left;
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        accessible-role: text;
+        accessible-label: c.over;
+    }
+    Text {
+        text: c.title;
+        horizontal-alignment: c.align == 2 ? right : left;
+        font-weight: 600;
+        color: Theme.text;
+        accessible-role: text;
+        accessible-label: c.title;
+    }
+}
+
+// A table with one column per period: the name column (and the Total column) stay
+// put; the period columns between scroll sideways when they do not fit.
+component PeriodTable inherits HorizontalLayout {
+    in property <SectionVm> section;
+    property <int> n: section.columns.length;
+    property <int> last: section.frozen == 2 ? n - 1 : n;
+    property <length> mid-w: section.row-height;
+    spacing: Theme.s3;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 120px;
+        alignment: start;
+        if n > 0: PeriodHead { c: section.columns[0]; }
+        for r in section.rows: Rectangle {
+            height: 28px;
+            HorizontalLayout {
+                padding-left: r.indent * 14px;
+                if r.items.length > 0: PeriodCell { it: r.items[0]; align: 0; }
+            }
+        }
+    }
+    sv := ScrollView {
+        property <length> content-w: mid-w;
+        // Room for the scroll view's own gutter, so nothing is clipped when the
+        // periods fit.
+        horizontal-stretch: 0;
+        preferred-width: content-w + 16px;
+        max-width: content-w + 16px;
+        min-width: min(content-w + 16px, 96px);
+        height: 40px + section.rows.length * 28px + (self.content-w > self.visible-width + 1px ? 12px : 0px);
+        content-width: content-w;
+        content-height: 40px + section.rows.length * 28px;
+        VerticalLayout {
+            HorizontalLayout {
+                spacing: Theme.s3;
+                for c[i] in section.columns: Rectangle {
+                    visible: i > 0 && i < last;
+                    width: i > 0 && i < last ? c.width : 0px;
+                    PeriodHead { width: 100%; c: c; }
+                }
+            }
+            for r in section.rows: HorizontalLayout {
+                spacing: Theme.s3;
+                for it[i] in r.items: Rectangle {
+                    visible: i > 0 && i < last;
+                    width: i > 0 && i < last && i < n ? section.columns[i].width : 0px;
+                    PeriodCell { width: 100%; it: it; align: 2; }
+                }
+            }
+        }
+        // Fades at a clipped edge show there is more to scroll to.
+        if -self.content-x > 1px: Rectangle {
+            x: 0; width: 24px; height: 100%;
+            background: @linear-gradient(90deg, Theme.surface 0%, Theme.surface.transparentize(100%) 100%);
+        }
+        if self.content-x + self.content-w > self.visible-width + 1px: Rectangle {
+            x: parent.width - 24px - 12px; width: 24px; height: 100%;
+            background: @linear-gradient(90deg, Theme.surface.transparentize(100%) 0%, Theme.surface 100%);
+        }
+        if self.content-w > self.visible-width + 1px: Text {
+            width: 1px; height: 1px; text: "";
+            accessible-role: text;
+            accessible-label: "Periods scroll sideways";
+        }
+    }
+    if section.frozen == 2 && n > 0: VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: start;
+        width: section.columns[n - 1].width;
+        PeriodHead { c: section.columns[n - 1]; }
+        for r in section.rows: PeriodCell {
+            it: r.items.length >= n ? r.items[n - 1] : r.items[0];
+            visible: r.items.length >= n;
+            align: 2;
+        }
+    }
+}
+
 // A block of rows: plain, card, table, tile grid, folding card or banner.
 export component SectionView inherits VerticalLayout {
     in property <SectionVm> section;
@@ -215,8 +338,12 @@ export component SectionView inherits VerticalLayout {
     }
     if carded: Card {
         min-height: cl.min-height;
+        // Inside a dashboard block the block is the card.
+        background: section.flat ? transparent : Theme.surface;
+        border-width: section.flat ? 0px : 1px;
+        drop-shadow-blur: section.flat ? 0px : 2px;
         cl := VerticalLayout {
-            padding: Theme.s4;
+            padding: section.flat ? 0px : Theme.s4;
             spacing: Theme.s2;
             if section.title != "" && section.kind != 4: Text {
                 text: section.title;
@@ -264,13 +391,14 @@ export component SectionView inherits VerticalLayout {
                 font-size: Theme.caption-size;
                 wrap: word-wrap;
             }
-            if section.kind == 2 && section.columns.length > 0: TableHeader { columns: section.columns; }
+            if section.kind == 2 && section.frozen > 0: PeriodTable { section: section; }
+            if section.kind == 2 && section.frozen == 0 && section.header: TableHeader { columns: section.columns; }
             if section.kind == 2 && section.total-rows > 0: WindowTable { section: section; vertical-stretch: 1; }
             if section.kind == 2 && section.total-rows == 0 && section.visible-rows > 0 && section.rows.length > section.visible-rows: ListView {
                 height: section.visible-rows * 36px;
                 for r in section.rows: AnyRow { line: r; columns: section.columns; }
             }
-            if section.total-rows == 0 && !(section.kind == 2 && section.visible-rows > 0 && section.rows.length > section.visible-rows) && (section.kind != 4 || section.open): VerticalLayout {
+            if section.frozen == 0 && section.total-rows == 0 && !(section.kind == 2 && section.visible-rows > 0 && section.rows.length > section.visible-rows) && (section.kind != 4 || section.open): VerticalLayout {
                 spacing: section.kind == 2 ? 0px : Theme.s2;
                 for r in section.rows: AnyRow { line: r; columns: section.columns; }
             }
@@ -303,6 +431,202 @@ export component Sections inherits VerticalLayout {
     in property <[SectionVm]> sections;
     spacing: Theme.s4;
     for s in sections: SectionView { section: s; }
+}
+
+
+// A dashboard block: a card with a title bar (a drag handle while editing), items
+// at the right of the bar, its body and, while editing, a resize grip.
+component BlockView inherits Rectangle {
+    in property <BlockVm> block;
+    in property <bool> edit;
+    in property <length> colw;
+    in property <length> rowh;
+    in property <length> gap;
+    // Dragging and resizing follow the pointer here; the controller only hears
+    // the cell it would land on.
+    property <length> dx;
+    property <length> dy;
+    property <length> dw;
+    property <length> dh;
+    property <bool> moving;
+    property <bool> sizing;
+    property <bool> focused;
+    property <int> tx: block.x;
+    property <int> ty: block.y;
+    property <int> tw: block.w;
+    property <int> th: block.h;
+    x: block.x * (colw + gap) + dx;
+    y: block.y * (rowh + gap) + dy;
+    width: max(40px, block.w * colw + (block.w - 1) * gap + dw);
+    height: max(40px, block.h * rowh + (block.h - 1) * gap + dh);
+    z: moving || sizing ? 10 : 0;
+    card := Card {
+        drop-shadow-blur: moving || sizing ? 12px : 2px;
+        border-color: focused ? Theme.focus : Theme.border;
+        border-width: focused ? 2px : 1px;
+    }
+    VerticalLayout {
+        padding: Theme.s2;
+        spacing: Theme.s1;
+        bar := Rectangle {
+            height: 30px;
+            border-radius: Theme.radius-small;
+            background: edit ? (moving ? Theme.hover : Theme.surface-alt) : transparent;
+            if edit: handle := FocusScope {
+                accessible-role: button;
+                accessible-label: "Block " + block.title;
+                accessible-id: "block|" + block.id;
+                accessible-action-default => { self.focus(); }
+                changed has-focus => { focused = self.has-focus; }
+                key-pressed(e) => {
+                    let k = e.text == Key.UpArrow ? "up" : e.text == Key.DownArrow ? "down" : e.text == Key.LeftArrow ? "left" : e.text == Key.RightArrow ? "right" : "";
+                    if k == "" { return reject; }
+                    Act.act(block.id, E.key, (e.modifiers.shift ? "shift+" : "") + k);
+                    accept
+                }
+                bar-ta := TouchArea {
+                    mouse-cursor: moving ? grabbing : grab;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            handle.focus();
+                        }
+                        if e.kind == PointerEventKind.up && moving {
+                            moving = false;
+                            dx = 0; dy = 0;
+                            Act.act(block.id, E.key, "drop:" + tx + "," + ty);
+                        }
+                    }
+                    moved => {
+                        if !self.pressed { return; }
+                        moving = true;
+                        dx = self.mouse-x - self.pressed-x;
+                        dy = self.mouse-y - self.pressed-y;
+                        let nx = Math.max(0, Math.min(12 - block.w, Math.round((block.x * (colw + gap) + dx) / (colw + gap))));
+                        let ny = Math.max(0, Math.round((block.y * (rowh + gap) + dy) / (rowh + gap)));
+                        if nx != tx || ny != ty {
+                            tx = nx; ty = ny;
+                            Act.act(block.id, E.key, "drag:" + tx + "," + ty);
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: Theme.s2;
+                padding-right: Theme.s1;
+                spacing: Theme.s1;
+                if block.title-link && !edit: Text {
+                    text: block.title;
+                    font-weight: 600;
+                    color: title-ta.has-hover ? Theme.accent : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: button;
+                    accessible-label: block.title;
+                    accessible-id: "button|" + block.id;
+                    accessible-action-default => { Act.act(block.id, E.click, ""); }
+                    title-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Act.act(block.id, E.click, ""); }
+                    }
+                }
+                if !(block.title-link && !edit): Text {
+                    text: block.title;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: block.title;
+                }
+                for it in block.head: ItemView { item: it; }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            body := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+                content-height: max(inner.preferred-height, self.visible-height);
+                inner := Sections {
+                    width: body.visible-width - Theme.s2;
+                    alignment: start;
+                    spacing: Theme.s2;
+                    sections: block.sections;
+                }
+            }
+        }
+    }
+    if edit: grip := Rectangle {
+        x: parent.width - 18px;
+        y: parent.height - 18px;
+        width: 16px;
+        height: 16px;
+        accessible-role: button;
+        accessible-label: "Resize " + block.title;
+        Path {
+            commands: "M 14 4 L 4 14 M 14 8 L 8 14 M 14 12 L 12 14";
+            stroke: Theme.text-secondary;
+            stroke-width: 1.5px;
+            accessible-role: none;
+        }
+        TouchArea {
+            mouse-cursor: nwse-resize;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && sizing {
+                    sizing = false;
+                    dw = 0; dh = 0;
+                    Act.act(block.id, E.key, "resized:" + tw + "," + th);
+                }
+            }
+            moved => {
+                if !self.pressed { return; }
+                sizing = true;
+                dw = self.mouse-x - self.pressed-x;
+                dh = self.mouse-y - self.pressed-y;
+                let nw = Math.max(1, Math.round((block.w * colw + (block.w - 1) * gap + dw + gap) / (colw + gap)));
+                let nh = Math.max(1, Math.round((block.h * rowh + (block.h - 1) * gap + dh + gap) / (rowh + gap)));
+                if nw != tw || nh != th {
+                    tw = nw; th = nh;
+                    Act.act(block.id, E.key, "resize:" + tw + "," + th);
+                }
+            }
+        }
+    }
+}
+
+// The dashboard grid: twelve columns, rows of 96 px, 8 px gaps.
+export component BoardView inherits Rectangle {
+    in property <[BlockVm]> blocks;
+    in property <bool> edit;
+    property <length> gap: Theme.s2;
+    property <length> colw: max(1px, (self.width - gap * 11) / 12);
+    property <length> rowh: 96px;
+    in property <int> rows;
+    min-height: rows * (rowh + gap);
+    for b in blocks: Rectangle {
+        // Where a dragged or resized block would land.
+        if b.has-ghost: Rectangle {
+            x: b.gx * (colw + gap);
+            y: b.gy * (rowh + gap);
+            width: b.gw * colw + (b.gw - 1) * gap;
+            height: b.gh * rowh + (b.gh - 1) * gap;
+            border-radius: Theme.radius;
+            border-width: 2px;
+            border-color: Theme.accent;
+            background: Theme.accent-soft.with-alpha(0.4);
+        }
+    }
+    for b in blocks: BlockView {
+        block: b;
+        edit: edit;
+        colw: colw;
+        rowh: rowh;
+        gap: gap;
+    }
 }
 
 // A page: title with toolbar, an optional side list, the sections.
@@ -347,11 +671,19 @@ export component PageView inherits Rectangle {
                 horizontal-stretch: 1;
                 content-width: sv.visible-width;
                 content-height: max(body.preferred-height, sv.visible-height);
-                body := Sections {
+                body := VerticalLayout {
                     width: sv.visible-width - Theme.s3;
                     height: max(self.preferred-height, sv.visible-height);
                     alignment: start;
-                    sections: page.sections;
+                    spacing: Theme.s4;
+                    Sections {
+                        sections: page.sections;
+                    }
+                    if page.board.length > 0: BoardView {
+                        blocks: page.board;
+                        edit: page.board-edit;
+                        rows: page.board-rows;
+                    }
                 }
             }
             if !page.scroll: Sections {

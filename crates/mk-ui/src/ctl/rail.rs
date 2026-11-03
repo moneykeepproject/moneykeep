@@ -427,18 +427,8 @@ pub(crate) fn pane(app: &mut App, ui: &mut Ui) {
     }
     if app.pane.group == Some(DASHBOARDS) {
         ui.card("", |ui| {
-            for (id, name) in dashboard_names(app) {
-                let selected = matches!(&app.view, View::Dashboard { id: d } if *d == id);
-                ui.next().id(format!("dashboard:{id}"));
-                if ui
-                    .list_item(&name, selected, |ui| ui.label(&name))
-                    .clicked()
-                {
-                    app.navigate(View::Dashboard { id });
-                    if !app.pane.pinned {
-                        app.close_pane();
-                    }
-                }
+            if super::dashboard::list_pane(app, ui) && !app.pane.pinned {
+                app.close_pane();
             }
         });
         return;

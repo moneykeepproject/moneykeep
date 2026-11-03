@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use mk_ui::ctl::ui::{Chart, Column, Dialog, Item, Page, Picture, Row, Section};
+use mk_ui::ctl::ui::{Block, Chart, Column, Dialog, Item, Page, Picture, Row, Section};
 use slint::{Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::sl;
@@ -66,8 +66,8 @@ fn chart(c: &Chart) -> sl::ChartVm {
             stroke: p.stroke.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
             stroke_width: px(p.stroke_width),
             series: p.series,
-            series_fill: p.series >= 0 && p.fill.is_some(),
-            series_stroke: p.series >= 0 && p.stroke.is_some(),
+            series_fill: p.series != -1 && p.fill.is_some(),
+            series_stroke: p.series != -1 && p.stroke.is_some(),
             label: s(&p.label),
         })
         .collect();
@@ -95,6 +95,7 @@ fn chart(c: &Chart) -> sl::ChartVm {
         labels: ModelRc::new(VecModel::from(labels)),
         legend: ModelRc::new(VecModel::from(legend)),
         height: px(c.height),
+        note: s(&c.note),
     }
 }
 
@@ -192,6 +193,7 @@ fn column(c: &Column) -> sl::ColumnVm {
         sort: c.sort,
         id: s(&c.id),
         weight: c.weight.max(1),
+        over: s(&c.over),
     }
 }
 
@@ -491,6 +493,9 @@ impl Sections {
                 scroll_row: m.scroll_row,
                 scroll_serial: m.scroll_serial,
                 row_height: px(m.row_height),
+                frozen: m.frozen,
+                flat: m.flat,
+                header: m.columns.iter().any(|c| !c.title.is_empty()),
             };
             match self.prev.get(i) {
                 Some(p) if *p == meta => {}
@@ -575,13 +580,79 @@ impl Dialogs {
     }
 }
 
-/// A page (title, toolbar, side list, sections).
+/// Dashboard blocks: one stable row per block (an element keeps its state, such
+/// as a drag in progress, while its data changes).
+#[derive(Default)]
+pub(crate) struct Board {
+    model: Rc<VecModel<sl::BlockVm>>,
+    prev: Vec<Block>,
+    kids: Vec<(Items, Sections)>,
+}
+
+impl Board {
+    pub(crate) fn sync(&mut self, new: &[Block], images: &mut Images) -> ModelRc<sl::BlockVm> {
+        for (i, b) in new.iter().enumerate() {
+            if self.kids.len() <= i {
+                self.kids.push((Items::default(), Sections::default()));
+            }
+            let Some((head, body)) = self.kids.get_mut(i) else {
+                continue;
+            };
+            let head = head.sync(&b.head, images);
+            let sections = body.sync(&b.sections, images);
+            let (gx, gy, gw, gh) = b.ghost.unwrap_or_default();
+            let vm = sl::BlockVm {
+                id: s(&b.id),
+                title: s(&b.title),
+                title_link: b.title_link,
+                head,
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+                has_ghost: b.ghost.is_some(),
+                gx,
+                gy,
+                gw,
+                gh,
+                sections,
+            };
+            let meta = Block {
+                head: Vec::new(),
+                sections: Vec::new(),
+                ..b.clone()
+            };
+            match self.prev.get(i) {
+                Some(p) if *p == meta => {}
+                Some(_) => {
+                    self.model.set_row_data(i, vm);
+                    if let Some(slot) = self.prev.get_mut(i) {
+                        *slot = meta;
+                    }
+                }
+                None => {
+                    self.model.push(vm);
+                    self.prev.push(meta);
+                }
+            }
+        }
+        while self.model.row_count() > new.len() {
+            self.model.remove(self.model.row_count() - 1);
+            self.prev.pop();
+            self.kids.pop();
+        }
+        ModelRc::from(self.model.clone())
+    }
+}
+
+/// A page (title, toolbar, side list, sections, board).
 #[derive(Default)]
 pub(crate) struct PageCache {
     toolbar: Items,
     side: Sections,
     main: Sections,
-    prev: Option<(String, i32, bool)>,
+    board: Board,
+    prev: Option<(String, i32, bool, bool, i32)>,
     /// A different screen starts with fresh models.
     key: String,
 }
@@ -603,7 +674,9 @@ impl PageCache {
         let toolbar = self.toolbar.sync(&page.toolbar, images);
         let side = self.side.sync(&page.side, images);
         let sections = self.main.sync(&page.sections, images);
-        let meta = (page.title.clone(), page.side_width, page.scroll);
+        let board = self.board.sync(&page.board, images);
+        let rows = page.board.iter().map(|b| b.y + b.h).max().unwrap_or(0);
+        let meta = (page.title.clone(), page.side_width, page.scroll, page.board_edit, rows);
         if self.prev.as_ref() == Some(&meta) {
             return None;
         }
@@ -615,6 +688,9 @@ impl PageCache {
             side_width: px(page.side_width),
             sections,
             scroll: page.scroll,
+            board,
+            board_edit: page.board_edit,
+            board_rows: rows,
         })
     }
 }

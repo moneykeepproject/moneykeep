@@ -21,6 +21,8 @@ export struct ChartVm {
     labels: [ChartLabelVm],
     legend: [LegendVm],
     height: length,
+    // An accessible note (the axis ticks).
+    note: string,
 }
 
 // An item inside a table cell's group (the same fields as ItemVm).
@@ -104,7 +106,7 @@ export struct RowVm {
     filler: bool,
 }
 
-export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int }
+export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int, over: string }
 
 export struct SectionVm {
     kind: int,
@@ -124,9 +126,27 @@ export struct SectionVm {
     scroll-row: int,
     scroll-serial: int,
     row-height: length,
+    // Period tables: 1 first column fixed, 2 first and last fixed.
+    frozen: int,
+    // Inside a dashboard block: no card of its own.
+    flat: bool,
+    // A table whose columns have titles.
+    header: bool,
 }
 
 export struct DialogVm { id: string, title: string, sections: [SectionVm], width: length, close-label: string }
+
+// A dashboard block on the board grid.
+export struct BlockVm {
+    id: string,
+    title: string,
+    title-link: bool,
+    head: [ItemVm],
+    x: int, y: int, w: int, h: int,
+    has-ghost: bool,
+    gx: int, gy: int, gw: int, gh: int,
+    sections: [SectionVm],
+}
 
 export struct PageVm {
     title: string,
@@ -135,6 +155,9 @@ export struct PageVm {
     side-width: length,
     sections: [SectionVm],
     scroll: bool,
+    board: [BlockVm],
+    board-edit: bool,
+    board-rows: int,
 }
 
 // Item kinds (mk-ui `Kind`).

@@ -172,7 +172,16 @@ impl Views {
         loop {
             self.shared.dirty.set(false);
             let built = match self.shared.app.try_borrow_mut() {
-                Ok(mut app) => Some((app.vm(), page_key(&app))),
+                Ok(mut app) => {
+                    let win = self.shared.window.window();
+                    let scale = win.scale_factor().max(0.5);
+                    #[allow(clippy::float_arithmetic, clippy::cast_possible_truncation)]
+                    let width = (win.size().width as f32 / scale) as i32;
+                    if width > 0 {
+                        app.set_window_width(width);
+                    }
+                    Some((app.vm(), page_key(&app)))
+                }
                 Err(_) => None,
             };
             if let Some((vm, key)) = built {

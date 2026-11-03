@@ -80,7 +80,7 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
     app.set_today("2026-11-02");
     for a in [
         json!({"name": "Assets", "type": "asset", "placeholder": true}),
-        json!({"name": "Checking", "type": "asset", "subtype": "bank", "parent": "Assets", "opening_balance": "2450.00", "opening_date": "2026-10-01"}),
+        json!({"name": "Checking", "type": "asset", "subtype": "bank", "parent": "Assets"}),
         json!({"name": "Savings", "type": "asset", "subtype": "bank", "parent": "Assets"}),
         json!({"name": "Expenses", "type": "expense", "placeholder": true}),
         json!({"name": "Groceries", "type": "expense", "parent": "Expenses"}),
@@ -90,6 +90,31 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
         json!({"name": "Salary", "type": "income"}),
     ] {
         let _ = app.test_invoke("account.create", a);
+    }
+    let txns = [
+        ("2026-06-01", "Opening balance", "Opening Balances", "-2450.00"),
+        ("2026-06-30", "Employer Inc", "Salary", "-3200.00"),
+        ("2026-07-31", "Employer Inc", "Salary", "-3200.00"),
+        ("2026-08-31", "Employer Inc", "Salary", "-3350.00"),
+        ("2026-09-30", "Employer Inc", "Salary", "-3350.00"),
+        ("2026-10-31", "Employer Inc", "Salary", "-3350.00"),
+        ("2026-07-04", "Green Market", "Expenses:Groceries", "182.40"),
+        ("2026-08-09", "Green Market", "Expenses:Groceries", "214.10"),
+        ("2026-09-12", "Corner Grocer", "Expenses:Groceries", "96.75"),
+        ("2026-10-03", "Green Market", "Expenses:Groceries", "143.20"),
+        ("2026-10-18", "City Power", "Expenses:Utilities", "88.60"),
+        ("2026-10-21", "Corner Grocer", "Expenses:Groceries", "61.35"),
+        ("2026-10-28", "Water Works", "Expenses:Utilities", "42.00"),
+        ("2026-11-01", "Green Market", "Expenses:Groceries", "57.80"),
+    ];
+    for (date, payee, other, value) in txns {
+        let neg = value.starts_with('-');
+        let money = if neg { value.trim_start_matches('-').to_owned() } else { format!("-{value}") };
+        let _ = app.test_invoke(
+            "txn.create",
+            json!({"date": date, "payee": payee, "splits": [
+                {"account": other, "value": value}, {"account": "Assets:Checking", "value": money}]}),
+        );
     }
     app
 }
@@ -117,6 +142,20 @@ fn shots() -> Vec<Shot> {
         (
             "accounts-pane",
             Box::new(|a: &mut App| a.act("rail/All accounts", mk_ui::ctl::Ev::Click, "")),
+        ),
+        (
+            "register",
+            Box::new(|a: &mut App| {
+                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+            }),
+        ),
+        (
+            "report",
+            Box::new(|a: &mut App| {
+                a.navigate(mk_ui::View::Reports);
+                a.act("Income & expenses", mk_ui::ctl::Ev::Click, "");
+                a.act("Period", mk_ui::ctl::Ev::Select, "5");
+            }),
         ),
         (
             "about",

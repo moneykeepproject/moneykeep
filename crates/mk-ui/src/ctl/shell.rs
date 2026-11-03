@@ -214,11 +214,16 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Scheduled => super::scheduled::view(app, ui),
         View::Accounts => super::accounts::view(app, ui),
         View::History => super::history::view(app, ui),
+        View::Reports => super::reports::view(app, ui),
+        View::Home => super::dashboard::view(app, ui, None),
+        View::Budget => super::budget::view(app, ui),
+        View::Dashboard { id } => super::dashboard::view(app, ui, Some(id)),
         other => pending(ui, &other),
     }
     if !matches!(app.view, View::Scheduled) {
         super::scheduled::dialogs(app, ui);
     }
+    super::dashboard::dialogs(app, ui);
     super::iif::export_dialog(app, ui);
 }
 

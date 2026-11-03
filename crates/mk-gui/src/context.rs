@@ -372,6 +372,10 @@ pub(crate) struct ItemOut {
     pub sync_req: i32,
     /// Has an on/off state (toggle buttons, tabs, selectable list entries).
     pub checkable: bool,
+    /// A menu or list it opens is showing.
+    pub expanded: bool,
+    /// Opens a menu.
+    pub has_popup: bool,
 }
 
 impl ItemOut {
@@ -676,6 +680,9 @@ pub struct Options {
 #[derive(Debug, Default)]
 pub struct A11yNode {
     description: Option<String>,
+    selected: Option<bool>,
+    expanded: Option<bool>,
+    has_popup: bool,
 }
 
 impl A11yNode {
@@ -685,11 +692,17 @@ impl A11yNode {
     pub fn clear_description(&mut self) {
         self.description = Some(String::new());
     }
-    pub fn set_selected(&mut self, _s: bool) {}
-    pub fn set_expanded(&mut self, _e: bool) {}
+    pub fn set_selected(&mut self, s: bool) {
+        self.selected = Some(s);
+    }
+    pub fn set_expanded(&mut self, e: bool) {
+        self.expanded = Some(e);
+    }
     pub fn set_read_only(&mut self) {}
     pub fn set_live(&mut self, _live: crate::accesskit::Live) {}
-    pub fn set_has_popup(&mut self, _p: crate::accesskit::HasPopup) {}
+    pub fn set_has_popup(&mut self, _p: crate::accesskit::HasPopup) {
+        self.has_popup = true;
+    }
 }
 
 impl Context {
@@ -955,6 +968,22 @@ impl Context {
     pub fn accesskit_node_builder(&self, id: Id, f: impl FnOnce(&mut A11yNode)) {
         let mut node = A11yNode::default();
         f(&mut node);
+        if node.selected.is_some() || node.expanded.is_some() || node.has_popup {
+            self.with(|c| {
+                for layer in &mut c.out.layers {
+                    if let Some(it) = layer.items.iter_mut().rev().find(|i| i.id == id) {
+                        if let Some(sel) = node.selected {
+                            it.selected = sel;
+                            it.checkable = true;
+                        }
+                        if let Some(e) = node.expanded {
+                            it.expanded = e;
+                        }
+                        it.has_popup |= node.has_popup;
+                    }
+                }
+            });
+        }
         if let Some(d) = node.description {
             self.with(|c| {
                 c.descriptions.insert(id, d.clone());

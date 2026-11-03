@@ -201,8 +201,11 @@ impl<'a, S> Harness<'a, S> {
         loop {
             self.step();
             n += 1;
+            // Like a running app: frames continue while the UI asks for one, now or
+            // after a delay (timers such as a pane sliding away).
             let again = self.host.ctx().wants_another_frame()
-                || self.host.ctx().with(|c| !c.pending.is_empty());
+                || self.host.ctx().with(|c| !c.pending.is_empty())
+                || self.host.ctx().repaint_at().is_some();
             if !again || n >= limit {
                 break;
             }
@@ -485,6 +488,7 @@ impl<'a, S> Harness<'a, S> {
                     checked: it.checked,
                     selected: it.selected,
                     checkable: it.checkable,
+                    has_popup: it.has_popup,
                     description: it.description.clone(),
                     placeholder: it.placeholder.clone(),
                 }
@@ -600,6 +604,7 @@ pub struct Node<'h> {
     checked: bool,
     selected: bool,
     checkable: bool,
+    has_popup: bool,
     description: String,
     placeholder: String,
 }
@@ -663,7 +668,8 @@ impl Node<'_> {
         Some(self.placeholder.as_str()).filter(|s| !s.is_empty())
     }
     pub fn has_popup(&self) -> Option<crate::accesskit::HasPopup> {
-        matches!(self.role, Role::ComboBox).then_some(crate::accesskit::HasPopup::Menu)
+        (self.has_popup || matches!(self.role, Role::ComboBox))
+            .then_some(crate::accesskit::HasPopup::Menu)
     }
     /// A slider's value.
     pub fn numeric_value(&self) -> Option<f64> {
@@ -726,6 +732,12 @@ impl Node<'_> {
                 });
             }
             _ => {
+                // The pointer goes where a user would click.
+                let c = self.rect.center();
+                let z = self.host.ctx().zoom_factor();
+                self.host
+                    .ctx()
+                    .pointer_moved(Some(crate::geom::pos2(c.x * z, c.y * z)));
                 for el in &self.els {
                     el.invoke_accessible_default_action();
                 }
@@ -756,8 +768,15 @@ impl Node<'_> {
             el.set_accessible_value(new);
         }
     }
-    /// Move the pointer over the widget.
+    /// Move the pointer over the widget (and rest it there: its tooltip shows
+    /// after the usual wait, even right after a click).
     pub fn hover(&self) {
+        self.host.ctx().push_raw(RawEvent::Act {
+            handle: self.handle,
+            what: 3,
+            a: 0.0,
+            b: 0.0,
+        });
         let c = self.rect.center();
         let z = self.host.ctx().zoom_factor();
         self.host

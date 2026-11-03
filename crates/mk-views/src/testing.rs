@@ -463,6 +463,8 @@ struct Found {
     role: Role,
     label: String,
     rect: Rect,
+    /// Behind a modal dialog: out of reach, but its text can still be read.
+    behind: bool,
 }
 
 impl std::fmt::Debug for Harness {
@@ -828,6 +830,19 @@ impl Harness {
     }
 
     pub fn nodes(&self) -> Vec<Node<'_>> {
+        self.nodes_where(false)
+    }
+
+    /// The texts behind the open modal dialog (read-only checks look there when
+    /// the dialog has no match).
+    fn texts_behind(&self) -> Vec<Node<'_>> {
+        self.nodes_where(true)
+            .into_iter()
+            .filter(|n| matches!(n.role, Role::Label | Role::Heading))
+            .collect()
+    }
+
+    fn nodes_where(&self, behind: bool) -> Vec<Node<'_>> {
         if self.cache.borrow().is_none() {
             let found = self.find();
             *self.cache.borrow_mut() = Some(found);
@@ -838,6 +853,7 @@ impl Harness {
             .as_ref()
             .map(|v| {
                 v.iter()
+                    .filter(|f| f.behind == behind)
                     .map(|f| Node {
                         tag: f.tag.clone(),
                         harness: self,
@@ -909,6 +925,7 @@ impl Harness {
                 label,
                 rect,
                 el,
+                behind: false,
             });
         }
         // A dialog is modal: what is behind it is out of reach (as a screen reader
@@ -917,12 +934,12 @@ impl Harness {
         let top = out.iter().filter(|f| f.tag == "dialog").map(|f| f.rect).last();
         out.retain(|f| f.tag != "dialog");
         if let Some(d) = top {
-            out.retain(|f| {
-                d.expand(1.0).contains_rect(f.rect)
+            for f in &mut out {
+                f.behind = !(d.expand(1.0).contains_rect(f.rect)
                     || matches!(f.tag.as_str(), "menuitem" | "menucheck" | "option" | "suggestion" | "tooltip" | "titlebar" | "guide")
                     || f.item.starts_with("calc/")
-                    || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect))
-            });
+                    || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect)));
+            }
         }
         out
     }
@@ -950,6 +967,18 @@ impl Harness {
                 ok && role.is_none_or(|r| role_fits(r, n.role))
             })
             .collect();
+        // Nothing in the modal dialog: a text behind it can still be read.
+        let v = if v.is_empty() {
+            self.texts_behind()
+                .into_iter()
+                .filter(|n| {
+                    let ok = if contains { n.label.contains(label) } else { n.label == label };
+                    ok && role.is_none_or(|r| role_fits(r, n.role))
+                })
+                .collect()
+        } else {
+            v
+        };
         // Like AccessKit's labelled-by (and testing-library's getByLabelText): a
         // static text that names a control is the control's label, not a second
         // match, so a control with the same name wins over plain text.
@@ -990,14 +1019,18 @@ impl Harness {
             })
             .collect();
         for (bar, max, now) in bars {
-            let mut at = 0.0;
-            while at <= max + 0.5 {
+            // Steps of 240 px, then the very end.
+            let mut at: f32 = 0.0;
+            loop {
                 bar.set_accessible_value(format!("{at}"));
                 self.settle();
                 if found(self) {
                     return;
                 }
-                at += 240.0;
+                if at >= max {
+                    break;
+                }
+                at = (at + 240.0).min(max);
             }
             bar.set_accessible_value(format!("{now}"));
             self.settle();

@@ -7,7 +7,8 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, K, E, Act, Keys } from "vm.slint";
 import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble } from "widgets.slint";
-import { ItemView, RowView, SectionView, Sections, PageView, DialogView, Tile } from "blocks.slint";
+import { RowView, SectionView, Sections, PageView, DialogView } from "blocks.slint";
+import { ItemView, Tile } from "item.slint";
 import { CalculatorView, CalcVm } from "calculator.slint";
 
 export { Theme, Act, Overlay, ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, ChartPathVm, ChartLabelVm, CalcVm }
@@ -264,8 +265,10 @@ export component AppWindow inherits Window {
             height: root.height;
             chosen(id, i) => {
                 let kind = Overlay.kind;
+                let text = Overlay.options[i];
                 Overlay.close();
-                Act.act(id, kind == 3 ? E.secondary : E.select, i);
+                // Drop-down lists report the text (their options may have changed).
+                Act.act(id, kind == 3 ? E.secondary : E.select, kind == 1 ? "=" + text : i);
             }
         }
         TipBubble { area-width: root.width; area-height: root.height; }

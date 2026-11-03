@@ -4,6 +4,7 @@
 //! under their AT numbers.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+mod app_desktop;
 mod branding;
 mod common;
 mod ui_slint;

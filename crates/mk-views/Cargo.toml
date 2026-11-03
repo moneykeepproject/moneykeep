@@ -31,6 +31,7 @@ moneykeep-server = { path = "../../apps/moneykeep-server" }
 serde_json.workspace = true
 tempfile.workspace = true
 rqrr = "0.10"
+i-slint-backend-testing.workspace = true
 png.workspace = true
 
 [[test]]

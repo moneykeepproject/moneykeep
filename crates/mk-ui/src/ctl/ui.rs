@@ -71,6 +71,8 @@ pub enum Kind {
     Slider = 31,
     /// A menu item with a check mark (the Features menu).
     MenuCheck = 32,
+    /// Several items in one table cell (`children`).
+    Group = 33,
 }
 
 /// Text colour / emphasis.
@@ -203,6 +205,8 @@ pub struct Item {
     pub error: String,
     /// A colour of its own (tiles, legend swatches), 0xRRGGBB.
     pub color: Option<u32>,
+    /// The items of a cell group.
+    pub children: Vec<Item>,
 }
 
 impl Default for Item {
@@ -236,6 +240,7 @@ impl Default for Item {
             maximum: 0,
             error: String::new(),
             color: None,
+            children: Vec::new(),
         }
     }
 }
@@ -319,6 +324,8 @@ pub struct Column {
     pub sort: i32,
     /// Action id for a header click (sorting); empty when not sortable.
     pub id: String,
+    /// Share of the spare width for a column without a width (0 counts as 1).
+    pub weight: i32,
 }
 
 /// A block of rows.
@@ -340,6 +347,14 @@ pub struct Section {
     pub width: i32,
     /// Tile grids: centred in the width.
     pub center: bool,
+    /// Windowed tables (registers): all rows, the first row in `rows`, and a
+    /// scroll request (row, serial).
+    pub total_rows: i32,
+    pub first_row: i32,
+    pub scroll_row: i32,
+    pub scroll_serial: i32,
+    /// Row height in pixels for windowed tables.
+    pub row_height: i32,
 }
 
 /// A dialog (modal window over the page).
@@ -350,6 +365,8 @@ pub struct Dialog {
     pub sections: Vec<Section>,
     /// Preferred width in pixels.
     pub width: i32,
+    /// Accessible name of the title bar's × button.
+    pub close_label: String,
 }
 
 /// A page: a heading, optional side list, sections and dialogs.
@@ -433,6 +450,8 @@ pub struct Resp {
     pub secondary: Option<Option<usize>>,
     /// The option chosen (combos and menus).
     pub chosen: Option<usize>,
+    /// The option chosen, by its text (drop-down lists report the text).
+    pub chosen_text: Option<String>,
     /// A key pressed while focused.
     pub key: Option<String>,
 }
@@ -718,7 +737,23 @@ impl Ui {
     }
 
     fn row_kind<R>(&mut self, kind: RowKind, caption: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
-        if self.row.is_some() {
+        if let Some(row) = &self.row {
+            if row.kind == RowKind::Table {
+                // Inside a table row: one cell holding several items.
+                let start = row.items.len();
+                let r = f(self);
+                if let Some(row) = self.row.as_mut() {
+                    let children: Vec<Item> =
+                        row.items.drain(start.min(row.items.len())..).collect();
+                    row.items.push(Item {
+                        kind: Kind::Group,
+                        children,
+                        grow: true,
+                        ..Item::default()
+                    });
+                }
+                return r;
+            }
             // Nested rows flatten into the row being built.
             return f(self);
         }
@@ -785,6 +820,43 @@ impl Ui {
         let r = f(self);
         self.end_section();
         r
+    }
+
+    /// Make the current table windowed: `total` rows, of which `rows` hold the
+    /// ones from `first`; ask to scroll to `scroll` (row, serial).
+    pub fn window(&mut self, total: usize, first: usize, scroll: (i32, i32), row_height: i32) {
+        if let Some(s) = self.section_mut() {
+            s.total_rows = i32::try_from(total).unwrap_or(i32::MAX);
+            s.first_row = i32::try_from(first).unwrap_or(0);
+            s.scroll_row = scroll.0;
+            s.scroll_serial = scroll.1;
+            s.row_height = row_height;
+        }
+    }
+
+    /// Whether the pending action is the windowed table `id` reporting its first
+    /// visible row; returns it.
+    pub fn scrolled(&mut self, id_label: &str) -> Option<usize> {
+        let id = self.full_id(&format!("section:{id_label}"));
+        let a = self.action.as_ref()?;
+        if self.consumed || a.id != id || a.ev != Ev::Key {
+            return None;
+        }
+        let n = a.value.strip_prefix("scroll:")?.parse().ok()?;
+        self.consumed = true;
+        Some(n)
+    }
+
+    /// A key action ("escape", "ctrl+n") not taken by anything built before:
+    /// whether it is `name` (and take it).
+    pub fn key(&mut self, name: &str) -> bool {
+        match &self.action {
+            Some(a) if !self.consumed && a.ev == Ev::Key && a.value == name => {
+                self.consumed = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Rows shown before the current table scrolls.
@@ -880,6 +952,7 @@ impl Ui {
             title: title.to_owned(),
             sections: Vec::new(),
             width,
+            close_label: "Close dialog".into(),
         });
         self.target = Target::Dialog(self.page.dialogs.len().saturating_sub(1));
         self.section = None;
@@ -890,6 +963,15 @@ impl Ui {
         self.target = t;
         self.section = s;
         r
+    }
+
+    /// Name the current dialog's × button (default "Close dialog").
+    pub fn close_label(&mut self, name: &str) {
+        if let Target::Dialog(i) = self.target
+            && let Some(d) = self.page.dialogs.get_mut(i)
+        {
+            d.close_label = name.to_owned();
+        }
     }
 
     /// Whether the action is Escape / closing the dialog `key` (its close button
@@ -964,11 +1046,21 @@ impl Ui {
             Ev::Focus => r.focused = true,
             Ev::Blur => r.blurred = true,
             Ev::Select => {
-                r.chosen = a.value.parse().ok();
-                r.changed = r.chosen.is_some();
+                if let Some(t) = a.value.strip_prefix('=') {
+                    r.chosen_text = Some(t.to_owned());
+                    r.changed = true;
+                } else {
+                    r.chosen = a.value.parse().ok();
+                    r.changed = r.chosen.is_some();
+                }
             }
             Ev::Secondary => r.secondary = Some(a.value.parse().ok()),
-            Ev::Key => r.key = Some(a.value.clone()),
+            Ev::Key => {
+                // Keys are taken only by `Ui::key` or explicitly (`consume`), so an
+                // unhandled key goes on to the window's shortcuts.
+                r.key = Some(a.value.clone());
+                return r;
+            }
         }
         self.consumed = true;
         r
@@ -1425,7 +1517,15 @@ impl Ui {
             },
             true,
         );
-        if let Some(i) = resp.chosen
+        let mut resp = resp;
+        let picked = resp.chosen.or_else(|| {
+            resp.chosen_text
+                .as_ref()
+                .and_then(|t| options.iter().position(|o| o == t))
+        });
+        resp.chosen = picked;
+        resp.changed = picked.is_some();
+        if let Some(i) = picked
             && i < options.len()
         {
             *index = i;
@@ -1437,6 +1537,28 @@ impl Ui {
         }
         resp
     }
+    /// A drop-down list with a search box at the top of its list (`search_label`
+    /// names the box); `search` holds what was typed, and `options` should be
+    /// filtered by it.
+    pub fn combo_search(
+        &mut self,
+        label: &str,
+        index: &mut usize,
+        options: &[String],
+        search: &mut String,
+        search_label: &str,
+    ) -> Resp {
+        self.next.placeholder = Some(search_label.to_owned());
+        let resp = self.combo(label, index, options);
+        if let Some(k) = &resp.key
+            && let Some(t) = k.strip_prefix("search:")
+        {
+            *search = t.to_owned();
+            self.consumed = true;
+        }
+        resp
+    }
+
     /// A drop-down over string values: `value` is the chosen one.
     pub fn combo_str(&mut self, label: &str, value: &mut String, options: &[String]) -> Resp {
         let mut idx = options

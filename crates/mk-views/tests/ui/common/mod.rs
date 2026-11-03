@@ -12,7 +12,10 @@ use std::path::PathBuf;
 use mk_commands::{KdfParams, Secret, Session};
 use mk_ui::ctl::App;
 use mk_ui::{AppEvent, Backend, SecurityOp, UiError, UiSecret, UserConfig};
-use mk_views::testing::{Harness, Key, Modifiers, Node, Role};
+#[allow(unused_imports)]
+pub use mk_views::testing::{
+    Harness, Key, Modifiers, Node, Pos2, Rect, Role, Toggled, Vec2, pos2, vec2,
+};
 use serde_json::{Value, json};
 
 /// Runs commands in-process (the app runs them on a worker thread instead).

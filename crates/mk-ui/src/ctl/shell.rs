@@ -202,8 +202,57 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
 pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
     match app.view.clone() {
         View::Settings => super::settings::view(app, ui),
+        View::Register { account } | View::Reconcile { account }
+            if app.resolve_account(&account).is_none() =>
+        {
+            let reconcile = matches!(app.view, View::Reconcile { .. });
+            choose_account(app, ui, reconcile);
+        }
+        View::Register { account } => super::register::view(app, ui, &account),
+        View::Reconcile { account } => super::reconcile::view(app, ui, &account),
+        View::Import { batch } => super::import::view(app, ui, &batch),
+        View::Scheduled => super::scheduled::view(app, ui),
         other => pending(ui, &other),
     }
+    super::iif::export_dialog(app, ui);
+}
+
+/// In place of a view that needs an account it does not have.
+fn choose_account(app: &mut App, ui: &mut Ui, reconcile: bool) {
+    let (title, message) = if reconcile {
+        ("Reconcile", "Choose an account to reconcile")
+    } else {
+        ("Register", "Choose an account to open its register")
+    };
+    ui.title(title);
+    let list = super::util::array(app.read("account.list", serde_json::json!({})));
+    ui.card(message, |ui| {
+        for a in list.iter().filter(|a| {
+            a.get("placeholder").and_then(serde_json::Value::as_bool) != Some(true)
+                && (!reconcile
+                    || matches!(
+                        a.get("type").and_then(serde_json::Value::as_str),
+                        Some("asset" | "liability")
+                    ))
+        }) {
+            let name = a
+                .get("full_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let id = a
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if ui.link(name).clicked() {
+                app.view = if reconcile {
+                    View::Reconcile { account: id }
+                } else {
+                    View::Register { account: id }
+                };
+            }
+        }
+    });
 }
 
 /// A view not rebuilt yet in this step of the move to Slint screens.

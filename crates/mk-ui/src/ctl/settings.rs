@@ -751,6 +751,7 @@ fn import(app: &mut App, ui: &mut Ui) {
             app.emit(AppEvent::Watch(watching));
         }
     });
+    super::inv_import::profiles_settings(app, ui);
 }
 
 // ----- Book (profile, revision 26) --------------------------------------------------------

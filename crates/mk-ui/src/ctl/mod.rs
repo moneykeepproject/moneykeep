@@ -11,7 +11,16 @@ pub mod ui;
 
 mod about;
 mod calculator;
+mod iif;
+mod import;
+mod inv_import;
+mod lists;
+mod popup;
 mod rail;
+mod reconcile;
+mod register;
+mod scheduled;
+mod scheduled_hooks;
 mod security;
 mod settings;
 mod shell;
@@ -125,12 +134,19 @@ pub struct App {
     select_want: Option<(String, i32)>,
     serial: i32,
     focus_root: i32,
+    /// The field whose text was selected and not typed into since.
+    all_selected: Option<String>,
     /// Seconds on the controller's clock (the window's timer or the tests).
     pub(crate) now: f64,
     pub(crate) config_dirty_since: Option<f64>,
     pub(crate) fonts: settings::FontState,
     pub(crate) schedule_failures: Vec<String>,
     pub(crate) calc: calculator::CalcState,
+    pub(crate) register: register::RegisterState,
+    pub(crate) reconcile: reconcile::ReconcileState,
+    pub(crate) import: import::ImportState,
+    pub(crate) iif: iif::IifState,
+    pub(crate) lists: lists::Lists,
 }
 
 impl std::fmt::Debug for App {
@@ -188,11 +204,17 @@ impl App {
             select_want: None,
             serial: 0,
             focus_root: 0,
+            all_selected: None,
             now: 0.0,
             config_dirty_since: None,
             fonts: settings::FontState::default(),
             schedule_failures: Vec::new(),
             calc,
+            register: register::RegisterState::default(),
+            reconcile: reconcile::ReconcileState::default(),
+            import: import::ImportState::default(),
+            iif: iif::IifState::default(),
+            lists: lists::Lists::default(),
         };
         app.config.text_size = crate::views::display::clamp_size(app.config.text_size);
         app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
@@ -262,6 +284,11 @@ impl App {
         std::mem::take(&mut self.copied)
     }
 
+    /// Text copied so far (not taken).
+    pub fn copied_so_far(&self) -> Vec<String> {
+        self.copied.clone()
+    }
+
     pub(crate) fn copy(&mut self, text: impl Into<String>) {
         self.copied.push(text.into());
     }
@@ -320,6 +347,12 @@ impl App {
     pub fn request_select(&mut self, id: &str) {
         self.serial += 1;
         self.select_want = Some((id.to_owned(), self.serial));
+        self.all_selected = Some(id.to_owned());
+    }
+
+    /// Whether the whole text of field `id` is selected (typing replaces it).
+    pub fn is_all_selected(&self, id: &str) -> bool {
+        self.all_selected.as_deref() == Some(id)
     }
 
     // ----- commands and messages ---------------------------------------------------
@@ -335,6 +368,44 @@ impl App {
             }
         }
         Ok(out)
+    }
+
+    /// The id of an account named by id, full name or code.
+    pub(crate) fn resolve_account(&mut self, r: &str) -> Option<String> {
+        if r.trim().is_empty() {
+            return None;
+        }
+        self.backend
+            .invoke("account.get", json!({"account": r}))
+            .ok()
+            .map(|a| a.str("id").to_owned())
+    }
+
+    /// Open a view from a short text form (review aid and screenshots):
+    /// `home`, `accounts`, `settings`, `register:<account>`, ….
+    pub fn open_view_spec(&mut self, spec: &str) {
+        let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
+        let account = self.resolve_account(arg).unwrap_or_default();
+        let view = match kind {
+            "accounts" => View::Accounts,
+            "settings" => View::Settings,
+            "history" => View::History,
+            "scheduled" => View::Scheduled,
+            "budget" => View::Budget,
+            "reports" => View::Reports,
+            "securities" => View::Securities,
+            "sales" => View::Sales,
+            "purchases" => View::Purchases,
+            "expenses" => View::Expenses,
+            "dashboard" => View::Dashboard { id: arg.to_owned() },
+            "register" => View::Register { account },
+            "reconcile" => View::Reconcile { account },
+            "import" if !arg.is_empty() => View::Import {
+                batch: arg.to_owned(),
+            },
+            _ => View::Home,
+        };
+        self.navigate(view);
     }
 
     /// Run a command for reading; errors become the banner message.
@@ -675,9 +746,18 @@ impl App {
     // ----- files from the app shell -------------------------------------------------
 
     /// Stage an import file the app read (dialog or drop) and open its review.
-    pub fn import_file(&mut self, name: &str, _bytes: &[u8]) {
+    pub fn import_file(&mut self, name: &str, bytes: &[u8]) {
+        if mk_core::brand::is_definition_file(name) {
+            self.open_definition(name, bytes);
+        } else {
+            import::stage(self, name, bytes, None);
+        }
+    }
+
+    /// Open the install review for a definition file (dialog or drop).
+    pub fn open_definition(&mut self, name: &str, _bytes: &[u8]) {
         self.notify(format!(
-            "Importing {name} is not available in this view yet."
+            "Definition files ({name}) are installed from Settings, Definitions."
         ));
     }
 
@@ -711,7 +791,13 @@ impl App {
     pub fn act(&mut self, id: &str, ev: Ev, value: &str) {
         match ev {
             Ev::Focus => self.focused = Some(id.to_owned()),
-            Ev::Blur if self.focused.as_deref() == Some(id) => self.focused = None,
+            Ev::Blur if self.focused.as_deref() == Some(id) => {
+                self.focused = None;
+                if self.all_selected.as_deref() == Some(id) {
+                    self.all_selected = None;
+                }
+            }
+            Ev::Edit if self.all_selected.as_deref() == Some(id) => self.all_selected = None,
             _ => {}
         }
         self.pass(Some(Action::new(id, ev, value)));
@@ -853,7 +939,8 @@ impl App {
         }
         if let Some(id) = ui.select_requests.last().cloned() {
             self.serial += 1;
-            self.select_want = Some((id, self.serial));
+            self.select_want = Some((id.clone(), self.serial));
+            self.all_selected = Some(id);
         }
         (ui.finish(), used)
     }

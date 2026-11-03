@@ -254,48 +254,123 @@ impl std::ops::BitOr for Modifiers {
     }
 }
 
+/// A point in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pos2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pos2 {
+    pub const ZERO: Pos2 = Pos2 { x: 0.0, y: 0.0 };
+}
+
+/// A size in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2 { x, y }
+}
+
+pub fn pos2(x: f32, y: f32) -> Pos2 {
+    Pos2 { x, y }
+}
+
 /// A rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
-    pub min: (f32, f32),
-    pub max: (f32, f32),
+    pub min: Pos2,
+    pub max: Pos2,
 }
 
 impl Rect {
+    pub fn from_min_size(min: Pos2, size: Vec2) -> Rect {
+        Rect {
+            min,
+            max: pos2(min.x + size.x, min.y + size.y),
+        }
+    }
+    pub fn from_min_max(min: Pos2, max: Pos2) -> Rect {
+        Rect { min, max }
+    }
     pub fn left(&self) -> f32 {
-        self.min.0
+        self.min.x
     }
     pub fn top(&self) -> f32 {
-        self.min.1
+        self.min.y
     }
     pub fn right(&self) -> f32 {
-        self.max.0
+        self.max.x
     }
     pub fn bottom(&self) -> f32 {
-        self.max.1
+        self.max.y
     }
     pub fn width(&self) -> f32 {
-        self.max.0 - self.min.0
+        self.max.x - self.min.x
     }
     pub fn height(&self) -> f32 {
-        self.max.1 - self.min.1
+        self.max.y - self.min.y
     }
-    pub fn center(&self) -> (f32, f32) {
-        (
-            (self.min.0 + self.max.0) / 2.0,
-            (self.min.1 + self.max.1) / 2.0,
+    pub fn size(&self) -> Vec2 {
+        vec2(self.width(), self.height())
+    }
+    pub fn center(&self) -> Pos2 {
+        pos2(
+            (self.min.x + self.max.x) / 2.0,
+            (self.min.y + self.max.y) / 2.0,
         )
     }
+    pub fn expand(&self, by: f32) -> Rect {
+        Rect {
+            min: pos2(self.min.x - by, self.min.y - by),
+            max: pos2(self.max.x + by, self.max.y + by),
+        }
+    }
     /// Whether `o` lies inside (with half a pixel of slack).
-    pub fn contains_rect(&self, o: &Rect) -> bool {
-        o.min.0 >= self.min.0 - 0.5
-            && o.min.1 >= self.min.1 - 0.5
-            && o.max.0 <= self.max.0 + 0.5
-            && o.max.1 <= self.max.1 + 0.5
+    pub fn contains_rect(&self, o: Rect) -> bool {
+        o.min.x >= self.min.x - 0.5
+            && o.min.y >= self.min.y - 0.5
+            && o.max.x <= self.max.x + 0.5
+            && o.max.y <= self.max.y + 0.5
     }
-    pub fn intersects(&self, o: &Rect) -> bool {
-        self.min.0 < o.max.0 && o.min.0 < self.max.0 && self.min.1 < o.max.1 && o.min.1 < self.max.1
+    pub fn contains(&self, p: Pos2) -> bool {
+        p.x >= self.min.x && p.x <= self.max.x && p.y >= self.min.y && p.y <= self.max.y
     }
+    pub fn intersects(&self, o: Rect) -> bool {
+        self.min.x < o.max.x && o.min.x < self.max.x && self.min.y < o.max.y && o.min.y < self.max.y
+    }
+}
+
+/// A check box's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggled {
+    True,
+    False,
+}
+
+/// A text, image or other element the window shows (for geometry checks).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub kind: &'static str,
+    pub text: String,
+    pub rect: Rect,
+    /// Font size in pixels (from the type scale).
+    pub size: f32,
+    /// Whether the text is cut short (Slint texts wrap rather than cut, so this
+    /// is only set where an element is narrower than its text's natural width
+    /// and the element elides — tile names).
+    pub elided: bool,
+}
+
+/// What the window shows (texts and images) and what was copied.
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub shapes: Vec<Shape>,
+    pub copied: Vec<String>,
 }
 
 /// Runs the app's window on the testing backend.
@@ -306,6 +381,21 @@ pub struct Harness {
     max_steps: usize,
     /// The field whose text Ctrl+A selected (typing replaces it).
     select_all: Cell<Option<String>>,
+    /// Create every element in the next step.
+    instantiate: Cell<bool>,
+    /// The elements found since the last step or input (finding them is slow).
+    cache: std::cell::RefCell<Option<Vec<Found>>>,
+}
+
+/// An element as found (before focus is looked up).
+#[derive(Clone)]
+struct Found {
+    el: ElementHandle,
+    tag: String,
+    item: String,
+    role: Role,
+    label: String,
+    rect: Rect,
 }
 
 impl std::fmt::Debug for Harness {
@@ -332,8 +422,10 @@ impl Harness {
             views,
             time: 0.0,
             step_ms: 50,
-            max_steps: 6,
+            max_steps: 4,
             select_all: Cell::new(None),
+            instantiate: Cell::new(true),
+            cache: std::cell::RefCell::new(None),
         };
         h.run();
         h
@@ -354,6 +446,7 @@ impl Harness {
     }
 
     pub fn state_mut(&mut self) -> RefMut<'_, App> {
+        self.invalidate();
         self.views.app_mut()
     }
 
@@ -362,15 +455,69 @@ impl Harness {
     }
 
     /// Change the window size (logical pixels).
-    pub fn set_size(&mut self, width: f32, height: f32) {
+    pub fn set_size(&mut self, size: Vec2) {
         self.window()
-            .set_size(slint::LogicalSize::new(width, height));
+            .set_size(slint::LogicalSize::new(size.x, size.y));
         self.run();
+    }
+
+    /// The window's size (logical pixels).
+    pub fn size(&self) -> Vec2 {
+        let s = self
+            .window()
+            .size()
+            .to_logical(self.window().scale_factor());
+        vec2(s.width, s.height)
+    }
+
+    /// Texts and images the window shows, and text copied since the last
+    /// `take_copied`.
+    pub fn output(&self) -> Output {
+        let shapes = self
+            .nodes()
+            .into_iter()
+            .filter_map(|n| {
+                let kind = match n.role {
+                    Role::Image => "image",
+                    Role::Label
+                    | Role::Heading
+                    | Role::Button
+                    | Role::Link
+                    | Role::Tab
+                    | Role::CheckBox
+                    | Role::RadioButton
+                    | Role::MenuItemCheckBox
+                    | Role::ListItem => "text",
+                    _ => return None,
+                };
+                let size = match n.tag.as_str() {
+                    "heading" => 17.0,
+                    _ => 14.0,
+                };
+                Some(Shape {
+                    kind,
+                    text: n.label.clone(),
+                    rect: n.rect,
+                    size,
+                    elided: false,
+                })
+            })
+            .collect();
+        Output {
+            shapes,
+            copied: self.views.app().copied_so_far(),
+        }
     }
 
     /// One step: advance the clock, run timers, animations and change handlers,
     /// and refresh the window from the controller.
+    /// Forget the elements found (after anything that may change them).
+    fn invalidate(&self) {
+        *self.cache.borrow_mut() = None;
+    }
+
     pub fn step(&mut self) {
+        self.invalidate();
         #[allow(clippy::cast_precision_loss)]
         {
             self.time += self.step_ms as f64 / 1000.0;
@@ -379,14 +526,23 @@ impl Harness {
         self.views.tick(self.time);
         slint::platform::update_timers_and_animations();
         self.views.refresh();
+        // Create every element now (repeaters are lazy without rendering), so
+        // fields focused on creation report it in this step.
+        if self.instantiate.get() {
+            let _ = ElementQuery::from_root(self.views.window())
+                .match_descendants()
+                .find_all();
+        }
         slint::platform::update_timers_and_animations();
     }
 
     /// Steps until the window settled.
     pub fn run(&mut self) {
-        for _ in 0..self.max_steps {
+        for i in 0..self.max_steps {
+            self.instantiate.set(i < 1);
             self.step();
         }
+        self.instantiate.set(true);
     }
 
     /// Advance time by `secs` seconds (timers such as the pane sliding away).
@@ -412,6 +568,7 @@ impl Harness {
     // ----- input -------------------------------------------------------------------
 
     fn dispatch(&self, e: WindowEvent) {
+        self.invalidate();
         self.window().dispatch_event(e);
     }
 
@@ -456,16 +613,16 @@ impl Harness {
         }
     }
 
-    /// Move the pointer to `(x, y)`.
-    pub fn hover_at(&mut self, x: f32, y: f32) {
+    /// Move the pointer to `p`.
+    pub fn hover_at(&mut self, p: Pos2) {
         self.dispatch(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(x, y),
+            position: LogicalPosition::new(p.x, p.y),
         });
     }
 
-    /// Click at `(x, y)`.
-    pub fn click_at(&mut self, x: f32, y: f32) {
-        let p = LogicalPosition::new(x, y);
+    /// Click at `p`.
+    pub fn click_at(&mut self, p: Pos2) {
+        let p = LogicalPosition::new(p.x, p.y);
         self.dispatch(WindowEvent::PointerMoved { position: p });
         self.dispatch(WindowEvent::PointerPressed {
             position: p,
@@ -481,6 +638,32 @@ impl Harness {
 
     /// Every element with an accessible name or an accessibility id, once each.
     pub fn nodes(&self) -> Vec<Node<'_>> {
+        if self.cache.borrow().is_none() {
+            let found = self.find();
+            *self.cache.borrow_mut() = Some(found);
+        }
+        let focused = self.views.app().focused_item().map(str::to_owned);
+        self.cache
+            .borrow()
+            .as_ref()
+            .map(|v| {
+                v.iter()
+                    .map(|f| Node {
+                        tag: f.tag.clone(),
+                        harness: self,
+                        focused: !f.item.is_empty() && focused.as_deref() == Some(f.item.as_str()),
+                        item: f.item.clone(),
+                        role: f.role,
+                        label: f.label.clone(),
+                        rect: f.rect,
+                        el: f.el.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn find(&self) -> Vec<Found> {
         let all = ElementQuery::from_root(self.views.window())
             .match_descendants()
             .match_predicate(|e| {
@@ -488,19 +671,15 @@ impl Harness {
                     || e.accessible_label().is_some_and(|l| !l.is_empty())
             })
             .find_all();
-        let focused = self.views.app().focused_item().map(str::to_owned);
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut out = Vec::new();
         for el in all {
             let aid = el
                 .accessible_id()
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            if aid.contains('|') && !aid.ends_with('|') {
-                if seen.contains(&aid) {
-                    continue;
-                }
-                seen.push(aid.clone());
+            if aid.contains('|') && !aid.ends_with('|') && !seen.insert(aid.clone()) {
+                continue;
             }
             let (tag, item) = aid.split_once('|').unwrap_or(("", ""));
             let role = if tag.is_empty() {
@@ -524,21 +703,18 @@ impl Harness {
             let p = el.absolute_position();
             let sz = el.size();
             let rect = Rect {
-                min: (p.x, p.y),
-                max: (p.x + sz.width, p.y + sz.height),
+                min: pos2(p.x, p.y),
+                max: pos2(p.x + sz.width, p.y + sz.height),
             };
             if item.is_empty() {
                 let key = format!("{tag}|{label}|{:?}|{:?}", rect.min, rect.max);
-                if seen.contains(&key) {
+                if !seen.insert(key) {
                     continue;
                 }
-                seen.push(key);
             }
-            let item = item.split('@').next().unwrap_or("").to_owned();
-            out.push(Node {
-                harness: self,
-                focused: !item.is_empty() && focused.as_deref() == Some(item.as_str()),
-                item,
+            out.push(Found {
+                tag: tag.to_owned(),
+                item: item.split('@').next().unwrap_or("").to_owned(),
                 role,
                 label,
                 rect,
@@ -567,7 +743,14 @@ impl Harness {
         if v.len() > 1 {
             let found: Vec<String> = v
                 .iter()
-                .map(|n| format!("{:?} {:?} at {:?}", n.role, n.label, n.rect.min))
+                .map(|n| {
+                    format!(
+                        "{:?} {:?} at {:?}",
+                        n.role,
+                        n.label,
+                        (n.rect.min.x, n.rect.min.y)
+                    )
+                })
                 .collect();
             panic!("Found two or more nodes matching {what:?}: {found:?}");
         }
@@ -653,6 +836,7 @@ impl Harness {
 
 /// One element found in the window.
 pub struct Node<'h> {
+    tag: String,
     harness: &'h Harness,
     el: ElementHandle,
     item: String,
@@ -717,8 +901,8 @@ impl Node<'_> {
         )
     }
     /// A check box's or toggle's state (`None` for other elements).
-    pub fn toggled(&self) -> Option<bool> {
-        match self.role {
+    pub fn toggled(&self) -> Option<Toggled> {
+        let on = match self.role {
             Role::CheckBox | Role::Switch | Role::MenuItemCheckBox | Role::RadioButton => {
                 Some(self.el.accessible_checked().unwrap_or(false))
             }
@@ -726,7 +910,8 @@ impl Node<'_> {
                 Some(self.el.accessible_checked().unwrap_or(false))
             }
             _ => None,
-        }
+        };
+        on.map(|b| if b { Toggled::True } else { Toggled::False })
     }
     pub fn description(&self) -> Option<String> {
         self.el
@@ -757,6 +942,7 @@ impl Node<'_> {
 
     /// Click (the element's accessible default action; text fields get focus).
     pub fn click(&self) {
+        self.harness.invalidate();
         if self.is_disabled() {
             return;
         }
@@ -767,9 +953,10 @@ impl Node<'_> {
     }
     /// Secondary click: opens the element's context menu.
     pub fn click_secondary(&self) {
-        let (x, y) = self.rect.center();
+        self.harness.invalidate();
+        let c = self.rect.center();
         let w = self.harness.window();
-        let p = LogicalPosition::new(x, y);
+        let p = LogicalPosition::new(c.x, c.y);
         w.dispatch_event(WindowEvent::PointerMoved { position: p });
         w.dispatch_event(WindowEvent::PointerPressed {
             position: p,
@@ -782,6 +969,7 @@ impl Node<'_> {
     }
     /// Give keyboard focus.
     pub fn focus(&self) {
+        self.harness.invalidate();
         self.harness.select_all.set(None);
         if !self.item.is_empty() {
             self.harness.views.with_app(|a| a.request_focus(&self.item));
@@ -789,8 +977,10 @@ impl Node<'_> {
     }
     /// Type `text` at the end of the field (or replace it after Ctrl+A).
     pub fn type_text(&self, text: &str) {
+        self.harness.invalidate();
         let selected = self.harness.select_all.take();
-        let replace = selected.is_some() && selected.as_deref() == Some(self.item.as_str());
+        let replace = (selected.is_some() && selected.as_deref() == Some(self.item.as_str()))
+            || (!self.item.is_empty() && self.harness.views.app().is_all_selected(&self.item));
         let cur = self.value().unwrap_or_default();
         let new = if replace {
             text.to_owned()
@@ -801,15 +991,17 @@ impl Node<'_> {
     }
     /// Replace the field's text.
     pub fn set_text(&self, text: &str) {
+        self.harness.invalidate();
         self.el.set_accessible_value(text);
     }
     /// Move the pointer over the element.
     pub fn hover(&self) {
-        let (x, y) = self.rect.center();
+        self.harness.invalidate();
+        let c = self.rect.center();
         self.harness
             .window()
             .dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(x, y),
+                position: LogicalPosition::new(c.x, c.y),
             });
     }
     /// The element handle (for anything else).

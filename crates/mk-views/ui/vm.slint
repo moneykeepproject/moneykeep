@@ -23,7 +23,8 @@ export struct ChartVm {
     height: length,
 }
 
-export struct ItemVm {
+// An item inside a table cell's group (the same fields as ItemVm).
+export struct CellVm {
     kind: int,
     id: string,
     text: string,
@@ -55,6 +56,40 @@ export struct ItemVm {
     color: color,
 }
 
+export struct ItemVm {
+    kind: int,
+    id: string,
+    text: string,
+    label: string,
+    value: string,
+    desc: string,
+    placeholder: string,
+    options: [string],
+    index: int,
+    icon: string,
+    checked: bool,
+    enabled: bool,
+    tone: int,
+    align: int,
+    mono: bool,
+    bold: bool,
+    strike: bool,
+    width: length,
+    grow: bool,
+    focus: int,
+    select: int,
+    picture: image,
+    has-picture: bool,
+    chart: ChartVm,
+    number: int,
+    minimum: int,
+    maximum: int,
+    error: string,
+    color: color,
+    // Items of a cell group (kind group).
+    children: [CellVm],
+}
+
 export struct RowVm {
     kind: int,
     id: string,
@@ -69,7 +104,7 @@ export struct RowVm {
     filler: bool,
 }
 
-export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string }
+export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int }
 
 export struct SectionVm {
     kind: int,
@@ -83,9 +118,15 @@ export struct SectionVm {
     tone: int,
     width: length,
     center: bool,
+    // Windowed tables (registers).
+    total-rows: int,
+    first-row: int,
+    scroll-row: int,
+    scroll-serial: int,
+    row-height: length,
 }
 
-export struct DialogVm { id: string, title: string, sections: [SectionVm], width: length }
+export struct DialogVm { id: string, title: string, sections: [SectionVm], width: length, close-label: string }
 
 export struct PageVm {
     title: string,
@@ -131,6 +172,7 @@ export global K {
     out property <int> light: 30;
     out property <int> slider: 31;
     out property <int> menu-check: 32;
+    out property <int> group: 33;
 }
 
 // Events sent back (mk-ui `Ev`).

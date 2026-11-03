@@ -4,6 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Act } from "vm.slint";
+import { LineEdit } from "std-widgets.slint";
 
 // The one menu shown at a time (drop-downs, the Features menu, row menus and
 // suggestions). It lives at the window's top so nothing clips it.
@@ -22,6 +23,12 @@ export global Overlay {
     in-out property <length> w: 200px;
     // Role tag for accessibility ids of the entries.
     in-out property <string> role: "menuitem";
+    // Put before each entry's accessible name ("Payee suggestion").
+    in-out property <string> prefix;
+    // A search box at the top of a drop-down list (its accessible name; empty:
+    // no search box) and what was typed.
+    in-out property <string> search-label;
+    in-out property <string> search-text;
 
     public function show(id: string, options: [string], checks: bool, kind: int, current: int, x: length, y: length, w: length, role: string) {
         self.id = id;
@@ -33,6 +40,9 @@ export global Overlay {
         self.y = y;
         self.w = w;
         self.role = role;
+        self.prefix = "";
+        self.search-label = "";
+        self.search-text = "";
         self.open = true;
     }
     public function close() {
@@ -252,6 +262,30 @@ export component LinkText inherits Rectangle {
     }
 }
 
+// The search box at the top of a searched drop-down list; it takes focus
+// once it is in the window.
+component SearchBox inherits VerticalLayout {
+    property <bool> pending: true;
+    le := LineEdit {
+        placeholder-text: "Search";
+        accessible-label: Overlay.search-label;
+        accessible-id: "input|" + Overlay.id + "@search";
+        text: Overlay.search-text;
+        edited(t) => {
+            Overlay.search-text = t;
+            Act.act(Overlay.id, 7, "search:" + t);
+        }
+    }
+    Timer {
+        interval: 1ms;
+        running: pending;
+        triggered => {
+            pending = false;
+            le.focus();
+        }
+    }
+}
+
 // The menu overlay, placed by the window over everything else.
 export component MenuOverlay inherits Rectangle {
     callback chosen(string, int);
@@ -280,12 +314,13 @@ export component MenuOverlay inherits Rectangle {
             content-height: col.preferred-height;
             col := VerticalLayout {
                 padding: Theme.s1;
+                if Overlay.search-label != "": SearchBox { }
                 for opt[i] in Overlay.options: Rectangle {
                     height: max(32px, label.preferred-height + 12px);
                     border-radius: Theme.radius-small;
                     background: ta.has-hover || (i == Overlay.current && Overlay.kind == 2) ? Theme.hover : (i == Overlay.current && Overlay.kind == 1 && !Overlay.checks) ? Theme.accent-soft : transparent;
                     accessible-role: list-item;
-                    accessible-label: opt;
+                    accessible-label: Overlay.prefix != "" ? Overlay.prefix + " " + opt : opt;
                     accessible-id: Overlay.role + "|" + Overlay.id + "@" + i;
                     accessible-item-selectable: true;
                     accessible-item-selected: i == Overlay.current;

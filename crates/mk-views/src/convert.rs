@@ -135,6 +135,52 @@ pub(crate) fn item(it: &Item, images: &mut Images) -> sl::ItemVm {
         maximum: it.maximum,
         error: s(&it.error),
         color: it.color.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+        children: ModelRc::new(VecModel::from(
+            it.children
+                .iter()
+                .map(|c| cell(c, images))
+                .collect::<Vec<_>>(),
+        )),
+    }
+}
+
+/// One item of a cell group.
+fn cell(it: &Item, images: &mut Images) -> sl::CellVm {
+    let options: Vec<SharedString> = it.options.iter().map(|o| s(o)).collect();
+    let (picture, has_picture) = match &it.picture {
+        Some(p) => (images.get(p), true),
+        None => (Image::default(), false),
+    };
+    sl::CellVm {
+        kind: it.kind as i32,
+        id: s(&it.id),
+        text: s(&it.text),
+        label: s(&it.label),
+        value: s(&it.value),
+        desc: s(&it.desc),
+        placeholder: s(&it.placeholder),
+        options: ModelRc::new(VecModel::from(options)),
+        index: it.index,
+        icon: s(&it.icon),
+        checked: it.checked,
+        enabled: it.enabled,
+        tone: it.tone as i32,
+        align: it.align as i32,
+        mono: it.mono,
+        bold: it.bold,
+        strike: it.strike,
+        width: px(it.width),
+        grow: it.grow,
+        focus: it.focus,
+        select: it.select,
+        picture,
+        has_picture,
+        chart: it.chart.as_deref().map(chart).unwrap_or_default(),
+        number: it.number,
+        minimum: it.minimum,
+        maximum: it.maximum,
+        error: s(&it.error),
+        color: it.color.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
     }
 }
 
@@ -145,6 +191,7 @@ fn column(c: &Column) -> sl::ColumnVm {
         width: px(c.width),
         sort: c.sort,
         id: s(&c.id),
+        weight: c.weight.max(1),
     }
 }
 
@@ -267,26 +314,162 @@ impl Rows {
     }
 }
 
+/// The rows of a windowed table: all rows count, only those in the window
+/// carry data (the rest are blank until scrolled to).
+#[derive(Default)]
+pub(crate) struct WindowRows {
+    total: std::cell::Cell<usize>,
+    first: std::cell::Cell<usize>,
+    rows: std::cell::RefCell<Vec<sl::RowVm>>,
+    prev: std::cell::RefCell<Vec<Row>>,
+    notify: slint::ModelNotify,
+}
+
+impl Model for WindowRows {
+    type Data = sl::RowVm;
+    fn row_count(&self) -> usize {
+        self.total.get()
+    }
+    fn row_data(&self, row: usize) -> Option<sl::RowVm> {
+        if row >= self.total.get() {
+            return None;
+        }
+        let first = self.first.get();
+        Some(
+            row.checked_sub(first)
+                .and_then(|i| self.rows.borrow().get(i).cloned())
+                .unwrap_or_else(|| sl::RowVm {
+                    kind: 3,
+                    ..sl::RowVm::default()
+                }),
+        )
+    }
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &self.notify
+    }
+}
+
+impl WindowRows {
+    fn update(&self, total: usize, first: usize, rows: &[Row], images: &mut Images) {
+        let old_total = self.total.get();
+        let old_first = self.first.get();
+        let old_len = self.rows.borrow().len();
+        let conv = |r: &Row, images: &mut Images| {
+            let items: Vec<sl::ItemVm> = r.items.iter().map(|it| item(it, images)).collect();
+            sl::RowVm {
+                kind: r.kind as i32,
+                id: s(&r.id),
+                caption: s(&r.caption),
+                label: s(&r.label),
+                selected: r.selected,
+                indent: r.indent,
+                items: ModelRc::new(VecModel::from(items)),
+                menu: ModelRc::new(VecModel::from(
+                    r.menu.iter().map(|x| s(x)).collect::<Vec<_>>(),
+                )),
+                tone: r.tone as i32,
+                filler: false,
+            }
+        };
+        if old_total != total {
+            *self.rows.borrow_mut() = rows.iter().map(|r| conv(r, images)).collect();
+            *self.prev.borrow_mut() = rows.to_vec();
+            self.first.set(first);
+            self.total.set(total);
+            self.notify.reset();
+            return;
+        }
+        // Indices whose data may change: the old and the new window.
+        let mut changed: Vec<usize> = Vec::new();
+        let prev = self.prev.borrow().clone();
+        let mut fresh = Vec::with_capacity(rows.len());
+        for (k, r) in rows.iter().enumerate() {
+            let idx = first + k;
+            let same = idx
+                .checked_sub(old_first)
+                .and_then(|j| prev.get(j))
+                .is_some_and(|p| p == r);
+            if !same {
+                changed.push(idx);
+            }
+            fresh.push(conv(r, images));
+        }
+        for idx in old_first..old_first + old_len {
+            if idx < first || idx >= first + rows.len() {
+                changed.push(idx);
+            }
+        }
+        *self.rows.borrow_mut() = fresh;
+        *self.prev.borrow_mut() = rows.to_vec();
+        self.first.set(first);
+        for idx in changed {
+            if idx < total {
+                self.notify.row_changed(idx);
+            }
+        }
+    }
+}
+
+/// The rows of one section: a plain list or a windowed table.
+enum Kid {
+    Plain(Rows),
+    Window(Rc<WindowRows>),
+}
+
+impl Default for Kid {
+    fn default() -> Self {
+        Kid::Plain(Rows::default())
+    }
+}
+
 /// A list of sections.
 #[derive(Default)]
 pub(crate) struct Sections {
     model: Rc<VecModel<sl::SectionVm>>,
     prev: Vec<Section>,
-    kids: Vec<Rows>,
+    kids: Vec<Kid>,
 }
 
 impl Sections {
     pub(crate) fn sync(&mut self, new: &[Section], images: &mut Images) -> ModelRc<sl::SectionVm> {
         for (i, sec) in new.iter().enumerate() {
+            let windowed = sec.total_rows > 0;
             if self.kids.len() <= i {
-                self.kids.push(Rows::default());
+                self.kids.push(Kid::default());
+            }
+            if let Some(k) = self.kids.get_mut(i) {
+                let right = matches!(
+                    (&*k, windowed),
+                    (Kid::Window(_), true) | (Kid::Plain(_), false)
+                );
+                if !right {
+                    *k = if windowed {
+                        Kid::Window(Rc::new(WindowRows::default()))
+                    } else {
+                        Kid::Plain(Rows::default())
+                    };
+                    // The section's model changes: rebuild its entry.
+                    if let Some(p) = self.prev.get_mut(i) {
+                        p.id.push('\u{0}');
+                    }
+                }
             }
             let rows = match self.kids.get_mut(i) {
-                Some(k) => k.sync(&sec.rows, images),
+                Some(Kid::Plain(k)) => k.sync(&sec.rows, images),
+                Some(Kid::Window(w)) => {
+                    w.update(
+                        usize::try_from(sec.total_rows).unwrap_or(0),
+                        usize::try_from(sec.first_row).unwrap_or(0),
+                        &sec.rows,
+                        images,
+                    );
+                    ModelRc::from(w.clone() as Rc<dyn Model<Data = sl::RowVm>>)
+                }
                 None => ModelRc::default(),
             };
             let meta = Section {
                 rows: Vec::new(),
+                first_row: 0,
                 ..sec.clone()
             };
             let conv = |m: &Section| sl::SectionVm {
@@ -303,6 +486,11 @@ impl Sections {
                 tone: m.tone as i32,
                 width: px(m.width),
                 center: m.center,
+                total_rows: m.total_rows,
+                first_row: m.first_row,
+                scroll_row: m.scroll_row,
+                scroll_serial: m.scroll_serial,
+                row_height: px(m.row_height),
             };
             match self.prev.get(i) {
                 Some(p) if *p == meta => {}
@@ -362,6 +550,7 @@ impl Dialogs {
                 title: s(&m.title),
                 sections: sections.clone(),
                 width: px(m.width),
+                close_label: s(&m.close_label),
             };
             match self.prev.get(i) {
                 Some(p) if *p == meta => {}

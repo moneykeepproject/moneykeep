@@ -412,6 +412,8 @@ pub(crate) struct ShapeOut {
     pub image: Option<u64>,
     pub rotation: f32,
     pub wrap: bool,
+    /// Cut short (the window elides it itself; tests read it).
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
     pub elided: bool,
     pub align: crate::geom::Align,
 }

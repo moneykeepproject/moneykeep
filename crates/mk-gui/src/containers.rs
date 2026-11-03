@@ -872,12 +872,15 @@ impl Panel {
             .unwrap_or_else(|| Frame::side_top_panel(&ui.style));
         let horizontal = matches!(self.side, Side::Left | Side::Right);
         let stored = ui.ctx.with(|c| c.mem.floats.get(&id).copied());
-        let size = self
-            .exact
-            .or(stored)
-            .or(self.default_size)
-            .unwrap_or(if horizontal { 200.0 } else { 0.0 })
-            .clamp(self.min.min(self.max), self.max);
+        // An exact size is used as given; otherwise the remembered or default
+        // size within the limits.
+        let size = match self.exact {
+            Some(e) => e,
+            None => stored
+                .or(self.default_size)
+                .unwrap_or(if horizontal { 200.0 } else { 0.0 })
+                .clamp(self.min.min(self.max), self.max),
+        };
         let mut rect = match self.side {
             Side::Left => Rect::from_min_size(area.min, vec2(size, area.height())),
             Side::Right => Rect::from_min_max(pos2(area.right() - size, area.top()), area.max),

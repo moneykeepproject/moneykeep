@@ -198,11 +198,10 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "Import" => import(app, ui),
         "Operation" => operation(app, ui),
         "Features" => features(app, ui),
-        "Definitions" | "Templates" | "Connections" | "Phone capture" => {
-            ui.card(&current, |ui| {
-                ui.secondary("This section is being rebuilt with Slint components.");
-            });
-        }
+        "Templates" => super::templates::settings_section(app, ui),
+        "Definitions" => super::definitions::settings_section(app, ui),
+        "Connections" => super::connections::settings_section(app, ui),
+        "Phone capture" => super::capture::settings_section(app, ui),
         _ => display(app, ui),
     });
 }
@@ -332,10 +331,24 @@ fn font_picker(app: &mut App, ui: &mut Ui, number: bool) {
             .take(200)
             .collect();
         options.extend(shown.iter().map(|f| f.family.clone()));
-        let mut value = current.clone().unwrap_or_else(|| builtin.to_owned());
+        let value = current.clone().unwrap_or_else(|| builtin.to_owned());
+        let mut idx = options.iter().position(|o| *o == value).unwrap_or(usize::MAX);
         ui.next().width(240);
-        if ui.combo_str(label, &mut value, &options).changed() {
-            let family = (value != builtin).then_some(value);
+        let resp = ui.combo_search(
+            label,
+            &mut idx,
+            &options,
+            &mut search,
+            &format!("Search {}", label.to_lowercase()),
+        );
+        // The list shows the current one even when the search hides it.
+        ui.set_last_value(&value);
+        // Entries after the built-in one are named "<label>: <family>".
+        ui.entry_prefix(&format!("{label}:"), 1);
+        if resp.changed
+            && let Some(v) = options.get(idx)
+        {
+            let family = (v != builtin).then(|| v.clone());
             if number {
                 app.config.number_font = family;
             } else {
@@ -344,8 +357,6 @@ fn font_picker(app: &mut App, ui: &mut Ui, number: bool) {
             app.emit(AppEvent::ConfigChanged);
             check_fonts(app);
         }
-        ui.hint("Search fonts").width(160);
-        ui.field(&format!("Search {}", label.to_lowercase()), &mut search);
     });
     if number {
         app.fonts.search_number = search;
@@ -719,7 +730,7 @@ fn import(app: &mut App, ui: &mut Ui) {
         });
         ui.caption("For OFX and QFX files and suggested CSV layouts.");
     });
-    ui.card("Watched folder", |ui| {
+    ui.card("Folder import", |ui| {
         let mut auto = setting(app, "import.auto_commit").as_bool() == Some(true);
         if ui
             .checkbox(

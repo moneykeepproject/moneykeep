@@ -104,6 +104,19 @@ component RailTab inherits Rectangle {
         height: 22px;
         tint: item.checked ? Theme.accent : Theme.text;
     }
+    // Tab reaches the rail; Enter or Space opens the tab's pane.
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
+            reject
+        }
+        changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+    }
+    if fs.has-focus: Rectangle {
+        border-radius: Theme.radius-small;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { Act.act(item.id, E.click, ""); }
@@ -115,6 +128,8 @@ component RailTab inherits Rectangle {
             } else {
                 Act.tip = "";
             }
+            // A resting pointer opens the tab's pane (the controller times it).
+            Act.act(item.id, E.key, self.has-hover ? "hover" : "unhover");
         }
     }
 }
@@ -154,6 +169,12 @@ export component AppWindow inherits Window {
     changed theme-choice => { apply-theme(); }
     changed number-font => { Theme.number-font = number-font; }
     changed scroll-width => { Theme.scroll-width = scroll-width; }
+    // The pointer over the rail or the sliding pane (an unpinned pane closes a
+    // while after it left both).
+    property <bool> over-rail;
+    property <bool> over-slide;
+    property <bool> over-pane: over-rail || over-slide;
+    changed over-pane => { Act.act("pane", E.key, over-pane ? "enter" : "leave"); }
     init => {
         apply-theme();
         Theme.number-font = number-font;
@@ -236,11 +257,14 @@ export component AppWindow inherits Window {
                 Rectangle {
                     width: 56px;
                     background: Theme.surface;
-                    VerticalLayout {
-                        padding: Theme.s1;
-                        spacing: Theme.s1;
-                        alignment: start;
-                        for it in rail-items: RailTab { item: it; }
+                    TouchArea {
+                        changed has-hover => { root.over-rail = self.has-hover; }
+                        VerticalLayout {
+                            padding: Theme.s1;
+                            spacing: Theme.s1;
+                            alignment: start;
+                            for it in rail-items: RailTab { item: it; }
+                        }
                     }
                     Rectangle {
                         x: parent.width - 1px;
@@ -277,7 +301,10 @@ export component AppWindow inherits Window {
                         drop-shadow-offset-x: 4px;
                         drop-shadow-color: Theme.shadow;
                         animate x { duration: Theme.normal; easing: ease-out; }
-                        if slide.visible: PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
+                        TouchArea {
+                            changed has-hover => { root.over-slide = self.has-hover; }
+                            if slide.visible: PaneContent { pane-title: pane-title; pane-tools: pane-tools; pane-sections: pane-sections; }
+                        }
                         if slide.shown: PaneGrip { current: pane-width; }
                     }
                 }

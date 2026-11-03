@@ -205,7 +205,7 @@ component WindowTable inherits Rectangle {
     }
     property <length> vh: root.height;
     property <length> cy: lv.content-y;
-    property <length> vph: lv.viewport-height;
+    property <length> vph: lv.content-height;
     // (While the list still estimates its height it clamps the offset itself;
     // only a change after that is the reader's.)
     changed cy => { if cy != set-y && vh == vh-at-set && vph >= section.total-rows * rh - 0.5px { follow = false; } }

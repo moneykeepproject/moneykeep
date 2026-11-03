@@ -91,3 +91,27 @@ pub(crate) fn set(a: &mut Value, key: &str, v: Value) {
 pub(crate) fn amount_arg(text: &str) -> String {
     text.trim().replace(',', "")
 }
+
+/// A block of colour `w` × `h` pixels (0xRRGGBB).
+fn colour_block(ui: &mut Ui, rgb: u32, w: i32, h: i32) {
+    ui.push(
+        super::ui::Item {
+            kind: super::ui::Kind::Separator,
+            color: Some(rgb),
+            width: w,
+            number: h,
+            ..super::ui::Item::default()
+        },
+        false,
+    );
+}
+
+/// A small colour swatch beside a colour field.
+pub(crate) fn swatch(ui: &mut Ui, rgb: u32) {
+    colour_block(ui, rgb, 18, 18);
+}
+
+/// A thin accent bar `w` pixels wide.
+pub(crate) fn bar(ui: &mut Ui, rgb: u32, w: i32) {
+    colour_block(ui, rgb, w, 4);
+}

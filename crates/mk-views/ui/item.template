@@ -258,6 +258,11 @@ component DropDown inherits Rectangle {
         if !item.enabled { return; }
         Overlay.show(item.id, item.options, false, 1, item.index, root.absolute-position.x, root.absolute-position.y + root.height + 2px, root.width, "option");
         Overlay.search-label = item.placeholder;
+        // Entries named "<text> <entry>" from index `minimum` on (font lists).
+        if item.text != "" && item.label != "" {
+            Overlay.prefix = item.text;
+            Overlay.prefix-from = item.minimum;
+        }
     }
     // A searched list: the options change while it is open.
     property <int> option-count: item.options.length;
@@ -392,21 +397,45 @@ component Radio inherits Rectangle {
 // A status light (phone capture): a coloured dot.
 component Light inherits Rectangle {
     in property <ItemVm> item;
+    // Colour, shape and mark all carry the state (WCAG 1.4.1): green filled,
+    // yellow with "!", red with "×", grey hollow.
+    property <color> fill: item.value == "green" ? (Theme.dark ? #4cc37a : #1e7d46)
+        : item.value == "yellow" ? (Theme.dark ? #f2c13d : #b88600)
+        : item.value == "red" ? (Theme.dark ? #f06a5f : #b3261e) : transparent;
     width: item.width > 0 ? item.width : 18px;
     height: self.width;
     border-radius: self.width / 2;
-    background: item.value == "green" ? #2e9d4a : item.value == "yellow" ? #e0a800 : item.value == "red" ? #d0342c : #8a857e;
-    border-width: 2px;
-    border-color: ta.has-hover ? Theme.text : Theme.surface;
+    background: fill;
+    border-width: item.value == "green" || item.value == "yellow" || item.value == "red" ? (ta.has-hover ? 2px : 0px) : max(2px, self.width * 0.08);
+    border-color: item.value == "green" || item.value == "yellow" || item.value == "red" ? Theme.text : Theme.text-secondary;
     accessible-role: button;
     accessible-label: item.label;
     accessible-id: "light|" + item.id;
     accessible-description: item.desc;
     accessible-value: item.value;
     accessible-action-default => { Act.act(item.id, E.click, ""); }
+    if item.value == "yellow" || item.value == "red": Text {
+        text: item.value == "yellow" ? "!" : "×";
+        color: item.value == "yellow" ? #000000 : (Theme.dark ? #000000 : #ffffff);
+        font-size: root.width * 0.62;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { Act.act(item.id, E.click, ""); }
+        changed has-hover => {
+            if item.desc == "" { return; }
+            if self.has-hover {
+                Act.tip = item.desc;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if Act.tip == item.desc {
+                Act.tip = "";
+            }
+        }
     }
 }
 
@@ -539,6 +568,9 @@ export component Tile inherits Rectangle {
                     background: Theme.surface;
                     border-width: 1px;
                     border-color: Theme.border;
+                    accessible-role: text;
+                    accessible-label: "Password protected";
+                    accessible-id: "label|";
                     Icon { name: "lock"; width: 16px; height: 16px; }
                 }
             }
@@ -674,8 +706,9 @@ export component ItemView inherits VerticalLayout {
     if item.kind == K.button: TipArea {
         min-width: max(item.width, fb.min-width);
         preferred-width: max(item.width, fb.preferred-width);
-        min-height: fb.min-height;
-        preferred-height: fb.preferred-height;
+        // `number`: a taller button (dashboard shortcuts), in pixels.
+        min-height: max(fb.min-height, item.number * 1px);
+        preferred-height: max(fb.preferred-height, item.number * 1px);
         horizontal-stretch: item.grow ? 1 : 0;
         tip: item.desc;
         anchor-x: self.absolute-position.x;
@@ -798,12 +831,36 @@ export component ItemView inherits VerticalLayout {
         aid: "iconbutton|" + item.id;
         clicked => { Act.act(item.id, E.click, ""); }
     }
-    if item.kind == K.icon: Icon { name: item.icon; tint: Theme.tone(item.tone); }
-    if item.kind == K.separator: Rectangle {
+    if item.kind == K.icon && item.label == "": Icon { name: item.icon; tint: Theme.tone(item.tone); }
+    // A named icon (a startup star) is an image for screen readers.
+    if item.kind == K.icon && item.label != "": Rectangle {
+        min-width: 16px;
+        min-height: 16px;
+        accessible-role: image;
+        accessible-label: item.label;
+        accessible-id: "image|" + item.id;
+        accessible-description: item.desc;
+        Icon { name: item.icon; tint: Theme.tone(item.tone); }
+        if item.desc != "": TipArea {
+            tip: item.desc;
+            anchor-x: parent.absolute-position.x;
+            anchor-y: parent.absolute-position.y + parent.height + 4px;
+        }
+    }
+    if item.kind == K.separator && item.color.alpha == 0: Rectangle {
         min-height: 1px;
         max-height: 1px;
         min-width: 1px;
         background: Theme.border;
+    }
+    // A colour block (a swatch or an accent bar): `width` × `number` pixels.
+    if item.kind == K.separator && item.color.alpha > 0: Rectangle {
+        min-width: item.width;
+        max-width: item.width;
+        min-height: item.number * 1px;
+        max-height: item.number * 1px;
+        border-radius: min(3px, item.number * 0.5px);
+        background: item.color;
     }
     if item.kind == K.spacer: Rectangle {
         min-width: item.width;

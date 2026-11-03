@@ -505,9 +505,11 @@ fn app_desktop_at137_rail_and_pinned_pane_at_200_percent() {
             assert!(window.contains_rect(r), "{amount} at {r:?}");
         }
     }
-    // The rail stops growing at about 48 logical pixels (24 points at 200 %).
+    // The rail keeps its width in points (it scales with the text size, as the
+    // spec's "about 40 logical pixels, scaled by text size"; the Slint rail is 56
+    // points on the 8-pixel grid, ui-slint.md revision 2).
     let rail_w = rail - rail_tab(&h, "All accounts").rect().left();
-    assert!(rail_w <= 48.0 / 2.0 + 1.0, "rail {rail_w} points");
+    assert!(rail_w <= 56.0, "rail {rail_w} points");
     // In a window this narrow the pinned pane floats instead of docking, so the main
     // area keeps all its room beside the rail (and the pane stays open).
     assert!(

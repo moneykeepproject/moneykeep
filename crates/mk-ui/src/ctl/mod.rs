@@ -13,14 +13,20 @@ mod about;
 mod accounts;
 mod budget;
 mod calculator;
+mod capture;
+mod capture_setup;
 mod charts;
+mod connections;
+mod corporate;
 mod dashboard;
+mod definitions;
 mod expenses;
 mod form;
 mod history;
 mod iif;
 mod import;
 mod inv_import;
+mod investments;
 mod lists;
 mod period_table;
 mod popup;
@@ -39,6 +45,7 @@ mod shell;
 mod start;
 mod statements;
 mod tags;
+mod templates;
 pub(crate) mod util;
 
 use std::collections::HashMap;
@@ -171,6 +178,11 @@ pub struct App {
     pub(crate) expenses: expenses::ExpensesState,
     pub(crate) receipts: receipts::ReceiptsState,
     pub(crate) statements: statements::StatementsState,
+    pub(crate) inv: investments::InvState,
+    pub(crate) conn: connections::ConnState,
+    pub(crate) capture: capture::CaptureState,
+    pub(crate) defs: definitions::DefState,
+    pub(crate) templates: templates::TemplatesState,
     /// Expenses: open on the Inbox tab; open a new expense (from a shortcut).
     pub(crate) expenses_tab_inbox: bool,
     pub(crate) expenses_new: bool,
@@ -257,6 +269,11 @@ impl App {
             expenses: expenses::ExpensesState::default(),
             receipts: receipts::ReceiptsState::default(),
             statements: statements::StatementsState::default(),
+            inv: investments::InvState::default(),
+            conn: connections::ConnState::default(),
+            capture: capture::CaptureState::default(),
+            defs: definitions::DefState::default(),
+            templates: templates::TemplatesState::default(),
             expenses_tab_inbox: false,
             expenses_new: false,
             window_width: 1400,
@@ -731,6 +748,8 @@ impl App {
     }
 
     fn after_open(&mut self) {
+        capture::reset(self);
+        self.conn.last_check = None;
         self.refresh_tile();
         self.view = View::Home;
         self.generation += 1;
@@ -829,10 +848,8 @@ impl App {
     }
 
     /// Open the install review for a definition file (dialog or drop).
-    pub fn open_definition(&mut self, name: &str, _bytes: &[u8]) {
-        self.notify(format!(
-            "Definition files ({name}) are installed from Settings, Definitions."
-        ));
+    pub fn open_definition(&mut self, name: &str, bytes: &[u8]) {
+        definitions::open_file(self, name, bytes);
     }
 
     /// Files dropped on the window.
@@ -851,6 +868,17 @@ impl App {
             }
             self.import_file(&f.name.clone(), &f.bytes.unwrap_or_default());
         }
+    }
+
+    /// Set a document template's logo from an image file (after
+    /// [`AppEvent::ChooseLogoFile`]); a refusal shows under the logo.
+    pub fn set_template_logo(&mut self, template: &str, bytes: &[u8]) {
+        templates::set_logo(self, template, bytes);
+    }
+
+    /// Import prices from the CSV file chosen after [`AppEvent::ChoosePriceFile`].
+    pub fn import_prices(&mut self, name: &str, bytes: &[u8]) {
+        investments::import_prices(self, name, bytes);
     }
 
     /// Add receipt files the app read after [`AppEvent::ChooseReceiptFiles`].
@@ -921,6 +949,12 @@ impl App {
         }
         changed |= security::lock_if_idle(self);
         changed |= rail::tick(self);
+        if self.screen == Screen::Main {
+            // Background syncs and phone capture jobs, and their schedules.
+            changed |= connections::poll(self);
+            connections::scheduled(self);
+            capture::scheduled(self);
+        }
         changed |= self.flush_config();
         changed
     }
@@ -1030,6 +1064,8 @@ impl App {
         action: &Option<Action>,
         f: impl FnOnce(&mut App, &mut Ui),
     ) -> (Page, bool) {
+        // The chosen fonts are checked once (a missing one is said once).
+        settings::check_fonts(self);
         let mut ui = Ui::new(action.clone());
         ui.want_focus(self.focus_want.clone());
         ui.want_select(self.select_want.clone());

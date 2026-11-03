@@ -97,6 +97,15 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
         items.extend([("Accounts", View::Accounts), ("History", View::History)]);
         nav_items(app, ui, &current, &items);
         ui.spacer();
+        // The phone capture light (revision 29).
+        if let Some(v) = super::capture::top_light(app) {
+            ui.tip(super::capture_setup::tooltip(&v));
+            if ui.light(super::util::Json::str(&v, "state"), 18, super::util::Json::str(&v, "accessible_name")).clicked() {
+                app.config.settings_section = "Phone capture".to_owned();
+                app.emit(crate::AppEvent::ConfigChanged);
+                app.navigate(View::Settings);
+            }
+        }
         let calc_open = app.calc_open();
         ui.tip("Calculator");
         if ui
@@ -208,7 +217,11 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
             let reconcile = matches!(app.view, View::Reconcile { .. });
             choose_account(app, ui, reconcile);
         }
+        View::Register { account } if super::investments::is_brokerage(app, &account) => {
+            super::investments::view(app, ui, &account);
+        }
         View::Register { account } => super::register::view(app, ui, &account),
+        View::Securities => super::investments::securities_view(app, ui),
         View::Reconcile { account } => super::reconcile::view(app, ui, &account),
         View::Import { batch } => super::import::view(app, ui, &batch),
         View::Scheduled => super::scheduled::view(app, ui),
@@ -221,7 +234,6 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Purchases => super::purchases::view(app, ui),
         View::Expenses => super::expenses::view(app, ui),
         View::Dashboard { id } => super::dashboard::view(app, ui, Some(id)),
-        other => pending(ui, &other),
     }
     if !matches!(app.view, View::Scheduled) {
         super::scheduled::dialogs(app, ui);
@@ -229,6 +241,9 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
     super::dashboard::dialogs(app, ui);
     super::receipts::dialogs(app, ui);
     super::iif::export_dialog(app, ui);
+    super::definitions::dialogs(app, ui);
+    super::connections::dialogs(app, ui);
+    super::capture::dialogs(app, ui);
 }
 
 /// In place of a view that needs an account it does not have.
@@ -269,27 +284,3 @@ fn choose_account(app: &mut App, ui: &mut Ui, reconcile: bool) {
     });
 }
 
-/// A view not rebuilt yet in this step of the move to Slint screens.
-fn pending(ui: &mut Ui, view: &View) {
-    let name = match view {
-        View::Home => "Home",
-        View::Dashboard { .. } => "Dashboard",
-        View::Register { .. } => "Register",
-        View::Import { .. } => "Import review",
-        View::Reconcile { .. } => "Reconcile",
-        View::Accounts => "Accounts",
-        View::Settings => "Settings",
-        View::History => "History",
-        View::Scheduled => "Scheduled",
-        View::Budget => "Budget",
-        View::Reports => "Reports",
-        View::Securities => "Securities",
-        View::Sales => "Sales",
-        View::Purchases => "Purchases",
-        View::Expenses => "Expenses",
-    };
-    ui.title(name);
-    ui.card("", |ui| {
-        ui.secondary("This screen is being rebuilt with Slint components.");
-    });
-}

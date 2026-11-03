@@ -428,10 +428,10 @@ pub(crate) fn pane(app: &mut App, ui: &mut Ui) {
             app.pane.outside_since = None;
         }
         Some("leave") => {
+            // (The pointer was over the rail or the pane: leaving arms the close.)
             ui.consume();
-            if app.pane.armed {
-                app.pane.outside_since = Some(app.now);
-            }
+            app.pane.armed = true;
+            app.pane.outside_since = Some(app.now);
         }
         _ => {}
     }

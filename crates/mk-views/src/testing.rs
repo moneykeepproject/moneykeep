@@ -31,6 +31,12 @@ pub fn init() {
     });
 }
 
+/// What an element opens (AccessKit's has-popup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HasPopup {
+    Menu,
+}
+
 /// What an element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -273,6 +279,10 @@ impl Pos2 {
 }
 
 impl Vec2 {
+    #[allow(clippy::float_arithmetic)]
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
     pub fn to_pos2(self) -> Pos2 {
         pos2(self.x, self.y)
     }
@@ -283,6 +293,22 @@ impl std::ops::Add<Vec2> for Pos2 {
     #[allow(clippy::float_arithmetic)]
     fn add(self, v: Vec2) -> Pos2 {
         pos2(self.x + v.x, self.y + v.y)
+    }
+}
+
+impl std::ops::Sub for Pos2 {
+    type Output = Vec2;
+    #[allow(clippy::float_arithmetic)]
+    fn sub(self, o: Pos2) -> Vec2 {
+        vec2(self.x - o.x, self.y - o.y)
+    }
+}
+
+impl std::ops::Sub<Vec2> for Vec2 {
+    type Output = Vec2;
+    #[allow(clippy::float_arithmetic)]
+    fn sub(self, o: Vec2) -> Vec2 {
+        vec2(self.x - o.x, self.y - o.y)
     }
 }
 
@@ -647,6 +673,28 @@ impl Harness {
             self.dispatch(WindowEvent::KeyPressed { text: s.clone() });
             self.dispatch(WindowEvent::KeyReleased { text: s });
         }
+    }
+
+    /// Paste `text` into the focused field (as the system clipboard would).
+    pub fn paste(&mut self, text: &str) {
+        self.invalidate();
+        let focused = self.views.app().focused_item().map(str::to_owned);
+        let Some(item) = focused else {
+            return;
+        };
+        let target = self.nodes().into_iter().find(|n| n.item == item).map(|n| (n.el.clone(), n.value().unwrap_or_default()));
+        if let Some((el, cur)) = target {
+            let all = self.select_all.take().is_some_and(|s| s == item) || self.views.app().is_all_selected(&item);
+            let new = if all { text.to_owned() } else { format!("{cur}{text}") };
+            el.set_accessible_value(new);
+        }
+    }
+
+    /// Files dropped on the window (the app shell hands them to the controller).
+    pub fn drop_files(&mut self, files: Vec<mk_ui::PickedFile>) {
+        self.invalidate();
+        self.views.with_app(|a| a.drop_files(files));
+        self.views.refresh();
     }
 
     /// Move the pointer to `p`.
@@ -1118,9 +1166,9 @@ impl Node<'_> {
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty())
     }
-    /// Whether it opens a menu or list.
-    pub fn has_popup(&self) -> bool {
-        self.el.accessible_expandable() == Some(true)
+    /// What opens from the element: a menu for menu buttons and drop-downs.
+    pub fn has_popup(&self) -> Option<HasPopup> {
+        (self.tag == "menu" || self.el.accessible_expandable() == Some(true)).then_some(HasPopup::Menu)
     }
     pub fn is_expanded(&self) -> bool {
         self.el.accessible_expanded() == Some(true)
@@ -1174,6 +1222,11 @@ impl Node<'_> {
     pub fn focus(&self) {
         self.harness.invalidate();
         self.harness.select_all.set(None);
+        if self.tag == "block" {
+            // A dashboard block's handle takes focus through its default action.
+            self.el.invoke_accessible_default_action();
+            return;
+        }
         if !self.item.is_empty() {
             self.harness.views.with_app(|a| a.request_focus(&self.item));
         }

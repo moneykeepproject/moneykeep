@@ -20,7 +20,7 @@ fn is_zero(s: &str) -> bool {
 
 fn cell(ui: &mut Ui, amount: &str, strong: bool) {
     if is_zero(amount) {
-        ui.tone(Tone::Secondary).tip(fmt::group(amount)).named(fmt::group(amount));
+        ui.tone(Tone::Secondary).tip(fmt::group(amount));
         ui.label("–");
         return;
     }

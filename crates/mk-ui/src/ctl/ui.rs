@@ -1590,6 +1590,14 @@ impl Ui {
     }
 
     /// Set the last item's text (a date field's format guide).
+    /// A drop-down's entries from index `from` on are named "<prefix> <entry>".
+    pub fn entry_prefix(&mut self, prefix: &str, from: i32) {
+        if let Some(it) = self.last_item() {
+            prefix.clone_into(&mut it.text);
+            it.minimum = from;
+        }
+    }
+
     pub fn set_last_text(&mut self, text: &str) {
         if let Some(it) = self.last_item() {
             text.clone_into(&mut it.text);
@@ -1610,7 +1618,7 @@ impl Ui {
             .and_then(|r| r.items.last_mut())
     }
 
-    fn set_last_value(&mut self, v: &str) {
+    pub fn set_last_value(&mut self, v: &str) {
         if let Some(it) = self.last_item() {
             it.value = v.to_owned();
         }
@@ -1782,6 +1790,20 @@ impl Ui {
             },
             false,
         );
+    }
+    /// A status light (`state`: green, yellow, red or grey), `diameter` pixels,
+    /// named `name`; its tip from [`Ui::tip`].
+    pub fn light(&mut self, state: &str, diameter: i32, name: &str) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Light,
+                value: state.to_owned(),
+                label: name.to_owned(),
+                width: diameter,
+                ..Item::default()
+            },
+            true,
+        )
     }
     /// A picture.
     pub fn picture(&mut self, name: &str, pic: Rc<Picture>, width: i32) -> Resp {

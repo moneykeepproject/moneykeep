@@ -1023,16 +1023,22 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
             if !sym.is_empty() {
                 ui.icon(&format!("sym-{sym}"));
             }
-            match size {
-                "large" => {
-                    ui.width(160);
-                }
-                "medium" => {
-                    ui.width(128);
-                }
-                _ => {}
-            }
             let r = ui.button(label);
+            // Heights in `number` (pixels): Small is a plain button, Medium a
+            // taller one, Large a square-ish tile.
+            if let Some(it) = ui.last() {
+                match size {
+                    "large" => {
+                        it.width = 160;
+                        it.number = 112;
+                    }
+                    "medium" => {
+                        it.width = 128;
+                        it.number = 44;
+                    }
+                    _ => {}
+                }
+            }
             if r.clicked() {
                 clicked = Some(i);
             }

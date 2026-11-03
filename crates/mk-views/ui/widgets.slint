@@ -25,6 +25,7 @@ export global Overlay {
     in-out property <string> role: "menuitem";
     // Put before each entry's accessible name ("Payee suggestion").
     in-out property <string> prefix;
+    in-out property <int> prefix-from;
     // A search box at the top of a drop-down list (its accessible name; empty:
     // no search box) and what was typed.
     in-out property <string> search-label;
@@ -41,6 +42,7 @@ export global Overlay {
         self.w = w;
         self.role = role;
         self.prefix = "";
+        self.prefix-from = 0;
         self.search-label = "";
         self.search-text = "";
         self.open = true;
@@ -539,7 +541,7 @@ export component MenuOverlay inherits Rectangle {
                     border-radius: Theme.radius-small;
                     background: ta.has-hover || (i == Overlay.current && Overlay.kind == 2) ? Theme.hover : (i == Overlay.current && Overlay.kind == 1 && !Overlay.checks) ? Theme.accent-soft : transparent;
                     accessible-role: list-item;
-                    accessible-label: Overlay.prefix != "" ? Overlay.prefix + " " + opt : opt;
+                    accessible-label: Overlay.prefix != "" && i >= Overlay.prefix-from ? Overlay.prefix + " " + opt : opt;
                     accessible-id: Overlay.role + "|" + Overlay.id + "@" + i;
                     accessible-item-selectable: true;
                     accessible-item-selected: i == Overlay.current;

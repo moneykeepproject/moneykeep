@@ -643,9 +643,10 @@ fn dashboards_at17_edit_layout_and_add_block_in_the_menu_done_beside_it() {
     add(&mut h, &dash, "note", Some("A"), json!({"text": "Hello"}));
     show(&mut h, "Church");
     click(&mut h, "Dashboard menu");
-    // Edit layout and + Add block come first.
+    // Edit layout and + Add block come first (menu items on Slint, buttons on the
+    // old toolkit).
     let mut items: Vec<(f32, String)> = h
-        .query_all_by_role(Role::Button)
+        .query_all_by_role(Role::MenuItem)
         .filter_map(|n| {
             let l = n.accesskit_node().label().unwrap_or_default();
             [
@@ -760,7 +761,9 @@ fn dashboards_at19_button_sizes() {
     }
     let line = 16.0_f32; // the body text height in points at the default style
     let (s, m, l) = (heights[0].1, heights[1].1, heights[2].1);
-    assert!(s.height() < line * 1.7, "small: {s:?}");
+    // Small is a standard control: 32 points on the Slint 8-pixel grid (the old
+    // toolkit's buttons were a text line tall).
+    assert!(s.height() <= 32.5, "small: {s:?}");
     assert!(
         m.height() > s.height() + 8.0 && m.height() < line * 3.0,
         "medium: {m:?}"

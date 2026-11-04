@@ -844,13 +844,10 @@ impl Harness {
         self.nodes_where(false)
     }
 
-    /// The texts behind the open modal dialog (read-only checks look there when
-    /// the dialog has no match).
+    /// What is behind the open modal dialog (read-only checks, such as a row's
+    /// selection, look there when the dialog has no match).
     fn texts_behind(&self) -> Vec<Node<'_>> {
         self.nodes_where(true)
-            .into_iter()
-            .filter(|n| matches!(n.role, Role::Label | Role::Heading))
-            .collect()
     }
 
     fn nodes_where(&self, behind: bool) -> Vec<Node<'_>> {

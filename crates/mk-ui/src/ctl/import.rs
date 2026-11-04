@@ -390,7 +390,7 @@ fn row(app: &mut App, ui: &mut Ui, b: &Value, i: usize, r: &Value, staged: bool,
         // The status chip, and "cleaned" (its tooltip lists what was removed);
         // the row's own name says both.
         ui.row(|ui| {
-            ui.tip(warnings.clone());
+            ui.tip(warnings.clone()).named(label.clone());
             ui.badge(chip, chip_tone(chip));
             if !mark.is_empty() {
                 let notes: Vec<&str> = cleaned.iter().filter_map(Value::as_str).collect();

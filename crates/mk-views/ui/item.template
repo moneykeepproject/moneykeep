@@ -85,6 +85,9 @@ component Field inherits VerticalLayout {
         color: Theme.error;
         font-size: Theme.caption-size;
         wrap: word-wrap;
+        // Room for every wrapped line (layouts do not ask a text its height for
+        // a width): about 6.5 px a character at the caption size.
+        min-height: Math.ceil(item.error.character-count * 6.5px / max(1px, self.width)) * (Theme.caption-size * 1.4);
         accessible-role: text;
         accessible-label: item.error;
     }
@@ -167,6 +170,9 @@ component SuggestField inherits VerticalLayout {
         color: Theme.error;
         font-size: Theme.caption-size;
         wrap: word-wrap;
+        // Room for every wrapped line (layouts do not ask a text its height for
+        // a width): about 6.5 px a character at the caption size.
+        min-height: Math.ceil(item.error.character-count * 6.5px / max(1px, self.width)) * (Theme.caption-size * 1.4);
     }
     changed model-text => {
         if le.text != model-text { le.text = model-text; }
@@ -213,6 +219,10 @@ component MultiField inherits VerticalLayout {
                 Act.act(item.id, E.enter, te.text);
                 return accept;
             }
+            // Esc (closes the dialog) and the app's shortcuts reach the controller.
+            if e.text == Key.Escape || (e.modifiers.control && e.text == Key.Return) {
+                if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+            }
             reject
         }
     te := TextEdit {
@@ -234,6 +244,9 @@ component MultiField inherits VerticalLayout {
         color: Theme.error;
         font-size: Theme.caption-size;
         wrap: word-wrap;
+        // Room for every wrapped line (layouts do not ask a text its height for
+        // a width): about 6.5 px a character at the caption size.
+        min-height: Math.ceil(item.error.character-count * 6.5px / max(1px, self.width)) * (Theme.caption-size * 1.4);
     }
     changed model-text => { if te.text != model-text { te.text = model-text; } }
     changed model-focus => { if model-focus > 0 { te.focus(); } }
@@ -820,6 +833,7 @@ export component ItemView inherits VerticalLayout {
         accessible-role: text;
         accessible-label: name;
         accessible-id: "label|" + item.id;
+        accessible-value: item.label != "" && item.label != item.text ? item.text : "";
         bt := Text {
             text: item.text;
             color: Theme.tone(item.tone);

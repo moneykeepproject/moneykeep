@@ -1,7 +1,7 @@
 //! `moneykeep` — the command-line front end.
 //!
 //! The CLI owns no behaviour of its own: every action goes through the shared command
-//! registry, exactly as the GUI and MCP server do. Convenience subcommands (`accounts`,
+//! registry, exactly as the GUI and the MCP server (`keep-mcp`, a separate program) do. Convenience subcommands (`accounts`,
 //! `balance`, `undo`, …) only build the JSON arguments for one registry command.
 
 // The CLI's job is to print to stdout.
@@ -108,13 +108,30 @@ enum Cmd {
         #[arg(long, default_value = "cli")]
         actor: String,
     },
-    /// Serve a book over the Model Context Protocol on stdin/stdout.
-    Mcp {
+    /// Show or change whether AI assistants may use a book (through keep-mcp). With
+    /// no flags, prints the current settings as JSON.
+    AiAccess {
         /// Book file.
         path: PathBuf,
-        /// Expose only commands that do not change the book.
+        /// Allow AI assistants to use this book.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Do not allow AI assistants.
         #[arg(long)]
-        read_only: bool,
+        off: bool,
+        /// read-only or read-write.
+        #[arg(long, value_parser = ["read-only", "read-write"])]
+        level: Option<String>,
+        /// Permission groups, comma-separated: delete, settings, files, connections
+        /// (an empty value or "none" for none).
+        #[arg(long)]
+        groups: Option<String>,
+        /// Only through the running app, asking each session (the default).
+        #[arg(long, conflicts_with = "direct")]
+        app_only: bool,
+        /// Allow keep-mcp to open this (plain) book directly.
+        #[arg(long)]
+        direct: bool,
     },
     /// List accounts (registry command account.list).
     Accounts {
@@ -205,8 +222,6 @@ enum Cmd {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
-        // The MCP server writes its own output.
-        Ok(Value::Null) => ExitCode::SUCCESS,
         Ok(value) => {
             println!("{}", pretty(&value));
             ExitCode::SUCCESS
@@ -480,14 +495,38 @@ fn run(cli: Cli) -> Result<Value, Value> {
             let args: Value = serde_json::from_str(&args).map_err(|e| error("invalid_args", e))?;
             invoke(s, &path, &actor, &command, args)
         }
-        Cmd::Mcp { path, read_only } => {
-            let store = s.store(&path)?;
-            let mut server = mk_mcp::Server::with_registry(networked(), store, read_only);
-            let stdin = std::io::stdin();
-            server
-                .serve(stdin.lock(), std::io::stdout().lock())
-                .map_err(|e| error("io_error", e))?;
-            Ok(Value::Null)
+        Cmd::AiAccess {
+            path,
+            on,
+            off,
+            level,
+            groups,
+            app_only,
+            direct,
+        } => {
+            let mut session = s.session(&path, "cli")?;
+            let mut a = session.ai_access().map_err(|e| e.to_json())?;
+            let changing = on || off || level.is_some() || groups.is_some() || app_only || direct;
+            if !changing {
+                return Ok(a.to_json());
+            }
+            if on || off {
+                a.enabled = on;
+            }
+            if let Some(l) = level {
+                a.level = mk_commands::ai_access::Level::parse(&l)
+                    .ok_or_else(|| error("invalid_args", format!("unknown level {l:?}")))?;
+            }
+            if let Some(g) = groups {
+                a.groups = parse_groups(&g)?;
+            }
+            if app_only || direct {
+                a.app_only = app_only;
+            }
+            session
+                .set_ai_access(&a)
+                .map(|a| a.to_json())
+                .map_err(|e| e.to_json())
         }
         Cmd::Accounts { path, all } => invoke(
             s,
@@ -557,6 +596,24 @@ fn run(cli: Cli) -> Result<Value, Value> {
             invoke(s, &path, "cli", "history.list", json!({ "limit": limit }))
         }
     }
+}
+
+/// `--groups delete,settings`: permission group names.
+fn parse_groups(
+    text: &str,
+) -> Result<std::collections::BTreeSet<mk_commands::ai_access::Group>, Value> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|g| !g.is_empty() && *g != "none")
+        .map(|g| {
+            mk_commands::ai_access::Group::parse(g).ok_or_else(|| {
+                error(
+                    "invalid_args",
+                    format!("unknown group {g:?}: use delete, settings, files, connections"),
+                )
+            })
+        })
+        .collect()
 }
 
 fn run_watch(

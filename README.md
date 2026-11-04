@@ -62,9 +62,12 @@ not carried over: start with new `.moneykeep` books. Two things are moved for yo
   its data folder to the new names. Cloudflare settings are unchanged.
 - The phone app keeps its pairing and anything waiting to be sent.
 
-**MCP and control-channel clients** configured with the earlier program name must be
-updated to run `moneykeep mcp <book>` (the CLI program is now `moneykeep`, from the
-`moneykeep-cli` package).
+**MCP clients** configured with the earlier program name, or with `moneykeep mcp
+<book>`, must be updated: the MCP server is now the separate, optional program
+`keep-mcp` (`keep-mcp <book>` or `keep-mcp --app`; `keep-mcp config --client
+claude-desktop <book>` prints the configuration to paste). AI access is off for every
+book until you turn it on in Settings → Security (or with `moneykeep ai-access`); see
+`docs/specs/mcp-server.md` revision 3.
 
 ## Contributing
 

@@ -208,4 +208,17 @@ pub trait Backend {
     fn load_tile_image(&self, _book_path: &str) -> Option<Vec<u8>> {
         None
     }
+    /// The open book's AI access settings (mcp-server.md revision 3):
+    /// `{"enabled","level","groups","app_only"}`; `None` without a book or support.
+    fn ai_access(&self) -> Option<Value> {
+        None
+    }
+    /// Change the AI access settings (the session operation `set_ai_access`);
+    /// returns the settings now stored.
+    fn set_ai_access(&mut self, _settings: Value) -> Result<Value, UiError> {
+        Err(UiError::new(
+            "unsupported",
+            "AI assistant access is not available here.",
+        ))
+    }
 }

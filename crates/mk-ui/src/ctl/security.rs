@@ -124,6 +124,7 @@ pub(crate) fn lock_if_idle(app: &mut App) -> bool {
     }
     if crate::layout::elapsed(now, last, f64::from(minutes.saturating_mul(60))) {
         let path = app.security.book_path.clone();
+        app.emit(AppEvent::BookLocked);
         app.close_book();
         if let Some(p) = path {
             app.prompt_unlock(&p);
@@ -383,6 +384,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             ui.secondary("without input (password-protected books)");
         });
     });
+    super::ai::settings_card(app, ui);
 }
 
 fn secret_fields(ui: &mut Ui, d: &mut Dialog) {

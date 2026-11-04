@@ -73,7 +73,12 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
 fn is_session_record(e: &AuditEntry) -> bool {
     matches!(
         e.command.as_str(),
-        "book.encrypted" | "book.password_changed" | "book.recovery_key_changed" | "book.decrypted"
+        "book.encrypted"
+            | "book.password_changed"
+            | "book.recovery_key_changed"
+            | "book.decrypted"
+            | crate::ai_access::CHANGED_RECORD
+            | crate::ai_access::SESSION_ALLOWED_RECORD
     )
 }
 

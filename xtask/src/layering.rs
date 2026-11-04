@@ -31,8 +31,12 @@ const RULES: &[(&str, &[&str])] = &[
     // Connectivity: the only network-capable crate (connectivity.md); implements the
     // registry's fetcher and credential-store interfaces.
     ("mk-connect", &["mk-commands", "mk-core"]),
-    // The MCP front end calls the registry; it opens a store but never runs SQL.
+    // The MCP server library calls the registry; it opens a store but never runs SQL.
+    // Only keep-mcp uses it (mcp-server.md revision 3).
     ("mk-mcp", &["mk-commands", "mk-store"]),
+    // The local control channel (mcp-server.md revision 3): loopback TCP with std,
+    // the discovery file; shared by the desktop app and keep-mcp. No UI.
+    ("mk-control", &["mk-commands", "mk-core"]),
     // Watched-folder loop: file IO plus registry commands; no UI.
     ("mk-watch", &["mk-commands", "mk-store"]),
     // The UI controller (ui-slint.md revision 2): app state and view models over
@@ -48,6 +52,7 @@ const RULES: &[(&str, &[&str])] = &[
             "mk-core",
             "mk-commands",
             "mk-connect",
+            "mk-control",
             "mk-ui",
             "mk-views",
             "mk-watch",
@@ -60,8 +65,18 @@ const RULES: &[(&str, &[&str])] = &[
             "mk-store",
             "mk-commands",
             "mk-connect",
-            "mk-mcp",
             "mk-watch",
+        ],
+    ),
+    // The optional MCP server program (mcp-server.md revision 3).
+    (
+        "keep-mcp",
+        &[
+            "mk-commands",
+            "mk-connect",
+            "mk-control",
+            "mk-mcp",
+            "mk-store",
         ],
     ),
     // Phone capture server (mobile-capture.md): network IO allowed; never opens a
@@ -189,8 +204,35 @@ const GUARDED: &[&str] = &[
     "mk-commands",
     "mk-ui",
     "mk-mcp",
+    "mk-control",
     "mk-watch",
 ];
+
+/// Programs that must not link the MCP server library, directly or transitively
+/// (mcp-server.md revision 3: only keep-mcp does).
+const MCP_FREE: &[&str] = &["moneykeep-app", "moneykeep-cli"];
+
+/// The path from `root` to `mk-mcp` through normal dependencies, if there is one.
+pub fn mcp_path(graph: &BTreeMap<String, Vec<String>>, root: &str) -> Option<String> {
+    let mut seen: Vec<String> = vec![root.to_owned()];
+    let mut queue: Vec<Vec<String>> = vec![vec![root.to_owned()]];
+    while let Some(path) = queue.pop() {
+        let last = path.last()?.clone();
+        for dep in graph.get(&last).map(Vec::as_slice).unwrap_or(&[]) {
+            if seen.contains(dep) {
+                continue;
+            }
+            seen.push(dep.clone());
+            let mut p = path.clone();
+            p.push(dep.clone());
+            if dep == "mk-mcp" {
+                return Some(p.join(" -> "));
+            }
+            queue.push(p);
+        }
+    }
+    None
+}
 
 /// Source files that must not use the standard library's file, process or network
 /// APIs (the parsers and the definitions module).
@@ -314,6 +356,11 @@ fn check_denied(root_dir: &std::path::Path) -> Result<Vec<String>, String> {
     let mut errors = Vec::new();
     for root in GUARDED {
         errors.extend(denied_reachable(&graph, root));
+    }
+    for app in MCP_FREE {
+        if let Some(p) = mcp_path(&graph, app) {
+            errors.push(format!("{app} must not depend on mk-mcp ({p})"));
+        }
     }
     for src in GUARDED_SOURCES {
         let mut files = Vec::new();
@@ -471,6 +518,45 @@ mod tests {
         );
         assert_eq!(PURE, &[("mk-capture-api", &["serde"][..])]);
         assert!(GUARDED_SOURCES.contains(&"crates/mk-capture-api/src"));
+    }
+
+    /// mcp-server.md revision 3 AT29: the desktop app and the CLI do not depend on
+    /// mk-mcp, directly or through another crate; keep-mcp does.
+    #[test]
+    fn at29_app_and_cli_do_not_depend_on_mk_mcp() {
+        for app in MCP_FREE {
+            let allowed = RULES.iter().find(|(n, _)| n == app).map(|(_, a)| *a);
+            assert!(allowed.is_some_and(|a| !a.contains(&"mk-mcp")), "{app}");
+        }
+        assert!(MCP_FREE.contains(&"moneykeep-app") && MCP_FREE.contains(&"moneykeep-cli"));
+        let keep = RULES
+            .iter()
+            .find(|(n, _)| *n == "keep-mcp")
+            .map(|(_, a)| *a);
+        assert!(keep.is_some_and(|a| a.contains(&"mk-mcp")));
+        // No rule lets a crate the app or CLI may use reach mk-mcp either.
+        for (name, deps) in RULES {
+            if *name != "keep-mcp" && *name != "mk-mcp" {
+                assert!(!deps.contains(&"mk-mcp"), "{name} may depend on mk-mcp");
+            }
+        }
+        let via = graph(&[("moneykeep-app", &["helper"]), ("helper", &["mk-mcp"])]);
+        assert_eq!(
+            mcp_path(&via, "moneykeep-app").as_deref(),
+            Some("moneykeep-app -> helper -> mk-mcp")
+        );
+        let ok = graph(&[
+            ("moneykeep-cli", &["mk-commands"]),
+            ("keep-mcp", &["mk-mcp"]),
+        ]);
+        assert!(mcp_path(&ok, "moneykeep-cli").is_none());
+        // The manifests themselves.
+        for manifest in [
+            include_str!("../../apps/moneykeep-app/Cargo.toml"),
+            include_str!("../../apps/moneykeep-cli/Cargo.toml"),
+        ] {
+            assert!(!manifest.contains("mk-mcp"), "{manifest}");
+        }
     }
 
     #[test]

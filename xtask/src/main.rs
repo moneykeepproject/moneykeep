@@ -65,6 +65,8 @@ fn ci() -> Result<(), String> {
             "warnings",
         ],
     )?;
+    // The optional MCP server program (mcp-server.md revision 3).
+    cargo("build keep-mcp", &["build", "-p", "keep-mcp"])?;
     cargo("test", &["test", "--workspace"])?;
     step("layering", layering::check)?;
     wasm_build()?;

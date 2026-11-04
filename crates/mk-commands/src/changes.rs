@@ -307,6 +307,13 @@ impl Ctx<'_> {
         key: &str,
         value: Option<&Value>,
     ) -> CommandResult<()> {
+        // AI access is a session operation only (mcp-server.md revision 3): no
+        // registry command, definition file or undo writes it.
+        if crate::ai_access::is_ai_key(key) {
+            return Err(crate::CommandError::InvalidArgs(
+                crate::ai_access::REFUSED_KEY.into(),
+            ));
+        }
         let before = self.tx.get_setting(module, key)?;
         match value {
             Some(v) => self.tx.set_setting(module, key, v, &self.actor.0)?,

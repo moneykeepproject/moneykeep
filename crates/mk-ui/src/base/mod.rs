@@ -127,6 +127,18 @@ pub enum AppEvent {
     /// app opens only `https://dash.cloudflare.com/` and
     /// `https://developers.cloudflare.com/` addresses.
     OpenLink { url: String },
+    /// A book was opened (or unlocked) at `path`: the app starts its control channel
+    /// when the book allows AI assistants (mcp-server.md revision 3).
+    BookOpened { path: String },
+    /// The book was locked after being idle: the control channel closes its
+    /// connections with reason `locked` (a `BookClosed` follows).
+    BookLocked,
+    /// The AI access settings changed (Settings → Security).
+    AiAccessChanged,
+    /// The owner answered approval `id` (Allow or Deny).
+    AiAnswer { id: u64, allow: bool },
+    /// The owner pressed Disconnect for an assistant.
+    AiDisconnect { client: String },
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -391,6 +403,8 @@ pub(crate) fn describe_command(command: &str) -> String {
         "book.clear_icon_image" => "icon picture removal",
         "history.undo" => "undo",
         "history.redo" => "redo",
+        "book.ai_access_changed" => "AI assistant access change",
+        "ai.session_allowed" => "AI assistant allowed",
         "schedule.create" => "new schedule",
         "schedule.update" => "schedule edit",
         "schedule.delete" => "schedule delete",

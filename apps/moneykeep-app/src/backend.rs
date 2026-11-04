@@ -2,10 +2,12 @@
 //! against it at a time. Every change goes through `Registry::invoke` (via
 //! `Session`) with actor `app`.
 
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use mk_commands::{BookKind, Secret, Session};
+use mk_control::server::{CallReply, Host, HostState};
 use mk_ui::{Backend, SecurityOp, UiError, UiSecret};
 use serde_json::{Value, json};
 
@@ -52,8 +54,18 @@ enum Request {
     /// Apply finished background answers; returns `[[id, result or error]]`.
     NetPoll,
     NetCancel(u64),
+    /// The open book's AI access settings (mcp-server.md revision 3).
+    AiAccess,
+    /// Change them (the session operation `set_ai_access`).
+    SetAiAccess(Value),
+    /// Run a function on the worker with the open session (the control channel's
+    /// host: its calls run here, one at a time, like any GUI action).
+    With(Job),
     Stop,
 }
+
+/// A function the control channel runs on the worker.
+type Job = Box<dyn FnOnce(Option<&mut Session>) + Send>;
 
 type Reply = Result<Value, UiError>;
 
@@ -261,6 +273,21 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 net.cancel(id);
                 Ok(Value::Null)
             }
+            Request::AiAccess => match session.as_ref() {
+                Some(s) => s.ai_access().map(|a| a.to_json()).map_err(|e| err(&e)),
+                None => Err(UiError::new("no_book", "No book is open.")),
+            },
+            Request::SetAiAccess(v) => match session.as_mut() {
+                Some(s) => s
+                    .set_ai_access(&mk_commands::ai_access::AiAccess::from_json(&v))
+                    .map(|a| a.to_json())
+                    .map_err(|e| err(&e)),
+                None => Err(UiError::new("no_book", "No book is open.")),
+            },
+            Request::With(f) => {
+                f(session.as_mut().map(networked));
+                Ok(Value::Null)
+            }
             Request::Stop => {
                 let _ = reply.send(Ok(Value::Null));
                 return;
@@ -281,6 +308,13 @@ impl WorkerBackend {
             tx,
             book: None,
             worker,
+        }
+    }
+
+    /// The control channel's host: runs its calls on this worker.
+    pub fn control_host(&self) -> WorkerHost {
+        WorkerHost {
+            tx: Mutex::new(self.tx.clone()),
         }
     }
 
@@ -340,6 +374,81 @@ impl WatchHandle {
             .and_then(Result::ok)
             .and_then(|v| v.get(0).and_then(Value::as_bool))
             .unwrap_or(false)
+    }
+}
+
+/// The control channel's [`Host`]: every call runs on the worker, on the open
+/// session, so it is serialised with the GUI's own actions.
+pub struct WorkerHost {
+    tx: Mutex<Queue>,
+}
+
+/// The worker's request queue.
+type Queue = Sender<(Request, Sender<Reply>)>;
+
+impl std::fmt::Debug for WorkerHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerHost")
+    }
+}
+
+impl WorkerHost {
+    fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Option<&mut Session>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (out_tx, out_rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let job: Job = Box::new(move |s| {
+            let _ = out_tx.send(f(s));
+        });
+        self.tx
+            .lock()
+            .ok()?
+            .send((Request::With(job), reply_tx))
+            .ok()?;
+        let _ = reply_rx.recv();
+        out_rx.recv().ok()
+    }
+
+    /// Whether the open book allows AI assistants.
+    pub fn ai_enabled(&self) -> bool {
+        self.run(|s| {
+            s.and_then(|s| s.ai_access().ok())
+                .is_some_and(|a| a.enabled)
+        })
+        .unwrap_or(false)
+    }
+}
+
+impl Host for WorkerHost {
+    fn state(&self) -> Option<HostState> {
+        self.run(|s| s.and_then(mk_control::server::session_state))
+            .flatten()
+    }
+
+    fn call(&self, actor: &str, command: &str, args: Value) -> CallReply {
+        let (actor, command) = (actor.to_owned(), command.to_owned());
+        self.run(move |s| match s {
+            Some(s) => mk_control::server::session_call(s, &actor, &command, args),
+            None => CallReply::Failed {
+                code: "no_book".into(),
+                message: "No book is open.".into(),
+            },
+        })
+        .unwrap_or(CallReply::Failed {
+            code: "internal".into(),
+            message: "the book worker stopped".into(),
+        })
+    }
+
+    fn session_allowed(&self, client: &str) {
+        let client = client.to_owned();
+        let _ = self.run(move |s| {
+            if let Some(s) = s {
+                let _ = s.record_ai_session_allowed(&client);
+            }
+        });
     }
 }
 
@@ -508,6 +617,14 @@ impl Backend for WorkerBackend {
 
     fn net_cancel(&mut self, id: u64) {
         let _ = self.call(Request::NetCancel(id));
+    }
+
+    fn ai_access(&self) -> Option<Value> {
+        self.call(Request::AiAccess).ok()
+    }
+
+    fn set_ai_access(&mut self, settings: Value) -> Result<Value, UiError> {
+        self.call(Request::SetAiAccess(settings))
     }
 }
 

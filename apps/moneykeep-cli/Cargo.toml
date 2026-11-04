@@ -17,7 +17,6 @@ mk-core.workspace = true
 mk-store.workspace = true
 mk-commands.workspace = true
 mk-connect.workspace = true
-mk-mcp.workspace = true
 mk-watch.workspace = true
 clap.workspace = true
 serde_json.workspace = true

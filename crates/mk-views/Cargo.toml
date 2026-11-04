@@ -25,6 +25,7 @@ testing = ["dep:i-slint-backend-testing"]
 mk-views = { path = ".", features = ["testing"] }
 mk-commands.workspace = true
 mk-connect.workspace = true
+mk-control.workspace = true
 mk-import.workspace = true
 mk-store.workspace = true
 moneykeep-server = { path = "../../apps/moneykeep-server" }

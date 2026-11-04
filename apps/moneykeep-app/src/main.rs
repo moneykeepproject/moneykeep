@@ -37,6 +37,12 @@ struct DesktopApp {
     /// Temporary copies of PDF receipts opened in the system viewer (deleted when
     /// the book closes and on exit; leftovers removed on start).
     pdf_copies: receipt_viewer::TempCopies,
+    /// The control channel for AI assistants (mcp-server.md revision 3): listening
+    /// only while the open book allows AI assistants.
+    control: Option<mk_control::server::ControlServer>,
+    control_host: Arc<backend::WorkerHost>,
+    /// The controller's change counter last told to the control channel.
+    seen_generation: u64,
 }
 
 impl DesktopApp {
@@ -44,6 +50,7 @@ impl DesktopApp {
         let config = config::load();
         let worker = backend::WorkerBackend::start();
         let watch_handle = worker.watch_handle();
+        let control_host = Arc::new(worker.control_host());
         let mut app = mk_ui::ctl::App::new(Box::new(worker), config);
         app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
         let book_path = review_start(&mut app);
@@ -57,6 +64,9 @@ impl DesktopApp {
             watch_rx: None,
             window_save: window::Debounce::default(),
             pdf_copies: receipt_viewer::TempCopies::start(),
+            control: None,
+            control_host,
+            seen_generation: 0,
         })
     }
 
@@ -316,7 +326,30 @@ impl DesktopApp {
                     }
                 }
             }
-            AppEvent::BookClosed => self.pdf_copies.clear(),
+            AppEvent::BookClosed => {
+                self.pdf_copies.clear();
+                self.stop_control(mk_control::server::CloseReason::BookClosed);
+            }
+            AppEvent::BookLocked => self.stop_control(mk_control::server::CloseReason::Locked),
+            AppEvent::BookOpened { path } => {
+                // Another book may replace the open one without a close.
+                self.stop_control(mk_control::server::CloseReason::BookClosed);
+                self.book_path = Some(path.clone());
+                let snippets = keep_mcp_snippets(&path);
+                self.views.app_mut().ai_keep_mcp(snippets);
+                self.ai_sync(false);
+            }
+            AppEvent::AiAccessChanged => self.ai_sync(true),
+            AppEvent::AiAnswer { id, allow } => {
+                if let Some(c) = &self.control {
+                    c.answer(id, allow);
+                }
+            }
+            AppEvent::AiDisconnect { client } => {
+                if let Some(c) = &self.control {
+                    c.disconnect(&client);
+                }
+            }
             AppEvent::OpenLink { url } => {
                 if let Err(e) = open_link(&url) {
                     self.views
@@ -415,6 +448,99 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
+    /// Listen on the control channel exactly while the open book allows AI
+    /// assistants; after a settings change, connected clients are told.
+    fn ai_sync(&mut self, settings_changed: bool) {
+        let enabled = self.control_host.ai_enabled();
+        if !enabled {
+            self.stop_control(mk_control::server::CloseReason::AccessOff);
+            self.views.app_mut().ai_other_window(false);
+            return;
+        }
+        if let Some(c) = &self.control {
+            if settings_changed {
+                c.settings_changed();
+            }
+            return;
+        }
+        let Some(dir) = mk_control::config_dir() else {
+            return;
+        };
+        let host: Arc<dyn mk_control::server::Host> = self.control_host.clone();
+        match mk_control::server::ControlServer::start(
+            &dir,
+            host,
+            Arc::new(mk_control::server::SystemClock::default()),
+        ) {
+            Ok(c) => {
+                self.seen_generation = self.views.app().generation();
+                self.control = Some(c);
+                self.views.app_mut().ai_other_window(false);
+            }
+            Err(mk_control::server::StartError::OtherWindow) => {
+                self.views.app_mut().ai_other_window(true);
+            }
+            Err(e) => self.views.app_mut().watch_reported(&e.to_string()),
+        }
+    }
+
+    fn stop_control(&mut self, reason: mk_control::server::CloseReason) {
+        if let Some(c) = self.control.take() {
+            c.stop(reason);
+        }
+        self.views.app_mut().ai_connections(Vec::new());
+    }
+
+    /// Control-channel events for the controller; the window asks for attention
+    /// when an assistant waits for approval.
+    fn control_events(&mut self) {
+        let Some(c) = &self.control else { return };
+        let events = c.poll_events();
+        let generation = self.views.app().generation();
+        if generation != self.seen_generation {
+            self.seen_generation = generation;
+            c.book_changed();
+        }
+        if events.is_empty() {
+            return;
+        }
+        let mut attention = false;
+        self.views.with_app(|a| {
+            for e in events {
+                match e {
+                    mk_control::server::ControlEvent::ApprovalRequested {
+                        id,
+                        client,
+                        book_name,
+                        access,
+                    } => {
+                        attention = true;
+                        a.ai_approval_requested(id, &client, &book_name, &access.access_text());
+                    }
+                    mk_control::server::ControlEvent::ApprovalEnded { id } => {
+                        a.ai_approval_ended(id);
+                    }
+                    mk_control::server::ControlEvent::Connections(list) => a.ai_connections(
+                        list.into_iter()
+                            .map(|c| mk_ui::ctl::ai::AiClient {
+                                access: c.access.access_text(),
+                                name: c.client,
+                            })
+                            .collect(),
+                    ),
+                    mk_control::server::ControlEvent::BookChanged => a.ai_book_changed(),
+                }
+            }
+        });
+        self.seen_generation = self.views.app().generation();
+        if attention {
+            use slint::winit_030::{WinitWindowAccessor, winit};
+            self.views.window().window().with_winit_window(|w| {
+                w.request_user_attention(Some(winit::window::UserAttentionType::Critical));
+            });
+        }
+    }
+
     /// Remember the window's size, position and maximised state (saved at most
     /// once a second; also on exit).
     fn track_window(&mut self) {
@@ -469,6 +595,7 @@ impl DesktopApp {
                 });
             }
         }
+        self.control_events();
         // Handling an event can raise another (a dialog result shows a message).
         for _ in 0..4 {
             let events = self.views.app_mut().take_events();
@@ -497,7 +624,35 @@ impl DesktopApp {
         }
         config::save(&self.views.app().config);
         self.pdf_copies.clear();
+        self.stop_control(mk_control::server::CloseReason::AppExit);
     }
+}
+
+/// The `keep-mcp config` snippets for `book`, when keep-mcp is installed next to
+/// the app or on `PATH`.
+fn keep_mcp_snippets(book: &str) -> Option<Vec<(String, String)>> {
+    let app_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let path = std::env::var_os("PATH");
+    let exe = mk_control::find_keep_mcp(app_dir.as_deref(), path.as_deref())?;
+    let exe = std::fs::canonicalize(&exe)
+        .unwrap_or(exe)
+        .display()
+        .to_string();
+    let args = vec![mk_control::canonical(std::path::Path::new(book))];
+    Some(
+        mk_control::ClientKind::ALL
+            .iter()
+            .map(|k| {
+                let v = mk_control::config_snippet(*k, &exe, &args);
+                (
+                    k.label().to_owned(),
+                    serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Largest file read when dropped onto the window.

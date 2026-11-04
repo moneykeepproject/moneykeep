@@ -20,6 +20,7 @@ slint = { workspace = true, features = ["unstable-winit-030"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 mk-commands.workspace = true
 mk-connect.workspace = true
+mk-control.workspace = true
 mk-core.workspace = true
 mk-ui.workspace = true
 mk-views.workspace = true

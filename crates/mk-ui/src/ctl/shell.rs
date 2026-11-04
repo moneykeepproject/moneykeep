@@ -121,6 +121,8 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
                 app.navigate(View::Settings);
             }
         }
+        // AI assistants connected over the control channel (mcp-server.md rev. 3).
+        super::ai::indicator(app, ui);
         ui.tip("About MoneyKeep");
         if ui.icon_button("info", "About MoneyKeep", false).clicked() {
             super::about::open(app);
@@ -260,6 +262,7 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
     super::definitions::dialogs(app, ui);
     super::connections::dialogs(app, ui);
     super::capture::dialogs(app, ui);
+    super::ai::dialogs(app, ui);
 }
 
 /// In place of a view that needs an account it does not have.

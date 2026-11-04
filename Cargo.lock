@@ -3015,6 +3015,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "keep-mcp"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "jsonschema",
+ "mk-commands",
+ "mk-connect",
+ "mk-control",
+ "mk-core",
+ "mk-mcp",
+ "mk-store",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3356,6 +3372,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mk-control"
+version = "0.0.1"
+dependencies = [
+ "directories",
+ "getrandom 0.3.4",
+ "mk-commands",
+ "mk-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mk-core"
 version = "0.0.1"
 dependencies = [
@@ -3461,6 +3490,7 @@ dependencies = [
  "mk-capture-api",
  "mk-commands",
  "mk-connect",
+ "mk-control",
  "mk-core",
  "mk-import",
  "mk-store",
@@ -3494,6 +3524,7 @@ dependencies = [
  "fontdb 0.23.0",
  "mk-commands",
  "mk-connect",
+ "mk-control",
  "mk-core",
  "mk-ui",
  "mk-views",
@@ -3530,7 +3561,6 @@ dependencies = [
  "mk-commands",
  "mk-connect",
  "mk-core",
- "mk-mcp",
  "mk-store",
  "mk-watch",
  "rpassword",

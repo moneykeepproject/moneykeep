@@ -8,7 +8,8 @@ use mk_core::CommodityCode;
 use mk_store::{BookKind, KdfParams, Secret, Store};
 use serde_json::Value;
 
-use crate::{Actor, CommandError, CommandResult, FileReader, Registry};
+use crate::ai_access::{self, AiAccess};
+use crate::{Actor, CommandError, CommandResult, CommandSpec, FileReader, Registry};
 
 /// An open book plus the registry and actor that act on it.
 pub struct Session {
@@ -228,6 +229,63 @@ impl Session {
 
     pub fn actor(&self) -> &str {
         &self.actor.0
+    }
+
+    // ----- AI access (mcp-server.md revision 3) -------------------------------------
+
+    /// The book's AI access settings (defaults when unset: access off).
+    pub fn ai_access(&self) -> CommandResult<AiAccess> {
+        ai_access::read(&self.store)
+    }
+
+    /// Change the AI access settings (a session operation: never a registry command,
+    /// never a tool, never on the control channel). Records
+    /// `book.ai_access_changed`.
+    pub fn set_ai_access(&mut self, new: &AiAccess) -> CommandResult<AiAccess> {
+        let actor = self.actor.0.clone();
+        ai_access::set(&mut self.store, &actor, new)
+    }
+
+    /// The commands an AI assistant may use in this book now (the exposed set).
+    pub fn ai_exposed(&self) -> CommandResult<Vec<CommandSpec>> {
+        let access = ai_access::read(&self.store)?;
+        Ok(ai_access::exposed(&self.registry, &self.store, &access)?
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    /// Run a command for an AI assistant (`actor` = `mcp:<client>`), only if it is in
+    /// the exposed set. `files` reads paths for the `files` group's commands.
+    pub fn invoke_exposed(
+        &mut self,
+        actor: &str,
+        command: &str,
+        args: Value,
+        files: Option<&dyn FileReader>,
+    ) -> Result<Value, ai_access::ExposedError> {
+        ai_access::invoke_exposed(
+            &self.registry,
+            &mut self.store,
+            &Actor(actor.to_owned()),
+            command,
+            args,
+            files,
+        )
+    }
+
+    /// Record that the owner allowed an assistant (`ai.session_allowed`).
+    pub fn record_ai_session_allowed(&mut self, client: &str) -> CommandResult<()> {
+        let actor = self.actor.0.clone();
+        let access = ai_access::read(&self.store)?;
+        ai_access::record_session_allowed(&mut self.store, &actor, client, &access)
+    }
+
+    /// The canonical path of the book file, for the control channel.
+    pub fn canonical_path(&self) -> Option<std::path::PathBuf> {
+        self.store
+            .path()
+            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
     }
 }
 

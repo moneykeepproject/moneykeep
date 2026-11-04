@@ -15,8 +15,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         if ui.button("Redo").clicked() {
             app.redo();
         }
+        super::ai::history_filter(app, ui);
     });
-    let entries = array(app.read("history.list", json!({"limit": 200})));
+    let mut entries = array(app.read("history.list", json!({"limit": 200})));
+    if app.ai.history_only {
+        entries.retain(|e| e.str("actor").starts_with("mcp:"));
+    }
     let cols = vec![
         Column {
             title: "When".into(),

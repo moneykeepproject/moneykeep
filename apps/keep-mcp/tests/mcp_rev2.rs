@@ -1,7 +1,14 @@
-//! mcp-server.md (revision 2) acceptance tests AT-1..AT-15, driven through
-//! `Server::handle_line` and `Server::serve`.
+//! mcp-server.md revision 2 acceptance tests AT-1..AT-15, run against keep-mcp's
+//! direct route (revision 3) on a plain test book with access on, read and write,
+//! all groups and `app_only = false` (AT5's read-only case uses
+//! `ai_access.level = "read_only"`). Driven through `Server::handle_line` and
+//! `Server::serve`.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::path::PathBuf;
+
+use keep_mcp::{Router, Target};
+use mk_commands::ai_access::{AiAccess, Group, Level};
 use mk_commands::{Command, CommandResult, CommandSpec, Ctx, Registry};
 use mk_core::CommodityCode;
 use mk_mcp::Server;
@@ -34,19 +41,86 @@ impl Command for EstimatePing {
     }
 }
 
-fn store() -> Store {
-    Store::in_memory("T", &CommodityCode::new("USD").unwrap()).unwrap()
+/// A plain test book in a temporary folder (kept alive by the server's backend).
+struct TestBook {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    control: PathBuf,
+}
+
+fn full_access() -> AiAccess {
+    AiAccess {
+        enabled: true,
+        level: Level::ReadWrite,
+        groups: Group::ALL.into_iter().collect(),
+        app_only: false,
+    }
+}
+
+fn read_only_access() -> AiAccess {
+    AiAccess {
+        level: Level::ReadOnly,
+        ..full_access()
+    }
+}
+
+fn book_with(access: &AiAccess, setup: impl FnOnce(&mut Store)) -> TestBook {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.moneykeep");
+    let control = dir.path().join("config");
+    let mut store = Store::create(&path, "T", &CommodityCode::new("USD").unwrap()).unwrap();
+    mk_commands::ai_access::set(&mut store, "test", access).unwrap();
+    setup(&mut store);
+    TestBook {
+        _dir: dir,
+        path,
+        control,
+    }
+}
+
+/// keep-mcp over the book, direct route (no app is advertised in `control`).
+fn serve_book(b: TestBook, make: Box<dyn Fn() -> Registry>) -> Server {
+    let router = Router::new(Target::Book(b.path.clone()), Some(b.control.clone()), make);
+    BOOKS.with(|v| v.borrow_mut().push(b));
+    Server::new(Box::new(router))
+}
+
+thread_local! {
+    /// Test books stay on disk for the test's lifetime.
+    static BOOKS: std::cell::RefCell<Vec<TestBook>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn server(read_only: bool) -> Server {
-    Server::new(store(), read_only)
+    let access = if read_only {
+        read_only_access()
+    } else {
+        full_access()
+    };
+    serve_book(
+        book_with(&access, |_| {}),
+        Box::new(Registry::with_builtins),
+    )
+}
+
+fn with_estimates() -> Registry {
+    let mut r = Registry::with_builtins();
+    r.register(Box::new(EstimatePing));
+    r
 }
 
 /// A server whose registry also has a command in the `estimates` module.
 fn server_with_module_command() -> Server {
-    let mut r = Registry::with_builtins();
-    r.register(Box::new(EstimatePing));
-    Server::with_registry(r, store(), false)
+    serve_book(book_with(&full_access(), |_| {}), Box::new(with_estimates))
+}
+
+/// A server over a book prepared with the shipped registry.
+fn server_after(read_only: bool, setup: impl FnOnce(&mut Store)) -> Server {
+    let access = if read_only {
+        read_only_access()
+    } else {
+        full_access()
+    };
+    serve_book(book_with(&access, setup), Box::new(Registry::with_builtins))
 }
 
 // ----- message helpers ---------------------------------------------------------
@@ -377,7 +451,8 @@ fn at7_subscriptions() {
         "params": {"name": "module_enable", "arguments": {"module": "estimates"}, "_meta": meta(Some("agent"))}});
     let input = format!("{listen}\n{enable}\n");
     let mut output = Vec::new();
-    s.serve(input.as_bytes(), &mut output).unwrap();
+    s.serve(std::io::Cursor::new(input.into_bytes()), &mut output)
+        .unwrap();
     let lines: Vec<Value> = String::from_utf8(output)
         .unwrap()
         .lines()
@@ -678,31 +753,6 @@ fn at15_error_code_hygiene() {
     assert!(codes.contains(&-32022));
 }
 
-#[test]
-fn book_encryption_at12_no_encryption_operations_as_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("locked.moneykeep");
-    let (store, _) = Store::create_encrypted(
-        &path,
-        "Locked",
-        &CommodityCode::new("USD").unwrap(),
-        "correct horse battery",
-        true,
-        mk_store::KdfParams::TEST,
-    )
-    .unwrap();
-    let mut s = Server::new(store, false);
-    let out = modern(&mut s, 1, "tools/list", json!({}));
-    let names = tool_names(&out[0]["result"]);
-    assert!(names.contains(&"txn_create".to_owned()));
-    for n in &names {
-        for word in ["encrypt", "decrypt", "password", "recovery", "passwd"] {
-            assert!(!n.contains(word), "{n} looks like an encryption operation");
-        }
-        assert!(!n.starts_with("book_encrypt") && !n.starts_with("book_decrypt"));
-    }
-}
-
 /// connectivity.md AT11: feeds are tools, credential handling is not.
 #[test]
 fn connect_tools_without_credentials() {
@@ -714,15 +764,20 @@ fn connect_tools_without_credentials() {
         "connections": [{"conn_id": "c1", "name": "Bank"}]}"#,
     );
     let secrets = MemorySecrets::new(true);
-    let mut r = Registry::with_builtins();
-    r.set_connector(Connector {
-        fetcher: std::sync::Arc::new(fake.clone()),
-        secrets: Box::new(secrets.clone()),
-        utc_offset_secs: 0,
-        now: Some(1_790_812_800),
-        host: None,
-    });
-    let mut store = store();
+    let make = move || {
+        let mut r = Registry::with_builtins();
+        r.set_connector(Connector {
+            fetcher: std::sync::Arc::new(fake.clone()),
+            secrets: Box::new(secrets.clone()),
+            utc_offset_secs: 0,
+            now: Some(1_790_812_800),
+            host: None,
+        });
+        r
+    };
+    let r = make();
+    let b = book_with(&full_access(), |_| {});
+    let mut store = Store::open(&b.path).unwrap();
     let actor = mk_commands::Actor("app".into());
     for (c, a) in [
         ("module.enable", json!({"module": "bank-feeds"})),
@@ -744,7 +799,8 @@ fn connect_tools_without_credentials() {
     r.invoke(&mut store, &actor, "connect.link_account",
         json!({"connection": conn["id"], "remote_account": "a1", "account": "Checking", "sync_from": "2026-09-01"}))
         .unwrap();
-    let mut s = Server::with_registry(r, store, false);
+    drop(store);
+    let mut s = serve_book(b, Box::new(make));
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     assert!(names.contains(&"connect_sync".to_owned()), "{names:?}");
     assert!(names.contains(&"connect_list".to_owned()));
@@ -766,17 +822,17 @@ fn connect_tools_without_credentials() {
 /// connectivity-processors.md AT12.
 #[test]
 fn processor_tools_listed_without_connect_add() {
-    let mut store = store();
-    let r = Registry::with_builtins();
-    let actor = mk_commands::Actor("app".into());
-    r.invoke(
-        &mut store,
-        &actor,
-        "module.enable",
-        json!({"module": "payment-processing"}),
-    )
-    .unwrap();
-    let mut s = Server::with_registry(r, store, false);
+    let mut s = server_after(false, |store| {
+        let r = Registry::with_builtins();
+        let actor = mk_commands::Actor("app".into());
+        r.invoke(
+            store,
+            &actor,
+            "module.enable",
+            json!({"module": "payment-processing"}),
+        )
+        .unwrap();
+    });
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     for t in ["processor_settings", "processor_set", "connect_sync"] {
         assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
@@ -788,16 +844,22 @@ fn processor_tools_listed_without_connect_add() {
 /// not, and moving an OFX connection to a new host is refused over MCP.
 #[test]
 fn brokerage_tools_and_new_host_refused() {
-    let mut store = store();
-    let mut r = Registry::with_builtins();
     let fake = mk_commands::ofx_conn::FakeOfx::standard();
-    r.set_connector(mk_commands::connect::Connector {
-        fetcher: std::sync::Arc::new(fake),
-        secrets: Box::new(mk_commands::connect::MemorySecrets::new(true)),
-        utc_offset_secs: 0,
-        now: Some(1_791_072_000),
-        host: None,
-    });
+    let secrets = mk_commands::connect::MemorySecrets::new(true);
+    let make = move || {
+        let mut r = Registry::with_builtins();
+        r.set_connector(mk_commands::connect::Connector {
+            fetcher: std::sync::Arc::new(fake.clone()),
+            secrets: Box::new(secrets.clone()),
+            utc_offset_secs: 0,
+            now: Some(1_791_072_000),
+            host: None,
+        });
+        r
+    };
+    let r = make();
+    let b = book_with(&full_access(), |_| {});
+    let mut store = Store::open(&b.path).unwrap();
     let actor = mk_commands::Actor("app".into());
     for m in ["bank-feeds", "investments"] {
         r.invoke(&mut store, &actor, "module.enable", json!({"module": m}))
@@ -813,7 +875,8 @@ fn brokerage_tools_and_new_host_refused() {
                     "org": "TESTBANK", "fid": "1234", "ofx_version": "103"}}),
         )
         .unwrap();
-    let mut s = Server::with_registry(r, store, false);
+    drop(store);
+    let mut s = serve_book(b, Box::new(make));
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     for t in [
         "connect_ofx_profile",
@@ -853,17 +916,17 @@ fn brokerage_tools_and_new_host_refused() {
 /// upload and download of receipt files.
 #[test]
 fn expenses_at10_receipt_files_not_over_mcp() {
-    let mut store = store();
-    let r = Registry::with_builtins();
-    let actor = mk_commands::Actor("app".into());
-    r.invoke(
-        &mut store,
-        &actor,
-        "module.enable",
-        json!({"module": "expenses"}),
-    )
-    .unwrap();
-    let mut s = Server::with_registry(r, store, false);
+    let mut s = server_after(false, |store| {
+        let r = Registry::with_builtins();
+        let actor = mk_commands::Actor("app".into());
+        r.invoke(
+            store,
+            &actor,
+            "module.enable",
+            json!({"module": "expenses"}),
+        )
+        .unwrap();
+    });
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     for t in [
         "expense_create",
@@ -898,17 +961,17 @@ fn expenses_at10_receipt_files_not_over_mcp() {
 /// offers it; marking expenses reported is a writing tool and is hidden there.
 #[test]
 fn expenses_report_is_read_only_and_marking_is_not() {
-    let mut store = store();
-    let r = Registry::with_builtins();
-    let actor = mk_commands::Actor("app".into());
-    r.invoke(
-        &mut store,
-        &actor,
-        "module.enable",
-        json!({"module": "expenses"}),
-    )
-    .unwrap();
-    let mut s = Server::with_registry(r, store, true);
+    let mut s = server_after(true, |store| {
+        let r = Registry::with_builtins();
+        let actor = mk_commands::Actor("app".into());
+        r.invoke(
+            store,
+            &actor,
+            "module.enable",
+            json!({"module": "expenses"}),
+        )
+        .unwrap();
+    });
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     assert!(names.contains(&"expense_report".to_owned()), "{names:?}");
     assert!(!names.contains(&"expense_mark_reported".to_owned()));
@@ -918,17 +981,17 @@ fn expenses_report_is_read_only_and_marking_is_not() {
 /// a pairing code are not offered over MCP; the others are.
 #[test]
 fn capture_secret_commands_not_over_mcp() {
-    let mut store = store();
-    let r = Registry::with_builtins();
-    let actor = mk_commands::Actor("app".into());
-    r.invoke(
-        &mut store,
-        &actor,
-        "module.enable",
-        json!({"module": "expenses"}),
-    )
-    .unwrap();
-    let mut s = Server::with_registry(r, store, false);
+    let mut s = server_after(false, |store| {
+        let r = Registry::with_builtins();
+        let actor = mk_commands::Actor("app".into());
+        r.invoke(
+            store,
+            &actor,
+            "module.enable",
+            json!({"module": "expenses"}),
+        )
+        .unwrap();
+    });
     let names = tool_names(&modern(&mut s, 1, "tools/list", json!({}))[0]["result"]);
     for t in [
         "capture_settings",

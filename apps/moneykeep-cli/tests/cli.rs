@@ -108,88 +108,6 @@ fn ledger_conveniences_wrap_registry_commands() {
 }
 
 #[test]
-fn mcp_subcommand_speaks_json_rpc_over_stdio() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let dir = tempfile::tempdir().unwrap();
-    let book = dir.path().join("t.moneykeep");
-    let book = book.to_str().unwrap();
-    run_ok(&["init", book]);
-    let mut child = bin()
-        .args(["mcp", book, "--read-only"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","clientInfo":{{"name":"cli-test"}}}}}}"#).unwrap();
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
-        )
-        .unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
-    }
-    drop(child.stdin.take());
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let lines: Vec<serde_json::Value> = String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 2);
-    let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|t| t["name"] == "account_list"));
-    assert!(!tools.iter().any(|t| t["name"] == "txn_create"));
-}
-
-#[test]
-fn mcp_subcommand_modern_request_and_eof_closure() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let dir = tempfile::tempdir().unwrap();
-    let book = dir.path().join("t.moneykeep");
-    let book = book.to_str().unwrap();
-    run_ok(&["init", book]);
-    let mut child = bin()
-        .args(["mcp", book])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#
-        )
-        .unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"subscriptions/listen","params":{{"notifications":{{"toolsListChanged":true}},{meta}}}}}"#).unwrap();
-    }
-    drop(child.stdin.take());
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let lines: Vec<serde_json::Value> = String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 3);
-    assert_eq!(lines[0]["result"]["resultType"], "complete");
-    assert_eq!(
-        lines[1]["method"],
-        "notifications/subscriptions/acknowledged"
-    );
-    assert_eq!(lines[2]["id"], 2);
-    assert_eq!(lines[2]["result"]["resultType"], "complete");
-}
-
-#[test]
 fn second_writer_gets_a_clear_busy_error() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("t.moneykeep");
@@ -496,12 +414,9 @@ fn sync_subcommand_runs_connect_sync() {
 }
 
 /// app-desktop.md revision 20, acceptance test 124: the desktop's date format is a
-/// per-user display setting; the CLI and MCP keep ISO dates.
+/// per-user display setting; the CLI keeps ISO dates.
 #[test]
-fn app_desktop_at124_cli_and_mcp_keep_iso_dates() {
-    use std::io::Write;
-    use std::process::Stdio;
-
+fn app_desktop_at124_cli_keeps_iso_dates() {
     let dir = tempfile::tempdir().unwrap();
     let book = dir.path().join("t.moneykeep");
     let book = book.to_str().unwrap();
@@ -520,33 +435,7 @@ fn app_desktop_at124_cli_and_mcp_keep_iso_dates() {
     ]);
     let list = run_ok(&["run", book, "txn.list"]);
     assert_eq!(list[0]["date"], "2026-10-22");
-    let mut child = bin()
-        .args(["mcp", book, "--read-only"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","clientInfo":{{"name":"cli-test"}}}}}}"#).unwrap();
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
-        )
-        .unwrap();
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"txn_list","arguments":{{}}}}}}"#
-        )
-        .unwrap();
-    }
-    drop(child.stdin.take());
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let last = text.lines().last().unwrap();
-    assert!(last.contains("2026-10-22"), "{last}");
-    assert!(!last.contains("10-22-2026"), "{last}");
+    // The MCP server (keep-mcp) keeps ISO dates too: apps/keep-mcp/tests/rev3.rs.
 }
 
 /// branding.md AT10: `moneykeep --version` and the help say MoneyKeep.
@@ -566,4 +455,62 @@ fn branding_at10_version_says_moneykeep() {
         "{help}"
     );
     assert!(help.contains("Usage: moneykeep"), "{help}");
+}
+
+/// mcp-server.md revision 3 AT27 (CLI part): `moneykeep mcp` no longer exists;
+/// `moneykeep ai-access` changes and prints a book's AI access settings.
+#[test]
+fn at27_cli_ai_access_and_no_mcp_subcommand() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("t.moneykeep");
+    let book = book.to_str().unwrap();
+    run_ok(&["init", book]);
+    let out = bin().args(["mcp", book]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unrecognized subcommand"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let help = bin().arg("--help").output().unwrap();
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("Model Context Protocol"));
+    // Defaults: off, read only, no groups, only through the app.
+    assert_eq!(
+        run_ok(&["ai-access", book]),
+        serde_json::json!({"enabled": false, "level": "read_only", "groups": [], "app_only": true})
+    );
+    run_ok(&[
+        "ai-access",
+        book,
+        "--on",
+        "--level",
+        "read-write",
+        "--groups",
+        "delete",
+        "--direct",
+    ]);
+    assert_eq!(
+        run_ok(&["ai-access", book]),
+        serde_json::json!({"enabled": true, "level": "read_write", "groups": ["delete"], "app_only": false})
+    );
+    // Recorded as a session record, and registry commands cannot change it.
+    let hist = run_ok(&["history", book, "--limit", "1"]);
+    assert_eq!(hist[0]["command"], "book.ai_access_changed");
+    let out = bin()
+        .args([
+            "run",
+            book,
+            "setting.set",
+            r#"{"module":"core","key":"ai_access.enabled","value":false}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "invalid_args");
+    let bad = bin()
+        .args(["ai-access", book, "--groups", "everything"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
 }

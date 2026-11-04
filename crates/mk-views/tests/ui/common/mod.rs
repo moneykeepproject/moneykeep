@@ -146,6 +146,18 @@ impl Backend for LocalBackend {
             .as_ref()
             .map_or((false, false), |s| (s.is_encrypted(), s.has_recovery_key()))
     }
+    fn ai_access(&self) -> Option<Value> {
+        Some(self.session.as_ref()?.ai_access().ok()?.to_json())
+    }
+    fn set_ai_access(&mut self, settings: Value) -> Result<Value, UiError> {
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UiError::new("no_book", "No book is open."))?;
+        s.set_ai_access(&mk_commands::ai_access::AiAccess::from_json(&settings))
+            .map(|a| a.to_json())
+            .map_err(|e| err(&e))
+    }
     fn security(&mut self, op: SecurityOp) -> Result<Option<String>, UiError> {
         let s = self
             .session

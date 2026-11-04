@@ -171,6 +171,11 @@ struct SettingSetArgs {
 }
 
 pub(crate) fn check_setting_target(ctx: &Ctx<'_>, module: &str, key: &str) -> CommandResult<()> {
+    if crate::ai_access::is_ai_key(key) {
+        return Err(CommandError::InvalidArgs(
+            crate::ai_access::REFUSED_KEY.into(),
+        ));
+    }
     if key.is_empty() || key == ENABLED_KEY {
         return Err(CommandError::InvalidArgs(
             "use module.enable / module.disable to toggle a module".into(),

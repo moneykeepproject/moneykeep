@@ -11,6 +11,7 @@ pub mod ui;
 
 mod about;
 mod accounts;
+pub mod ai;
 mod budget;
 mod calculator;
 mod capture;
@@ -138,6 +139,7 @@ pub struct App {
     copied: Vec<String>,
     pub(crate) start: start::StartState,
     pub(crate) security: security::SecurityState,
+    pub(crate) ai: ai::AiState,
     pub(crate) settings: settings::SettingsState,
     pub(crate) pane: rail::PaneState,
     pub(crate) open_errors: Vec<(String, String)>,
@@ -233,6 +235,7 @@ impl App {
             copied: Vec::new(),
             start: start::StartState::default(),
             security: security::SecurityState::default(),
+            ai: ai::AiState::default(),
             settings: settings::SettingsState::default(),
             pane,
             open_errors: Vec::new(),
@@ -638,6 +641,9 @@ impl App {
         self.security.book_path = Some(path.to_owned());
         self.screen = Screen::Main;
         self.after_open();
+        self.emit(AppEvent::BookOpened {
+            path: path.to_owned(),
+        });
     }
 
     /// Open the book at `path` and show the main window. On failure the path stays
@@ -663,6 +669,10 @@ impl App {
     pub fn close_book(&mut self) {
         self.backend.close_book();
         self.emit(AppEvent::BookClosed);
+        self.ai = ai::AiState {
+            keep_mcp: self.ai.keep_mcp.take(),
+            ..ai::AiState::default()
+        };
         self.security.book_path = None;
         self.profile_name = None;
         self.settings.profile = settings::ProfileState::default();

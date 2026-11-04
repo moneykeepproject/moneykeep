@@ -17,6 +17,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Audit log and compensating-command undo | core | done (Phase 1) |
 | Closing date / period lock | core | done (Phase 1) |
 | MCP server (dual-era: MCP 2026-07-28 stateless requests, subscriptions; legacy `initialize` 2024-11-05 to 2025-11-25) | core | done (Phase 1, spec revision 2) |
+| AI assistant access per book: off by default, read only / read and write, permission groups, app-only approval; separate optional `keep-mcp` program | core | done (2026-11-04, `mcp-server.md` revision 3) |
 
 ## Personal finance (Phase 2–3)
 
@@ -91,6 +92,6 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Clean-room docs, spec template, PR provenance checklist | done (Phase 0) |
 | SQLite storage with migrations | done (Phase 0) |
 | Command registry, CLI skeleton | done (Phase 0) |
-| MCP server, JSON control channel | wip (MCP server done in Phase 1 for MCP 2026-07-28 and legacy revisions; JSON control channel not started) |
+| MCP server, JSON control channel | done (MCP server in Phase 1 for MCP 2026-07-28 and legacy revisions; revision 3, 2026-11-04: separate `keep-mcp` program, per-book AI access, and the app's local JSON control channel serving `keep-mcp` with owner approval; other control-channel clients not started) |
 | Desktop app (egui, moved to Slint by ui-slint.md) | done (Phase 2c: `moneykeep-app`; start screen, sidebar, home, register, import review, reconcile, accounts, settings, history) |
 | wasm build | — |

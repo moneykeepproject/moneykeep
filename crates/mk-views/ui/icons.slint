@@ -3,6 +3,7 @@
 
 export global Icons {
     public pure function get(name: string) -> image {
+        if name == "assistant" { return @image-url("icons/assistant.svg"); }
         if name == "gallery" { return @image-url("icons/gallery.svg"); }
         if name == "receipt-pencil" { return @image-url("icons/receipt-pencil.svg"); }
         if name == "outbox" { return @image-url("icons/outbox.svg"); }

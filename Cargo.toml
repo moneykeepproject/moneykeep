@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/moneykeep-app",
     "apps/moneykeep-capture",
+    "apps/keep-mcp",
     "apps/moneykeep-cli",
     "apps/moneykeep-server",
     "crates/mk-capture-api",
@@ -12,6 +13,7 @@ members = [
     "crates/mk-views",
     "crates/mk-commands",
     "crates/mk-connect",
+    "crates/mk-control",
     "crates/mk-import",
     "crates/mk-ledger",
     "crates/mk-mcp",
@@ -40,6 +42,7 @@ mk-watch = { path = "crates/mk-watch" }
 mk-ui = { path = "crates/mk-ui" }
 mk-views = { path = "crates/mk-views" }
 mk-connect = { path = "crates/mk-connect" }
+mk-control = { path = "crates/mk-control" }
 mk-capture-api = { path = "crates/mk-capture-api" }
 rust_decimal = { version = "1", features = ["serde-str", "maths"] }
 serde = { version = "1", features = ["derive"] }

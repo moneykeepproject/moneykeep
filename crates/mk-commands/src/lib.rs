@@ -5,6 +5,7 @@
 //! module gating, argument validation and audit logging happen here, once.
 
 mod accounts;
+pub mod ai_access;
 mod balances;
 mod book_profile;
 mod builtin;

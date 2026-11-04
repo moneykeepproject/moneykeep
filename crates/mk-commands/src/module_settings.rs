@@ -1014,6 +1014,11 @@ struct SetArgs {
 }
 
 fn set_setting(ctx: &Ctx<'_>, a: SetArgs) -> CommandResult<Value> {
+    if crate::ai_access::is_ai_key(&a.key) {
+        return Err(CommandError::InvalidArgs(
+            crate::ai_access::REFUSED_KEY.into(),
+        ));
+    }
     let d = def(&a.key)
         .ok_or_else(|| CommandError::InvalidArgs(format!("unknown module setting {:?}", a.key)))?;
     let module = module_of(d.key);

@@ -5,7 +5,7 @@
 - **Date:** 2026-10-18 (revision 2: updated for MCP 2026-07-28; revision 3, 2026-11-04:
   separate `keep-mcp` program, per-book AI access, access levels and permission
   groups, the app's local control channel)
-- **Status:** revision 3 draft (revisions 1–2 implemented)
+- **Status:** revision 3 implemented (2026-11-04)
 
 ## Sources
 

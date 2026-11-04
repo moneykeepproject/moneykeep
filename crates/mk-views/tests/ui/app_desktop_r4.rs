@@ -702,17 +702,26 @@ fn app_desktop_at43_period_columns_scroll_with_fixed_category_and_total() {
     let window = mk_views::testing::Rect::from_min_size(mk_views::testing::Pos2::ZERO, size);
     assert!(window.contains_rect(total), "Total at {total:?}");
     let category = rect(&h, "Category");
-    let dec_before = rect(&h, "Dec");
+    // The table's December header (the chart above has a "Dec" axis label too).
+    let header_dec = |h: &H| {
+        h.query_all_by(|n| n.label().as_deref() == Some("Dec"))
+            .map(|n| n.rect())
+            .find(|r| r.min.y >= category.min.y - 40.0)
+    };
+    // December starts out of view: the Slint views do not report what is
+    // scrolled out of a clipped area, so it is not found at all yet.
     assert!(
-        dec_before.max.x > total.min.x,
+        header_dec(&h).is_none_or(|r| r.max.x > total.min.x),
         "December starts out of view"
     );
-    h.get_by_label("Dec").scroll_to_me();
+    // Scroll the periods sideways to their end with their own scroll bar.
+    let bar = h.get_by_label("Periods scroll sideways");
+    bar.set_text("100000");
     h.run();
     h.run();
     assert_eq!(rect(&h, "Total"), total, "Total stays in place");
     assert_eq!(rect(&h, "Category"), category, "Category stays in place");
-    let dec = rect(&h, "Dec");
+    let dec = header_dec(&h).expect("December in view");
     assert!(
         dec.max.x <= total.min.x + 1.0 && dec.min.x > category.max.x,
         "December scrolled into view: {dec:?}"

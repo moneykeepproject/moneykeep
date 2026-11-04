@@ -486,13 +486,15 @@ export component ChartView inherits VerticalLayout {
             accessible-role: none;
         }
         for l in chart.labels: Text {
-            x: l.align == 2 ? box.width * l.x / 1000 - self.preferred-width : l.align == 1 ? box.width * l.x / 1000 - self.preferred-width / 2 : box.width * l.x / 1000;
+            // Kept inside the chart (the controller's text widths are estimates).
+            x: max(0px, min(box.width - self.preferred-width, l.align == 2 ? box.width * l.x / 1000 - self.preferred-width : l.align == 1 ? box.width * l.x / 1000 - self.preferred-width / 2 : box.width * l.x / 1000));
             y: box.height * l.y / 1000 - self.preferred-height / 2;
             text: l.text;
             color: Theme.text-secondary;
             font-size: Theme.caption-size;
             accessible-role: text;
             accessible-label: l.text;
+            accessible-id: "chartlabel|";
         }
     }
     if chart.note != "": Text {

@@ -8,7 +8,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, BlockVm, K, E, Act, Keys } from "vm.slint";
 import { ItemView, ChartView, Tile, ActionTile } from "item.slint";
-import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, VBar } from "widgets.slint";
+import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, VBar, HBar } from "widgets.slint";
 
 
 // One row of items.
@@ -363,15 +363,18 @@ component PeriodTable inherits HorizontalLayout {
             }
         }
     }
+    // The periods, scrolled sideways with their own bar below them.
+    VerticalLayout {
+    horizontal-stretch: 0;
+    preferred-width: mid-w + 16px;
+    max-width: mid-w + 16px;
+    min-width: min(mid-w + 16px, 96px);
+    alignment: start;
     sv := ScrollView {
         property <length> content-w: mid-w;
-        // Room for the scroll view's own gutter, so nothing is clipped when the
-        // periods fit.
-        horizontal-stretch: 0;
-        preferred-width: content-w + 16px;
-        max-width: content-w + 16px;
-        min-width: min(content-w + 16px, 96px);
-        height: 40px + section.rows.length * 28px + (self.content-w > self.visible-width + 1px ? 12px : 0px);
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
+        height: 40px + section.rows.length * 28px;
         content-width: content-w;
         content-height: 40px + section.rows.length * 28px;
         VerticalLayout {
@@ -398,14 +401,17 @@ component PeriodTable inherits HorizontalLayout {
             background: @linear-gradient(90deg, Theme.surface 0%, Theme.surface.transparentize(100%) 100%);
         }
         if self.content-x + self.content-w > self.visible-width + 1px: Rectangle {
-            x: parent.width - 24px - 12px; width: 24px; height: 100%;
+            x: parent.width - 24px; width: 24px; height: 100%;
             background: @linear-gradient(90deg, Theme.surface.transparentize(100%) 0%, Theme.surface 100%);
         }
-        if self.content-w > self.visible-width + 1px: Text {
-            width: 1px; height: 1px; text: "";
-            accessible-role: text;
-            accessible-label: "Periods scroll sideways";
-        }
+    }
+    HBar {
+        offset <=> sv.content-x;
+        total: sv.content-width;
+        view: sv.visible-width;
+        aid: section.id + "/periods";
+        name: "Periods scroll sideways";
+    }
     }
     if section.frozen == 2 && n > 0: VerticalLayout {
         horizontal-stretch: 0;

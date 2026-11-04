@@ -399,6 +399,9 @@ export component LinkText inherits Rectangle {
     accessible-id: aid;
     accessible-description: tip;
     accessible-enabled: enabled;
+    // A link named for what it opens ("Show transactions for Salary"): the
+    // words drawn stay readable as its value.
+    accessible-value: name != text ? text : "";
     accessible-action-default => { if enabled { clicked(); } }
     t := Text {
         width: 100%;
@@ -499,6 +502,60 @@ export component VBar inherits Rectangle {
             moved => {
                 if self.pressed {
                     offset = max(-range, min(0px, offset - (self.mouse-y - self.pressed-y) / travel * range));
+                }
+            }
+        }
+    }
+}
+
+// A horizontal scroll bar (the report's period columns); `name` says what it
+// scrolls.
+export component HBar inherits Rectangle {
+    in-out property <length> offset;
+    in property <length> total;
+    in property <length> view;
+    in property <string> aid;
+    in property <string> name: "Scroll bar";
+    property <length> range: max(0px, total - view);
+    property <length> handle-w: max(24px, min(self.width, self.width * view / max(1px, total)));
+    property <length> travel: max(1px, self.width - handle-w);
+    height: range > 0.5px ? Theme.scroll-width : 0px;
+    visible: range > 0.5px;
+    background: Theme.scroll-track;
+    accessible-role: slider;
+    accessible-label: name;
+    accessible-id: "scrollbar|" + aid;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: range / 1px;
+    accessible-value: -offset / 1px;
+    accessible-action-set-value(v) => {
+        offset = -max(0px, min(range, v.to-float() * 1px));
+    }
+    TouchArea {
+        clicked => {
+            if self.mouse-x < handle.x {
+                offset = min(0px, offset + view);
+            } else if self.mouse-x > handle.x + handle.width {
+                offset = max(-range, offset - view);
+            }
+        }
+        scroll-event(e) => {
+            offset = max(-range, min(0px, offset + (e.delta-x != 0 ? e.delta-x : e.delta-y)));
+            accept
+        }
+    }
+    handle := Rectangle {
+        y: 2px;
+        height: parent.height - 4px;
+        x: range > 0 ? (-offset / range) * travel : 0px;
+        width: handle-w;
+        border-radius: self.height / 2;
+        background: hta.pressed ? Theme.text : hta.has-hover ? Theme.text-secondary : Theme.scroll-handle;
+        hta := TouchArea {
+            mouse-cursor: default;
+            moved => {
+                if self.pressed {
+                    offset = max(-range, min(0px, offset - (self.mouse-x - self.pressed-x) / travel * range));
                 }
             }
         }

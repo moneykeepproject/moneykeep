@@ -81,7 +81,7 @@ fn role_of_tag(tag: &str) -> Role {
         "menucheck" => Role::MenuItemCheckBox,
         "option" | "suggestion" => Role::ListBoxOption,
         "link" => Role::Link,
-        "label" => Role::Label,
+        "label" | "chartlabel" => Role::Label,
         "heading" => Role::Heading,
         "image" | "aboutslint" => Role::Image,
         "listitem" => Role::ListItem,
@@ -983,6 +983,19 @@ impl Harness {
                 ok && role.is_none_or(|r| role_fits(r, n.role))
             })
             .collect();
+        // No name matches: the words a text or link draws, when it is named for
+        // its row or target ("Show transactions for Salary" draws "Salary").
+        let v = if v.is_empty() && !contains && role.is_none_or(|r| matches!(r, Role::Label | Role::Link)) {
+            self.nodes()
+                .into_iter()
+                .filter(|n| {
+                    matches!(n.role, Role::Label | Role::Link)
+                        && n.el.accessible_value().is_some_and(|d| d.as_str() == label)
+                })
+                .collect()
+        } else {
+            v
+        };
         // Nothing in the modal dialog: a text behind it can still be read.
         let v = if v.is_empty() {
             self.texts_behind()
@@ -1016,6 +1029,11 @@ impl Harness {
         };
         if !contains && role.is_none() && v.iter().any(is_control) && v.iter().any(is_text) {
             return v.into_iter().filter(|n| !is_text(n)).collect();
+        }
+        // A chart's axis label repeats a name the page shows as text (the chart
+        // itself is described as a whole): the page's text is the match.
+        if v.len() > 1 && v.iter().any(|n| n.tag == "chartlabel") && v.iter().any(|n| n.tag != "chartlabel") {
+            return v.into_iter().filter(|n| n.tag != "chartlabel").collect();
         }
         v
     }
@@ -1360,8 +1378,32 @@ impl Node<'_> {
         &self.el
     }
     /// Bring the element into view (a no-op: elements are found off screen too).
+    /// Scroll the nearest sideways scroll bar below the element until it is in
+    /// view (vertical scrolling happens when it is looked up).
+    #[allow(clippy::float_arithmetic)]
     pub fn scroll_to_me(&self) {
-        let _ = ComponentHandle::window(self.harness.views.window());
+        let me = self.rect;
+        let bar = self
+            .harness
+            .nodes()
+            .into_iter()
+            .filter(|n| n.role == Role::ScrollBar && n.rect.width() > n.rect.height() && n.rect.min.y >= me.min.y)
+            .min_by(|a, b| (a.rect.min.y - me.max.y).total_cmp(&(b.rect.min.y - me.max.y)));
+        let Some(bar) = bar else {
+            return;
+        };
+        let now = bar.el.accessible_value().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        let shift = if me.max.x > bar.rect.max.x {
+            me.max.x - bar.rect.max.x + 8.0
+        } else if me.min.x < bar.rect.min.x {
+            me.min.x - bar.rect.min.x - 8.0
+        } else {
+            0.0
+        };
+        if shift != 0.0 {
+            bar.el.set_accessible_value(format!("{}", (now + shift).max(0.0)));
+            self.harness.settle();
+        }
     }
 }
 

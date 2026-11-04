@@ -123,7 +123,8 @@ component RailTab inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Act.act(item.id, E.click, ""); }
+        // A click hides the tooltip (the pane it names is opening).
+        clicked => { Act.tip = ""; Act.act(item.id, E.click, ""); }
         changed has-hover => {
             if self.has-hover {
                 Act.tip = item.desc != "" ? item.desc : item.label;

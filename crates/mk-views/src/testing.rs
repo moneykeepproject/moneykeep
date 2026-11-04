@@ -1216,7 +1216,11 @@ impl Node<'_> {
     pub fn value(&self) -> Option<String> {
         match self.role {
             Role::Label | Role::Heading => Some(self.label.clone()),
-            Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => Some(
+            // AccessKit's platform layer reads a password field as bullets.
+            Role::PasswordInput => Some(
+                "•".repeat(self.el.accessible_value().map_or(0, |s| s.chars().count())),
+            ),
+            Role::TextInput | Role::MultilineTextInput => Some(
                 self.el
                     .accessible_value()
                     .map(|s| s.to_string())
@@ -1347,7 +1351,7 @@ impl Node<'_> {
         let selected = self.harness.select_all.take();
         let replace = (selected.is_some() && selected.as_deref() == Some(self.item.as_str()))
             || (!self.item.is_empty() && self.harness.views.app().is_all_selected(&self.item));
-        let cur = self.value().unwrap_or_default();
+        let cur = self.el.accessible_value().map(|v| v.to_string()).unwrap_or_default();
         let new = if replace {
             text.to_owned()
         } else {

@@ -808,6 +808,31 @@ impl Harness {
         });
     }
 
+    /// Press the left button at `p` without moving the pointer first (a real
+    /// mouse: the move came earlier, its own event).
+    pub fn press_at(&mut self, p: Pos2) {
+        self.dispatch(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(p.x, p.y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    /// Release the left button at `p` without moving the pointer first.
+    pub fn release_at(&mut self, p: Pos2) {
+        self.dispatch(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(p.x, p.y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    /// The text of the tooltip showing, if any.
+    pub fn tooltip(&self) -> Option<String> {
+        use crate::sl::Act;
+        use slint::ComponentHandle;
+        let t = self.views.window().global::<Act>().get_tip();
+        (!t.is_empty()).then(|| t.to_string())
+    }
+
     /// Move the pointer out of the window.
     pub fn remove_cursor(&mut self) {
         self.dispatch(WindowEvent::PointerExited);

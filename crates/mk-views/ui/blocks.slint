@@ -606,6 +606,9 @@ component BlockView inherits Rectangle {
             border-radius: Theme.radius-small;
             background: edit ? (moving ? Theme.hover : Theme.surface-alt) : transparent;
             if edit: handle := FocusScope {
+                // Keys only: a click is the touch area's (a scope that took the
+                // press for focus would swallow the first click; revision 32).
+                focus-on-click: false;
                 accessible-role: button;
                 accessible-label: "Block " + block.title;
                 accessible-id: "block|" + block.id;
@@ -869,6 +872,9 @@ export component DialogView inherits Rectangle {
     // Clicks on the scrim do nothing (the dialog is modal).
     TouchArea { }
     FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Escape { Act.act(dialog.id, E.click, ""); return accept; }
             reject
@@ -896,9 +902,19 @@ export component DialogView inherits Rectangle {
         drop-shadow-offset-y: 8px;
         dl := VerticalLayout {
             padding: Theme.s5;
+            // A compact dialog (the password prompt) keeps as much room below its
+            // body as its title row takes above, so the body sits in the middle.
+            padding-bottom: dialog.compact ? Theme.s5 + head.preferred-height + Theme.s4 : Theme.s5;
             spacing: Theme.s4;
-            HorizontalLayout {
+            head := HorizontalLayout {
                 spacing: Theme.s2;
+                if dialog.icon != "": Icon {
+                    name: dialog.icon;
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    tint: Theme.text-secondary;
+                }
                 Text {
                     text: dialog.title;
                     font-size: Theme.subtitle-size + 2px;
@@ -920,26 +936,31 @@ export component DialogView inherits Rectangle {
                     clicked => { Act.act(dialog.id, E.click, ""); }
                 }
             }
-            Rectangle {
-                preferred-height: inner.preferred-height;
-                dsv := ScrollView {
-                    width: parent.width - dbar.width;
-                    x: 0;
-                    vertical-scrollbar-policy: always-off;
-                    content-width: dsv.visible-width;
-                    content-height: inner.preferred-height;
-                    inner := Sections {
-                        width: dsv.visible-width - Theme.s1;
-                        sections: dialog.sections;
+            HorizontalLayout {
+                // A compact dialog's body is centred: as much room on its left as
+                // the scroll bar's gutter takes on its right.
+                padding-left: dialog.compact ? Theme.scroll-width + Theme.s1 : 0px;
+                Rectangle {
+                    preferred-height: inner.preferred-height;
+                    dsv := ScrollView {
+                        width: parent.width - dbar.width;
+                        x: 0;
+                        vertical-scrollbar-policy: always-off;
+                        content-width: dsv.visible-width;
+                        content-height: inner.preferred-height;
+                        inner := Sections {
+                            width: dsv.visible-width - Theme.s1;
+                            sections: dialog.sections;
+                        }
                     }
-                }
-                dbar := VBar {
-                    x: parent.width - self.width;
-                    height: parent.height;
-                    offset <=> dsv.content-y;
-                    total: dsv.content-height;
-                    view: dsv.visible-height;
-                    aid: dialog.id;
+                    dbar := VBar {
+                        x: parent.width - self.width;
+                        height: parent.height;
+                        offset <=> dsv.content-y;
+                        total: dsv.content-height;
+                        view: dsv.visible-height;
+                        aid: dialog.id;
+                    }
                 }
             }
         }

@@ -34,6 +34,8 @@ export component PhoneWindow inherits Window {
     changed focus-root => { keys.focus(); }
 
     keys := FocusScope {
+        // A click on empty space gives the window its keys back.
+        focus-on-click: true;
         key-pressed(e) => {
             if e.text == Key.Escape && Act.tip != "" {
                 Act.tip = "";

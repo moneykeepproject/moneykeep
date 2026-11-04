@@ -101,12 +101,13 @@ fn app_desktop_at48_unlock_prompt_wrong_then_right() {
         labels_containing(&h, "·")
     );
     click(&mut h, "Open locked");
-    assert!(has(&h, "Unlock locked") && has(&h, "This book is password protected."));
+    // The prompt names the book (revision 32: no other text).
+    assert!(has(&h, "locked") && has(&h, "Open"));
     assert!(has(&h, "Use recovery key instead"));
     type_secret(&mut h, "Password", "not the password");
     click(&mut h, "Open");
     h.run();
-    assert!(has(&h, "That password didn't work."));
+    assert!(has(&h, "Wrong password."));
     assert_eq!(h.state().screen(), Screen::Start, "the book stays closed");
     assert_eq!(value(&h, "Password"), "", "the field is cleared");
     type_secret(&mut h, "Password", PW);
@@ -190,7 +191,8 @@ fn app_desktop_at50_lock_after_idle() {
         .advance_clock_for_tests(Duration::from_secs(60));
     h.run();
     assert_eq!(h.state().screen(), Screen::Start);
-    assert!(has(&h, "Unlock locked") && has(&h, "This book is password protected."));
+    // The prompt names the book as its tile does (opened before: "Locked").
+    assert!(has(&h, "Locked") && has(&h, "Use recovery key instead"));
     // The lock was released: another session can open it now.
     drop(
         Session::open_with(

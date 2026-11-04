@@ -92,7 +92,13 @@ component Field inherits VerticalLayout {
         accessible-label: item.error;
     }
     changed model-text => { if le.text != model-text { le.text = model-text; } }
-    changed model-focus => { if model-focus > 0 { le.focus(); } }
+    // A field that already has focus but is now another item (the password
+    // prompt's field turning into the recovery key field) tells the controller.
+    changed model-focus => {
+        if model-focus > 0 {
+            if le.has-focus { Act.act(item.id, E.focus, ""); } else { le.focus(); }
+        }
+    }
     changed model-select => { if model-select > 0 { le.select-all(); } }
     // Focus asked for when the field is created takes effect once it is in the
     // window (a focus call during creation is lost).
@@ -321,6 +327,9 @@ component DropDown inherits Rectangle {
         clicked => { fs.focus(); open(); }
     }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         enabled: item.enabled;
         key-pressed(e) => {
             if e.text == " " || e.text == Key.Return || (e.text == Key.DownArrow && e.modifiers.alt) { open(); return accept; }
@@ -420,6 +429,9 @@ component Radio inherits Rectangle {
         clicked => { fs.focus(); Act.act(item.id, E.click, ""); }
     }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         enabled: item.enabled;
         key-pressed(e) => {
             if e.text == " " { Act.act(item.id, E.click, ""); return accept; }
@@ -592,6 +604,9 @@ export component ActionTile inherits Rectangle {
         }
     }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
             reject
@@ -734,6 +749,9 @@ export component Tile inherits Rectangle {
         }
     }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
             if e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.UpArrow || e.text == Key.DownArrow {
@@ -853,7 +871,8 @@ export component ItemView inherits VerticalLayout {
         name: name;
         aid: "button|" + item.id;
         tip: item.desc;
-        clicked => { Act.act(item.id, E.click, ""); }
+        busy: item.value == "busy";
+        clicked => { if item.value != "busy" { Act.act(item.id, E.click, ""); } }
     }
     // The button sits in a hover area for its tooltip (the area sees the
     // pointer over its child; clicks stay with the button).

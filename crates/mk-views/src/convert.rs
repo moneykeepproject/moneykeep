@@ -595,6 +595,8 @@ impl Dialogs {
                 sections: sections.clone(),
                 width: px(m.width),
                 close_label: s(&m.close_label),
+                icon: s(&m.icon),
+                compact: m.compact,
             };
             match self.prev.get(i) {
                 Some(p) if *p == meta => {}

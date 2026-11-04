@@ -382,6 +382,11 @@ pub struct Dialog {
     pub width: i32,
     /// Accessible name of the title bar's × button.
     pub close_label: String,
+    /// An icon before the title (the password prompt's lock).
+    pub icon: String,
+    /// A compact dialog whose body sits centred in the card (the password
+    /// prompt, app-desktop.md revision 32).
+    pub compact: bool,
 }
 
 /// A page: a heading, optional side list, sections and dialogs.
@@ -1077,6 +1082,7 @@ impl Ui {
             sections: Vec::new(),
             width,
             close_label: "Close dialog".into(),
+            ..Dialog::default()
         });
         self.target = Target::Dialog(self.page.dialogs.len().saturating_sub(1));
         self.section = None;
@@ -1141,6 +1147,16 @@ impl Ui {
             && let Some(d) = self.page.dialogs.get_mut(i)
         {
             d.close_label = name.to_owned();
+        }
+    }
+
+    /// Make the current dialog compact, with `icon` before its title.
+    pub fn compact_dialog(&mut self, icon: &str) {
+        if let Target::Dialog(i) = self.target
+            && let Some(d) = self.page.dialogs.get_mut(i)
+        {
+            d.icon = icon.to_owned();
+            d.compact = true;
         }
     }
 
@@ -1497,6 +1513,25 @@ impl Ui {
             Item {
                 kind: Kind::Primary,
                 text: text.into(),
+                ..Item::default()
+            },
+            true,
+        )
+    }
+    /// The main (accent) button drawn as an icon only; `name` is its accessible
+    /// name and tooltip. While `busy` it shows a spinner instead of the icon.
+    pub fn primary_icon(&mut self, icon: &str, name: &str, busy: bool) -> Resp {
+        self.push(
+            Item {
+                kind: Kind::Primary,
+                icon: icon.to_owned(),
+                label: name.to_owned(),
+                desc: name.to_owned(),
+                value: if busy {
+                    "busy".to_owned()
+                } else {
+                    String::new()
+                },
                 ..Item::default()
             },
             true,

@@ -53,6 +53,33 @@ impl Backend for Local {
         self.session = None;
         self.name = None;
     }
+    fn is_protected_file(&self, path: &str) -> Option<bool> {
+        mk_commands::book_kind(std::path::Path::new(path))
+            .ok()
+            .map(|k| k == mk_commands::BookKind::Encrypted)
+    }
+}
+
+/// A password-protected book to open (the password prompt's screens).
+fn protected_book() -> String {
+    let dir = std::env::temp_dir().join(format!("mk-screens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Parish Funds.moneykeep");
+    if !path.exists() {
+        drop(
+            Session::create_encrypted(
+                &path,
+                "Parish Funds",
+                "USD",
+                "screens",
+                "correct horse battery",
+                true,
+                mk_commands::KdfParams::TEST,
+            )
+            .unwrap(),
+        );
+    }
+    path.to_str().unwrap().to_owned()
 }
 
 /// A demo book with a small chart and some transactions.
@@ -201,6 +228,13 @@ fn shots() -> Vec<Shot> {
                     account: "Assets:Checking".into(),
                 });
                 a.act("top/Calculator", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "password",
+            Box::new(|a: &mut App| {
+                a.close_book();
+                a.open_book(&protected_book());
             }),
         ),
         (

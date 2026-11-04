@@ -21,6 +21,8 @@ struct Caches {
     pane_tools: Items,
     pane: Sections,
     last: Option<Vm>,
+    /// The screen the last view model showed (`page_key` and the dialog count).
+    last_screen: Option<(String, usize)>,
     /// The scale factor the system gave the window, and the one last applied.
     base_scale: Option<f32>,
     applied_scale: Option<f32>,
@@ -215,6 +217,15 @@ impl Views {
             return;
         };
         let c = &mut *c;
+        // Another screen or dialog: the element a tooltip named is gone (it never
+        // saw the pointer leave), so its tooltip goes too.
+        let screen = (key.to_owned(), vm.page.dialogs.len());
+        if c.last_screen.as_ref() != Some(&screen) {
+            if c.last_screen.is_some() {
+                w.global::<sl::Act>().set_tip(SharedString::new());
+            }
+            c.last_screen = Some(screen);
+        }
         if let Some(page) = c.page.sync(&vm.page, key, &mut c.images) {
             w.set_page(page);
         }

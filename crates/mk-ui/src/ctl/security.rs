@@ -134,7 +134,7 @@ pub(crate) fn lock_if_idle(app: &mut App) -> bool {
     false
 }
 
-/// Run the unlock asked for with Open (after "Unlocking…" was shown).
+/// Run the unlock asked for with Open (after its spinner was shown).
 pub(crate) fn finish_unlock(app: &mut App) {
     let Some(mut u) = app.security.unlock.take() else {
         return;
@@ -162,7 +162,11 @@ fn apply_open_error(u: &mut Unlock, e: &UiError) {
     u.focused = false;
     match e.code.as_str() {
         "wrong_password" | "password_required" => {
-            u.error = Some("That password didn't work.".into());
+            u.error = Some(if u.recovery {
+                "Wrong recovery key.".into()
+            } else {
+                "Wrong password.".into()
+            });
         }
         "book_damaged" => {
             u.error = None;
@@ -172,67 +176,82 @@ fn apply_open_error(u: &mut Unlock, e: &UiError) {
     }
 }
 
+/// The name a book is shown by: its tile's name once it has been opened, else
+/// its file name.
+fn shown_name(app: &App, path: &str) -> String {
+    app.config
+        .recent
+        .iter()
+        .find(|r| r.path == path)
+        .and_then(|r| r.tile.as_ref())
+        .map(|t| t.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| book_name(path))
+}
+
+/// The password prompt (app-desktop.md revision 32): a compact card with a lock
+/// and the book's name, one field centred in it, and icon buttons — Open (also
+/// Enter), the recovery key switch, and Cancel as the × (also Esc).
 fn unlock_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut u) = app.security.unlock.take() else {
         return;
     };
     let mut open = false;
-    let mut cancel = ui.dialog_closed("unlock");
+    let cancel = ui.dialog_closed("unlock") || ui.key("escape");
     let mut previous = false;
-    let name = book_name(&u.path);
-    ui.dialog("unlock", &format!("Unlock {name}"), 440, |ui| {
+    let name = shown_name(app, &u.path);
+    ui.dialog("unlock", &name, 400, |ui| {
+        ui.compact_dialog("lock");
+        ui.close_label("Cancel");
         ui.group(|ui| {
-            ui.label("This book is password protected.");
-            let label = if u.recovery {
-                "Recovery key"
-            } else {
-                "Password"
-            };
-            ui.caption(label);
-            if !u.focused {
-                ui.focus();
-                u.focused = true;
-            }
-            ui.next().grow();
-            let resp = if u.recovery {
-                ui.field(label, &mut u.text)
-            } else {
-                ui.password(label, &mut u.text)
-            };
-            if resp.submitted {
-                open = true;
-            }
-            let other = if u.recovery {
-                "Use password instead"
-            } else {
-                "Use recovery key instead"
-            };
-            if ui.link(other).clicked() {
-                u.recovery = !u.recovery;
-                u.text.clear();
-                u.error = None;
-                u.focused = false;
-            }
+            ui.row(|ui| {
+                let other = if u.recovery {
+                    "Use password instead"
+                } else {
+                    "Use recovery key instead"
+                };
+                ui.next().id("switch").tip(other);
+                if ui.icon_button("key", other, false).clicked() {
+                    u.recovery = !u.recovery;
+                    u.text.clear();
+                    u.error = None;
+                    u.focused = false;
+                }
+                // Named after the switch, so the focus asked for lands on the
+                // field that is shown.
+                let label = if u.recovery {
+                    "Recovery key"
+                } else {
+                    "Password"
+                };
+                if !u.focused {
+                    ui.focus();
+                    u.focused = true;
+                }
+                ui.next().grow().hint(label);
+                let resp = if u.recovery {
+                    ui.field(label, &mut u.text)
+                } else {
+                    ui.password(label, &mut u.text)
+                };
+                if resp.submitted {
+                    open = true;
+                }
+                ui.next().id("open");
+                if ui.primary_icon("unlock", "Open", u.unlocking).clicked() {
+                    open = true;
+                }
+            });
             if let Some(e) = &u.error {
+                ui.next().align(super::ui::Align::Center);
                 ui.error_text(e.clone());
             }
             if let Some(d) = u.damaged.clone() {
+                ui.next().align(super::ui::Align::Center);
                 ui.error_text(d.clone());
                 if d.contains(".prev") && ui.button("Open previous version").clicked() {
                     previous = true;
                 }
-            }
-            if u.unlocking {
-                ui.progress("Unlocking…", -1);
-                ui.label("Unlocking…");
-            }
-        });
-        ui.actions(|ui| {
-            if ui.button("Cancel").clicked() {
-                cancel = true;
-            }
-            if ui.primary("Open").clicked() {
-                open = true;
             }
         });
     });
@@ -256,7 +275,7 @@ fn unlock_dialog(app: &mut App, ui: &mut Ui) {
             Err(e) => apply_open_error(&mut u, &e),
         }
     }
-    if open && !u.text.is_empty() {
+    if open && !u.text.is_empty() && !u.unlocking {
         u.unlocking = true;
         u.error = None;
     }

@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Act } from "vm.slint";
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit, Spinner } from "std-widgets.slint";
 
 // The one menu shown at a time (drop-downs, the Features menu, row menus and
 // suggestions). It lives at the window's top so nothing clips it.
@@ -131,6 +131,9 @@ export component IconButton inherits Rectangle {
     changed tip => { if ta.has-hover && tip != "" { Act.tip = tip; } }
     // Focus ring.
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         enabled: enabled;
         key-pressed(e) => {
             if e.text == " " || e.text == Key.Return { clicked(); return accept; }
@@ -248,12 +251,17 @@ export component PrimaryButton inherits Rectangle {
     in property <string> name;
     in property <string> aid;
     in property <string> tip;
+    // A spinner in place of the icon (the password prompt's Open while unlocking).
+    in property <bool> busy;
+    // Only an icon: a square button.
+    property <bool> icon-only: text == "" && has-icon;
     callback clicked();
     min-height: Theme.control-height;
-    min-width: lay.min-width;
-    preferred-width: lay.preferred-width;
+    min-width: icon-only ? Theme.control-height : lay.min-width;
+    preferred-width: icon-only ? Theme.control-height : lay.preferred-width;
+    max-width: icon-only ? Theme.control-height : 100000px;
     border-radius: Theme.radius-small;
-    background: !enabled ? Theme.border : ta.pressed ? Theme.accent.darker(0.25) : ta.has-hover ? Theme.accent.darker(0.12) : Theme.accent;
+    background: busy ? Theme.accent-soft : !enabled ? Theme.border : ta.pressed ? Theme.accent.darker(0.25) : ta.has-hover ? Theme.accent.darker(0.12) : Theme.accent;
     animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: name != "" ? name : text;
@@ -262,6 +270,9 @@ export component PrimaryButton inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         enabled: enabled;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { clicked(); return accept; }
@@ -277,19 +288,26 @@ export component PrimaryButton inherits Rectangle {
         border-color: Theme.focus;
     }
     lay := HorizontalLayout {
-        padding-left: Theme.s4;
-        padding-right: Theme.s4;
+        padding-left: icon-only ? 0px : Theme.s4;
+        padding-right: icon-only ? 0px : Theme.s4;
         spacing: Theme.s1;
         alignment: center;
-        if has-icon: Image {
+        if has-icon && !busy: Image {
             source: icon;
             colorize: Theme.on-accent;
-            width: 16px;
-            height: 16px;
+            width: icon-only ? 18px : 16px;
+            height: icon-only ? 18px : 16px;
             y: (parent.height - self.height) / 2;
             accessible-role: none;
         }
-        Text {
+        if busy: Spinner {
+            indeterminate: true;
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: none;
+        }
+        if !icon-only: Text {
             text: root.text;
             color: enabled ? Theme.on-accent : Theme.text-secondary;
             font-weight: 600;
@@ -336,6 +354,9 @@ export component CheckMark inherits Rectangle {
     accessible-checked: checked;
     accessible-action-default => { if enabled { toggled(); } }
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         enabled: enabled;
         key-pressed(e) => {
             if e.text == " " { toggled(); return accept; }

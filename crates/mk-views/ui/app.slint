@@ -110,6 +110,9 @@ component RailTab inherits Rectangle {
     changed model-focus => { if model-focus > 0 { fs.focus(); } }
     // Tab reaches the rail; Enter or Space opens the tab's pane.
     fs := FocusScope {
+        // Keys only: a click is the touch area's (a scope that took the
+        // press for focus would swallow the first click; revision 32).
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { Act.act(item.id, E.click, ""); return accept; }
             reject
@@ -201,6 +204,8 @@ export component AppWindow inherits Window {
     default-font-family: ui-font;
 
     keys := FocusScope {
+        // A click on empty space gives the window its keys back.
+        focus-on-click: true;
         key-pressed(e) => {
             // Esc first dismisses a tooltip.
             if e.text == Key.Escape && Act.tip != "" {

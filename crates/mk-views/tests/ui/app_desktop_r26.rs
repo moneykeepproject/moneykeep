@@ -329,7 +329,7 @@ fn app_desktop_at164_protected_tile_without_password() {
     assert!(has(&h, "Open Parish Funds"));
     assert_eq!(description(&h, "Open Parish Funds"), "Building fund");
     assert!(has(&h, "Password protected"));
-    assert!(!has_contains(&h, "Unlock"), "no password prompt");
+    assert!(!has(&h, "Use recovery key instead"), "no password prompt");
     assert_eq!(
         tile_of(&h, &path_s).icon,
         TileIcon::Symbol {

@@ -134,6 +134,9 @@ export component CalculatorView inherits Rectangle {
             accessible-description: calc.expression != "" ? "Pending " + calc.expression : "";
             accessible-id: "label|calc/display";
             fs := FocusScope {
+                // Keys only: a click is the touch area's (a scope that took the
+                // press for focus would swallow the first click; revision 32).
+                focus-on-click: false;
                 key-pressed(e) => {
                     if Act.key("calc/display\n" + Keys.name(e)) { return accept; }
                     reject

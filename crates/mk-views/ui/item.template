@@ -214,6 +214,7 @@ component MultiField inherits VerticalLayout {
         min-height: 72px;
         horizontal-stretch: item.grow ? 1 : 0;
         focus-on-click: false;
+        focus-on-tab-navigation: false;
         capture-key-pressed(e) => {
             if item.number == 1 && e.text == Key.Return && !e.modifiers.shift {
                 Act.act(item.id, E.enter, te.text);

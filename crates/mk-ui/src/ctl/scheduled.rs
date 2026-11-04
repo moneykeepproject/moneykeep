@@ -39,10 +39,22 @@ const FREQUENCIES: [(&str, &str); 5] = [
     ("yearly", "Yearly"),
 ];
 
-const WEEKDAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+const WEEKDAYS: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
 const WEEKS: [&str; 5] = ["1", "2", "3", "4", "last"];
 const ENDS: [&str; 3] = ["Never", "After N times", "On date"];
-const WEEKEND: [(&str, &str); 3] = [("none", "None"), ("before", "Friday before"), ("after", "Monday after")];
+const WEEKEND: [(&str, &str); 3] = [
+    ("none", "None"),
+    ("before", "Friday before"),
+    ("after", "Monday after"),
+];
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScheduleForm {
@@ -136,7 +148,11 @@ pub(crate) fn upcoming_rows(app: &mut App) -> Vec<Value> {
 
 pub(crate) fn amount_text(o: &Value) -> String {
     let amount = fmt::group(o.at("money").str("amount"));
-    let amount = if amount.is_empty() { fmt::group(o.str("amount")) } else { amount };
+    let amount = if amount.is_empty() {
+        fmt::group(o.str("amount"))
+    } else {
+        amount
+    };
     if o.str("amount_kind") == "estimate" {
         format!("about {amount}")
     } else {
@@ -147,7 +163,9 @@ pub(crate) fn amount_text(o: &Value) -> String {
 fn upcoming(app: &mut App, ui: &mut Ui) {
     let rows = upcoming_rows(app);
     if rows.is_empty() {
-        ui.card("", |ui| ui.label("Nothing is scheduled in the next 30 days."));
+        ui.card("", |ui| {
+            ui.label("Nothing is scheduled in the next 30 days.")
+        });
         return;
     }
     let soon_days: Vec<u64> = rows
@@ -165,7 +183,11 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         ("due_soon", soon_title),
         ("later", "Later this month".to_owned()),
     ] {
-        let group: Vec<Value> = rows.iter().filter(|r| r.str("when") == when).cloned().collect();
+        let group: Vec<Value> = rows
+            .iter()
+            .filter(|r| r.str("when") == when)
+            .cloned()
+            .collect();
         if group.is_empty() {
             continue;
         }
@@ -173,13 +195,43 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
         let first = !std::mem::replace(&mut header_done, true);
         let t = |s: &str| if first { s.to_owned() } else { String::new() };
         let cols = vec![
-            Column { title: t("Due"), width: 110, ..Column::default() },
-            Column { title: t("Payee"), weight: 3, ..Column::default() },
-            Column { title: t("Account"), weight: 2, ..Column::default() },
-            Column { title: t("Category"), weight: 2, ..Column::default() },
-            Column { title: t("Amount"), width: 120, align: Align::Right, ..Column::default() },
-            Column { title: t("Repeats"), weight: 2, ..Column::default() },
-            Column { title: t("Actions"), width: 200, align: Align::Center, ..Column::default() },
+            Column {
+                title: t("Due"),
+                width: 110,
+                ..Column::default()
+            },
+            Column {
+                title: t("Payee"),
+                weight: 3,
+                ..Column::default()
+            },
+            Column {
+                title: t("Account"),
+                weight: 2,
+                ..Column::default()
+            },
+            Column {
+                title: t("Category"),
+                weight: 2,
+                ..Column::default()
+            },
+            Column {
+                title: t("Amount"),
+                width: 120,
+                align: Align::Right,
+                ..Column::default()
+            },
+            Column {
+                title: t("Repeats"),
+                weight: 2,
+                ..Column::default()
+            },
+            Column {
+                title: t("Actions"),
+                width: 200,
+                align: Align::Center,
+                ..Column::default()
+            },
         ];
         ui.table(&title, cols, |ui| {
             for o in &group {
@@ -190,7 +242,12 @@ fn upcoming(app: &mut App, ui: &mut Ui) {
 }
 
 fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
-    let payee = if o.str("payee").is_empty() { o.str("name") } else { o.str("payee") }.to_owned();
+    let payee = if o.str("payee").is_empty() {
+        o.str("name")
+    } else {
+        o.str("payee")
+    }
+    .to_owned();
     let money = o.at("money");
     let amount = amount_text(o);
     let due = fmt::date(o.str("due"));
@@ -238,7 +295,11 @@ pub(crate) fn enter(app: &mut App, o: &Value) {
         "schedule.enter",
         json!({"schedule": o.str("schedule"), "date": o.str("nominal")}),
     ) {
-        Ok(t) => app.notify(format!("Entered {} on {}", o.str("name"), fmt::date(t.str("date")))),
+        Ok(t) => app.notify(format!(
+            "Entered {} on {}",
+            o.str("name"),
+            fmt::date(t.str("date"))
+        )),
         Err(e) => app.scheduled.error = Some(e.display()),
     }
 }
@@ -249,13 +310,21 @@ pub(crate) fn enter_estimate(app: &mut App, o: &Value) {
     let Some(s) = app.read("schedule.get", json!({"schedule": schedule})) else {
         return;
     };
-    let amount = o.at("money").str("amount").trim_start_matches('-').to_owned();
+    let amount = o
+        .at("money")
+        .str("amount")
+        .trim_start_matches('-')
+        .to_owned();
     app.scheduled.estimate = Some(EstimateForm {
         schedule,
         nominal: o.str("nominal").to_owned(),
         payee: o.str("payee").to_owned(),
         date: fmt::date(o.str("due")),
-        amount: if amount.is_empty() { o.str("amount").trim_start_matches('-').to_owned() } else { amount },
+        amount: if amount.is_empty() {
+            o.str("amount").trim_start_matches('-').to_owned()
+        } else {
+            amount
+        },
         memo: s.at("template").str("memo").to_owned(),
         splits: s.at("template").list("splits").to_vec(),
         error: None,
@@ -264,7 +333,10 @@ pub(crate) fn enter_estimate(app: &mut App, o: &Value) {
 }
 
 pub(crate) fn skip(app: &mut App, schedule: &str, nominal: &str) {
-    match app.run("schedule.skip", json!({"schedule": schedule, "date": nominal})) {
+    match app.run(
+        "schedule.skip",
+        json!({"schedule": schedule, "date": nominal}),
+    ) {
         Ok(_) => app.notify_with("Skipped —", MessageAction::Undo),
         Err(e) => app.scheduled.error = Some(e.display()),
     }
@@ -273,17 +345,49 @@ pub(crate) fn skip(app: &mut App, schedule: &str, nominal: &str) {
 fn all_schedules(app: &mut App, ui: &mut Ui) {
     let list = array(app.read("schedule.list", json!({})));
     if list.is_empty() {
-        ui.card("", |ui| ui.label("No schedules yet. Use New schedule… or Repeat this… on a register row."));
+        ui.card("", |ui| {
+            ui.label("No schedules yet. Use New schedule… or Repeat this… on a register row.")
+        });
         return;
     }
     let cols = vec![
-        Column { title: "Name".into(), weight: 3, ..Column::default() },
-        Column { title: "Account".into(), weight: 2, ..Column::default() },
-        Column { title: "Amount".into(), width: 120, align: Align::Right, ..Column::default() },
-        Column { title: "Repeats".into(), weight: 2, ..Column::default() },
-        Column { title: "Next due".into(), width: 110, ..Column::default() },
-        Column { title: "Status".into(), width: 80, ..Column::default() },
-        Column { title: "Actions".into(), width: 230, align: Align::Center, ..Column::default() },
+        Column {
+            title: "Name".into(),
+            weight: 3,
+            ..Column::default()
+        },
+        Column {
+            title: "Account".into(),
+            weight: 2,
+            ..Column::default()
+        },
+        Column {
+            title: "Amount".into(),
+            width: 120,
+            align: Align::Right,
+            ..Column::default()
+        },
+        Column {
+            title: "Repeats".into(),
+            weight: 2,
+            ..Column::default()
+        },
+        Column {
+            title: "Next due".into(),
+            width: 110,
+            ..Column::default()
+        },
+        Column {
+            title: "Status".into(),
+            width: 80,
+            ..Column::default()
+        },
+        Column {
+            title: "Actions".into(),
+            width: 230,
+            align: Align::Center,
+            ..Column::default()
+        },
     ];
     let mut action: Option<(String, String, &str)> = None;
     ui.table("All schedules", cols, |ui| {
@@ -300,13 +404,25 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
                 ui.tip(s.str("summary"));
                 ui.label(s.str("summary"));
                 let next = s.at("next_due").str("due");
-                ui.label(if next.is_empty() { "Ended".to_owned() } else { fmt::date(next) });
+                ui.label(if next.is_empty() {
+                    "Ended".to_owned()
+                } else {
+                    fmt::date(next)
+                });
                 ui.label(if paused { "Paused" } else { "Active" });
                 ui.row(|ui| {
                     let label = if paused { "Resume" } else { "Pause" };
                     ui.named(format!("{label} {name}"));
                     if ui.button(label).clicked() {
-                        action = Some((id.clone(), name.clone(), if paused { "schedule.resume" } else { "schedule.pause" }));
+                        action = Some((
+                            id.clone(),
+                            name.clone(),
+                            if paused {
+                                "schedule.resume"
+                            } else {
+                                "schedule.pause"
+                            },
+                        ));
                     }
                     ui.named(format!("Edit {name}"));
                     if ui.button("Edit").clicked() {
@@ -366,7 +482,10 @@ pub(crate) fn edit(app: &mut App, id: &str) {
         }
         _ => f.end_kind = 0,
     }
-    f.weekend = WEEKEND.iter().position(|(k, _)| *k == s.str("weekend")).unwrap_or(0);
+    f.weekend = WEEKEND
+        .iter()
+        .position(|(k, _)| *k == s.str("weekend"))
+        .unwrap_or(0);
     f.estimate = s.str("amount_kind") == "estimate";
     f.auto = s.at("auto_enter").as_bool() == Some(true);
     f.remind = s.at("remind_days").to_string();
@@ -398,12 +517,22 @@ fn is_money_type(t: &str) -> bool {
 fn fill_template(app: &mut App, f: &mut ScheduleForm, t: &Value) {
     let accounts = array(app.read("account.list", json!({"include_archived": true})));
     let find = |id: &str| accounts.iter().find(|a| a.str("id") == id);
-    let type_of = |id: &str| find(id).map(|a| a.str("type").to_owned()).unwrap_or_default();
-    let name_of = |id: &str| find(id).map(|a| a.str("full_name").to_owned()).unwrap_or_default();
+    let type_of = |id: &str| {
+        find(id)
+            .map(|a| a.str("type").to_owned())
+            .unwrap_or_default()
+    };
+    let name_of = |id: &str| {
+        find(id)
+            .map(|a| a.str("full_name").to_owned())
+            .unwrap_or_default()
+    };
     f.payee = t.str("payee").to_owned();
     f.memo = t.str("memo").to_owned();
     let splits = t.list("splits");
-    let money = splits.iter().find(|s| is_money_type(&type_of(s.str("account"))));
+    let money = splits
+        .iter()
+        .find(|s| is_money_type(&type_of(s.str("account"))));
     if let Some(m) = money {
         f.account = name_of(m.str("account"));
         let v = m.str("value");
@@ -440,7 +569,10 @@ fn fill_recurrence(f: &mut ScheduleForm, r: &Value) {
         ("yearly", 1) if plain => 6,
         _ => 7,
     };
-    f.frequency = FREQUENCIES.iter().position(|(k, _)| *k == freq).unwrap_or(3);
+    f.frequency = FREQUENCIES
+        .iter()
+        .position(|(k, _)| *k == freq)
+        .unwrap_or(3);
     f.interval = interval.to_string();
     let day_text = |v: &Value| match v {
         Value::Number(n) => n.to_string(),
@@ -453,8 +585,14 @@ fn fill_recurrence(f: &mut ScheduleForm, r: &Value) {
         f.day2 = days.get(1).map(day_text).unwrap_or_default();
     }
     f.by_weekday = !r.at("weekday").is_null();
-    f.weekday = WEEKDAYS.iter().position(|w| *w == r.str("weekday")).unwrap_or(0);
-    f.week = WEEKS.iter().position(|w| *w == day_text(r.at("week"))).unwrap_or(0);
+    f.weekday = WEEKDAYS
+        .iter()
+        .position(|w| *w == r.str("weekday"))
+        .unwrap_or(0);
+    f.week = WEEKS
+        .iter()
+        .position(|w| *w == day_text(r.at("week")))
+        .unwrap_or(0);
 }
 
 fn day_value(s: &str) -> Value {
@@ -483,10 +621,22 @@ fn recurrence(f: &ScheduleForm) -> Value {
                 set(&mut r, "interval", json!(interval));
             }
             match freq {
-                "semi_monthly" => set(&mut r, "days", json!([day_value(&f.day), day_value(&f.day2)])),
+                "semi_monthly" => set(
+                    &mut r,
+                    "days",
+                    json!([day_value(&f.day), day_value(&f.day2)]),
+                ),
                 "monthly" if f.by_weekday => {
-                    set(&mut r, "weekday", json!(WEEKDAYS.get(f.weekday).copied().unwrap_or("monday")));
-                    set(&mut r, "week", day_value(WEEKS.get(f.week).copied().unwrap_or("1")));
+                    set(
+                        &mut r,
+                        "weekday",
+                        json!(WEEKDAYS.get(f.weekday).copied().unwrap_or("monday")),
+                    );
+                    set(
+                        &mut r,
+                        "week",
+                        day_value(WEEKS.get(f.week).copied().unwrap_or("1")),
+                    );
                 }
                 "monthly" | "yearly" => {
                     let d = day_value(&f.day);
@@ -529,7 +679,11 @@ fn schedule_args(app: &mut App, f: &ScheduleForm) -> Result<Value, String> {
                 return Err("Choose an account and a category.".into());
             }
             let neg = format!("-{amount}");
-            let (money, other) = if f.out { (neg, amount.clone()) } else { (amount.clone(), neg) };
+            let (money, other) = if f.out {
+                (neg, amount.clone())
+            } else {
+                (amount.clone(), neg)
+            };
             let mut cat = json!({"account": f.category.trim(), "value": other});
             let on = super::tags::options(app);
             if let Some(m) = super::tags::missing(&on, &f.tags) {
@@ -570,7 +724,10 @@ fn refresh_preview(app: &mut App, f: &mut ScheduleForm) {
     let (summary, next) = match app.backend.invoke("schedule.preview", args) {
         Ok(p) => (
             p.str("summary").to_owned(),
-            p.list("next").iter().map(|d| d.str("due").to_owned()).collect(),
+            p.list("next")
+                .iter()
+                .map(|d| d.str("due").to_owned())
+                .collect(),
         ),
         Err(e) => (e.display(), Vec::new()),
     };
@@ -592,14 +749,24 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         f.payee_sugg = if f.payee.trim().is_empty() {
             Vec::new()
         } else {
-            array(app.backend.invoke("payee.suggest", json!({"prefix": f.payee.trim(), "limit": 5})).ok())
-                .into_iter()
-                .filter(|s| s.str("payee") != f.payee)
-                .collect()
+            array(
+                app.backend
+                    .invoke(
+                        "payee.suggest",
+                        json!({"prefix": f.payee.trim(), "limit": 5}),
+                    )
+                    .ok(),
+            )
+            .into_iter()
+            .filter(|s| s.str("payee") != f.payee)
+            .collect()
         };
     }
     let accounts = array(app.backend.invoke("account.list", json!({})).ok());
-    let usable: Vec<&Value> = accounts.iter().filter(|a| a.at("placeholder").as_bool() != Some(true)).collect();
+    let usable: Vec<&Value> = accounts
+        .iter()
+        .filter(|a| a.at("placeholder").as_bool() != Some(true))
+        .collect();
     let money: Vec<String> = usable
         .iter()
         .filter(|a| is_money_type(a.str("type")))
@@ -613,10 +780,16 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     let (out_label, in_label, _) = accounts
         .iter()
         .find(|a| a.str("full_name") == f.account)
-        .map_or(("Spent", "Received", false), |a| super::register::directions(a.str("type"), a.str("subtype")));
+        .map_or(("Spent", "Received", false), |a| {
+            super::register::directions(a.str("type"), a.str("subtype"))
+        });
     let mut save = false;
     let mut cancel = ui.dialog_closed("schedule-form");
-    let title = if f.editing.is_some() { "Edit schedule" } else { "New schedule" };
+    let title = if f.editing.is_some() {
+        "Edit schedule"
+    } else {
+        "New schedule"
+    };
     ui.dialog("schedule-form", title, 600, |ui| {
         ui.group(|ui| {
             ui.form("Payee", |ui| {
@@ -838,7 +1011,9 @@ fn save_form(app: &mut App, f: &ScheduleForm) -> Result<String, String> {
         }
         _ => app.run("schedule.create", args),
     };
-    result.map(|s| s.str("name").to_owned()).map_err(|e| e.display())
+    result
+        .map(|s| s.str("name").to_owned())
+        .map_err(|e| e.display())
 }
 
 fn estimate_dialog(app: &mut App, ui: &mut Ui) {
@@ -892,7 +1067,11 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
                 .splits
                 .iter()
                 .map(|s| {
-                    let v = if s.str("value").starts_with('-') { format!("-{amount}") } else { amount.clone() };
+                    let v = if s.str("value").starts_with('-') {
+                        format!("-{amount}")
+                    } else {
+                        amount.clone()
+                    };
                     json!({"account": s.str("account"), "value": v})
                 })
                 .collect();
@@ -900,7 +1079,11 @@ fn estimate_dialog(app: &mut App, ui: &mut Ui) {
         }
         match app.run("schedule.enter", args) {
             Ok(t) => {
-                app.notify(format!("Entered {} on {}", f.payee, fmt::date(t.str("date"))));
+                app.notify(format!(
+                    "Entered {} on {}",
+                    f.payee,
+                    fmt::date(t.str("date"))
+                ));
                 return;
             }
             Err(e) => f.error = Some(e.display()),
@@ -914,20 +1097,25 @@ fn delete_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = ui.dialog_closed("delete-schedule");
-    ui.dialog("delete-schedule", &format!("Delete schedule {name}?"), 440, |ui| {
-        ui.label("Transactions already entered from it stay in the books.");
-        ui.actions(|ui| {
-            if ui.button("Cancel").clicked() {
-                close = true;
-            }
-            if ui.primary("Delete schedule").clicked() {
-                if let Err(e) = app.run("schedule.delete", json!({"schedule": id})) {
-                    app.scheduled.error = Some(e.display());
+    ui.dialog(
+        "delete-schedule",
+        &format!("Delete schedule {name}?"),
+        440,
+        |ui| {
+            ui.label("Transactions already entered from it stay in the books.");
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
                 }
-                close = true;
-            }
-        });
-    });
+                if ui.primary("Delete schedule").clicked() {
+                    if let Err(e) = app.run("schedule.delete", json!({"schedule": id})) {
+                        app.scheduled.error = Some(e.display());
+                    }
+                    close = true;
+                }
+            });
+        },
+    );
     if close {
         app.scheduled.confirm_delete = None;
     }

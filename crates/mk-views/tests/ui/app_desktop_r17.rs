@@ -5,9 +5,9 @@
 use crate::common::*;
 use mk_commands::Session;
 use mk_commands::connect::{Connector, FakeSimplefin, MemorySecrets};
-use mk_views::testing::Role;
+use mk_ui::UserConfig;
 use mk_ui::ctl::App;
-use mk_ui::{UserConfig};
+use mk_views::testing::Role;
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -247,7 +247,10 @@ fn app_desktop_r17_no_secure_storage_and_disconnect() {
 fn retype_all(h: &mut H, label: &str, text: &str) {
     h.get_by_label(label).focus();
     h.run();
-    h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, mk_views::testing::Key::A);
+    h.key_press_modifiers(
+        mk_views::testing::Modifiers::COMMAND,
+        mk_views::testing::Key::A,
+    );
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();

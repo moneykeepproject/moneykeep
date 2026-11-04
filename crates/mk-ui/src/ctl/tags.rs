@@ -112,13 +112,22 @@ pub(crate) fn rows(ui: &mut Ui, on: &TagsOn, t: &mut Tags, prefix: &str) -> bool
     let mut changed = false;
     for (title, list, required, v) in [
         ("Class", &on.classes, on.class_required, &mut t.class),
-        ("Location", &on.locations, on.location_required, &mut t.location),
+        (
+            "Location",
+            &on.locations,
+            on.location_required,
+            &mut t.location,
+        ),
         ("Fund", &on.funds, false, &mut t.fund),
     ] {
         let Some(list) = list else {
             continue;
         };
-        let caption = if required { format!("{title} *") } else { title.to_owned() };
+        let caption = if required {
+            format!("{title} *")
+        } else {
+            title.to_owned()
+        };
         let name = if prefix.is_empty() {
             title.to_owned()
         } else {

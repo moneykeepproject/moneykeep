@@ -55,7 +55,10 @@ fn form_from(t: &Value) -> TemplateForm {
         name: t.str("name").to_owned(),
         accent: t.str("accent_color").to_owned(),
         font: FONTS.iter().position(|f| f.0 == t.str("font")).unwrap_or(0),
-        show: SHOW.iter().map(|(k, _)| ((*k).to_owned(), t.at("show").at(k).as_bool() == Some(true))).collect(),
+        show: SHOW
+            .iter()
+            .map(|(k, _)| ((*k).to_owned(), t.at("show").at(k).as_bool() == Some(true)))
+            .collect(),
         payment_instructions: t.str("payment_instructions").to_owned(),
         footer: t.str("footer").to_owned(),
         error: None,
@@ -64,7 +67,10 @@ fn form_from(t: &Value) -> TemplateForm {
 
 fn new_form() -> TemplateForm {
     TemplateForm {
-        show: SHOW.iter().map(|(k, _)| ((*k).to_owned(), !matches!(*k, "sku" | "customer_email"))).collect(),
+        show: SHOW
+            .iter()
+            .map(|(k, _)| ((*k).to_owned(), !matches!(*k, "sku" | "customer_email")))
+            .collect(),
         ..TemplateForm::default()
     }
 }
@@ -72,7 +78,10 @@ fn new_form() -> TemplateForm {
 /// Upload a logo file for a template (the app calls this after `ChooseLogoFile`).
 pub(crate) fn set_logo(app: &mut App, template: &str, bytes: &[u8]) {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    match app.run("template.set_logo", json!({"template": template, "content_base64": b64})) {
+    match app.run(
+        "template.set_logo",
+        json!({"template": template, "content_base64": b64}),
+    ) {
         Ok(_) => app.templates.logo_error = None,
         Err(e) => app.templates.logo_error = Some(e.display()),
     }
@@ -119,15 +128,25 @@ fn default_picker(app: &mut App, ui: &mut Ui, list: &[Value]) {
     let mut idx = if current.is_empty() {
         0
     } else {
-        list.iter().position(|t| t.str("id") == current).map_or(0, |i| i + 1)
+        list.iter()
+            .position(|t| t.str("id") == current)
+            .map_or(0, |i| i + 1)
     };
     let changed = ui.form("Default template", |ui| {
         ui.width(240);
         ui.combo("Default template", &mut idx, &options).changed()
     });
     if changed {
-        let v = if idx == 0 { Value::Null } else { list.get(idx - 1).map_or(Value::Null, |t| json!(t.str("id"))) };
-        if let Err(e) = app.run("module.set_setting", json!({"key": "invoicing.default_template", "value": v})) {
+        let v = if idx == 0 {
+            Value::Null
+        } else {
+            list.get(idx - 1)
+                .map_or(Value::Null, |t| json!(t.str("id")))
+        };
+        if let Err(e) = app.run(
+            "module.set_setting",
+            json!({"key": "invoicing.default_template", "value": v}),
+        ) {
             app.notify_error(&e);
         }
     }
@@ -146,7 +165,11 @@ fn editor(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.templates.form.take() else {
         return;
     };
-    let heading = if f.editing.is_some() { format!("Template {}", f.name) } else { "New template".to_owned() };
+    let heading = if f.editing.is_some() {
+        format!("Template {}", f.name)
+    } else {
+        "New template".to_owned()
+    };
     let (mut save, mut close, mut delete) = (false, false, false);
     ui.card(&heading, |ui| {
         ui.group(|ui| {
@@ -192,7 +215,8 @@ fn editor(app: &mut App, ui: &mut Ui) {
         logo_and_preview(app, ui, &id, &f);
     }
     if save {
-        let show: serde_json::Map<String, Value> = f.show.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        let show: serde_json::Map<String, Value> =
+            f.show.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         let font = FONTS.get(f.font).map_or("helvetica", |x| x.0);
         let mut a = json!({"name": f.name.trim(), "accent_color": f.accent.trim(), "font": font,
             "show": show, "payment_instructions": f.payment_instructions, "footer": f.footer});
@@ -224,11 +248,15 @@ fn editor(app: &mut App, ui: &mut Ui) {
 }
 
 fn logo_and_preview(app: &mut App, ui: &mut Ui, id: &str, f: &TemplateForm) {
-    let t = app.read("template.get", json!({"template": id})).unwrap_or(Value::Null);
+    let t = app
+        .read("template.get", json!({"template": id}))
+        .unwrap_or(Value::Null);
     ui.card("Logo", |ui| {
         ui.row(|ui| {
             if ui.button("Upload logo…").clicked() {
-                app.emit(AppEvent::ChooseLogoFile { template: id.to_owned() });
+                app.emit(AppEvent::ChooseLogoFile {
+                    template: id.to_owned(),
+                });
             }
             if t.at("logo").is_object() && ui.button("Remove logo").clicked() {
                 match app.run("template.clear_logo", json!({"template": id})) {
@@ -279,20 +307,27 @@ fn logo_picture(app: &mut App, id: &str, p: &Value) -> Option<Rc<Picture>> {
     }
     let w = u32::try_from(p.at("width").as_u64().unwrap_or(0)).unwrap_or(0);
     let h = u32::try_from(p.at("height").as_u64().unwrap_or(0)).unwrap_or(0);
-    let pic = base64::engine::general_purpose::STANDARD.decode(p.str("rgb_base64")).ok().and_then(|rgb| {
-        let n = usize::try_from(w).ok()? * usize::try_from(h).ok()?;
-        if w == 0 || h == 0 || rgb.len() != n * 3 {
-            return None;
-        }
-        let rgba: Vec<u8> = rgb
-            .chunks_exact(3)
-            .flat_map(|c| match c {
-                [r, g, b] => [*r, *g, *b, 255],
-                _ => [0, 0, 0, 255],
-            })
-            .collect();
-        Some(Rc::new(Picture { width: w, height: h, rgba }))
-    });
+    let pic = base64::engine::general_purpose::STANDARD
+        .decode(p.str("rgb_base64"))
+        .ok()
+        .and_then(|rgb| {
+            let n = usize::try_from(w).ok()? * usize::try_from(h).ok()?;
+            if w == 0 || h == 0 || rgb.len() != n * 3 {
+                return None;
+            }
+            let rgba: Vec<u8> = rgb
+                .chunks_exact(3)
+                .flat_map(|c| match c {
+                    [r, g, b] => [*r, *g, *b, 255],
+                    _ => [0, 0, 0, 255],
+                })
+                .collect();
+            Some(Rc::new(Picture {
+                width: w,
+                height: h,
+                rgba,
+            }))
+        });
     app.templates.preview = Some((key, pic.clone()));
     pic
 }

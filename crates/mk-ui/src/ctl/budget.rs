@@ -36,10 +36,23 @@ pub(crate) struct SuggestForm {
 }
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
-const SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 fn parse_month(m: &str) -> Option<(i32, u8)> {
     let (y, mo) = m.split_once('-')?;
@@ -59,7 +72,13 @@ fn shift(m: &str, n: i64) -> String {
 
 fn title(m: &str) -> String {
     match parse_month(m) {
-        Some((y, mo)) => format!("{} {y}", MONTHS.get(usize::from(mo).wrapping_sub(1)).copied().unwrap_or("")),
+        Some((y, mo)) => format!(
+            "{} {y}",
+            MONTHS
+                .get(usize::from(mo).wrapping_sub(1))
+                .copied()
+                .unwrap_or("")
+        ),
         None => m.to_owned(),
     }
 }
@@ -69,7 +88,11 @@ fn current_month(app: &App) -> String {
 }
 
 fn budget_arg(app: &App) -> Value {
-    if app.budget.budget.is_empty() { Value::Null } else { json!(app.budget.budget) }
+    if app.budget.budget.is_empty() {
+        Value::Null
+    } else {
+        json!(app.budget.budget)
+    }
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
@@ -117,7 +140,10 @@ fn no_budget(app: &mut App, ui: &mut Ui) {
 
 fn create_default(app: &mut App) -> bool {
     let month = current_month(app);
-    match app.run("budget.create", json!({"name": "Budget", "start_month": month})) {
+    match app.run(
+        "budget.create",
+        json!({"name": "Budget", "start_month": month}),
+    ) {
         Ok(_) => {
             app.budget.error = None;
             true
@@ -175,7 +201,10 @@ fn controls(app: &mut App, ui: &mut Ui, budgets: &[Value]) {
         }
         ui.spacer();
         if ui.button("Fill from history…").clicked() {
-            app.budget.suggest = Some(SuggestForm { months: 1, ..SuggestForm::default() });
+            app.budget.suggest = Some(SuggestForm {
+                months: 1,
+                ..SuggestForm::default()
+            });
         }
         add_category(app, ui);
     });
@@ -185,13 +214,23 @@ fn add_category(app: &mut App, ui: &mut Ui) {
     let accounts = array(app.read("account.list", json!({})));
     let lined: Vec<String> = app
         .read("budget.get", json!({"budget": budget_arg(app)}))
-        .map(|b| b.list("lines").iter().map(|l| l.str("account").to_owned()).collect())
+        .map(|b| {
+            b.list("lines")
+                .iter()
+                .map(|l| l.str("account").to_owned())
+                .collect()
+        })
         .unwrap_or_default();
     let options: Vec<&Value> = accounts
         .iter()
-        .filter(|a| matches!(a.str("type"), "income" | "expense") && !lined.iter().any(|l| l == a.str("id")))
+        .filter(|a| {
+            matches!(a.str("type"), "income" | "expense") && !lined.iter().any(|l| l == a.str("id"))
+        })
         .collect();
-    let names: Vec<String> = options.iter().map(|a| a.str("full_name").to_owned()).collect();
+    let names: Vec<String> = options
+        .iter()
+        .map(|a| a.str("full_name").to_owned())
+        .collect();
     let mut idx = usize::MAX;
     ui.width(200).hint("Add category…");
     if ui.combo("Add category…", &mut idx, &names).changed
@@ -208,11 +247,26 @@ fn add_category(app: &mut App, ui: &mut Ui) {
 
 fn cols(actual: &str) -> Vec<Column> {
     vec![
-        Column { weight: 3, ..col("Category") },
-        Column { width: 120, ..col_num("Budget") },
-        Column { width: 120, ..col_num(actual) },
-        Column { width: 120, ..col_num("Remaining") },
-        Column { weight: 2, ..col("Progress") },
+        Column {
+            weight: 3,
+            ..col("Category")
+        },
+        Column {
+            width: 120,
+            ..col_num("Budget")
+        },
+        Column {
+            width: 120,
+            ..col_num(actual)
+        },
+        Column {
+            width: 120,
+            ..col_num("Remaining")
+        },
+        Column {
+            weight: 2,
+            ..col("Progress")
+        },
     ]
 }
 
@@ -221,22 +275,30 @@ fn month(app: &mut App, ui: &mut Ui) {
     let Some(r) = app.read("budget.report", args) else {
         return;
     };
-    for (key, heading, actual) in [("income", "Income", "Received"), ("expenses", "Expenses", "Spent")] {
+    for (key, heading, actual) in [
+        ("income", "Income", "Received"),
+        ("expenses", "Expenses", "Spent"),
+    ] {
         let section = r.at(key).clone();
         ui.table(heading, cols(actual), |ui| {
             for row in section.list("rows") {
                 line_row(app, ui, row, key == "income");
             }
             let t = section.at("totals");
-            ui.table_row(&format!("Total {}", heading.to_lowercase()), false, false, |ui| {
-                ui.bold();
-                ui.label(format!("Total {}", heading.to_lowercase()));
-                for k in ["budget", "actual", "remaining"] {
+            ui.table_row(
+                &format!("Total {}", heading.to_lowercase()),
+                false,
+                false,
+                |ui| {
                     ui.bold();
-                    ui.amount(fmt::group(t.str(k)));
-                }
-                ui.label("");
-            });
+                    ui.label(format!("Total {}", heading.to_lowercase()));
+                    for k in ["budget", "actual", "remaining"] {
+                        ui.bold();
+                        ui.amount(fmt::group(t.str(k)));
+                    }
+                    ui.label("");
+                },
+            );
         });
     }
     let net = r.at("net");
@@ -270,16 +332,31 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, income: bool) {
         if income { "received" } else { "spent" },
         fmt::group(row.str("actual")),
         fmt::group(&remaining),
-        if pct.is_empty() { String::new() } else { format!(", {pct}%") },
+        if pct.is_empty() {
+            String::new()
+        } else {
+            format!(", {pct}%")
+        },
         if rollover { ", incl. carried" } else { "" },
     );
-    let menu = ["Use this amount every month", if rollover { "Stop rolling over" } else { "Roll over unspent" }, "Remove from budget"];
+    let menu = [
+        "Use this amount every month",
+        if rollover {
+            "Stop rolling over"
+        } else {
+            "Roll over unspent"
+        },
+        "Remove from budget",
+    ];
     let resp = ui.table_row(&note, false, true, |ui| {
         ui.row(|ui| {
             ui.tip(full.clone());
             ui.label(name.clone());
             if rollover {
-                ui.tip(format!("Carried from earlier months: {}", fmt::group(row.str("carried"))));
+                ui.tip(format!(
+                    "Carried from earlier months: {}",
+                    fmt::group(row.str("carried"))
+                ));
                 ui.secondary("incl. carried");
             }
         });
@@ -298,12 +375,18 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, income: bool) {
     ui.row_menu(&menu);
     if let Some(Some(choice)) = resp.secondary {
         let args = match choice {
-            0 => Some(("budget.set_line", json!({"budget": budget_arg(app), "account": id, "amount": row.str("month_amount"), "overrides": {}}))),
+            0 => Some((
+                "budget.set_line",
+                json!({"budget": budget_arg(app), "account": id, "amount": row.str("month_amount"), "overrides": {}}),
+            )),
             1 => Some((
                 "budget.set_line",
                 json!({"budget": budget_arg(app), "account": id, "amount": row.str("default_amount"), "rollover": !rollover}),
             )),
-            2 => Some(("budget.remove_line", json!({"budget": budget_arg(app), "account": id}))),
+            2 => Some((
+                "budget.remove_line",
+                json!({"budget": budget_arg(app), "account": id}),
+            )),
             _ => None,
         };
         if let Some((cmd, a)) = args
@@ -317,7 +400,12 @@ fn line_row(app: &mut App, ui: &mut Ui, row: &Value, income: bool) {
 fn budget_cell(app: &mut App, ui: &mut Ui, row: &Value, id: &str, full: &str) {
     let month_amount = row.str("month_amount").to_owned();
     let default_amount = row.str("default_amount").to_owned();
-    let mut text = app.budget.edits.get(id).cloned().unwrap_or_else(|| month_amount.clone());
+    let mut text = app
+        .budget
+        .edits
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| month_amount.clone());
     ui.mono().align(Align::Right).id(format!("budget:{id}"));
     let resp = ui.field(&format!("Budget for {full}"), &mut text);
     if resp.changed {
@@ -330,9 +418,15 @@ fn budget_cell(app: &mut App, ui: &mut Ui, row: &Value, id: &str, full: &str) {
             // A month that already differs from the line's default gets its own
             // amount; otherwise the default changes.
             let (cmd, args) = if month_amount != default_amount {
-                ("budget.set_month", json!({"budget": budget_arg(app), "account": id, "month": app.budget.month, "amount": amount}))
+                (
+                    "budget.set_month",
+                    json!({"budget": budget_arg(app), "account": id, "month": app.budget.month, "amount": amount}),
+                )
             } else {
-                ("budget.set_line", json!({"budget": budget_arg(app), "account": id, "amount": amount}))
+                (
+                    "budget.set_line",
+                    json!({"budget": budget_arg(app), "account": id, "amount": amount}),
+                )
             };
             match app.run(cmd, args) {
                 Ok(_) => app.budget.error = None,
@@ -360,7 +454,10 @@ fn progress(ui: &mut Ui, row: &Value, income: bool) {
     let over = !income && actual > available && !available.is_zero();
     let pct = row.str("percent");
     let tip = if over {
-        format!("{pct}% — overspent by {}", fmt::group(row.str("remaining").trim_start_matches('-')))
+        format!(
+            "{pct}% — overspent by {}",
+            fmt::group(row.str("remaining").trim_start_matches('-'))
+        )
     } else if pct.is_empty() {
         "No budget this month".to_owned()
     } else {
@@ -370,7 +467,10 @@ fn progress(ui: &mut Ui, row: &Value, income: bool) {
         ui.tone(Tone::Decrease);
     }
     ui.tip(tip.clone()).grow();
-    ui.progress(&format!("Progress {} {tip}", row.at("account").str("full_name")), percent);
+    ui.progress(
+        &format!("Progress {} {tip}", row.at("account").str("full_name")),
+        percent,
+    );
 }
 
 fn not_in_budget(app: &mut App, ui: &mut Ui, r: &Value) {
@@ -379,9 +479,19 @@ fn not_in_budget(app: &mut App, ui: &mut Ui, r: &Value) {
         return;
     }
     let cols = vec![
-        Column { weight: 3, ..col("Category") },
-        Column { width: 120, ..col_num("Actual") },
-        Column { width: 120, align: Align::Center, ..col("") },
+        Column {
+            weight: 3,
+            ..col("Category")
+        },
+        Column {
+            width: 120,
+            ..col_num("Actual")
+        },
+        Column {
+            width: 120,
+            align: Align::Center,
+            ..col("")
+        },
     ];
     let mut add = None;
     ui.table("Not in budget", cols, |ui| {
@@ -401,7 +511,10 @@ fn not_in_budget(app: &mut App, ui: &mut Ui, r: &Value) {
     if let Some(account) = add {
         let today = app.today();
         let amount = app
-            .read("budget.suggest", json!({"budget": budget_arg(app), "accounts": [account], "today": today}))
+            .read(
+                "budget.suggest",
+                json!({"budget": budget_arg(app), "accounts": [account], "today": today}),
+            )
             .and_then(|s| s.list("lines").first().map(|l| l.str("amount").to_owned()))
             .unwrap_or_else(|| "0".into());
         let args = json!({"budget": budget_arg(app), "account": account, "amount": amount});
@@ -414,7 +527,12 @@ fn not_in_budget(app: &mut App, ui: &mut Ui, r: &Value) {
 // ----- year view -------------------------------------------------------------------
 
 fn year(app: &mut App, ui: &mut Ui) {
-    let year: i32 = app.budget.month.get(..4).and_then(|y| y.parse().ok()).unwrap_or(2026);
+    let year: i32 = app
+        .budget
+        .month
+        .get(..4)
+        .and_then(|y| y.parse().ok())
+        .unwrap_or(2026);
     let budget = app.budget.budget.clone();
     let fresh = app
         .budget
@@ -446,18 +564,30 @@ fn year(app: &mut App, ui: &mut Ui) {
         }
     }
     let part = |a: &str| {
-        if a.parse::<mk_core::Decimal>().is_ok_and(|d| d.is_zero()) { "–".to_owned() } else { fmt::group(a) }
+        if a.parse::<mk_core::Decimal>().is_ok_and(|d| d.is_zero()) {
+            "–".to_owned()
+        } else {
+            fmt::group(a)
+        }
     };
     let cell = |report: &Value, id: &str| -> String {
         for key in ["income", "expenses"] {
-            if let Some(r) = report.at(key).list("rows").iter().find(|r| r.at("account").str("id") == id) {
+            if let Some(r) = report
+                .at(key)
+                .list("rows")
+                .iter()
+                .find(|r| r.at("account").str("id") == id)
+            {
                 return format!("{} / {}", part(r.str("actual")), part(r.str("budget")));
             }
         }
         String::new()
     };
     ui.secondary("Each month shows actual / budget.");
-    let texts: Vec<Vec<String>> = lines.iter().map(|(id, _, _)| reports.iter().map(|r| cell(r, id)).collect()).collect();
+    let texts: Vec<Vec<String>> = lines
+        .iter()
+        .map(|(id, _, _)| reports.iter().map(|r| cell(r, id)).collect())
+        .collect();
     let mut cols = vec![col("Category")];
     for (k, m) in SHORT.iter().enumerate() {
         let w = texts
@@ -465,7 +595,12 @@ fn year(app: &mut App, ui: &mut Ui) {
             .filter_map(|t| t.get(k))
             .map(|t| super::period_table::text_width(t))
             .fold(super::period_table::text_width(m).max(72), i32::max);
-        cols.push(Column { title: (*m).to_owned(), width: w, align: Align::Right, ..Column::default() });
+        cols.push(Column {
+            title: (*m).to_owned(),
+            width: w,
+            align: Align::Right,
+            ..Column::default()
+        });
     }
     ui.scope("budget-year", |ui| {
         ui.period_table("", cols, false, |ui| {
@@ -492,7 +627,11 @@ fn year(app: &mut App, ui: &mut Ui) {
 
 // ----- fill from history -----------------------------------------------------------
 
-const RANGES: [(usize, &str); 3] = [(3, "Last 3 months"), (6, "Last 6 months"), (12, "Last 12 months")];
+const RANGES: [(usize, &str); 3] = [
+    (3, "Last 3 months"),
+    (6, "Last 6 months"),
+    (12, "Last 12 months"),
+];
 
 fn suggest_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.budget.suggest.take() else {
@@ -514,7 +653,14 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
             .map(|s| {
                 s.list("lines")
                     .iter()
-                    .map(|l| (l.str("account").to_owned(), l.str("full_name").to_owned(), true, l.str("amount").to_owned()))
+                    .map(|l| {
+                        (
+                            l.str("account").to_owned(),
+                            l.str("full_name").to_owned(),
+                            true,
+                            l.str("amount").to_owned(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -532,7 +678,20 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
         if f.rows.is_empty() {
             ui.label("No spending or income in that range.");
         }
-        let cols = vec![Column { width: 40, ..col("") }, Column { weight: 3, ..col("Category") }, Column { width: 120, ..col_num("Amount") }];
+        let cols = vec![
+            Column {
+                width: 40,
+                ..col("")
+            },
+            Column {
+                weight: 3,
+                ..col("Category")
+            },
+            Column {
+                width: 120,
+                ..col_num("Amount")
+            },
+        ];
         ui.table("", cols, |ui| {
             ui.visible_rows(9);
             for (acc, name, on, amount) in &mut f.rows {
@@ -567,7 +726,10 @@ fn suggest_dialog(app: &mut App, ui: &mut Ui) {
             .filter(|r| r.2)
             .map(|r| json!({"account": r.0, "amount": r.3.trim().replace(',', "")}))
             .collect();
-        match app.run("budget.apply_suggestion", json!({"budget": budget_arg(app), "lines": lines})) {
+        match app.run(
+            "budget.apply_suggestion",
+            json!({"budget": budget_arg(app), "lines": lines}),
+        ) {
             Ok(_) => {
                 app.notify("Budget filled from history");
                 return;

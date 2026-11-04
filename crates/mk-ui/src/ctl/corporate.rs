@@ -93,7 +93,11 @@ fn args(f: &CorpForm) -> Value {
             put(&mut a, "ratio_old", &f.ratio_old);
             put(&mut a, "cash_per_share", &f.cash_per_share);
             put(&mut a, "new_share_value", &f.new_share_value);
-            set(&mut a, "mode", json!(MODES.get(f.mode).map_or("tax_free", |m| m.0)));
+            set(
+                &mut a,
+                "mode",
+                json!(MODES.get(f.mode).map_or("tax_free", |m| m.0)),
+            );
         }
         "spinoff" => {
             put(&mut a, "parent", &f.security);
@@ -258,7 +262,20 @@ fn preview(ui: &mut Ui, f: &CorpForm) {
                 .collect::<Vec<_>>()
                 .join("; ")
         );
-        let cols = vec![Column { width: 110, ..col("Acquired") }, Column { width: 110, ..col_num("Shares") }, Column { width: 120, ..col_num("Basis") }];
+        let cols = vec![
+            Column {
+                width: 110,
+                ..col("Acquired")
+            },
+            Column {
+                width: 110,
+                ..col_num("Shares")
+            },
+            Column {
+                width: 120,
+                ..col_num("Basis")
+            },
+        ];
         ui.table(acc.str("full_name"), cols, |ui| {
             for (i, l) in acc.list("lots").iter().enumerate() {
                 ui.table_row(&format!("lot{i}"), false, false, |ui| {
@@ -333,7 +350,10 @@ pub(crate) fn wash_dialog(app: &mut App, ui: &mut Ui) {
         w.error = Some(e.display());
     }
     if link {
-        match app.run("security.link_wash_group", json!({"securities": [w.security.trim()], "name": w.group.trim()})) {
+        match app.run(
+            "security.link_wash_group",
+            json!({"securities": [w.security.trim()], "name": w.group.trim()}),
+        ) {
             Ok(_) => {
                 w.security.clear();
                 w.error = None;

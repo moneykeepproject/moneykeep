@@ -83,7 +83,10 @@ fn press(c: &mut Calc, k: Key) {
 
 /// `p` moved so the calculator lies inside a `w`×`h` window (top-left wins).
 fn keep_inside(p: (i32, i32), w: i32, h: i32) -> (i32, i32) {
-    (p.0.clamp(0, (w - WIDTH).max(0)), p.1.clamp(0, (h - HEIGHT).max(0)))
+    (
+        p.0.clamp(0, (w - WIDTH).max(0)),
+        p.1.clamp(0, (h - HEIGHT).max(0)),
+    )
 }
 
 impl App {
@@ -173,7 +176,8 @@ impl App {
                     && let Some((x, y)) = value.split_once(',')
                     && let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>())
                 {
-                    self.calc.pos = Some(keep_inside((x, y), self.window_width, self.window_height));
+                    self.calc.pos =
+                        Some(keep_inside((x, y), self.window_width, self.window_height));
                     self.persist_calculator();
                 }
             }

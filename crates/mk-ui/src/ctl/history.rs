@@ -18,9 +18,20 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     });
     let entries = array(app.read("history.list", json!({"limit": 200})));
     let cols = vec![
-        Column { title: "When".into(), width: 170, ..Column::default() },
-        Column { title: "Who".into(), width: 110, ..Column::default() },
-        Column { title: "What".into(), ..Column::default() },
+        Column {
+            title: "When".into(),
+            width: 170,
+            ..Column::default()
+        },
+        Column {
+            title: "Who".into(),
+            width: 110,
+            ..Column::default()
+        },
+        Column {
+            title: "What".into(),
+            ..Column::default()
+        },
     ];
     ui.table("History", cols, |ui| {
         for (i, e) in entries.iter().enumerate() {
@@ -29,7 +40,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             let args = e.at("args");
             if !args.str("sha256").is_empty() && !args.str("name").is_empty() {
                 let sha = args.str("sha256");
-                what.push_str(&format!(" — {} (SHA-256 {})", args.str("name"), sha.get(..12).unwrap_or(sha)));
+                what.push_str(&format!(
+                    " — {} (SHA-256 {})",
+                    args.str("name"),
+                    sha.get(..12).unwrap_or(sha)
+                ));
             }
             if e.at("undone").as_bool() == Some(true) {
                 what.push_str(" (undone)");

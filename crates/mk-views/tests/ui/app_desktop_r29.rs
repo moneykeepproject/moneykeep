@@ -12,9 +12,9 @@ use mk_commands::Session;
 use mk_commands::capture_setup::ServiceState;
 use mk_commands::capture_setup::testing::{FakeCloudflare, FakeHost, TEST_TOKEN};
 use mk_commands::connect::{Connector, MemorySecrets};
-use mk_views::testing::{Role, Toggled};
 use mk_ui::ctl::App;
 use mk_ui::{AppEvent, UserConfig};
+use mk_views::testing::{Role, Toggled};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;

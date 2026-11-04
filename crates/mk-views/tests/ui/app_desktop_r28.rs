@@ -10,15 +10,18 @@
 )]
 
 use crate::common::*;
-use mk_views::testing::Role;
 use mk_ui::{AppEvent, PickedFile, ReceiptTarget, View};
+use mk_views::testing::Role;
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
 
 /// A file dropped on the window.
 fn drop_file(h: &mut H, name: &str, bytes: Vec<u8>) {
-    h.drop_files(vec![PickedFile { name: name.to_owned(), bytes: Ok(bytes) }]);
+    h.drop_files(vec![PickedFile {
+        name: name.to_owned(),
+        bytes: Ok(bytes),
+    }]);
     h.run();
 }
 
@@ -69,7 +72,10 @@ fn by_role<'h>(h: &'h H, role: Role, label: &'h str) -> mk_views::testing::Node<
 fn type_field(h: &mut H, label: &str, text: &str) {
     by_role(h, Role::TextInput, label).focus();
     h.run();
-    h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, mk_views::testing::Key::A);
+    h.key_press_modifiers(
+        mk_views::testing::Modifiers::COMMAND,
+        mk_views::testing::Key::A,
+    );
     by_role(h, Role::TextInput, label).type_text(text);
     h.run();
 }

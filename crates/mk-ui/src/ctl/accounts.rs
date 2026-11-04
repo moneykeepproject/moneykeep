@@ -53,7 +53,9 @@ pub(crate) type Linked = (String, String, String, String);
 
 /// Whether connections (feeds, processors, brokers) are offered.
 pub(crate) fn connections_on(app: &mut App) -> bool {
-    app.module_on("bank-feeds") || app.module_on("payment-processing") || app.module_on("investments")
+    app.module_on("bank-feeds")
+        || app.module_on("payment-processing")
+        || app.module_on("investments")
 }
 
 /// MoneyKeep accounts linked to a connection.
@@ -183,15 +185,36 @@ fn account_tree(app: &mut App, ui: &mut Ui) {
     let list = data.list.clone();
     let feeds = linked_accounts(app);
     for (gi, group) in TREE_GROUPS.iter().enumerate() {
-        let members: Vec<Value> = members_where(&list, |a| tree_group(a) == gi).into_iter().cloned().collect();
+        let members: Vec<Value> = members_where(&list, |a| tree_group(a) == gi)
+            .into_iter()
+            .cloned()
+            .collect();
         if members.is_empty() {
             continue;
         }
         let cols = vec![
-            Column { title: "Account".into(), weight: 3, ..Column::default() },
-            Column { title: "Kind".into(), width: 180, ..Column::default() },
-            Column { title: "Balance".into(), width: 140, align: Align::Right, ..Column::default() },
-            Column { title: "Actions".into(), width: 72, align: Align::Center, ..Column::default() },
+            Column {
+                title: "Account".into(),
+                weight: 3,
+                ..Column::default()
+            },
+            Column {
+                title: "Kind".into(),
+                width: 180,
+                ..Column::default()
+            },
+            Column {
+                title: "Balance".into(),
+                width: 140,
+                align: Align::Right,
+                ..Column::default()
+            },
+            Column {
+                title: "Actions".into(),
+                width: 72,
+                align: Align::Center,
+                ..Column::default()
+            },
         ];
         ui.table(group, cols, |ui| {
             for a in &members {
@@ -201,7 +224,13 @@ fn account_tree(app: &mut App, ui: &mut Ui) {
                     .find(|(id, _)| id == a.str("id"))
                     .map_or_else(|| "0".to_owned(), |(_, b)| b.clone());
                 let feed = feeds.iter().find(|f| f.0 == a.str("id")).cloned();
-                tree_row(app, ui, a, &at_scale(&bal, a.str("commodity")), feed.as_ref());
+                tree_row(
+                    app,
+                    ui,
+                    a,
+                    &at_scale(&bal, a.str("commodity")),
+                    feed.as_ref(),
+                );
             }
         });
     }
@@ -219,7 +248,11 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
                 ui.spacer();
             }
             let archived = a.at("archived").as_bool() == Some(true);
-            ui.tip(full.clone()).tone(if archived { Tone::Secondary } else { Tone::Normal });
+            ui.tip(full.clone()).tone(if archived {
+                Tone::Secondary
+            } else {
+                Tone::Normal
+            });
             if a.at("placeholder").as_bool() == Some(true) {
                 ui.bold();
             }
@@ -233,7 +266,8 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
                         crate::fmt::date(&last.get(..16).unwrap_or(last).replace('T', " "))
                     )
                 };
-                ui.tip(format!("Bank feed {label}, {when}")).named(format!("Feed for {full}"));
+                ui.tip(format!("Bank feed {label}, {when}"))
+                    .named(format!("Feed for {full}"));
                 ui.badge("feed", Tone::Accent);
             }
             let note = a.str("note");
@@ -245,7 +279,11 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
         ui.secondary(kind_label(a));
         ui.named(format!("Balance of {full}: {}", crate::fmt::group(balance)))
             .tip(format!("{full} balance"))
-            .tone(if crate::fmt::is_negative(balance) { Tone::Decrease } else { Tone::Normal });
+            .tone(if crate::fmt::is_negative(balance) {
+                Tone::Decrease
+            } else {
+                Tone::Normal
+            });
         ui.amount(crate::fmt::group(balance));
         let archived = a.at("archived").as_bool() == Some(true);
         let entries: Vec<String> = [
@@ -258,7 +296,8 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        ui.named(format!("Actions for {full}")).id(format!("actions:{id}"));
+        ui.named(format!("Actions for {full}"))
+            .id(format!("actions:{id}"));
         let resp = ui.menu("…", &entries);
         if let Some(i) = resp.chosen {
             menu_pick = entries.get(i).cloned();
@@ -266,10 +305,15 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
     });
     ui.indent_last(0);
     let run = |app: &mut App, cmd: &str| {
-        app.accounts.error = app.run(cmd, json!({"account": id})).err().map(|e| e.display());
+        app.accounts.error = app
+            .run(cmd, json!({"account": id}))
+            .err()
+            .map(|e| e.display());
     };
     match menu_pick.as_deref() {
-        Some("Open register") => app.navigate(View::Register { account: id.clone() }),
+        Some("Open register") => app.navigate(View::Register {
+            account: id.clone(),
+        }),
         Some("Rename…") => app.accounts.renaming = Some((id.clone(), a.str("name").to_owned())),
         Some("Move to…") => app.accounts.moving = Some((id.clone(), String::new())),
         Some("Unarchive") => run(app, "account.unarchive"),
@@ -330,7 +374,11 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
             .read("book.info", json!({}))
             .map(|i| i.str("opening_balances_account").to_owned())
             .unwrap_or_default();
-        let raw = if matches!(ty, "asset" | "expense") { amount } else { -amount };
+        let raw = if matches!(ty, "asset" | "expense") {
+            amount
+        } else {
+            -amount
+        };
         let res = app.run(
             "txn.create",
             json!({"date": date, "payee": "Opening balance", "splits": [
@@ -375,7 +423,11 @@ fn small_dialogs(app: &mut App, ui: &mut Ui) {
                     close = true;
                 }
                 if ui.primary("Move").clicked() {
-                    let p = if parent.trim().is_empty() { Value::Null } else { json!(parent.trim()) };
+                    let p = if parent.trim().is_empty() {
+                        Value::Null
+                    } else {
+                        json!(parent.trim())
+                    };
                     match app.run("account.move", json!({"account": id, "parent": p})) {
                         Ok(_) => close = true,
                         Err(e) => app.accounts.error = Some(e.display()),
@@ -494,12 +546,43 @@ fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
         _ => "",
     };
     let cols = vec![
-        Column { title: head.into(), weight: 2, ..Column::default() },
-        Column { title: detail_title.into(), width: 220, ..Column::default() },
-        Column { title: "Active".into(), width: 64, align: Align::Center, ..Column::default() },
-        Column { title: "Used".into(), width: 64, align: Align::Right, ..Column::default() },
-        Column { title: if dim == "fund" { "Net assets".into() } else { String::new() }, width: 200, align: Align::Right, ..Column::default() },
-        Column { title: String::new(), width: 90, ..Column::default() },
+        Column {
+            title: head.into(),
+            weight: 2,
+            ..Column::default()
+        },
+        Column {
+            title: detail_title.into(),
+            width: 220,
+            ..Column::default()
+        },
+        Column {
+            title: "Active".into(),
+            width: 64,
+            align: Align::Center,
+            ..Column::default()
+        },
+        Column {
+            title: "Used".into(),
+            width: 64,
+            align: Align::Right,
+            ..Column::default()
+        },
+        Column {
+            title: if dim == "fund" {
+                "Net assets".into()
+            } else {
+                String::new()
+            },
+            width: 200,
+            align: Align::Right,
+            ..Column::default()
+        },
+        Column {
+            title: String::new(),
+            width: 90,
+            ..Column::default()
+        },
     ];
     let mut active_change = None;
     let mut edit = None;
@@ -518,8 +601,14 @@ fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
                     ui.label(leaf);
                 });
                 let detail = match dim {
-                    "class" => FUNCTIONS.iter().find(|f| f.0 == r.str("function")).map_or("Not assigned", |f| f.1),
-                    "fund" => RESTRICTIONS.iter().find(|f| f.0 == r.str("restriction")).map_or("", |f| f.1),
+                    "class" => FUNCTIONS
+                        .iter()
+                        .find(|f| f.0 == r.str("function"))
+                        .map_or("Not assigned", |f| f.1),
+                    "fund" => RESTRICTIONS
+                        .iter()
+                        .find(|f| f.0 == r.str("restriction"))
+                        .map_or("", |f| f.1),
                     _ => "",
                 };
                 ui.label(detail);
@@ -550,7 +639,10 @@ fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
     });
     if let Some((record, active)) = active_change {
         app.accounts.dims.error = app
-            .run(&format!("{dim}.set_active"), json!({"record": record, "active": active}))
+            .run(
+                &format!("{dim}.set_active"),
+                json!({"record": record, "active": active}),
+            )
             .err()
             .map(|e| e.display());
     }
@@ -559,8 +651,14 @@ fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
             dim: dim.to_owned(),
             editing: Some(r.str("id").to_owned()),
             name: r.str("name").to_owned(),
-            function: FUNCTIONS.iter().position(|f| f.0 == r.str("function")).unwrap_or(0),
-            restriction: RESTRICTIONS.iter().position(|f| f.0 == r.str("restriction")).unwrap_or(0),
+            function: FUNCTIONS
+                .iter()
+                .position(|f| f.0 == r.str("function"))
+                .unwrap_or(0),
+            restriction: RESTRICTIONS
+                .iter()
+                .position(|f| f.0 == r.str("restriction"))
+                .unwrap_or(0),
             purpose: r.str("purpose").to_owned(),
             error: None,
         });
@@ -570,7 +668,11 @@ fn dim_view(app: &mut App, ui: &mut Ui, dim: &str) {
 fn dim_dialogs(app: &mut App, ui: &mut Ui) {
     if let Some(mut f) = app.accounts.dims.form.take() {
         let word = DIMS.iter().find(|d| d.0 == f.dim).map_or("fund", |d| d.3);
-        let title = if f.editing.is_some() { format!("Edit {word}") } else { format!("New {word}") };
+        let title = if f.editing.is_some() {
+            format!("Edit {word}")
+        } else {
+            format!("New {word}")
+        };
         let mut save = false;
         let mut cancel = ui.dialog_closed("dimension-form");
         ui.dialog("dimension-form", &title, 480, |ui| {
@@ -606,10 +708,22 @@ fn dim_dialogs(app: &mut App, ui: &mut Ui) {
         if save {
             let mut a = json!({"name": f.name.trim()});
             if f.dim == "class" {
-                set(&mut a, "function", json!(FUNCTIONS.get(f.function).map_or("", |x| x.0)));
+                set(
+                    &mut a,
+                    "function",
+                    json!(FUNCTIONS.get(f.function).map_or("", |x| x.0)),
+                );
             }
             if f.dim == "fund" {
-                set(&mut a, "restriction", json!(RESTRICTIONS.get(f.restriction).map_or("without_donor_restrictions", |x| x.0)));
+                set(
+                    &mut a,
+                    "restriction",
+                    json!(
+                        RESTRICTIONS
+                            .get(f.restriction)
+                            .map_or("without_donor_restrictions", |x| x.0)
+                    ),
+                );
                 set(&mut a, "purpose", json!(f.purpose));
             }
             let cmd = match &f.editing {
@@ -632,11 +746,18 @@ fn dim_dialogs(app: &mut App, ui: &mut Ui) {
         let funds = dim_list(app, "fund");
         let restricted: Vec<String> = funds
             .iter()
-            .filter(|f| f.str("restriction") == "with_donor_restrictions" && f.at("active").as_bool() != Some(false))
+            .filter(|f| {
+                f.str("restriction") == "with_donor_restrictions"
+                    && f.at("active").as_bool() != Some(false)
+            })
             .map(|f| f.str("name").to_owned())
             .collect();
         let all = names(&funds, true);
-        let title = if m.transfer { "Transfer between funds" } else { "Release from restriction" };
+        let title = if m.transfer {
+            "Transfer between funds"
+        } else {
+            "Release from restriction"
+        };
         let mut save = false;
         let mut cancel = ui.dialog_closed("fund-move");
         ui.dialog("fund-move", title, 480, |ui| {
@@ -651,7 +772,9 @@ fn dim_dialogs(app: &mut App, ui: &mut Ui) {
                 date_row(ui, "Date", &mut m.date);
                 text_row(ui, "Memo", &mut m.memo, "");
                 if !m.transfer {
-                    ui.secondary("Moves the amount from the fund's restricted net assets to General.");
+                    ui.secondary(
+                        "Moves the amount from the fund's restricted net assets to General.",
+                    );
                 }
                 if let Some(e) = &m.error {
                     ui.error_text(e.clone());
@@ -661,7 +784,10 @@ fn dim_dialogs(app: &mut App, ui: &mut Ui) {
                 if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
-                if ui.primary(if m.transfer { "Transfer" } else { "Release" }).clicked() {
+                if ui
+                    .primary(if m.transfer { "Transfer" } else { "Release" })
+                    .clicked()
+                {
                     save = true;
                 }
             });

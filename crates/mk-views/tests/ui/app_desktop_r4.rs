@@ -8,10 +8,10 @@
 )]
 
 use crate::common::*;
-use mk_views::testing::Key;
-use mk_views::testing::Harness;
 use mk_ui::ctl::App;
 use mk_ui::{AppEvent, UserConfig};
+use mk_views::testing::Harness;
+use mk_views::testing::Key;
 use serde_json::{Value, json};
 
 type H = Harness;
@@ -559,7 +559,10 @@ fn inside(h: &H, label: &str, size: mk_views::testing::Vec2) {
 
 #[test]
 fn app_desktop_at41_new_views_follow_layout_rules() {
-    for size in [mk_views::testing::vec2(1000.0, 700.0), mk_views::testing::vec2(1200.0, 800.0)] {
+    for size in [
+        mk_views::testing::vec2(1000.0, 700.0),
+        mk_views::testing::vec2(1200.0, 800.0),
+    ] {
         // Scheduled.
         let (mut h, _book) = harness_with_chart();
         h.set_size(size);
@@ -587,7 +590,8 @@ fn app_desktop_at41_new_views_follow_layout_rules() {
         h.set_size(size);
         open_feature(&mut h, "Budget");
         inside(&h, "Progress", size);
-        let headers: Vec<mk_views::testing::Rect> = h.query_all_by_label("Budget").map(|n| n.rect()).collect();
+        let headers: Vec<mk_views::testing::Rect> =
+            h.query_all_by_label("Budget").map(|n| n.rect()).collect();
         let cell = rect(&h, "Budget for Expenses:Groceries");
         assert!(
             headers.iter().any(|hr| overlaps(*hr, cell)),

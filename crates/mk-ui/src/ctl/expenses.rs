@@ -155,12 +155,18 @@ pub(crate) fn inbox(app: &mut App) -> Vec<Value> {
 }
 
 fn paid_with_arg(shown: &str) -> String {
-    if shown == PERSONAL_LABEL { "personal".into() } else { shown.to_owned() }
+    if shown == PERSONAL_LABEL {
+        "personal".into()
+    } else {
+        shown.to_owned()
+    }
 }
 
 fn paid_with_options(app: &mut App) -> Vec<String> {
     let l = app.lists().clone();
-    let mut v = accounts_where(&l, |a| matches!(a.str("subtype"), "bank" | "cash" | "credit-card"));
+    let mut v = accounts_where(&l, |a| {
+        matches!(a.str("subtype"), "bank" | "cash" | "credit-card")
+    });
     v.push(PERSONAL_LABEL.into());
     v
 }
@@ -181,9 +187,10 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.title("Expenses");
     let inbox_n = inbox(app).len();
     ui.toolbar(|ui| {
-        for (tab, label, name) in
-            [(Tab::Expenses, "Expenses".to_owned(), "Expenses"), (Tab::Inbox, format!("Inbox ({inbox_n})"), "Inbox")]
-        {
+        for (tab, label, name) in [
+            (Tab::Expenses, "Expenses".to_owned(), "Expenses"),
+            (Tab::Inbox, format!("Inbox ({inbox_n})"), "Inbox"),
+        ] {
             ui.named(name);
             if ui.tab(label, app.expenses.tab == tab).clicked() {
                 app.expenses.tab = tab;
@@ -206,7 +213,9 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         .iter()
         .filter(|e| app.expenses.selected.contains(e.str("id")))
         .filter(|e| {
-            e.at("reimbursable").as_bool() == Some(true) && e.str("status") == "posted" && e.at("reimbursement").is_null()
+            e.at("reimbursable").as_bool() == Some(true)
+                && e.str("status") == "posted"
+                && e.at("reimbursement").is_null()
         })
         .cloned()
         .collect();
@@ -215,7 +224,9 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
             open_new(app, Vec::new());
         }
         if ui.button("Add receipts…").clicked() {
-            app.emit(AppEvent::ChooseReceiptFiles { target: ReceiptTarget::Inbox });
+            app.emit(AppEvent::ChooseReceiptFiles {
+                target: ReceiptTarget::Inbox,
+            });
         }
         if ui.button("Expense report…").clicked() {
             open_report(app);
@@ -225,8 +236,11 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
             ui.tip("Select posted expenses paid with personal funds that are not reimbursed yet.");
         }
         if ui.button("Record reimbursement…").clicked() {
-            app.expenses.reimburse =
-                Some(Reimburse { expenses: reimbursable.clone(), date: fmt::date(&app.today()), ..Reimburse::default() });
+            app.expenses.reimburse = Some(Reimburse {
+                expenses: reimbursable.clone(),
+                date: fmt::date(&app.today()),
+                ..Reimburse::default()
+            });
         }
     });
     let paid_options = paid_with_options(app);
@@ -236,31 +250,69 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         ui.label("To");
         super::register::date_field(ui, "Expenses to", &mut app.expenses.to);
         choice(ui, "Status filter", &mut app.expenses.status, &STATUSES);
-        pick(ui, "Paid with filter", &mut app.expenses.paid_with, &paid_options, Some("Any paid with"));
+        pick(
+            ui,
+            "Paid with filter",
+            &mut app.expenses.paid_with,
+            &paid_options,
+            Some("Any paid with"),
+        );
         ui.width(180).hint("Search");
         ui.field("Search expenses", &mut app.expenses.text);
     });
     if list.is_empty() {
-        ui.card("", |ui| ui.label("No expenses yet. Add one with + New expense, or drop receipt pictures here."));
+        ui.card("", |ui| {
+            ui.label("No expenses yet. Add one with + New expense, or drop receipt pictures here.")
+        });
         return;
     }
     let cols = vec![
-        Column { width: 40, ..col("") },
-        Column { width: 110, ..col("Date") },
-        Column { weight: 3, ..col("Merchant") },
-        Column { weight: 2, ..col("Category") },
-        Column { weight: 2, ..col("Paid with") },
-        Column { width: 110, ..col_num("Amount") },
-        Column { width: 80, ..col("Receipt") },
-        Column { width: 120, ..col("Status") },
-        Column { width: 110, ..col("") },
+        Column {
+            width: 40,
+            ..col("")
+        },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            weight: 3,
+            ..col("Merchant")
+        },
+        Column {
+            weight: 2,
+            ..col("Category")
+        },
+        Column {
+            weight: 2,
+            ..col("Paid with")
+        },
+        Column {
+            width: 110,
+            ..col_num("Amount")
+        },
+        Column {
+            width: 80,
+            ..col("Receipt")
+        },
+        Column {
+            width: 120,
+            ..col("Status")
+        },
+        Column {
+            width: 110,
+            ..col("")
+        },
     ];
     let mut open: Option<Value> = None;
     ui.table("", cols, |ui| {
         for e in &list {
             let id = e.str("id").to_owned();
-            let merchant =
-                if e.str("merchant").is_empty() { "(no merchant)".to_owned() } else { e.str("merchant").to_owned() };
+            let merchant = if e.str("merchant").is_empty() {
+                "(no merchant)".to_owned()
+            } else {
+                e.str("merchant").to_owned()
+            };
             ui.table_row(&format!("expense:{id}"), false, false, |ui| {
                 let mut on = app.expenses.selected.contains(&id);
                 ui.named(format!("Select {merchant} {}", e.str("date")));
@@ -306,7 +358,9 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
 fn inbox_tab(app: &mut App, ui: &mut Ui) {
     ui.row(|ui| {
         if ui.button("Add receipts…").clicked() {
-            app.emit(AppEvent::ChooseReceiptFiles { target: ReceiptTarget::Inbox });
+            app.emit(AppEvent::ChooseReceiptFiles {
+                target: ReceiptTarget::Inbox,
+            });
         }
     });
     ui.secondary(
@@ -388,7 +442,14 @@ fn new_form(app: &mut App, date: &str, pending: Vec<String>, added: usize) -> Fo
                 .map(|x| x.str("shown").to_owned())
         })
         .unwrap_or_default();
-    Form { date: fmt::date(date), paid_with, pending, tags_on, added, ..Form::default() }
+    Form {
+        date: fmt::date(date),
+        paid_with,
+        pending,
+        tags_on,
+        added,
+        ..Form::default()
+    }
 }
 
 /// Open "New expense", with inbox receipts already in it.
@@ -410,15 +471,26 @@ fn open_edit(app: &mut App, e: &Value) {
         tags: Tags::from_names(e.at("tag_names")),
         tags_on,
         status: e.str("status").to_owned(),
-        notes: e.list("notes").iter().filter_map(|n| n.as_str().map(str::to_owned)).collect(),
+        notes: e
+            .list("notes")
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_owned))
+            .collect(),
         ..Form::default()
     });
 }
 
 fn form_receipts(app: &mut App, f: &Form) -> Vec<Value> {
     match &f.id {
-        Some(id) => array(app.backend.invoke("receipt.list", json!({"expense": id})).ok()),
-        None => inbox(app).into_iter().filter(|r| f.pending.iter().any(|p| p == r.str("id"))).collect(),
+        Some(id) => array(
+            app.backend
+                .invoke("receipt.list", json!({"expense": id}))
+                .ok(),
+        ),
+        None => inbox(app)
+            .into_iter()
+            .filter(|r| f.pending.iter().any(|p| p == r.str("id")))
+            .collect(),
     }
 }
 
@@ -444,12 +516,23 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     let paid_options = paid_with_options(app);
     let fast = app.config.fast_entry;
     let posted = matches!(f.status.as_str(), "posted" | "matched");
-    let mut act = FormActs { cancel: ui.dialog_closed("expense-form") && app.receipts.viewer.is_none(), ..FormActs::default() };
-    let title = if f.id.is_some() { "Edit expense" } else { "New expense" };
+    let mut act = FormActs {
+        cancel: ui.dialog_closed("expense-form") && app.receipts.viewer.is_none(),
+        ..FormActs::default()
+    };
+    let title = if f.id.is_some() {
+        "Edit expense"
+    } else {
+        "New expense"
+    };
     ui.dialog("expense-form", title, 560, |ui| {
         ui.close_label("Close");
         if f.added > 0 {
-            ui.label(if f.added == 1 { "1 expense added".to_owned() } else { format!("{} expenses added", f.added) });
+            ui.label(if f.added == 1 {
+                "1 expense added".to_owned()
+            } else {
+                format!("{} expenses added", f.added)
+            });
         }
         if posted {
             ui.secondary("This expense is in your books: changes also change its transaction.");
@@ -479,7 +562,13 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 pick(ui, "Category", &mut f.category, &categories, Some("None"));
             });
             ui.form("Paid with", |ui| {
-                pick(ui, "Paid with", &mut f.paid_with, &paid_options, Some("None"));
+                pick(
+                    ui,
+                    "Paid with",
+                    &mut f.paid_with,
+                    &paid_options,
+                    Some("None"),
+                );
             });
             ui.form("Purpose", |ui| {
                 ui.width(300);
@@ -525,7 +614,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         if f.confirm_delete {
             ui.banner(Tone::Warning, |ui| {
                 if f.status == "posted" {
-                    ui.label("Delete this expense? Its transaction can go too, or stay in your books.");
+                    ui.label(
+                        "Delete this expense? Its transaction can go too, or stay in your books.",
+                    );
                     ui.row(|ui| {
                         if ui.button("Delete expense and transaction").clicked() {
                             act.delete = Some(Some(true));
@@ -556,7 +647,14 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             }
             ui.spacer();
             ui.tip("Fast entry: after saving, a new blank expense opens.");
-            if ui.icon_toggle(if fast { "foot-filled" } else { "foot" }, "Fast entry", fast).clicked() {
+            if ui
+                .icon_toggle(
+                    if fast { "foot-filled" } else { "foot" },
+                    "Fast entry",
+                    fast,
+                )
+                .clicked()
+            {
                 act.toggle_fast = true;
             }
             if ui.primary("Save").clicked() {
@@ -647,13 +745,19 @@ fn finish_form(app: &mut App, mut f: Form, act: FormActs) {
     }
     if act.add_receipt {
         app.expenses.form = Some(f);
-        app.emit(AppEvent::ChooseReceiptFiles { target: ReceiptTarget::ExpenseForm });
+        app.emit(AppEvent::ChooseReceiptFiles {
+            target: ReceiptTarget::ExpenseForm,
+        });
         return;
     }
     match act.strip {
         Some(StripAction::View(r)) => receipts::view(app, &r),
         Some(StripAction::Remove(id)) => {
-            let cmd = if f.pending.contains(&id) { "receipt.delete" } else { "receipt.unlink" };
+            let cmd = if f.pending.contains(&id) {
+                "receipt.delete"
+            } else {
+                "receipt.unlink"
+            };
             match app.run(cmd, json!({"receipt": id})) {
                 Ok(_) => {
                     f.pending.retain(|p| *p != id);
@@ -754,10 +858,22 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
                 ui.radio(&mut d.reimbursable, true, "Reimbursable only");
             });
             ui.form("Paid with", |ui| {
-                pick(ui, "Report paid with", &mut d.paid_with, &paid_options, Some("Any"));
+                pick(
+                    ui,
+                    "Report paid with",
+                    &mut d.paid_with,
+                    &paid_options,
+                    Some("Any"),
+                );
             });
             ui.form("Category", |ui| {
-                pick(ui, "Report category", &mut d.category, &categories, Some("Any"));
+                pick(
+                    ui,
+                    "Report category",
+                    &mut d.category,
+                    &categories,
+                    Some("Any"),
+                );
             });
             ui.form("Title", |ui| {
                 ui.width(280);
@@ -819,8 +935,16 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
                 }
                 let file_name = v.str("file_name").to_owned();
                 if d.mark_reported {
-                    let expenses = v.list("expense_ids").iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-                    app.emit(AppEvent::SaveExpenseReport { file_name, data, expenses });
+                    let expenses = v
+                        .list("expense_ids")
+                        .iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect();
+                    app.emit(AppEvent::SaveExpenseReport {
+                        file_name,
+                        data,
+                        expenses,
+                    });
                 } else {
                     app.emit(AppEvent::SaveBytes { file_name, data });
                 }
@@ -844,9 +968,15 @@ pub(crate) fn report_saved(app: &mut App, expenses: &[String]) {
     }
     match app.run("expense.mark_reported", json!({ "expenses": expenses })) {
         Ok(v) => {
-            let n = v.get("marked_reported").and_then(Value::as_u64).unwrap_or(0);
+            let n = v
+                .get("marked_reported")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             if n > 0 {
-                app.notify(format!("Marked {n} expense{} as reported.", if n == 1 { "" } else { "s" }));
+                app.notify(format!(
+                    "Marked {n} expense{} as reported.",
+                    if n == 1 { "" } else { "s" }
+                ));
             }
         }
         Err(e) => app.notify_error(&e),
@@ -859,12 +989,21 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
     };
     let l = app.lists().clone();
     let banks = accounts_where(&l, |a| matches!(a.str("subtype"), "bank" | "cash"));
-    let total: mk_core::Decimal = d.expenses.iter().filter_map(|e| e.str("amount").parse::<mk_core::Decimal>().ok()).sum();
+    let total: mk_core::Decimal = d
+        .expenses
+        .iter()
+        .filter_map(|e| e.str("amount").parse::<mk_core::Decimal>().ok())
+        .sum();
     let (mut ok, mut cancel) = (false, ui.dialog_closed("expense-reimburse"));
     ui.dialog("expense-reimburse", "Record reimbursement", 480, |ui| {
         ui.label("Paying yourself back for these expenses records one transfer for their total:");
         for e in &d.expenses {
-            ui.label(format!("{}  {}  {}", fmt::date(e.str("date")), e.str("merchant"), fmt::group(e.str("amount"))));
+            ui.label(format!(
+                "{}  {}  {}",
+                fmt::date(e.str("date")),
+                e.str("merchant"),
+                fmt::group(e.str("amount"))
+            ));
         }
         ui.bold();
         ui.label(format!("Total {}", fmt::group(&total.to_string())));
@@ -902,10 +1041,19 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
         }
     };
     let ids: Vec<&str> = d.expenses.iter().map(|e| e.str("id")).collect();
-    match app.run("expense.record_reimbursement", json!({"expenses": ids, "from_account": d.from_account, "date": date})) {
+    match app.run(
+        "expense.record_reimbursement",
+        json!({"expenses": ids, "from_account": d.from_account, "date": date}),
+    ) {
         Ok(v) => {
             app.expenses.selected.clear();
-            app.notify_with(format!("Recorded a reimbursement of {}.", fmt::group(v.str("total"))), MessageAction::Undo);
+            app.notify_with(
+                format!(
+                    "Recorded a reimbursement of {}.",
+                    fmt::group(v.str("total"))
+                ),
+                MessageAction::Undo,
+            );
         }
         Err(e) => {
             d.error = Some(e.display());
@@ -919,56 +1067,76 @@ fn attach_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let (mut search, mut cancel, mut chosen) = (false, ui.dialog_closed("receipt-attach"), None);
-    ui.dialog("receipt-attach", &format!("Attach {} to a transaction", d.file_name), 560, |ui| {
-        ui.wrap(|ui| {
-            ui.width(100);
-            ui.field("Find amount", &mut d.amount);
-            super::register::date_field(ui, "Find date", &mut d.date);
-            ui.width(160);
-            ui.field("Find payee", &mut d.payee);
-            if ui.button("Search").clicked() {
-                search = true;
-            }
-        });
-        if let Some(e) = &d.error {
-            ui.error_text(e.clone());
-        }
-        if let Some(list) = &d.results {
-            if list.is_empty() {
-                ui.label("No transactions found. Try fewer details.");
-            }
-            let cols = vec![
-                Column { width: 110, ..col("Date") },
-                Column { weight: 3, ..col("Payee") },
-                Column { width: 110, ..col_num("Amount") },
-                Column { width: 90, ..col("") },
-            ];
-            ui.table("", cols, |ui| {
-                ui.visible_rows(8);
-                for t in list {
-                    ui.table_row(&format!("found:{}", t.str("id")), false, false, |ui| {
-                        ui.label(fmt::date(t.str("date")));
-                        cell(ui, t.str("payee"));
-                        money(ui, t.str("amount"));
-                        ui.named(format!("Attach to {} {}", t.str("payee"), t.str("date")));
-                        if ui.button("Attach").clicked() {
-                            chosen = Some(t.str("id").to_owned());
-                        }
-                    });
+    ui.dialog(
+        "receipt-attach",
+        &format!("Attach {} to a transaction", d.file_name),
+        560,
+        |ui| {
+            ui.wrap(|ui| {
+                ui.width(100);
+                ui.field("Find amount", &mut d.amount);
+                super::register::date_field(ui, "Find date", &mut d.date);
+                ui.width(160);
+                ui.field("Find payee", &mut d.payee);
+                if ui.button("Search").clicked() {
+                    search = true;
                 }
             });
-        }
-        ui.actions(|ui| {
-            if ui.button("Cancel").clicked() {
-                cancel = true;
+            if let Some(e) = &d.error {
+                ui.error_text(e.clone());
             }
-        });
-    });
+            if let Some(list) = &d.results {
+                if list.is_empty() {
+                    ui.label("No transactions found. Try fewer details.");
+                }
+                let cols = vec![
+                    Column {
+                        width: 110,
+                        ..col("Date")
+                    },
+                    Column {
+                        weight: 3,
+                        ..col("Payee")
+                    },
+                    Column {
+                        width: 110,
+                        ..col_num("Amount")
+                    },
+                    Column {
+                        width: 90,
+                        ..col("")
+                    },
+                ];
+                ui.table("", cols, |ui| {
+                    ui.visible_rows(8);
+                    for t in list {
+                        ui.table_row(&format!("found:{}", t.str("id")), false, false, |ui| {
+                            ui.label(fmt::date(t.str("date")));
+                            cell(ui, t.str("payee"));
+                            money(ui, t.str("amount"));
+                            ui.named(format!("Attach to {} {}", t.str("payee"), t.str("date")));
+                            if ui.button("Attach").clicked() {
+                                chosen = Some(t.str("id").to_owned());
+                            }
+                        });
+                    }
+                });
+            }
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
     if cancel {
         return;
     }
     if let Some(t) = chosen {
-        match app.run("receipt.link", json!({"receipt": d.receipt, "transaction": t})) {
+        match app.run(
+            "receipt.link",
+            json!({"receipt": d.receipt, "transaction": t}),
+        ) {
             Ok(_) => {
                 app.notify_with("Attached the receipt.", MessageAction::Undo);
                 return;
@@ -987,7 +1155,9 @@ fn attach_dialog(app: &mut App, ui: &mut Ui) {
         if !d.payee.trim().is_empty() {
             set(&mut args, "text", json!(d.payee.trim()));
         }
-        d.results = app.read("receipt.find_transactions", args).and_then(|v| v.as_array().cloned());
+        d.results = app
+            .read("receipt.find_transactions", args)
+            .and_then(|v| v.as_array().cloned());
     }
     app.expenses.attach = Some(d);
 }

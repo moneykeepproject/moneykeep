@@ -32,9 +32,9 @@ mod period_table;
 mod popup;
 mod purchases;
 mod rail;
+mod receipts;
 mod reconcile;
 mod register;
-mod receipts;
 mod reports;
 mod sales;
 mod scheduled;
@@ -1093,10 +1093,7 @@ impl App {
                 true
             }
             "ctrl+-" => {
-                settings::set_text_size(
-                    self,
-                    crate::base::display::smaller_size(self.text_size()),
-                );
+                settings::set_text_size(self, crate::base::display::smaller_size(self.text_size()));
                 true
             }
             "ctrl+0" => {

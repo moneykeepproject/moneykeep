@@ -84,7 +84,12 @@ impl On {
 /// Open the Reports view on report `name` (the command name without `report.`)
 /// with a preset period (`custom` uses `from` / `to`, ISO dates).
 pub(crate) fn open(app: &mut App, name: &str, preset: &str, from: &str, to: &str) {
-    app.reports.pending = Some((name.to_owned(), preset.to_owned(), from.to_owned(), to.to_owned()));
+    app.reports.pending = Some((
+        name.to_owned(),
+        preset.to_owned(),
+        from.to_owned(),
+        to.to_owned(),
+    ));
     app.navigate(View::Reports);
 }
 
@@ -128,7 +133,11 @@ fn as_of_report(name: &str) -> bool {
     )
 }
 
-const GROUPS: [(&str, &str); 3] = [("account", "By account"), ("security", "By security"), ("total", "Total")];
+const GROUPS: [(&str, &str); 3] = [
+    ("account", "By account"),
+    ("security", "By security"),
+    ("total", "Total"),
+];
 
 fn listed(on: On) -> Vec<(&'static str, &'static str)> {
     REPORTS
@@ -136,9 +145,11 @@ fn listed(on: On) -> Vec<(&'static str, &'static str)> {
         .copied()
         .filter(|(n, _)| match *n {
             "holdings" | "realized_gains" | "investment_income" | "performance" => on.inv,
-            "ar_aging" | "customer_balances" | "open_invoices" | "sales_by_customer" | "sales_by_item" => on.sales,
+            "ar_aging" | "customer_balances" | "open_invoices" | "sales_by_customer"
+            | "sales_by_item" => on.sales,
             "sales_tax_liability" => on.tax,
-            "ap_aging" | "vendor_balances" | "unpaid_bills" | "expenses_by_vendor" | "check_register" => on.bills,
+            "ap_aging" | "vendor_balances" | "unpaid_bills" | "expenses_by_vendor"
+            | "check_register" => on.bills,
             "open_purchase_orders" => on.pos,
             "1099" => on.ten99,
             "balance_sheet_by_fund"
@@ -154,7 +165,9 @@ fn listed(on: On) -> Vec<(&'static str, &'static str)> {
 const INTERVALS: [(&str, &str); 3] = [("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
 
 fn name(app: &App, on: On) -> &'static str {
-    listed(on).get(app.reports.report).map_or("spending", |r| r.0)
+    listed(on)
+        .get(app.reports.report)
+        .map_or("spending", |r| r.0)
 }
 
 /// The To (or As of) date as ISO: the typed date when it reads, else today.
@@ -188,12 +201,17 @@ fn args(app: &mut App, on: On) -> Value {
         }
         Some(p) => set(&mut a, "preset", json!(p)),
     }
-    if matches!(report, "income_expense" | "net_worth" | "investment_income" | "performance") {
+    if matches!(
+        report,
+        "income_expense" | "net_worth" | "investment_income" | "performance"
+    ) {
         let i = INTERVALS.get(app.reports.interval).map_or("month", |x| x.0);
         set(&mut a, "interval", json!(i));
     }
     if report == "performance" {
-        let g = GROUPS.get(app.reports.perf_group).map_or("account", |x| x.0);
+        let g = GROUPS
+            .get(app.reports.perf_group)
+            .map_or("account", |x| x.0);
         set(&mut a, "group", json!(g));
     }
     if as_of_report(report) {
@@ -208,7 +226,11 @@ fn args(app: &mut App, on: On) -> Value {
             set(&mut b, "detail", json!(app.reports.aging_detail));
         }
         if report == "balance_sheet" {
-            set(&mut b, "depth", json!(if app.reports.top_level { 1 } else { 99 }));
+            set(
+                &mut b,
+                "depth",
+                json!(if app.reports.top_level { 1 } else { 99 }),
+            );
         }
         return b;
     }
@@ -220,7 +242,11 @@ fn args(app: &mut App, on: On) -> Value {
             return json!({"year": year, "include_below_threshold": true});
         }
         "check_register" => {
-            let account = if app.reports.account.is_empty() { first_bank(app) } else { app.reports.account.clone() };
+            let account = if app.reports.account.is_empty() {
+                first_bank(app)
+            } else {
+                app.reports.account.clone()
+            };
             set(&mut a, "account", json!(account));
             return a;
         }
@@ -237,7 +263,11 @@ fn args(app: &mut App, on: On) -> Value {
         _ => {}
     }
     if matches!(report, "spending" | "income_expense" | "net_worth") {
-        set(&mut a, "depth", json!(if app.reports.top_level { 1 } else { 99 }));
+        set(
+            &mut a,
+            "depth",
+            json!(if app.reports.top_level { 1 } else { 99 }),
+        );
     }
     if matches!(report, "spending" | "cash_flow" | "payees") && !app.reports.account.is_empty() {
         set(&mut a, "accounts", json!([app.reports.account]));
@@ -325,7 +355,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             ui,
             &d,
             "customers",
-            &[("Customer", "customer_name"), ("Open", "open"), ("Overdue", "overdue"), ("Credits", "credits"), ("Balance", "balance")],
+            &[
+                ("Customer", "customer_name"),
+                ("Open", "open"),
+                ("Overdue", "overdue"),
+                ("Credits", "credits"),
+                ("Balance", "balance"),
+            ],
         ),
         "open_invoices" => simple_table(
             ui,
@@ -341,13 +377,38 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 ("Balance", "balance"),
             ],
         ),
-        "sales_by_customer" => simple_table(ui, &d, "customers", &[("Customer", "customer_name"), ("Amount", "amount"), ("Percent", "percent")]),
-        "sales_by_item" => simple_table(ui, &d, "items", &[("Item", "item"), ("Quantity", "quantity"), ("Amount", "amount"), ("Percent", "percent")]),
+        "sales_by_customer" => simple_table(
+            ui,
+            &d,
+            "customers",
+            &[
+                ("Customer", "customer_name"),
+                ("Amount", "amount"),
+                ("Percent", "percent"),
+            ],
+        ),
+        "sales_by_item" => simple_table(
+            ui,
+            &d,
+            "items",
+            &[
+                ("Item", "item"),
+                ("Quantity", "quantity"),
+                ("Amount", "amount"),
+                ("Percent", "percent"),
+            ],
+        ),
         "vendor_balances" => simple_table(
             ui,
             &d,
             "vendors",
-            &[("Vendor", "vendor_name"), ("Open", "open"), ("Overdue", "overdue"), ("Credits", "credits"), ("Balance", "balance")],
+            &[
+                ("Vendor", "vendor_name"),
+                ("Open", "open"),
+                ("Overdue", "overdue"),
+                ("Credits", "credits"),
+                ("Balance", "balance"),
+            ],
         ),
         "unpaid_bills" => simple_table(
             ui,
@@ -363,7 +424,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 ("Balance", "balance"),
             ],
         ),
-        "expenses_by_vendor" => simple_table(ui, &d, "vendors", &[("Vendor", "vendor_name"), ("Amount", "amount"), ("Percent", "percent")]),
+        "expenses_by_vendor" => simple_table(
+            ui,
+            &d,
+            "vendors",
+            &[
+                ("Vendor", "vendor_name"),
+                ("Amount", "amount"),
+                ("Percent", "percent"),
+            ],
+        ),
         "open_purchase_orders" => simple_table(
             ui,
             &d,
@@ -382,7 +452,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             ui,
             &d,
             "checks",
-            &[("Number", "number"), ("Date", "date"), ("Payee", "payee"), ("Amount", "amount"), ("Void", "voided")],
+            &[
+                ("Number", "number"),
+                ("Date", "date"),
+                ("Payee", "payee"),
+                ("Amount", "amount"),
+                ("Void", "voided"),
+            ],
         ),
         "1099" => simple_table(
             ui,
@@ -452,7 +528,10 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
             super::register::date_field(ui, "From date", &mut app.reports.from);
             super::register::date_field(ui, "To date", &mut app.reports.to);
         }
-        if matches!(report, "income_expense" | "net_worth" | "investment_income" | "performance") {
+        if matches!(
+            report,
+            "income_expense" | "net_worth" | "investment_income" | "performance"
+        ) {
             ui.width(120);
             ui.combo("Interval", &mut app.reports.interval, &names(&INTERVALS));
         }
@@ -473,15 +552,29 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
         }
         if report == "profit_loss" {
             ui.width(120);
-            ui.combo("Columns", &mut app.reports.pl_columns, &names(&pl_columns(on)));
+            ui.combo(
+                "Columns",
+                &mut app.reports.pl_columns,
+                &names(&pl_columns(on)),
+            );
         }
-        if matches!(report, "spending" | "income_expense" | "net_worth" | "balance_sheet" | "profit_loss") {
+        if matches!(
+            report,
+            "spending" | "income_expense" | "net_worth" | "balance_sheet" | "profit_loss"
+        ) {
             let mut d = usize::from(app.reports.top_level);
             ui.width(150);
-            ui.combo("Depth", &mut d, &["All levels".to_owned(), "Top-level only".to_owned()]);
+            ui.combo(
+                "Depth",
+                &mut d,
+                &["All levels".to_owned(), "Top-level only".to_owned()],
+            );
             app.reports.top_level = d == 1;
         }
-        if matches!(report, "spending" | "cash_flow" | "payees" | "check_register") {
+        if matches!(
+            report,
+            "spending" | "cash_flow" | "payees" | "check_register"
+        ) {
             let mut options = vec!["Default accounts".to_owned()];
             options.extend(
                 super::util::array(app.read("account.list", json!({})))
@@ -492,11 +585,18 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
             let mut idx = if app.reports.account.is_empty() {
                 0
             } else {
-                options.iter().position(|o| *o == app.reports.account).unwrap_or(0)
+                options
+                    .iter()
+                    .position(|o| *o == app.reports.account)
+                    .unwrap_or(0)
             };
             ui.width(200);
             if ui.combo("Accounts", &mut idx, &options).changed {
-                app.reports.account = if idx == 0 { String::new() } else { options.get(idx).cloned().unwrap_or_default() };
+                app.reports.account = if idx == 0 {
+                    String::new()
+                } else {
+                    options.get(idx).cloned().unwrap_or_default()
+                };
             }
         }
         if ui.button("Export CSV…").clicked() {
@@ -519,7 +619,11 @@ fn dec(s: &str) -> Decimal {
 
 fn strs(v: &Value) -> Vec<String> {
     v.as_array()
-        .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_owned()).collect())
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().unwrap_or("").to_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -532,8 +636,19 @@ fn num(ui: &mut Ui, text: &str, strong: bool) {
 }
 
 /// One table row: a name and amounts; returns whether the row was clicked.
-fn table_row(ui: &mut Ui, name: &str, indent: i32, amounts: &[String], strong: bool, clickable: bool) -> bool {
-    let key = if clickable { format!("Show transactions for {name}") } else { format!("{name}#row") };
+fn table_row(
+    ui: &mut Ui,
+    name: &str,
+    indent: i32,
+    amounts: &[String],
+    strong: bool,
+    clickable: bool,
+) -> bool {
+    let key = if clickable {
+        format!("Show transactions for {name}")
+    } else {
+        format!("{name}#row")
+    };
     let clicked = ui
         .table_row(&key, false, clickable, |ui| {
             if strong {
@@ -564,29 +679,49 @@ fn spending(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
         .take(10)
         .map(|r| (r.str("full_name").to_owned(), dec(r.str("amount"))))
         .collect();
-    let rest: Decimal = rows
-        .iter()
-        .skip(10)
-        .fold(Decimal::ZERO, |t, r| t.checked_add(dec(r.str("amount"))).unwrap_or(t));
+    let rest: Decimal = rows.iter().skip(10).fold(Decimal::ZERO, |t, r| {
+        t.checked_add(dec(r.str("amount"))).unwrap_or(t)
+    });
     if !rest.is_zero() {
         items.push(("Other".into(), rest));
     }
     let desc = format!(
         "Spending chart: {}",
-        items.iter().map(|(n, v)| format!("{n} {}", fmt::group(&v.to_string()))).collect::<Vec<_>>().join(", ")
+        items
+            .iter()
+            .map(|(n, v)| format!("{n} {}", fmt::group(&v.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     ui.card("", |ui| charts::hbars(ui, width, &items, &desc));
     let cols = vec![
-        Column { title: "Category".into(), weight: 3, ..Column::default() },
-        Column { width: 120, ..col_num("Amount") },
-        Column { width: 80, ..col_num("Percent") },
+        Column {
+            title: "Category".into(),
+            weight: 3,
+            ..Column::default()
+        },
+        Column {
+            width: 120,
+            ..col_num("Amount")
+        },
+        Column {
+            width: 80,
+            ..col_num("Percent")
+        },
     ];
     let mut drill = None;
     ui.table("", cols, |ui| {
         for r in &rows {
             let name = r.str("full_name");
             let pct = r.str("percent");
-            if table_row(ui, name, 0, &[r.str("amount").to_owned(), format!("{pct}%")], false, true) {
+            if table_row(
+                ui,
+                name,
+                0,
+                &[r.str("amount").to_owned(), format!("{pct}%")],
+                false,
+                true,
+            ) {
                 drill = Some((r.str("id").to_owned(), name.to_owned()));
             }
         }
@@ -599,10 +734,23 @@ fn spending(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
 }
 
 fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
-    let labels: Vec<String> = d.list("periods").iter().map(|p| p.str("label").to_owned()).collect();
-    let inc: Vec<Decimal> = strs(d.at("income").at("totals")).iter().map(|s| dec(s)).collect();
-    let exp: Vec<Decimal> = strs(d.at("expenses").at("totals")).iter().map(|s| dec(s)).collect();
-    let net: Vec<Decimal> = strs(d.at("net").at("amounts")).iter().map(|s| dec(s)).collect();
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
+    let inc: Vec<Decimal> = strs(d.at("income").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let exp: Vec<Decimal> = strs(d.at("expenses").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let net: Vec<Decimal> = strs(d.at("net").at("amounts"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
     let desc = format!(
         "Income and expenses chart by period: {}",
         labels
@@ -617,11 +765,25 @@ fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
             .collect::<Vec<_>>()
             .join("; ")
     );
-    ui.card("", |ui| charts::paired(ui, width, &labels, [("Income", &inc), ("Expenses", &exp), ("Net", &net)], &desc));
+    ui.card("", |ui| {
+        charts::paired(
+            ui,
+            width,
+            &labels,
+            [("Income", &inc), ("Expenses", &exp), ("Net", &net)],
+            &desc,
+        )
+    });
     let mut rows: Vec<Row> = Vec::new();
     let mut ids: Vec<Option<String>> = Vec::new();
     for (key, title) in [("income", "Income"), ("expenses", "Expenses")] {
-        rows.push(Row { name: title.into(), indent: 0, cells: Vec::new(), total: None, kind: Kind::Heading });
+        rows.push(Row {
+            name: title.into(),
+            indent: 0,
+            cells: Vec::new(),
+            total: None,
+            kind: Kind::Heading,
+        });
         ids.push(None);
         let section = d.at(key);
         for r in section.list("rows") {
@@ -651,8 +813,14 @@ fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
         kind: Kind::Total,
     });
     ids.push(None);
-    if let Some(i) = period_table::show(ui, "income-expense", "Category", &labels, &rows, Some("Total"))
-        && let (Some(Some(id)), Some(row)) = (ids.get(i), rows.get(i))
+    if let Some(i) = period_table::show(
+        ui,
+        "income-expense",
+        "Category",
+        &labels,
+        &rows,
+        Some("Total"),
+    ) && let (Some(Some(id)), Some(row)) = (ids.get(i), rows.get(i))
     {
         let name = row.name.clone();
         drill_account(app, id, &name, d);
@@ -661,20 +829,51 @@ fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
 }
 
 fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
-    let labels: Vec<String> = d.list("periods").iter().map(|p| p.str("label").to_owned()).collect();
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
     let nw: Vec<Decimal> = strs(d.at("net_worth")).iter().map(|s| dec(s)).collect();
-    let assets: Vec<Decimal> = strs(d.at("assets").at("totals")).iter().map(|s| dec(s)).collect();
-    let liabilities: Vec<Decimal> = strs(d.at("liabilities").at("totals")).iter().map(|s| dec(s)).collect();
+    let assets: Vec<Decimal> = strs(d.at("assets").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
+    let liabilities: Vec<Decimal> = strs(d.at("liabilities").at("totals"))
+        .iter()
+        .map(|s| dec(s))
+        .collect();
     let desc = format!(
         "Net worth chart: {}",
-        labels.iter().zip(&nw).map(|(l, v)| format!("{l} {}", fmt::group(&v.to_string()))).collect::<Vec<_>>().join(", ")
+        labels
+            .iter()
+            .zip(&nw)
+            .map(|(l, v)| format!("{l} {}", fmt::group(&v.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     ui.card("", |ui| {
-        charts::lines(ui, width, &labels, &[("Net worth", nw), ("Assets", assets), ("Liabilities", liabilities)], &desc);
+        charts::lines(
+            ui,
+            width,
+            &labels,
+            &[
+                ("Net worth", nw),
+                ("Assets", assets),
+                ("Liabilities", liabilities),
+            ],
+            &desc,
+        );
     });
     let mut rows: Vec<Row> = Vec::new();
     for (key, title) in [("assets", "Assets"), ("liabilities", "Liabilities")] {
-        rows.push(Row { name: title.into(), indent: 0, cells: Vec::new(), total: None, kind: Kind::Heading });
+        rows.push(Row {
+            name: title.into(),
+            indent: 0,
+            cells: Vec::new(),
+            total: None,
+            kind: Kind::Heading,
+        });
         for r in d.at(key).list("rows") {
             rows.push(Row {
                 name: r.str("full_name").to_owned(),
@@ -692,9 +891,18 @@ fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
             kind: Kind::Total,
         });
     }
-    rows.push(Row { name: "Net worth".into(), indent: 0, cells: strs(d.at("net_worth")), total: None, kind: Kind::Total });
+    rows.push(Row {
+        name: "Net worth".into(),
+        indent: 0,
+        cells: strs(d.at("net_worth")),
+        total: None,
+        kind: Kind::Total,
+    });
     // The last date stays visible on the right while earlier periods scroll.
-    let (last_year, last_title) = labels.last().map(|l| crate::base::period::short_label(l)).unwrap_or_default();
+    let (last_year, last_title) = labels
+        .last()
+        .map(|l| crate::base::period::short_label(l))
+        .unwrap_or_default();
     let n = labels.len();
     for r in &mut rows {
         if r.cells.len() == n && n > 0 {
@@ -702,24 +910,77 @@ fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
         }
     }
     let earlier = labels.get(..n.saturating_sub(1)).unwrap_or(&[]).to_vec();
-    period_table::show_with_year(ui, "net-worth", "Account", &earlier, &rows, Some(&last_title), last_year.as_deref());
+    period_table::show_with_year(
+        ui,
+        "net-worth",
+        "Account",
+        &earlier,
+        &rows,
+        Some(&last_title),
+        last_year.as_deref(),
+    );
     ui.label(format!("Change {}", fmt::group(d.str("change"))));
     excluded(ui, d);
 }
 
 fn cash_flow(ui: &mut Ui, d: &Value) {
-    let cols = vec![Column { title: "Item".into(), weight: 3, ..Column::default() }, Column { width: 130, ..col_num("Amount") }];
+    let cols = vec![
+        Column {
+            title: "Item".into(),
+            weight: 3,
+            ..Column::default()
+        },
+        Column {
+            width: 130,
+            ..col_num("Amount")
+        },
+    ];
     ui.table("", cols, |ui| {
-        table_row(ui, "Opening", 0, &[d.str("opening").to_owned()], true, false);
+        table_row(
+            ui,
+            "Opening",
+            0,
+            &[d.str("opening").to_owned()],
+            true,
+            false,
+        );
         for (key, title) in [("inflows", "Inflows"), ("outflows", "Outflows")] {
             heading_row(ui, title);
             for r in d.at(key).list("rows") {
-                table_row(ui, r.str("name"), 1, &[r.str("amount").to_owned()], false, false);
+                table_row(
+                    ui,
+                    r.str("name"),
+                    1,
+                    &[r.str("amount").to_owned()],
+                    false,
+                    false,
+                );
             }
-            table_row(ui, &format!("Total {}", title.to_lowercase()), 0, &[d.at(key).str("total").to_owned()], true, false);
+            table_row(
+                ui,
+                &format!("Total {}", title.to_lowercase()),
+                0,
+                &[d.at(key).str("total").to_owned()],
+                true,
+                false,
+            );
         }
-        table_row(ui, "Internal transfers", 0, &[d.str("internal").to_owned()], false, false);
-        table_row(ui, "Closing", 0, &[d.str("closing").to_owned()], true, false);
+        table_row(
+            ui,
+            "Internal transfers",
+            0,
+            &[d.str("internal").to_owned()],
+            false,
+            false,
+        );
+        table_row(
+            ui,
+            "Closing",
+            0,
+            &[d.str("closing").to_owned()],
+            true,
+            false,
+        );
     });
     ui.secondary(format!("Check: difference {}", d.str("difference")));
     excluded(ui, d);
@@ -727,16 +988,33 @@ fn cash_flow(ui: &mut Ui, d: &Value) {
 
 fn payees(app: &mut App, ui: &mut Ui, d: &Value) {
     let cols = vec![
-        Column { title: "Payee".into(), weight: 3, ..Column::default() },
-        Column { width: 110, ..col_num("Transactions") },
-        Column { width: 120, ..col_num("Spent") },
-        Column { width: 120, ..col_num("Received") },
+        Column {
+            title: "Payee".into(),
+            weight: 3,
+            ..Column::default()
+        },
+        Column {
+            width: 110,
+            ..col_num("Transactions")
+        },
+        Column {
+            width: 120,
+            ..col_num("Spent")
+        },
+        Column {
+            width: 120,
+            ..col_num("Received")
+        },
     ];
     let mut drill = None;
     ui.table("", cols, |ui| {
         for r in d.list("rows") {
             let name = r.str("payee");
-            let amounts = [r.at("count").to_string(), r.str("spent").to_owned(), r.str("received").to_owned()];
+            let amounts = [
+                r.at("count").to_string(),
+                r.str("spent").to_owned(),
+                r.str("received").to_owned(),
+            ];
             if table_row(ui, name, 0, &amounts, false, true) {
                 drill = Some(name.to_owned());
             }
@@ -751,14 +1029,20 @@ fn excluded(ui: &mut Ui, d: &Value) {
     let ex = d.list("excluded");
     if !ex.is_empty() {
         let names: Vec<&str> = ex.iter().map(|e| e.str("full_name")).collect();
-        ui.secondary(format!("Not included (not in the base currency): {}", names.join(", ")));
+        ui.secondary(format!(
+            "Not included (not in the base currency): {}",
+            names.join(", ")
+        ));
     }
 }
 
 // ----- drill-down ------------------------------------------------------------------
 
 fn drill_account(app: &mut App, id: &str, name: &str, d: &Value) {
-    let Some(list) = app.read("txn.list", json!({"account": id, "from": d.str("from"), "to": d.str("to")})) else {
+    let Some(list) = app.read(
+        "txn.list",
+        json!({"account": id, "from": d.str("from"), "to": d.str("to")}),
+    ) else {
         return;
     };
     let prefix = format!("{name}:");
@@ -780,12 +1064,19 @@ fn drill_account(app: &mut App, id: &str, name: &str, d: &Value) {
 }
 
 fn drill_payee(app: &mut App, payee: &str, d: &Value) {
-    let Some(list) = app.read("txn.list", json!({"from": d.str("from"), "to": d.str("to")})) else {
+    let Some(list) = app.read(
+        "txn.list",
+        json!({"from": d.str("from"), "to": d.str("to")}),
+    ) else {
         return;
     };
     let wanted = payee.trim().to_lowercase();
     let accounts = super::util::array(app.read("account.list", json!({})));
-    let is_money = |id: &str| accounts.iter().any(|a| a.str("id") == id && matches!(a.str("type"), "asset" | "liability"));
+    let is_money = |id: &str| {
+        accounts
+            .iter()
+            .any(|a| a.str("id") == id && matches!(a.str("type"), "asset" | "liability"))
+    };
     let rows = list
         .as_array()
         .cloned()
@@ -814,35 +1105,55 @@ fn drill_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = ui.dialog_closed("report-drill");
-    ui.dialog("report-drill", &format!("Transactions: {title}"), 720, |ui| {
-        let cols = vec![
-            Column { width: 100, ..col("Date") },
-            Column { weight: 2, ..col("Account") },
-            Column { weight: 2, ..col("Payee") },
-            Column { weight: 2, ..col("Memo") },
-            Column { width: 110, ..col_num("Amount") },
-        ];
-        ui.table("", cols, |ui| {
-            ui.visible_rows(10);
-            for (i, r) in rows.iter().enumerate() {
-                ui.table_row(&format!("drill:{i}"), false, false, |ui| {
-                    ui.label(fmt::date(r.str("date")));
-                    ui.tip(r.str("account"));
-                    ui.label(r.str("account"));
-                    ui.tip(r.str("payee"));
-                    ui.label(r.str("payee"));
-                    ui.tip(r.str("memo"));
-                    ui.label(r.str("memo"));
-                    num(ui, r.str("amount"), false);
-                });
-            }
-        });
-        ui.actions(|ui| {
-            if ui.primary("Close").clicked() {
-                close = true;
-            }
-        });
-    });
+    ui.dialog(
+        "report-drill",
+        &format!("Transactions: {title}"),
+        720,
+        |ui| {
+            let cols = vec![
+                Column {
+                    width: 100,
+                    ..col("Date")
+                },
+                Column {
+                    weight: 2,
+                    ..col("Account")
+                },
+                Column {
+                    weight: 2,
+                    ..col("Payee")
+                },
+                Column {
+                    weight: 2,
+                    ..col("Memo")
+                },
+                Column {
+                    width: 110,
+                    ..col_num("Amount")
+                },
+            ];
+            ui.table("", cols, |ui| {
+                ui.visible_rows(10);
+                for (i, r) in rows.iter().enumerate() {
+                    ui.table_row(&format!("drill:{i}"), false, false, |ui| {
+                        ui.label(fmt::date(r.str("date")));
+                        ui.tip(r.str("account"));
+                        ui.label(r.str("account"));
+                        ui.tip(r.str("payee"));
+                        ui.label(r.str("payee"));
+                        ui.tip(r.str("memo"));
+                        ui.label(r.str("memo"));
+                        num(ui, r.str("amount"), false);
+                    });
+                }
+            });
+            ui.actions(|ui| {
+                if ui.primary("Close").clicked() {
+                    close = true;
+                }
+            });
+        },
+    );
     if close {
         app.reports.drill = None;
     }
@@ -863,7 +1174,16 @@ fn grid(ui: &mut Ui, title: &str, heads: &[&str], numeric_from: usize, rows: Vec
     let cols: Vec<Column> = heads
         .iter()
         .enumerate()
-        .map(|(i, h)| if i >= numeric_from { col_num(h) } else { Column { weight: 2, ..col(h) } })
+        .map(|(i, h)| {
+            if i >= numeric_from {
+                col_num(h)
+            } else {
+                Column {
+                    weight: 2,
+                    ..col(h)
+                }
+            }
+        })
         .collect();
     ui.table(title, cols, |ui| {
         for (i, r) in rows.into_iter().enumerate() {
@@ -895,7 +1215,10 @@ fn holdings(ui: &mut Ui, d: &Value) {
     for acc in d.list("accounts") {
         let mut rows = Vec::new();
         for h in acc.list("holdings") {
-            let mut r = vec![Cell::Text(format!("{}  {}", h.str("symbol"), h.str("name"))), Cell::Num(h.str("quantity").to_owned())];
+            let mut r = vec![
+                Cell::Text(format!("{}  {}", h.str("symbol"), h.str("name"))),
+                Cell::Num(h.str("quantity").to_owned()),
+            ];
             if h.at("price").is_null() {
                 r.push(Cell::Text("no price".into()));
                 r.push(Cell::Empty);
@@ -908,7 +1231,12 @@ fn holdings(ui: &mut Ui, d: &Value) {
             r.push(Cell::Text(h.str("weight").to_owned()));
             rows.push(r);
         }
-        rows.push(vec![Cell::Text("Cash".into()), Cell::Empty, Cell::Empty, Cell::Num(acc.str("cash").to_owned())]);
+        rows.push(vec![
+            Cell::Text("Cash".into()),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Num(acc.str("cash").to_owned()),
+        ]);
         rows.push(vec![
             Cell::Bold("Total".into()),
             Cell::Empty,
@@ -920,7 +1248,15 @@ fn holdings(ui: &mut Ui, d: &Value) {
             grid(
                 ui,
                 acc.str("full_name"),
-                &["Security", "Shares", "Price", "Market value", "Cost basis", "Gain", "Weight"],
+                &[
+                    "Security",
+                    "Shares",
+                    "Price",
+                    "Market value",
+                    "Cost basis",
+                    "Gain",
+                    "Weight",
+                ],
                 1,
                 rows,
             );
@@ -952,7 +1288,17 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
             grid(
                 ui,
                 sec.str("title"),
-                &["Security", "Shares", "Acquired", "Sold", "Proceeds", "Cost basis", "Gain", "Code", "Adjustment"],
+                &[
+                    "Security",
+                    "Shares",
+                    "Acquired",
+                    "Sold",
+                    "Proceeds",
+                    "Cost basis",
+                    "Gain",
+                    "Code",
+                    "Adjustment",
+                ],
                 4,
                 rows,
             );
@@ -969,7 +1315,10 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
     ui.bold();
     ui.label(format!("Total gain {}", fmt::group(t.str("gain"))));
     if !t.str("disallowed").is_empty() {
-        ui.label(format!("Disallowed (wash sales) {}", fmt::group(t.str("disallowed"))));
+        ui.label(format!(
+            "Disallowed (wash sales) {}",
+            fmt::group(t.str("disallowed"))
+        ));
     }
     ui.secondary(d.str("note"));
 }
@@ -982,9 +1331,21 @@ fn wash_tip(r: &Value) -> String {
     let reps: Vec<String> = r
         .list("replacements")
         .iter()
-        .map(|x| format!("{} {} shares of {} ({})", fmt::date(x.str("date")), x.str("quantity"), x.str("symbol"), x.str("account")))
+        .map(|x| {
+            format!(
+                "{} {} shares of {} ({})",
+                fmt::date(x.str("date")),
+                x.str("quantity"),
+                x.str("symbol"),
+                x.str("account")
+            )
+        })
         .collect();
-    format!("Replacement purchase: {}\n{}", reps.join("; "), r.str("note"))
+    format!(
+        "Replacement purchase: {}\n{}",
+        reps.join("; "),
+        r.str("note")
+    )
 }
 
 /// A return measure: the percent with "not annualised" as a suffix, or "n/a"
@@ -1004,17 +1365,34 @@ fn performance(ui: &mut Ui, width: i32, d: &Value) {
     let series = d.list("series");
     let labels: Vec<String> = series
         .first()
-        .map(|s| s.list("points").iter().map(|p| fmt::date(p.str("date"))).collect())
+        .map(|s| {
+            s.list("points")
+                .iter()
+                .map(|p| fmt::date(p.str("date")))
+                .collect()
+        })
         .unwrap_or_default();
     let lines: Vec<(&str, Vec<Decimal>)> = series
         .iter()
-        .map(|s| (s.str("name"), s.list("points").iter().map(|p| dec(p.str("value"))).collect()))
+        .map(|s| {
+            (
+                s.str("name"),
+                s.list("points")
+                    .iter()
+                    .map(|p| dec(p.str("value")))
+                    .collect(),
+            )
+        })
         .collect();
     let desc = format!(
         "Value chart: {}",
         series
             .iter()
-            .map(|s| format!("{} ending at {}", s.str("name"), fmt::group(s.list("points").last().map_or("0.00", |p| p.str("value")))))
+            .map(|s| format!(
+                "{} ending at {}",
+                s.str("name"),
+                fmt::group(s.list("points").last().map_or("0.00", |p| p.str("value")))
+            ))
             .collect::<Vec<_>>()
             .join("; ")
     );
@@ -1028,7 +1406,14 @@ fn performance(ui: &mut Ui, width: i32, d: &Value) {
             name.push_str(" (valued at cost)");
         }
         let mut row = vec![Cell::Text(name)];
-        for k in ["start_value", "net_flows", "income", "fees", "end_value", "gain"] {
+        for k in [
+            "start_value",
+            "net_flows",
+            "income",
+            "fees",
+            "end_value",
+            "gain",
+        ] {
             row.push(Cell::Num(r.str(k).to_owned()));
         }
         row.push(measure(r.at("mwr")));
@@ -1038,7 +1423,17 @@ fn performance(ui: &mut Ui, width: i32, d: &Value) {
     grid(
         ui,
         "",
-        &["Name", "Start value", "Net flows", "Income", "Fees", "End value", "Gain", "Money-weighted", "Time-weighted"],
+        &[
+            "Name",
+            "Start value",
+            "Net flows",
+            "Income",
+            "Fees",
+            "End value",
+            "Gain",
+            "Money-weighted",
+            "Time-weighted",
+        ],
         1,
         rows,
     );
@@ -1047,7 +1442,11 @@ fn performance(ui: &mut Ui, width: i32, d: &Value) {
 }
 
 fn investment_income(ui: &mut Ui, d: &Value) {
-    let labels: Vec<String> = d.list("periods").iter().map(|p| p.str("label").to_owned()).collect();
+    let labels: Vec<String> = d
+        .list("periods")
+        .iter()
+        .map(|p| p.str("label").to_owned())
+        .collect();
     let rows: Vec<Row> = d
         .list("rows")
         .iter()
@@ -1076,17 +1475,29 @@ fn simple_table(ui: &mut Ui, d: &Value, rows_key: &str, cols: &[(&str, &str)]) {
         .iter()
         .enumerate()
         .map(|(i, (_, k))| {
-            i > 0 && !k.ends_with("date") && *k != "date" && list.iter().any(|r| match r.at(k) {
-                Value::String(s) => numeric(s),
-                Value::Number(_) => true,
-                _ => false,
-            })
+            i > 0
+                && !k.ends_with("date")
+                && *k != "date"
+                && list.iter().any(|r| match r.at(k) {
+                    Value::String(s) => numeric(s),
+                    Value::Number(_) => true,
+                    _ => false,
+                })
         })
         .collect();
     let columns: Vec<Column> = cols
         .iter()
         .zip(&numeric_col)
-        .map(|((t, _), n)| if *n { col_num(t) } else { Column { weight: 2, ..col(t) } })
+        .map(|((t, _), n)| {
+            if *n {
+                col_num(t)
+            } else {
+                Column {
+                    weight: 2,
+                    ..col(t)
+                }
+            }
+        })
         .collect();
     ui.table("", columns, |ui| {
         for (n, r) in list.iter().enumerate() {
@@ -1122,7 +1533,10 @@ fn simple_table(ui: &mut Ui, d: &Value, rows_key: &str, cols: &[(&str, &str)]) {
 
 fn aging(ui: &mut Ui, d: &Value, who: &str, key: &str, name_key: &str, with_detail: bool) {
     let buckets: Vec<String> = strs(d.at("columns"));
-    let mut cols = vec![Column { weight: 3, ..col(who) }];
+    let mut cols = vec![Column {
+        weight: 3,
+        ..col(who)
+    }];
     for b in &buckets {
         cols.push(col_num(b));
     }
@@ -1142,7 +1556,11 @@ fn aging(ui: &mut Ui, d: &Value, who: &str, key: &str, name_key: &str, with_deta
             let detail_key = if with_detail { "invoices" } else { "bills" };
             for (m, i) in r.list(detail_key).iter().enumerate() {
                 ui.table_row(&format!("{key}:{n}:{m}"), false, false, |ui| {
-                    ui.label(format!("{} due {}", i.str("number"), fmt::date(i.str("due_date"))));
+                    ui.label(format!(
+                        "{} due {}",
+                        i.str("number"),
+                        fmt::date(i.str("due_date"))
+                    ));
                     for c in &buckets {
                         if i.str("bucket") == c {
                             num(ui, i.str("balance"), false);
@@ -1168,7 +1586,10 @@ fn aging(ui: &mut Ui, d: &Value, who: &str, key: &str, name_key: &str, with_deta
         });
     });
     if with_detail {
-        ui.label(format!("Accounts receivable balance {}", fmt::group(d.str("ar_balance"))));
+        ui.label(format!(
+            "Accounts receivable balance {}",
+            fmt::group(d.str("ar_balance"))
+        ));
         if d.at("balanced").as_bool() == Some(false) {
             ui.error_text(format!(
                 "The aging differs from the accounts receivable balance by {} (entries made outside invoices and payments).",
@@ -1176,7 +1597,10 @@ fn aging(ui: &mut Ui, d: &Value, who: &str, key: &str, name_key: &str, with_deta
             ));
         }
     } else {
-        ui.label(format!("Accounts payable balance {}", fmt::group(d.str("ap_balance"))));
+        ui.label(format!(
+            "Accounts payable balance {}",
+            fmt::group(d.str("ap_balance"))
+        ));
         if d.at("balanced").as_bool() == Some(false) {
             ui.error_text(format!(
                 "The aging differs from the accounts payable balance by {} (entries made outside bills and payments).",
@@ -1188,7 +1612,16 @@ fn aging(ui: &mut Ui, d: &Value, who: &str, key: &str, name_key: &str, with_deta
 
 /// A two-column statement: name and amount, headings bold, entries indented.
 fn statement(ui: &mut Ui, lines: &[(String, String, i32, bool)]) {
-    let cols = vec![Column { weight: 3, ..col("") }, Column { width: 150, ..col_num("") }];
+    let cols = vec![
+        Column {
+            weight: 3,
+            ..col("")
+        },
+        Column {
+            width: 150,
+            ..col_num("")
+        },
+    ];
     ui.table("", cols, |ui| {
         for (n, (name, v, indent, strong)) in lines.iter().enumerate() {
             ui.table_row(&format!("line:{n}"), false, false, |ui| {
@@ -1212,20 +1645,38 @@ fn balance_sheet(ui: &mut Ui, d: &Value) {
     let mut lines = Vec::new();
     for (title, key, total, total_label) in [
         ("Assets", "assets", "total_assets", "Total assets"),
-        ("Liabilities", "liabilities", "total_liabilities", "Total liabilities"),
+        (
+            "Liabilities",
+            "liabilities",
+            "total_liabilities",
+            "Total liabilities",
+        ),
         ("Equity", "equity", "total_equity", "Total equity"),
     ] {
         lines.push((title.to_owned(), String::new(), 0, true));
         for r in d.list(key) {
             let level = i32::try_from(r.at("level").as_u64().unwrap_or(0)).unwrap_or(0) + 1;
-            lines.push((r.str("name").to_owned(), r.str("balance").to_owned(), level, false));
+            lines.push((
+                r.str("name").to_owned(),
+                r.str("balance").to_owned(),
+                level,
+                false,
+            ));
         }
         lines.push((total_label.to_owned(), d.str(total).to_owned(), 0, true));
     }
-    lines.push(("Total liabilities and equity".to_owned(), d.str("total_liabilities_and_equity").to_owned(), 0, true));
+    lines.push((
+        "Total liabilities and equity".to_owned(),
+        d.str("total_liabilities_and_equity").to_owned(),
+        0,
+        true,
+    ));
     statement(ui, &lines);
     if d.at("balanced").as_bool() == Some(false) {
-        ui.error_text(format!("Assets differ from liabilities and equity by {}.", fmt::group(d.str("difference"))));
+        ui.error_text(format!(
+            "Assets differ from liabilities and equity by {}.",
+            fmt::group(d.str("difference"))
+        ));
     }
 }
 
@@ -1245,7 +1696,13 @@ fn labels_of(v: &Value) -> Vec<String> {
 }
 
 fn plain_row(name: &str, cells: Vec<String>, total: Option<String>, kind: Kind) -> Row {
-    Row { name: name.to_owned(), indent: u64::from(kind == Kind::Plain), cells, total, kind }
+    Row {
+        name: name.to_owned(),
+        indent: u64::from(kind == Kind::Plain),
+        cells,
+        total,
+        kind,
+    }
 }
 
 fn heading(name: &str) -> Row {
@@ -1259,7 +1716,12 @@ fn profit_loss(ui: &mut Ui, d: &Value) {
         let title = sec.str("name");
         rows.push(heading(title));
         for r in sec.list("rows") {
-            rows.push(plain_row(r.str("name"), strs(r.at("amounts")), Some(r.str("total").to_owned()), Kind::Plain));
+            rows.push(plain_row(
+                r.str("name"),
+                strs(r.at("amounts")),
+                Some(r.str("total").to_owned()),
+                Kind::Plain,
+            ));
         }
         rows.push(plain_row(
             &format!("Total {}", title.to_lowercase()),
@@ -1269,7 +1731,12 @@ fn profit_loss(ui: &mut Ui, d: &Value) {
         ));
     }
     let net = d.at("net_income");
-    rows.push(plain_row("Net income", strs(net.at("amounts")), Some(net.str("total").to_owned()), Kind::Total));
+    rows.push(plain_row(
+        "Net income",
+        strs(net.at("amounts")),
+        Some(net.str("total").to_owned()),
+        Kind::Total,
+    ));
     period_table::show(ui, "profit-loss", "Account", &labels, &rows, Some("Total"));
 }
 
@@ -1287,21 +1754,46 @@ fn activities(ui: &mut Ui, d: &Value) {
         rows.push(three(r.str("name"), r.at("amounts"), Kind::Plain));
     }
     rows.push(three("Total revenue", d.at("total_revenue"), Kind::Total));
-    rows.push(three("Net assets released from restrictions", d.at("released"), Kind::Total));
+    rows.push(three(
+        "Net assets released from restrictions",
+        d.at("released"),
+        Kind::Total,
+    ));
     rows.push(heading("Expenses"));
     for r in d.list("expenses") {
         rows.push(three(r.str("name"), r.at("amounts"), Kind::Plain));
     }
     rows.push(three("Total expenses", d.at("total_expenses"), Kind::Total));
-    if strs(d.at("other_changes")).iter().any(|v| dec(v) != Decimal::ZERO) {
+    if strs(d.at("other_changes"))
+        .iter()
+        .any(|v| dec(v) != Decimal::ZERO)
+    {
         rows.push(three("Other changes", d.at("other_changes"), Kind::Total));
     }
-    rows.push(three("Change in net assets", d.at("change_in_net_assets"), Kind::Total));
-    rows.push(three("Net assets, beginning of period", d.at("net_assets_beginning"), Kind::Total));
-    rows.push(three("Net assets, end of period", d.at("net_assets_end"), Kind::Total));
+    rows.push(three(
+        "Change in net assets",
+        d.at("change_in_net_assets"),
+        Kind::Total,
+    ));
+    rows.push(three(
+        "Net assets, beginning of period",
+        d.at("net_assets_beginning"),
+        Kind::Total,
+    ));
+    rows.push(three(
+        "Net assets, end of period",
+        d.at("net_assets_end"),
+        Kind::Total,
+    ));
     period_table::show(ui, "activities", "", &labels, &rows, Some(&total_title));
     let c = strs(d.at("change_in_net_assets"));
-    ui.caption(format!("Change in net assets {}", c.iter().map(|v| fmt::group(v)).collect::<Vec<_>>().join(" / ")));
+    ui.caption(format!(
+        "Change in net assets {}",
+        c.iter()
+            .map(|v| fmt::group(v))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    ));
 }
 
 fn balance_by_fund(ui: &mut Ui, d: &Value) {
@@ -1309,16 +1801,43 @@ fn balance_by_fund(ui: &mut Ui, d: &Value) {
     let mut rows = Vec::new();
     for (title, key, totals, all) in [
         ("Assets", "assets", "total_assets", "total_assets_all"),
-        ("Liabilities", "liabilities", "total_liabilities", "total_liabilities_all"),
+        (
+            "Liabilities",
+            "liabilities",
+            "total_liabilities",
+            "total_liabilities_all",
+        ),
     ] {
         rows.push(heading(title));
         for r in d.list(key) {
-            rows.push(plain_row(r.str("name"), strs(r.at("amounts")), Some(r.str("total").to_owned()), Kind::Plain));
+            rows.push(plain_row(
+                r.str("name"),
+                strs(r.at("amounts")),
+                Some(r.str("total").to_owned()),
+                Kind::Plain,
+            ));
         }
-        rows.push(plain_row(&format!("Total {}", title.to_lowercase()), strs(d.at(totals)), Some(d.str(all).to_owned()), Kind::Total));
+        rows.push(plain_row(
+            &format!("Total {}", title.to_lowercase()),
+            strs(d.at(totals)),
+            Some(d.str(all).to_owned()),
+            Kind::Total,
+        ));
     }
-    rows.push(plain_row("Net assets", strs(d.at("net_assets")), Some(d.str("total_net_assets").to_owned()), Kind::Total));
-    period_table::show(ui, "balance-by-fund", "Account", &labels, &rows, Some("Total"));
+    rows.push(plain_row(
+        "Net assets",
+        strs(d.at("net_assets")),
+        Some(d.str("total_net_assets").to_owned()),
+        Kind::Total,
+    ));
+    period_table::show(
+        ui,
+        "balance-by-fund",
+        "Account",
+        &labels,
+        &rows,
+        Some("Total"),
+    );
     if d.at("balanced").as_bool() == Some(false) {
         ui.error_text("Assets less liabilities differ from net assets.");
     }
@@ -1326,7 +1845,9 @@ fn balance_by_fund(ui: &mut Ui, d: &Value) {
 
 fn financial_position(ui: &mut Ui, d: &Value) {
     let mut lines: Vec<(String, String, i32, bool)> = Vec::new();
-    let mut push = |name: &str, v: &str, strong: bool| lines.push((name.to_owned(), v.to_owned(), i32::from(!strong), strong));
+    let mut push = |name: &str, v: &str, strong: bool| {
+        lines.push((name.to_owned(), v.to_owned(), i32::from(!strong), strong))
+    };
     push("Assets", "", true);
     for r in d.list("assets") {
         push(r.str("name"), r.str("balance"), false);
@@ -1341,7 +1862,11 @@ fn financial_position(ui: &mut Ui, d: &Value) {
     for r in d.list("without_donor_restrictions") {
         push(r.str("name"), r.str("net_assets"), false);
     }
-    push("Total without donor restrictions", d.str("total_without"), true);
+    push(
+        "Total without donor restrictions",
+        d.str("total_without"),
+        true,
+    );
     push("Net assets with donor restrictions", "", true);
     for r in d.list("with_donor_restrictions") {
         let name = if r.at("overspent").as_bool() == Some(true) {
@@ -1353,10 +1878,17 @@ fn financial_position(ui: &mut Ui, d: &Value) {
     }
     push("Total with donor restrictions", d.str("total_with"), true);
     push("Total net assets", d.str("total_net_assets"), true);
-    push("Total liabilities and net assets", d.str("total_liabilities_and_net_assets"), true);
+    push(
+        "Total liabilities and net assets",
+        d.str("total_liabilities_and_net_assets"),
+        true,
+    );
     statement(ui, &lines);
     if d.at("balanced").as_bool() == Some(false) {
-        ui.error_text(format!("Assets differ from liabilities and net assets by {}.", fmt::group(d.str("difference"))));
+        ui.error_text(format!(
+            "Assets differ from liabilities and net assets by {}.",
+            fmt::group(d.str("difference"))
+        ));
     }
 }
 
@@ -1364,8 +1896,18 @@ fn functional(ui: &mut Ui, d: &Value) {
     let labels = labels_of(d.at("columns"));
     let mut rows = Vec::new();
     for r in d.list("rows") {
-        rows.push(plain_row(r.str("name"), strs(r.at("amounts")), Some(r.str("total").to_owned()), Kind::Plain));
+        rows.push(plain_row(
+            r.str("name"),
+            strs(r.at("amounts")),
+            Some(r.str("total").to_owned()),
+            Kind::Plain,
+        ));
     }
-    rows.push(plain_row("Total expenses", strs(d.at("totals")), Some(d.str("total").to_owned()), Kind::Total));
+    rows.push(plain_row(
+        "Total expenses",
+        strs(d.at("totals")),
+        Some(d.str("total").to_owned()),
+        Kind::Total,
+    ));
     period_table::show(ui, "functional", "Expense", &labels, &rows, Some("Total"));
 }

@@ -17,7 +17,10 @@ fn choose(h: &mut H, combo: &str, option: &str) {
 fn retype(h: &mut H, label: &str, text: &str) {
     h.get_by_label(label).focus();
     h.run();
-    h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, mk_views::testing::Key::A);
+    h.key_press_modifiers(
+        mk_views::testing::Modifiers::COMMAND,
+        mk_views::testing::Key::A,
+    );
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();

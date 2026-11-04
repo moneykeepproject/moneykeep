@@ -68,7 +68,9 @@ pub enum Role {
 
 fn role_of_tag(tag: &str) -> Role {
     match tag {
-        "button" | "iconbutton" | "toggle" | "menu" | "tile" | "disclosure" | "light" => Role::Button,
+        "button" | "iconbutton" | "toggle" | "menu" | "tile" | "disclosure" | "light" => {
+            Role::Button
+        }
         "input" => Role::TextInput,
         "password" => Role::PasswordInput,
         "multiline" => Role::MultilineTextInput,
@@ -101,7 +103,14 @@ fn role_of_tag(tag: &str) -> Role {
 fn role_fits(want: Role, have: Role) -> bool {
     want == have
         || (want == Role::Button
-            && matches!(have, Role::MenuItem | Role::MenuItemCheckBox | Role::ListBoxOption | Role::Row | Role::ListItem))
+            && matches!(
+                have,
+                Role::MenuItem
+                    | Role::MenuItemCheckBox
+                    | Role::ListBoxOption
+                    | Role::Row
+                    | Role::ListItem
+            ))
 }
 
 fn role_of_slint(r: Option<i_slint_backend_testing::AccessibleRole>) -> Role {
@@ -547,8 +556,17 @@ impl Harness {
             .into_iter()
             .filter_map(|n| {
                 // Icon buttons and rail tabs draw a picture, not text.
-                if matches!(n.tag.as_str(), "iconbutton" | "icontab" | "railtab" | "toggle") {
-                    return Some(Shape { kind: "image", text: n.label.clone(), rect: n.rect, size: 14.0, elided: false });
+                if matches!(
+                    n.tag.as_str(),
+                    "iconbutton" | "icontab" | "railtab" | "toggle"
+                ) {
+                    return Some(Shape {
+                        kind: "image",
+                        text: n.label.clone(),
+                        rect: n.rect,
+                        size: 14.0,
+                        elided: false,
+                    });
                 }
                 let kind = match n.role {
                     Role::Image => "image",
@@ -569,7 +587,9 @@ impl Harness {
                 };
                 // A text named for its row shows its words as its value.
                 let drawn = if n.role == Role::Label {
-                    n.el.accessible_value().map(|v| v.to_string()).filter(|v| !v.is_empty())
+                    n.el.accessible_value()
+                        .map(|v| v.to_string())
+                        .filter(|v| !v.is_empty())
                 } else {
                     None
                 };
@@ -597,10 +617,21 @@ impl Harness {
                 }
                 let p = el.absolute_position();
                 let sz = el.size();
-                let rect = Rect { min: pos2(p.x, p.y), max: pos2(p.x + sz.width, p.y + sz.height) };
+                let rect = Rect {
+                    min: pos2(p.x, p.y),
+                    max: pos2(p.x + sz.width, p.y + sz.height),
+                };
                 let c = rect.center();
-                let counted = shapes.iter().any(|s| s.text == label && s.rect.expand(1.0).contains(c));
-                (!counted && sz.width > 1.0).then(|| Shape { kind: "text", text: label, rect, size: 14.0, elided: false })
+                let counted = shapes
+                    .iter()
+                    .any(|s| s.text == label && s.rect.expand(1.0).contains(c));
+                (!counted && sz.width > 1.0).then(|| Shape {
+                    kind: "text",
+                    text: label,
+                    rect,
+                    size: 14.0,
+                    elided: false,
+                })
             })
             .collect();
         shapes.extend(inner);
@@ -726,10 +757,19 @@ impl Harness {
         let Some(item) = focused else {
             return;
         };
-        let target = self.nodes().into_iter().find(|n| n.item == item).map(|n| (n.el.clone(), n.value().unwrap_or_default()));
+        let target = self
+            .nodes()
+            .into_iter()
+            .find(|n| n.item == item)
+            .map(|n| (n.el.clone(), n.value().unwrap_or_default()));
         if let Some((el, cur)) = target {
-            let all = self.select_all.take().is_some_and(|s| s == item) || self.views.app().is_all_selected(&item);
-            let new = if all { text.to_owned() } else { format!("{cur}{text}") };
+            let all = self.select_all.take().is_some_and(|s| s == item)
+                || self.views.app().is_all_selected(&item);
+            let new = if all {
+                text.to_owned()
+            } else {
+                format!("{cur}{text}")
+            };
             el.set_accessible_value(new);
         }
     }
@@ -939,19 +979,35 @@ impl Harness {
         // A dialog is modal: what is behind it is out of reach (as a screen reader
         // treats a modal dialog), except the menus and tooltips over it and the
         // floating calculator.
-        let top_dialog = out.iter().filter(|f| f.tag == "dialog").last().map(|f| (f.rect, f.item.clone()));
+        let top_dialog = out
+            .iter()
+            .filter(|f| f.tag == "dialog")
+            .last()
+            .map(|f| (f.rect, f.item.clone()));
         out.retain(|f| f.tag != "dialog");
         if let Some((d, top_id)) = top_dialog {
             // The controls of a dialog under the top one are behind it even where
             // the top one covers them.
             let under = |f: &Found| {
-                f.item.starts_with("dialog:") && !top_id.is_empty() && !f.item.starts_with(top_id.as_str())
+                f.item.starts_with("dialog:")
+                    && !top_id.is_empty()
+                    && !f.item.starts_with(top_id.as_str())
             };
             for f in &mut out {
-                f.behind = under(f) || !(d.expand(1.0).contains_rect(f.rect)
-                    || matches!(f.tag.as_str(), "menuitem" | "menucheck" | "option" | "suggestion" | "tooltip" | "titlebar" | "guide")
-                    || f.item.starts_with("calc/")
-                    || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect)));
+                f.behind = under(f)
+                    || !(d.expand(1.0).contains_rect(f.rect)
+                        || matches!(
+                            f.tag.as_str(),
+                            "menuitem"
+                                | "menucheck"
+                                | "option"
+                                | "suggestion"
+                                | "tooltip"
+                                | "titlebar"
+                                | "guide"
+                        )
+                        || f.item.starts_with("calc/")
+                        || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect)));
             }
         }
         out
@@ -960,7 +1016,11 @@ impl Harness {
     fn matching(&self, label: &str, contains: bool, role: Option<Role>) -> Vec<Node<'_>> {
         let found = |h: &Harness| -> bool {
             h.nodes().iter().any(|n| {
-                let ok = if contains { n.label.contains(label) } else { n.label == label };
+                let ok = if contains {
+                    n.label.contains(label)
+                } else {
+                    n.label == label
+                };
                 ok && role.is_none_or(|r| role_fits(r, n.role))
             })
         };
@@ -982,7 +1042,10 @@ impl Harness {
             .collect();
         // No name matches: the words a text or link draws, when it is named for
         // its row or target ("Show transactions for Salary" draws "Salary").
-        let v = if v.is_empty() && !contains && role.is_none_or(|r| matches!(r, Role::Label | Role::Link)) {
+        let v = if v.is_empty()
+            && !contains
+            && role.is_none_or(|r| matches!(r, Role::Label | Role::Link))
+        {
             self.nodes()
                 .into_iter()
                 .filter(|n| {
@@ -998,7 +1061,11 @@ impl Harness {
             self.texts_behind()
                 .into_iter()
                 .filter(|n| {
-                    let ok = if contains { n.label.contains(label) } else { n.label == label };
+                    let ok = if contains {
+                        n.label.contains(label)
+                    } else {
+                        n.label == label
+                    };
                     ok && role.is_none_or(|r| role_fits(r, n.role))
                 })
                 .collect()
@@ -1029,7 +1096,10 @@ impl Harness {
         }
         // A chart's axis label repeats a name the page shows as text (the chart
         // itself is described as a whole): the page's text is the match.
-        if v.len() > 1 && v.iter().any(|n| n.tag == "chartlabel") && v.iter().any(|n| n.tag != "chartlabel") {
+        if v.len() > 1
+            && v.iter().any(|n| n.tag == "chartlabel")
+            && v.iter().any(|n| n.tag != "chartlabel")
+        {
             return v.into_iter().filter(|n| n.tag != "chartlabel").collect();
         }
         v
@@ -1045,7 +1115,10 @@ impl Harness {
             .filter(|n| n.role == Role::ScrollBar)
             .map(|n| {
                 let max = n.el.accessible_value_maximum().unwrap_or(0.0);
-                let now = n.el.accessible_value().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                let now =
+                    n.el.accessible_value()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.0);
                 (n.el.clone(), max, now)
             })
             .collect();
@@ -1154,7 +1227,9 @@ impl Harness {
         self.matching(label, false, Some(role)).into_iter()
     }
     pub fn query_all_by_role(&self, role: Role) -> impl Iterator<Item = Node<'_>> {
-        self.nodes().into_iter().filter(move |n| role_fits(role, n.role))
+        self.nodes()
+            .into_iter()
+            .filter(move |n| role_fits(role, n.role))
     }
     #[track_caller]
     pub fn get_by_role(&self, role: Role) -> Node<'_> {
@@ -1217,9 +1292,9 @@ impl Node<'_> {
         match self.role {
             Role::Label | Role::Heading => Some(self.label.clone()),
             // AccessKit's platform layer reads a password field as bullets.
-            Role::PasswordInput => Some(
-                "•".repeat(self.el.accessible_value().map_or(0, |s| s.chars().count())),
-            ),
+            Role::PasswordInput => {
+                Some("•".repeat(self.el.accessible_value().map_or(0, |s| s.chars().count())))
+            }
             Role::TextInput | Role::MultilineTextInput => Some(
                 self.el
                     .accessible_value()
@@ -1280,7 +1355,8 @@ impl Node<'_> {
     }
     /// What opens from the element: a menu for menu buttons and drop-downs.
     pub fn has_popup(&self) -> Option<HasPopup> {
-        (self.tag == "menu" || self.el.accessible_expandable() == Some(true)).then_some(HasPopup::Menu)
+        (self.tag == "menu" || self.el.accessible_expandable() == Some(true))
+            .then_some(HasPopup::Menu)
     }
     pub fn is_expanded(&self) -> bool {
         self.el.accessible_expanded() == Some(true)
@@ -1305,13 +1381,21 @@ impl Node<'_> {
             // cell opens its row).
             // A rail tab is clicked with the pointer too (the pane then closes a
             // while after the pointer leaves it).
-            _ if self.tag == "railtab" || (self.role == Role::Label && (!self.tag.is_empty() || self.item.is_empty())) => {
+            _ if self.tag == "railtab"
+                || (self.role == Role::Label && (!self.tag.is_empty() || self.item.is_empty())) =>
+            {
                 let c = self.rect.center();
                 let w = self.harness.window();
                 let p = LogicalPosition::new(c.x, c.y);
                 w.dispatch_event(WindowEvent::PointerMoved { position: p });
-                w.dispatch_event(WindowEvent::PointerPressed { position: p, button: PointerEventButton::Left });
-                w.dispatch_event(WindowEvent::PointerReleased { position: p, button: PointerEventButton::Left });
+                w.dispatch_event(WindowEvent::PointerPressed {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
+                w.dispatch_event(WindowEvent::PointerReleased {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
             }
             _ => self.el.invoke_accessible_default_action(),
         }
@@ -1351,7 +1435,11 @@ impl Node<'_> {
         let selected = self.harness.select_all.take();
         let replace = (selected.is_some() && selected.as_deref() == Some(self.item.as_str()))
             || (!self.item.is_empty() && self.harness.views.app().is_all_selected(&self.item));
-        let cur = self.el.accessible_value().map(|v| v.to_string()).unwrap_or_default();
+        let cur = self
+            .el
+            .accessible_value()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let new = if replace {
             text.to_owned()
         } else {
@@ -1388,12 +1476,20 @@ impl Node<'_> {
             .harness
             .nodes()
             .into_iter()
-            .filter(|n| n.role == Role::ScrollBar && n.rect.width() > n.rect.height() && n.rect.min.y >= me.min.y)
+            .filter(|n| {
+                n.role == Role::ScrollBar
+                    && n.rect.width() > n.rect.height()
+                    && n.rect.min.y >= me.min.y
+            })
             .min_by(|a, b| (a.rect.min.y - me.max.y).total_cmp(&(b.rect.min.y - me.max.y)));
         let Some(bar) = bar else {
             return;
         };
-        let now = bar.el.accessible_value().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        let now = bar
+            .el
+            .accessible_value()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.0);
         let shift = if me.max.x > bar.rect.max.x {
             me.max.x - bar.rect.max.x + 8.0
         } else if me.min.x < bar.rect.min.x {
@@ -1402,7 +1498,8 @@ impl Node<'_> {
             0.0
         };
         if shift != 0.0 {
-            bar.el.set_accessible_value(format!("{}", (now + shift).max(0.0)));
+            bar.el
+                .set_accessible_value(format!("{}", (now + shift).max(0.0)));
             self.harness.settle();
         }
     }
@@ -1450,8 +1547,14 @@ impl PhoneNode {
                 let p = LogicalPosition::new(c.x, c.y);
                 let win = w.window();
                 win.dispatch_event(WindowEvent::PointerMoved { position: p });
-                win.dispatch_event(WindowEvent::PointerPressed { position: p, button: PointerEventButton::Left });
-                win.dispatch_event(WindowEvent::PointerReleased { position: p, button: PointerEventButton::Left });
+                win.dispatch_event(WindowEvent::PointerPressed {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
+                win.dispatch_event(WindowEvent::PointerReleased {
+                    position: p,
+                    button: PointerEventButton::Left,
+                });
             }
             return;
         }
@@ -1464,7 +1567,9 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
     pub fn new(app: A, width: f32, height: f32) -> Self {
         init();
         let view = crate::phone::PhoneView::new(app).expect("the testing backend creates windows");
-        view.window().window().set_size(slint::LogicalSize::new(width, height));
+        view.window()
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
         view.show().expect("the testing backend shows windows");
         let mut h = PhoneHarness { view, step_ms: 250 };
         h.run_steps(2);
@@ -1480,7 +1585,9 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(self.step_ms));
         self.view.tick();
         slint::platform::update_timers_and_animations();
-        let _ = ElementQuery::from_root(self.view.window()).match_descendants().find_all();
+        let _ = ElementQuery::from_root(self.view.window())
+            .match_descendants()
+            .find_all();
         slint::platform::update_timers_and_animations();
     }
 
@@ -1504,15 +1611,26 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
             .find_all()
             .into_iter()
             .filter(|el| {
-                let key = format!("{:?}/{:?}/{:?}", el.accessible_id(), el.absolute_position(), el.size());
+                let key = format!(
+                    "{:?}/{:?}/{:?}",
+                    el.accessible_id(),
+                    el.absolute_position(),
+                    el.size()
+                );
                 seen.insert(key)
             })
             .map(|el| {
                 let p = el.absolute_position();
                 let sz = el.size();
                 PhoneNode {
-                    label: el.accessible_label().map(|s| s.to_string()).unwrap_or_default(),
-                    rect: Rect { min: pos2(p.x, p.y), max: pos2(p.x + sz.width, p.y + sz.height) },
+                    label: el
+                        .accessible_label()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
+                    rect: Rect {
+                        min: pos2(p.x, p.y),
+                        max: pos2(p.x + sz.width, p.y + sz.height),
+                    },
                     el,
                     window: weak.clone(),
                 }
@@ -1521,19 +1639,29 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
     }
 
     pub fn query_all_by_label(&self, label: &str) -> impl Iterator<Item = PhoneNode> {
-        self.nodes().into_iter().filter(move |n| n.label == label).collect::<Vec<_>>().into_iter()
+        self.nodes()
+            .into_iter()
+            .filter(move |n| n.label == label)
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     pub fn query_all_by_label_contains(&self, part: &str) -> impl Iterator<Item = PhoneNode> {
         let part = part.to_owned();
-        self.nodes().into_iter().filter(move |n| n.label.contains(&part)).collect::<Vec<_>>().into_iter()
+        self.nodes()
+            .into_iter()
+            .filter(move |n| n.label.contains(&part))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     /// The one element named `label` (a control wins over a text naming it).
     pub fn query_by_label(&self, label: &str) -> Option<PhoneNode> {
         let mut v: Vec<PhoneNode> = self.query_all_by_label(label).collect();
         if v.len() > 1 {
-            v.retain(|n| n.el.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Text));
+            v.retain(|n| {
+                n.el.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Text)
+            });
         }
         v.into_iter().next()
     }
@@ -1543,7 +1671,10 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
         self.query_by_label(label).unwrap_or_else(|| {
             panic!(
                 "No element named {label:?}; names: {:?}",
-                self.nodes().iter().map(|n| n.label.clone()).collect::<Vec<_>>()
+                self.nodes()
+                    .iter()
+                    .map(|n| n.label.clone())
+                    .collect::<Vec<_>>()
             )
         })
     }

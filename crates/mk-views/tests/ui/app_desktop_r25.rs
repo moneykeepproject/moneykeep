@@ -9,10 +9,10 @@
 )]
 
 use crate::common::*;
-use mk_views::testing::{Role, Toggled};
-use mk_views::testing::{Key, Modifiers, Pos2, pos2, vec2};
 use mk_ui::ctl::App;
 use mk_ui::{UserConfig, View};
+use mk_views::testing::{Key, Modifiers, Pos2, pos2, vec2};
+use mk_views::testing::{Role, Toggled};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -186,7 +186,8 @@ fn app_desktop_at149_icon_buttons_with_names_and_tooltips() {
 fn app_desktop_at150_gear_opens_settings_and_ctrl_comma() {
     let (mut h, _b) = harness_with_chart();
     // No "Settings" text item: the only control named Settings is the gear.
-    let named: Vec<mk_views::testing::Rect> = h.query_all_by_label("Settings").map(|n| n.rect()).collect();
+    let named: Vec<mk_views::testing::Rect> =
+        h.query_all_by_label("Settings").map(|n| n.rect()).collect();
     assert_eq!(named.len(), 1, "{named:?}");
     assert!((named[0].width() - named[0].height()).abs() < 1.0);
     assert!(!toggled(&gear(&h)));

@@ -80,7 +80,9 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
             ui.tip("Reconcile this account");
         }
         if let View::Register { account } = app.view.clone()
-            && ui.icon_button("sym-reconcile", "Reconcile…", false).clicked()
+            && ui
+                .icon_button("sym-reconcile", "Reconcile…", false)
+                .clicked()
         {
             app.navigate(View::Reconcile { account });
         }
@@ -106,7 +108,14 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
         // The phone capture light (revision 29).
         if let Some(v) = super::capture::top_light(app) {
             ui.tip(super::capture_setup::tooltip(&v));
-            if ui.light(super::util::Json::str(&v, "state"), 18, super::util::Json::str(&v, "accessible_name")).clicked() {
+            if ui
+                .light(
+                    super::util::Json::str(&v, "state"),
+                    18,
+                    super::util::Json::str(&v, "accessible_name"),
+                )
+                .clicked()
+            {
                 app.config.settings_section = "Phone capture".to_owned();
                 app.emit(crate::AppEvent::ConfigChanged);
                 app.navigate(View::Settings);
@@ -290,4 +299,3 @@ fn choose_account(app: &mut App, ui: &mut Ui, reconcile: bool) {
         }
     });
 }
-

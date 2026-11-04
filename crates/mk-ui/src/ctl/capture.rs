@@ -87,7 +87,9 @@ fn module_on(app: &mut App) -> bool {
 }
 
 pub(crate) fn settings_json(app: &mut App) -> Value {
-    app.backend.invoke("capture.settings", json!({})).unwrap_or(Value::Null)
+    app.backend
+        .invoke("capture.settings", json!({}))
+        .unwrap_or(Value::Null)
 }
 
 pub(crate) fn busy(app: &App, kind: Kind) -> bool {
@@ -124,7 +126,10 @@ pub(crate) fn has_jobs(app: &App) -> bool {
 
 fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
     match (kind, out) {
-        (Kind::Check | Kind::Plan | Kind::Apply | Kind::QrCode | Kind::Status { dialog: true }, out) => {
+        (
+            Kind::Check | Kind::Plan | Kind::Apply | Kind::QrCode | Kind::Status { dialog: true },
+            out,
+        ) => {
             super::capture_setup::finished(app, kind, out);
         }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
@@ -157,7 +162,10 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         (Kind::Test, Ok(v)) => {
             let n = v.at("devices").as_u64().unwrap_or(0);
             let s = if n == 1 { "" } else { "s" };
-            app.capture.status = Some((true, format!("Connected to the capture server ({n} paired phone{s}).")));
+            app.capture.status = Some((
+                true,
+                format!("Connected to the capture server ({n} paired phone{s})."),
+            ));
         }
         (Kind::Pair, Ok(v)) => {
             let secs = v.at("expires_in").as_i64().unwrap_or(600);
@@ -206,8 +214,15 @@ fn collected(app: &mut App, report: bool, v: &Value) {
         let mut text = match (e, r) {
             (0, 0) => "Nothing new from your phone.".to_owned(),
             (e, 0) => format!("{e} expense{} from your phone collected.", plural(e)),
-            (0, r) => format!("{r} receipt{} from your phone added to the inbox.", plural(r)),
-            (e, r) => format!("{e} expense{} and {r} receipt{} from your phone collected.", plural(e), plural(r)),
+            (0, r) => format!(
+                "{r} receipt{} from your phone added to the inbox.",
+                plural(r)
+            ),
+            (e, r) => format!(
+                "{e} expense{} and {r} receipt{} from your phone collected.",
+                plural(e),
+                plural(r)
+            ),
         };
         if !warning.is_empty() {
             text.push(' ');
@@ -242,11 +257,19 @@ pub(crate) fn scheduled(app: &mut App) {
         }
     }
     if app.capture.set_up
-        && app.capture.last_status.is_none_or(|t| crate::layout::elapsed(now, t, STATUS_EVERY))
+        && app
+            .capture
+            .last_status
+            .is_none_or(|t| crate::layout::elapsed(now, t, STATUS_EVERY))
         && !busy(app, Kind::Status { dialog: false })
     {
         app.capture.last_status = Some(now);
-        start(app, "capture.status", json!({}), Kind::Status { dialog: false });
+        start(
+            app,
+            "capture.status",
+            json!({}),
+            Kind::Status { dialog: false },
+        );
     }
     let minutes = app
         .backend
@@ -260,13 +283,20 @@ pub(crate) fn scheduled(app: &mut App) {
         })
         .unwrap_or(15)
         .clamp(5, 240);
-    let due = app
-        .capture
-        .last_collect
-        .is_none_or(|t| crate::layout::elapsed(now, t, crate::layout::secs_f64(minutes.saturating_mul(60))));
-    if due && !busy(app, Kind::Collect { report: false }) && !busy(app, Kind::Collect { report: true }) {
+    let due = app.capture.last_collect.is_none_or(|t| {
+        crate::layout::elapsed(now, t, crate::layout::secs_f64(minutes.saturating_mul(60)))
+    });
+    if due
+        && !busy(app, Kind::Collect { report: false })
+        && !busy(app, Kind::Collect { report: true })
+    {
         app.capture.last_collect = Some(now);
-        start(app, "capture.collect", json!({"scheduled": true}), Kind::Collect { report: false });
+        start(
+            app,
+            "capture.collect",
+            json!({"scheduled": true}),
+            Kind::Collect { report: false },
+        );
         return;
     }
     // Lists: debounced one minute after a change in the book.
@@ -402,10 +432,22 @@ fn phones(app: &mut App, ui: &mut Ui, configured: bool) {
             ui.secondary("No phones are paired.");
         } else {
             let cols = vec![
-                Column { weight: 2, ..col("Name") },
-                Column { width: 120, ..col("Paired") },
-                Column { width: 120, ..col("Last seen") },
-                Column { width: 120, ..col("") },
+                Column {
+                    weight: 2,
+                    ..col("Name")
+                },
+                Column {
+                    width: 120,
+                    ..col("Paired")
+                },
+                Column {
+                    width: 120,
+                    ..col("Last seen")
+                },
+                Column {
+                    width: 120,
+                    ..col("")
+                },
             ];
             ui.table("", cols, |ui| {
                 for d in &devices {
@@ -432,7 +474,10 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
     ui.card("Collecting", |ui| {
         let mut auto = s.at("auto_collect").as_bool().unwrap_or(true);
         if ui.checkbox(&mut auto, "Collect automatically").changed()
-            && let Err(e) = app.run("module.set_setting", json!({"key": "capture.auto_collect", "value": auto}))
+            && let Err(e) = app.run(
+                "module.set_setting",
+                json!({"key": "capture.auto_collect", "value": auto}),
+            )
         {
             app.notify_error(&e);
         }
@@ -441,10 +486,16 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
             s.at("collect_minutes").as_i64().unwrap_or(15)
         ));
         ui.row(|ui| {
-            let collecting = busy(app, Kind::Collect { report: true }) || busy(app, Kind::Collect { report: false });
+            let collecting = busy(app, Kind::Collect { report: true })
+                || busy(app, Kind::Collect { report: false });
             ui.enabled(configured && !collecting);
             if ui.button("Collect now").clicked() {
-                start(app, "capture.collect", json!({}), Kind::Collect { report: true });
+                start(
+                    app,
+                    "capture.collect",
+                    json!({}),
+                    Kind::Collect { report: true },
+                );
             }
             if collecting {
                 ui.progress("Collecting", -1);
@@ -452,7 +503,10 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
             }
         });
         if let Some(at) = s.at("last_collect_at").as_str() {
-            ui.secondary(format!("Last collected: {}", crate::fmt::date(at.get(..10).unwrap_or(at))));
+            ui.secondary(format!(
+                "Last collected: {}",
+                crate::fmt::date(at.get(..10).unwrap_or(at))
+            ));
         }
     });
 }
@@ -580,7 +634,12 @@ fn update_dialog(app: &mut App, ui: &mut Ui) {
     });
     if go {
         app.capture.confirm_update = false;
-        start(app, "capture.update_server", json!({"force": true}), Kind::Update);
+        start(
+            app,
+            "capture.update_server",
+            json!({"force": true}),
+            Kind::Update,
+        );
     } else if cancel {
         app.capture.confirm_update = false;
     }
@@ -616,7 +675,11 @@ fn remove_dialog(app: &mut App, ui: &mut Ui) {
     });
     if go {
         let token = std::mem::take(&mut app.capture.remove_token);
-        let args = if token.trim().is_empty() { json!({}) } else { json!({"token": token.trim()}) };
+        let args = if token.trim().is_empty() {
+            json!({})
+        } else {
+            json!({"token": token.trim()})
+        };
         start(app, "capture.setup_remove", args, Kind::Remove);
         app.capture.confirm_remove = None;
     } else if cancel {
@@ -635,7 +698,11 @@ fn epoch_date(secs: Option<i64>) -> String {
 
 /// The code with a space after its fourth character.
 pub(crate) fn spaced(code: &str) -> String {
-    format!("{} {}", code.get(..4).unwrap_or(code), code.get(4..).unwrap_or(""))
+    format!(
+        "{} {}",
+        code.get(..4).unwrap_or(code),
+        code.get(4..).unwrap_or("")
+    )
 }
 
 /// The pairing code pop-up, the revoke confirmation, the setup dialog and the
@@ -703,7 +770,12 @@ fn revoke_dialog(app: &mut App, ui: &mut Ui) {
         });
     });
     if go {
-        start(app, "capture.revoke_device", json!({"device": id}), Kind::Revoke);
+        start(
+            app,
+            "capture.revoke_device",
+            json!({"device": id}),
+            Kind::Revoke,
+        );
     } else if !cancel {
         app.capture.confirm_revoke = Some((id, name));
     }

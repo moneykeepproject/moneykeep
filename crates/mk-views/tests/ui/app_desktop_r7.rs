@@ -4,11 +4,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common::*;
-use mk_views::testing::Key;
-use mk_views::testing::Harness;
-use mk_ui::theme::{Density, Theme};
 use mk_ui::ctl::App;
+use mk_ui::theme::{Density, Theme};
 use mk_ui::{AppEvent, FontBytes, FontInfo, FontProvider, UserConfig};
+use mk_views::testing::Harness;
+use mk_views::testing::Key;
 use serde_json::json;
 
 type H = Harness;
@@ -106,11 +106,7 @@ fn app_desktop_at52_text_size_persists_and_follows_shortcuts() {
     app.set_font_provider(Box::new(TestFonts::standard()));
     let mut h = harness(app);
     h.run();
-    assert!(
-        (h.zoom() - 1.5).abs() < 1e-6,
-        "zoom {}",
-        h.zoom()
-    );
+    assert!((h.zoom() - 1.5).abs() < 1e-6, "zoom {}", h.zoom());
     h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, Key::Plus);
     h.run();
     assert_eq!(h.state().text_size(), 175);

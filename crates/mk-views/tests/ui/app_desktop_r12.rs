@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common::*;
+use mk_ui::AppEvent;
 use mk_views::testing::Role;
-use mk_ui::{AppEvent};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;

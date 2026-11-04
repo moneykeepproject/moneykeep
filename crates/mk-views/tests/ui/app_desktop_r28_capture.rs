@@ -9,9 +9,9 @@ use crate::common::*;
 use mk_capture_api::{ExpenseFields, NewExpense};
 use mk_commands::Session;
 use mk_commands::connect::{Connector, MemorySecrets};
-use mk_views::testing::Role;
+use mk_ui::UserConfig;
 use mk_ui::ctl::App;
-use mk_ui::{UserConfig};
+use mk_views::testing::Role;
 use moneykeep_server::testing::{LocalServer, call};
 use serde_json::{Value, json};
 

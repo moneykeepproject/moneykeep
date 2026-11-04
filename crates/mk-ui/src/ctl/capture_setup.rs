@@ -113,7 +113,12 @@ pub(crate) fn open(app: &mut App, step: Option<usize>) {
         d.address = setup.str("address").to_owned();
     }
     if d.emails.is_empty() {
-        d.emails = setup.list("emails").iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        d.emails = setup
+            .list("emails")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     if let Some(sub) = d.address.split('.').next().filter(|x| !x.is_empty()) {
         d.subdomain = sub.to_owned();
@@ -124,7 +129,11 @@ pub(crate) fn open(app: &mut App, step: Option<usize>) {
     }
     if let Some(s) = step {
         // A change needs a token: ask for one when none is stored.
-        d.step = if setup.at("has_cloudflare_token").as_bool() == Some(true) || d.check.is_some() { s } else { 1 };
+        d.step = if setup.at("has_cloudflare_token").as_bool() == Some(true) || d.check.is_some() {
+            s
+        } else {
+            1
+        };
         d.finished = None;
     }
     d.error = None;
@@ -161,7 +170,13 @@ pub(crate) fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiEr
                 d.tunnel = t.str("id").to_owned();
             }
             if d.lan.is_empty() {
-                d.lan = v.at("host").list("lan_addresses").first().and_then(Value::as_str).unwrap_or("").to_owned();
+                d.lan = v
+                    .at("host")
+                    .list("lan_addresses")
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
             }
             d.check = Some(v);
         }
@@ -180,7 +195,12 @@ pub(crate) fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiEr
             d.step = 5;
             app.generation += 1;
             app.capture.status_gen = 0;
-            start(app, "capture.status", json!({}), Kind::Status { dialog: true });
+            start(
+                app,
+                "capture.status",
+                json!({}),
+                Kind::Status { dialog: true },
+            );
         }
         (Kind::Status { dialog: true }, Ok(v)) => {
             if matches!(v.str("state"), "green" | "yellow") {
@@ -214,7 +234,11 @@ fn step_ready(d: &SetupDialog) -> bool {
 }
 
 fn emails(text: &str) -> Vec<String> {
-    text.split([',', ';', ' ', '\n']).map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).collect()
+    text.split([',', ';', ' ', '\n'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn plan_args(d: &SetupDialog) -> Value {
@@ -233,7 +257,12 @@ fn plan_args(d: &SetupDialog) -> Value {
 fn entered(app: &mut App, step: usize) {
     match step {
         5 if !busy(app, Kind::Status { dialog: true }) => {
-            start(app, "capture.status", json!({}), Kind::Status { dialog: true });
+            start(
+                app,
+                "capture.status",
+                json!({}),
+                Kind::Status { dialog: true },
+            );
         }
         6 if app.capture.setup.pair.is_none() && !busy(app, Kind::QrCode) => {
             start(app, "capture.pair_code", json!({}), Kind::QrCode);
@@ -256,9 +285,14 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
             let d = &app.capture.setup;
             for (i, name) in STEPS.iter().enumerate() {
                 let selected = d.step == i;
-                let reachable = i <= d.step || d.done.get(i.saturating_sub(1)).copied().unwrap_or(true);
+                let reachable =
+                    i <= d.step || d.done.get(i.saturating_sub(1)).copied().unwrap_or(true);
                 let done = d.is_done(i);
-                ui.named(format!("Step {}: {name}{}", i + 1, if done { ", done" } else { "" }));
+                ui.named(format!(
+                    "Step {}: {name}{}",
+                    i + 1,
+                    if done { ", done" } else { "" }
+                ));
                 ui.enabled(reachable);
                 if done {
                     ui.icon("check");
@@ -304,7 +338,20 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
             if details.is_empty() {
                 ui.secondary("No Cloudflare calls yet.");
             }
-            let cols = vec![Column { width: 80, ..col("Method") }, Column { weight: 3, ..col("Path") }, Column { weight: 1, ..col("Result") }];
+            let cols = vec![
+                Column {
+                    width: 80,
+                    ..col("Method")
+                },
+                Column {
+                    weight: 3,
+                    ..col("Path")
+                },
+                Column {
+                    weight: 1,
+                    ..col("Result")
+                },
+            ];
             ui.table("", cols, |ui| {
                 for (i, d) in details.iter().enumerate() {
                     ui.table_row(&format!("call{i}"), false, false, |ui| {
@@ -362,15 +409,25 @@ fn before_you_start(app: &mut App, ui: &mut Ui) {
             app.notify("The permission list was copied.");
         }
         if ui.button("Open Cloudflare token page").clicked() {
-            app.emit(AppEvent::OpenLink { url: TOKEN_PAGE.to_owned() });
+            app.emit(AppEvent::OpenLink {
+                url: TOKEN_PAGE.to_owned(),
+            });
         }
     });
 }
 
 fn connect(app: &mut App, ui: &mut Ui) {
-    let stored = settings_json(app).at("setup").at("has_cloudflare_token").as_bool() == Some(true);
+    let stored = settings_json(app)
+        .at("setup")
+        .at("has_cloudflare_token")
+        .as_bool()
+        == Some(true);
     ui.label("Paste the API token you created:");
-    let hint = if stored { "A token is stored — paste a new one to replace it" } else { "Cloudflare API token" };
+    let hint = if stored {
+        "A token is stored — paste a new one to replace it"
+    } else {
+        "Cloudflare API token"
+    };
     ui.row(|ui| {
         ui.width(380).hint(hint);
         ui.password("Cloudflare API token", &mut app.capture.setup.token);
@@ -381,7 +438,11 @@ fn connect(app: &mut App, ui: &mut Ui) {
         ui.enabled(can);
         if ui.primary("Check token").clicked() {
             let t = app.capture.setup.token.trim().to_owned();
-            let args = if t.is_empty() { json!({}) } else { json!({"token": t}) };
+            let args = if t.is_empty() {
+                json!({})
+            } else {
+                json!({"token": t})
+            };
             app.capture.setup.error = None;
             start(app, "capture.setup_check_token", args, Kind::Check);
         }
@@ -397,7 +458,10 @@ fn connect(app: &mut App, ui: &mut Ui) {
         ui.form(label, |ui| {
             if list.len() > 1 {
                 let names: Vec<String> = list.iter().map(|a| a.str("name").to_owned()).collect();
-                let mut idx = list.iter().position(|a| a.str("id") == current.str("id")).unwrap_or(usize::MAX);
+                let mut idx = list
+                    .iter()
+                    .position(|a| a.str("id") == current.str("id"))
+                    .unwrap_or(usize::MAX);
                 ui.width(260);
                 if ui.combo(label, &mut idx, &names).changed() {
                     return list.get(idx).map(|a| a.str("id").to_owned());
@@ -415,7 +479,12 @@ fn connect(app: &mut App, ui: &mut Ui) {
         (acc, zone)
     });
     if let Some(acc) = acc.0 {
-        start(app, "capture.setup_check_token", json!({"account": acc}), Kind::Check);
+        start(
+            app,
+            "capture.setup_check_token",
+            json!({"account": acc}),
+            Kind::Check,
+        );
     }
     if let Some(zone) = acc.1 {
         start(
@@ -443,7 +512,12 @@ fn connect(app: &mut App, ui: &mut Ui) {
 }
 
 fn zone_name(app: &App) -> String {
-    app.capture.setup.check.as_ref().map(|c| c.at("zone").str("name").to_owned()).unwrap_or_default()
+    app.capture
+        .setup
+        .check
+        .as_ref()
+        .map(|c| c.at("zone").str("name").to_owned())
+        .unwrap_or_default()
 }
 
 fn address(app: &mut App, ui: &mut Ui) {
@@ -470,10 +544,19 @@ fn address(app: &mut App, ui: &mut Ui) {
 }
 
 fn tunnel(app: &mut App, ui: &mut Ui) {
-    let tunnels: Vec<Value> =
-        app.capture.setup.check.as_ref().map(|c| c.list("tunnels").to_vec()).unwrap_or_default();
+    let tunnels: Vec<Value> = app
+        .capture
+        .setup
+        .check
+        .as_ref()
+        .map(|c| c.list("tunnels").to_vec())
+        .unwrap_or_default();
     let d = &mut app.capture.setup;
-    ui.radio(&mut d.tunnel, String::new(), "Create a new tunnel on this computer");
+    ui.radio(
+        &mut d.tunnel,
+        String::new(),
+        "Create a new tunnel on this computer",
+    );
     for t in &tunnels {
         let label = format!("Add to my existing tunnel {}", t.str("name"));
         ui.radio(&mut d.tunnel, t.str("id").to_owned(), &label);
@@ -481,7 +564,11 @@ fn tunnel(app: &mut App, ui: &mut Ui) {
     if !d.tunnel.is_empty() {
         ui.label("Where does that tunnel run?");
         ui.radio(&mut d.device, "this".to_owned(), "This computer");
-        ui.radio(&mut d.device, "lan".to_owned(), "Another device on my network (e.g. a router or server)");
+        ui.radio(
+            &mut d.device,
+            "lan".to_owned(),
+            "Another device on my network (e.g. a router or server)",
+        );
         if d.device == "lan" {
             ui.form("This computer's network address", |ui| {
                 ui.width(160);
@@ -508,7 +595,11 @@ fn install(app: &mut App, ui: &mut Ui) {
     let working = busy(app, Kind::Apply);
     let installed = app.capture.setup.is_done(4);
     ui.row(|ui| {
-        let label = if app.capture.setup.error.is_some() { "Try again" } else { "Install" };
+        let label = if app.capture.setup.error.is_some() {
+            "Try again"
+        } else {
+            "Install"
+        };
         ui.enabled(!working && problems.is_empty() && !installed);
         if ui.primary(label).clicked() {
             app.capture.setup.error = None;
@@ -546,7 +637,12 @@ fn check(app: &mut App, ui: &mut Ui) {
     ui.row(|ui| {
         ui.enabled(!working);
         if ui.primary("Check now").clicked() {
-            start(app, "capture.status", json!({}), Kind::Status { dialog: true });
+            start(
+                app,
+                "capture.status",
+                json!({}),
+                Kind::Status { dialog: true },
+            );
         }
         if working {
             ui.progress("Checking", -1);
@@ -566,7 +662,9 @@ fn pair(app: &mut App, ui: &mut Ui) {
                     let w = i32::try_from(pic.width).unwrap_or(200);
                     ui.picture(&format!("QR code for {url}"), pic, w);
                 }
-                None => ui.error_text("The QR code could not be made; type the code below instead."),
+                None => {
+                    ui.error_text("The QR code could not be made; type the code below instead.")
+                }
             }
             ui.named(format!("Pairing code {code}"));
             ui.mono();
@@ -596,7 +694,10 @@ fn pair(app: &mut App, ui: &mut Ui) {
 fn finish(app: &mut App, ui: &mut Ui) {
     match app.capture.setup.finished {
         None => {
-            ui.label(format!("Phone capture is set up at https://{}.", app.capture.setup.address));
+            ui.label(format!(
+                "Phone capture is set up at https://{}.",
+                app.capture.setup.address
+            ));
             ui.checkbox(&mut app.capture.setup.delete_token, DELETE_TOKEN);
             ui.secondary(
                 "Unticked, MoneyKeep keeps the token for later changes (address, emails, removing phone capture).",
@@ -615,7 +716,9 @@ fn finish(app: &mut App, ui: &mut Ui) {
             if erased {
                 ui.label("MoneyKeep erased its copy of the Cloudflare token. Revoke it at Cloudflare too:");
                 if ui.link("Open Cloudflare token page").clicked() {
-                    app.emit(AppEvent::OpenLink { url: TOKEN_PAGE.to_owned() });
+                    app.emit(AppEvent::OpenLink {
+                        url: TOKEN_PAGE.to_owned(),
+                    });
                 }
             } else {
                 ui.label("The Cloudflare token stays in MoneyKeep's secrets for later changes.");
@@ -633,7 +736,12 @@ fn when(secs: i64, offset: i64) -> String {
     let local = secs.saturating_add(offset);
     let day = local.div_euclid(86_400);
     let rem = local.rem_euclid(86_400);
-    format!("{} {:02}:{:02}", crate::fmt::date(&mk_capture_api::format_date(day)), rem / 3600, (rem % 3600) / 60)
+    format!(
+        "{} {:02}:{:02}",
+        crate::fmt::date(&mk_capture_api::format_date(day)),
+        rem / 3600,
+        (rem % 3600) / 60
+    )
 }
 
 /// The light's tooltip: the state, other problems, last phone activity, items
@@ -646,7 +754,9 @@ pub(crate) fn tooltip(v: &Value) -> String {
     let offset = v.at("utc_offset_secs").as_i64().unwrap_or(0);
     match v.at("last_activity").as_i64() {
         Some(t) => lines.push(format!("Last phone activity: {}", when(t, offset))),
-        None if v.at("local_ok").as_bool() == Some(true) => lines.push("Last phone activity: none yet".into()),
+        None if v.at("local_ok").as_bool() == Some(true) => {
+            lines.push("Last phone activity: none yet".into())
+        }
         None => {}
     }
     if let Some(n) = v.at("waiting").as_u64() {
@@ -705,7 +815,11 @@ fn qr_picture(app: &mut App, text: &str) -> Option<Rc<Picture>> {
             }
         }
         let w = u32::try_from(side).ok()?;
-        Some(Rc::new(Picture { width: w, height: w, rgba }))
+        Some(Rc::new(Picture {
+            width: w,
+            height: w,
+            rgba,
+        }))
     });
     app.capture.setup.qr = Some((text.to_owned(), pic.clone()));
     pic
@@ -729,7 +843,11 @@ mod tests {
         let mut img = rqrr::PreparedImage::prepare_from_greyscale(px, px, |x, y| {
             let (mx, my) = (x / scale, y / scale);
             let inside = mx >= quiet && my >= quiet && mx < size + quiet && my < size + quiet;
-            if inside && cells[(my - quiet) * size + (mx - quiet)] { 0 } else { 255 }
+            if inside && cells[(my - quiet) * size + (mx - quiet)] {
+                0
+            } else {
+                255
+            }
         });
         let grids = img.detect_grids();
         assert_eq!(grids.len(), 1);
@@ -742,7 +860,14 @@ mod tests {
         let v = json!({"text": "Phone capture is working", "problems": [], "last_activity": 86_400 + 3600,
                        "waiting": 2, "checked_at": 86_400 + 7200, "utc_offset_secs": 0, "local_ok": true});
         let t = tooltip(&v);
-        assert!(t.starts_with("Phone capture is working\nLast phone activity: "), "{t}");
-        assert!(t.contains("01:00") && t.contains("Waiting to be collected: 2") && t.contains("Last checked: "));
+        assert!(
+            t.starts_with("Phone capture is working\nLast phone activity: "),
+            "{t}"
+        );
+        assert!(
+            t.contains("01:00")
+                && t.contains("Waiting to be collected: 2")
+                && t.contains("Last checked: ")
+        );
     }
 }

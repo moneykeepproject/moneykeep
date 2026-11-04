@@ -7,9 +7,9 @@ use mk_commands::Session;
 use mk_commands::connect::{Connector, Fetcher, MemorySecrets};
 use mk_commands::ofx_conn::FakeOfx;
 use mk_commands::snap_conn::FakeSnaptrade;
-use mk_views::testing::Role;
+use mk_ui::UserConfig;
 use mk_ui::ctl::App;
-use mk_ui::{UserConfig};
+use mk_views::testing::Role;
 use serde_json::{Value, json};
 
 type H = mk_views::testing::Harness;

@@ -34,17 +34,36 @@ pub(crate) const TERMS: [(&str, Option<i64>); 6] = [
     ("Net 60", Some(60)),
 ];
 
-const METHODS: [(&str, &str); 5] =
-    [("check", "Check"), ("cash", "Cash"), ("card", "Card"), ("bank_transfer", "Bank transfer"), ("other", "Other")];
+const METHODS: [(&str, &str); 5] = [
+    ("check", "Check"),
+    ("cash", "Cash"),
+    ("card", "Card"),
+    ("bank_transfer", "Bank transfer"),
+    ("other", "Other"),
+];
 
-const STATUSES: [(&str, &str); 6] =
-    [("", "All"), ("draft", "Draft"), ("open", "Open"), ("partial", "Partly paid"), ("paid", "Paid"), ("void", "Void")];
+const STATUSES: [(&str, &str); 6] = [
+    ("", "All"),
+    ("draft", "Draft"),
+    ("open", "Open"),
+    ("partial", "Partly paid"),
+    ("paid", "Paid"),
+    ("void", "Void"),
+];
 
-const ESTIMATE_STATUSES: [(&str, &str); 4] =
-    [("draft", "Draft"), ("sent", "Sent"), ("accepted", "Accepted"), ("declined", "Declined")];
+const ESTIMATE_STATUSES: [(&str, &str); 4] = [
+    ("draft", "Draft"),
+    ("sent", "Sent"),
+    ("accepted", "Accepted"),
+    ("declined", "Declined"),
+];
 
-const ITEM_KINDS: [(&str, &str); 4] =
-    [("service", "Service"), ("product", "Product"), ("other_charge", "Other charge"), ("discount", "Discount")];
+const ITEM_KINDS: [(&str, &str); 4] = [
+    ("service", "Service"),
+    ("product", "Product"),
+    ("other_charge", "Other charge"),
+    ("discount", "Discount"),
+];
 
 /// One line of the editor as typed.
 #[derive(Debug, Clone, Default)]
@@ -232,7 +251,10 @@ pub(crate) fn terms_index(v: &Value) -> usize {
         "net" => v.at("days").as_i64(),
         _ => None,
     };
-    TERMS.iter().position(|t| days.is_some() && t.1 == days).unwrap_or(0)
+    TERMS
+        .iter()
+        .position(|t| days.is_some() && t.1 == days)
+        .unwrap_or(0)
 }
 
 /// An amount cell (number font, right-aligned, the exact value as a tip).
@@ -316,13 +338,22 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
         .list("lines")
         .iter()
         .map(|x| {
-            let what = if x.str("item").is_empty() { x.str("account") } else { x.str("item") };
+            let what = if x.str("item").is_empty() {
+                x.str("account")
+            } else {
+                x.str("item")
+            };
             let what = l
                 .items
                 .iter()
                 .find(|i| i.str("id") == what)
                 .map(|i| i.str("name").to_owned())
-                .or_else(|| l.accounts.iter().find(|a| a.str("id") == what).map(|a| a.str("full_name").to_owned()))
+                .or_else(|| {
+                    l.accounts
+                        .iter()
+                        .find(|a| a.str("id") == what)
+                        .map(|a| a.str("full_name").to_owned())
+                })
                 .unwrap_or_else(|| what.to_owned());
             LineDraft {
                 subtotal: x.at("subtotal").as_bool() == Some(true),
@@ -337,7 +368,12 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
         })
         .collect();
     let tax = match d.at("tax_rate").as_str() {
-        Some(id) => l.rates.iter().find(|r| r.str("id") == id).map(|r| r.str("name").to_owned()).unwrap_or_default(),
+        Some(id) => l
+            .rates
+            .iter()
+            .find(|r| r.str("id") == id)
+            .map(|r| r.str("name").to_owned())
+            .unwrap_or_default(),
         None => "-".into(),
     };
     app.sales.editor = Some(Editor {
@@ -369,7 +405,13 @@ fn invoices_tab(app: &mut App, ui: &mut Ui) {
         }
         let l: Vec<&str> = STATUSES.iter().map(|s| s.1).collect();
         choice(ui, "Status filter", &mut app.sales.status_filter, &l);
-        pick(ui, "Customer filter", &mut app.sales.customer_filter, &customers, Some("All customers"));
+        pick(
+            ui,
+            "Customer filter",
+            &mut app.sales.customer_filter,
+            &customers,
+            Some("All customers"),
+        );
         ui.checkbox(&mut app.sales.overdue_only, "Overdue only");
         if statements {
             if ui.button("Statements…").clicked() {
@@ -391,13 +433,34 @@ fn invoices_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let cols = vec![
-        Column { width: 110, ..col("Number") },
-        Column { weight: 3, ..col("Customer") },
-        Column { width: 110, ..col("Date") },
-        Column { width: 110, ..col("Due") },
-        Column { width: 120, ..col_num("Total") },
-        Column { width: 120, ..col_num("Balance") },
-        Column { width: 190, ..col("Status") },
+        Column {
+            width: 110,
+            ..col("Number")
+        },
+        Column {
+            weight: 3,
+            ..col("Customer")
+        },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            width: 110,
+            ..col("Due")
+        },
+        Column {
+            width: 120,
+            ..col_num("Total")
+        },
+        Column {
+            width: 120,
+            ..col_num("Balance")
+        },
+        Column {
+            width: 190,
+            ..col("Status")
+        },
     ];
     let mut open = None;
     ui.table("", cols, |ui| {
@@ -437,12 +500,30 @@ fn estimates_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let cols = vec![
-        Column { width: 110, ..col("Number") },
-        Column { weight: 3, ..col("Customer") },
-        Column { width: 110, ..col("Date") },
-        Column { width: 110, ..col("Expires") },
-        Column { width: 120, ..col_num("Total") },
-        Column { width: 120, ..col("Status") },
+        Column {
+            width: 110,
+            ..col("Number")
+        },
+        Column {
+            weight: 3,
+            ..col("Customer")
+        },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            width: 110,
+            ..col("Expires")
+        },
+        Column {
+            width: 120,
+            ..col_num("Total")
+        },
+        Column {
+            width: 120,
+            ..col("Status")
+        },
     ];
     let mut open = None;
     ui.table("", cols, |ui| {
@@ -470,7 +551,10 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
             open_payment(app, "");
         }
         if ui.button("Make deposit…").clicked() {
-            app.sales.deposit = Some(DepositForm { date: fmt::date(&app.today()), ..DepositForm::default() });
+            app.sales.deposit = Some(DepositForm {
+                date: fmt::date(&app.today()),
+                ..DepositForm::default()
+            });
         }
     });
     let rows = array(app.read("payment.list", json!({})));
@@ -479,22 +563,49 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let cols = vec![
-        Column { width: 110, ..col("Date") },
-        Column { weight: 3, ..col("Customer") },
-        Column { width: 120, ..col("Method") },
-        Column { width: 120, ..col_num("Amount") },
-        Column { width: 120, ..col_num("Unapplied") },
-        Column { width: 100, ..col("Deposited") },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            weight: 3,
+            ..col("Customer")
+        },
+        Column {
+            width: 120,
+            ..col("Method")
+        },
+        Column {
+            width: 120,
+            ..col_num("Amount")
+        },
+        Column {
+            width: 120,
+            ..col_num("Unapplied")
+        },
+        Column {
+            width: 100,
+            ..col("Deposited")
+        },
     ];
     ui.table("", cols, |ui| {
         for (i, r) in rows.iter().enumerate() {
             ui.table_row(&format!("payment:{i}"), false, false, |ui| {
                 ui.label(fmt::date(r.str("date")));
                 cell(ui, r.str("customer_name"));
-                ui.label(METHODS.iter().find(|m| m.0 == r.str("method")).map_or("", |m| m.1));
+                ui.label(
+                    METHODS
+                        .iter()
+                        .find(|m| m.0 == r.str("method"))
+                        .map_or("", |m| m.1),
+                );
                 money(ui, r.str("amount"));
                 money(ui, r.str("unapplied"));
-                ui.label(if r.at("deposited").as_bool() == Some(true) { "Yes" } else { "Waiting" });
+                ui.label(if r.at("deposited").as_bool() == Some(true) {
+                    "Yes"
+                } else {
+                    "Waiting"
+                });
             });
         }
     });
@@ -506,17 +617,31 @@ fn customers_tab(app: &mut App, ui: &mut Ui) {
             app.sales.customer_form = Some(CustomerForm::default());
         }
     });
-    let balances = app.read("report.customer_balances", json!({"as_of": app.today()})).unwrap_or(Value::Null);
+    let balances = app
+        .read("report.customer_balances", json!({"as_of": app.today()}))
+        .unwrap_or(Value::Null);
     let customers = app.lists().customers.clone();
     if customers.is_empty() {
         ui.card("", |ui| ui.label("No customers yet."));
         return;
     }
     let cols = vec![
-        Column { weight: 3, ..col("Name") },
-        Column { width: 140, ..col_num("Open balance") },
-        Column { width: 120, ..col_num("Overdue") },
-        Column { width: 120, ..col_num("Credit") },
+        Column {
+            weight: 3,
+            ..col("Name")
+        },
+        Column {
+            width: 140,
+            ..col_num("Open balance")
+        },
+        Column {
+            width: 120,
+            ..col_num("Overdue")
+        },
+        Column {
+            width: 120,
+            ..col_num("Credit")
+        },
     ];
     let mut open = None;
     ui.table("", cols, |ui| {
@@ -537,7 +662,14 @@ fn customers_tab(app: &mut App, ui: &mut Ui) {
                     open = Some(c.str("id").to_owned());
                 }
                 money(ui, if b.is_null() { "0.00" } else { b.str("open") });
-                money(ui, if b.is_null() { "0.00" } else { b.str("overdue") });
+                money(
+                    ui,
+                    if b.is_null() {
+                        "0.00"
+                    } else {
+                        b.str("overdue")
+                    },
+                );
                 let credit = b.str("credits").trim_start_matches('-').to_owned();
                 money(ui, if credit.is_empty() { "0.00" } else { &credit });
             });
@@ -568,7 +700,11 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
             ("Phone", c.str("phone").to_owned()),
             (
                 "Billing address",
-                c.list("billing_address").iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                c.list("billing_address")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
             ),
             ("Terms", c.str("terms_label").to_owned()),
             (
@@ -608,7 +744,13 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
             });
         }
         let active = c.at("active").as_bool() != Some(false);
-        if ui.button(if active { "Make inactive" } else { "Make active" }).clicked()
+        if ui
+            .button(if active {
+                "Make inactive"
+            } else {
+                "Make active"
+            })
+            .clicked()
             && let Err(e) = app.run("party.set_active", json!({"party": id, "active": !active}))
         {
             app.notify_error(&e);
@@ -622,11 +764,26 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
     ));
     let mut open = None;
     let cols = vec![
-        Column { width: 110, ..col("Number") },
-        Column { width: 110, ..col("Date") },
-        Column { width: 110, ..col("Due") },
-        Column { width: 120, ..col_num("Balance") },
-        Column { weight: 1, ..col("Status") },
+        Column {
+            width: 110,
+            ..col("Number")
+        },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            width: 110,
+            ..col("Due")
+        },
+        Column {
+            width: 120,
+            ..col_num("Balance")
+        },
+        Column {
+            weight: 1,
+            ..col("Status")
+        },
     ];
     ui.table("Open invoices", cols, |ui| {
         for r in s.list("open_invoices") {
@@ -641,7 +798,20 @@ fn customer_view(app: &mut App, ui: &mut Ui, id: &str) {
             });
         }
     });
-    let cols = vec![Column { width: 110, ..col("Date") }, Column { width: 120, ..col_num("Amount") }, Column { weight: 1, ..col("") }];
+    let cols = vec![
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            width: 120,
+            ..col_num("Amount")
+        },
+        Column {
+            weight: 1,
+            ..col("")
+        },
+    ];
     ui.table("Payments", cols, |ui| {
         for (i, p) in s.list("payments").iter().enumerate() {
             ui.table_row(&format!("paid:{i}"), false, false, |ui| {
@@ -671,8 +841,17 @@ fn customer_form_from(app: &mut App, c: &Value) -> CustomerForm {
         contact: c.str("contact").to_owned(),
         email: c.str("email").to_owned(),
         phone: c.str("phone").to_owned(),
-        billing: c.list("billing_address").iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
-        terms: if c.at("terms").is_null() { 0 } else { terms_index(c.at("terms")) },
+        billing: c
+            .list("billing_address")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        terms: if c.at("terms").is_null() {
+            0
+        } else {
+            terms_index(c.at("terms"))
+        },
         tax,
         exempt: c.at("tax_exempt").as_bool() == Some(true),
         note: c.str("exemption_note").to_owned(),
@@ -694,11 +873,26 @@ fn items_tab(app: &mut App, ui: &mut Ui) {
         return;
     }
     let cols = vec![
-        Column { weight: 2, ..col("Name") },
-        Column { width: 120, ..col("Kind") },
-        Column { width: 110, ..col_num("Price") },
-        Column { weight: 2, ..col("Income account") },
-        Column { width: 80, ..col("Taxable") },
+        Column {
+            weight: 2,
+            ..col("Name")
+        },
+        Column {
+            width: 120,
+            ..col("Kind")
+        },
+        Column {
+            width: 110,
+            ..col_num("Price")
+        },
+        Column {
+            weight: 2,
+            ..col("Income account")
+        },
+        Column {
+            width: 80,
+            ..col("Taxable")
+        },
     ];
     let mut edit = None;
     ui.table("", cols, |ui| {
@@ -707,14 +901,23 @@ fn items_tab(app: &mut App, ui: &mut Ui) {
                 if ui.link(it.str("name")).clicked() {
                     edit = Some(it.clone());
                 }
-                ui.label(ITEM_KINDS.iter().find(|k| k.0 == it.str("kind")).map_or("", |k| k.1));
+                ui.label(
+                    ITEM_KINDS
+                        .iter()
+                        .find(|k| k.0 == it.str("kind"))
+                        .map_or("", |k| k.1),
+                );
                 if it.at("percent").as_bool() == Some(true) {
                     ui.amount(format!("{}%", it.str("price")));
                 } else {
                     money(ui, it.str("price"));
                 }
                 cell(ui, it.str("income_account_name"));
-                ui.label(if it.at("taxable").as_bool() == Some(true) { "Yes" } else { "No" });
+                ui.label(if it.at("taxable").as_bool() == Some(true) {
+                    "Yes"
+                } else {
+                    "No"
+                });
             });
         }
     });
@@ -722,7 +925,10 @@ fn items_tab(app: &mut App, ui: &mut Ui) {
         app.sales.item_form = Some(ItemForm {
             id: Some(it.str("id").to_owned()),
             name: it.str("name").to_owned(),
-            kind: ITEM_KINDS.iter().position(|k| k.0 == it.str("kind")).unwrap_or(0),
+            kind: ITEM_KINDS
+                .iter()
+                .position(|k| k.0 == it.str("kind"))
+                .unwrap_or(0),
             description: it.str("description").to_owned(),
             sku: it.str("sku").to_owned(),
             price: it.str("price").to_owned(),
@@ -740,15 +946,30 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
             app.sales.rate_form = Some(RateForm::default());
         }
         if ui.button("New group…").clicked() {
-            app.sales.rate_form = Some(RateForm { group: true, ..RateForm::default() });
+            app.sales.rate_form = Some(RateForm {
+                group: true,
+                ..RateForm::default()
+            });
         }
     });
     let rates = app.lists().rates.clone();
     let cols = vec![
-        Column { weight: 2, ..col("Name") },
-        Column { width: 100, ..col_num("Rate") },
-        Column { weight: 2, ..col("Agency") },
-        Column { weight: 2, ..col("Members") },
+        Column {
+            weight: 2,
+            ..col("Name")
+        },
+        Column {
+            width: 100,
+            ..col_num("Rate")
+        },
+        Column {
+            weight: 2,
+            ..col("Agency")
+        },
+        Column {
+            weight: 2,
+            ..col("Members")
+        },
     ];
     let mut edit = None;
     ui.table("", cols, |ui| {
@@ -759,7 +980,14 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
                 }
                 ui.amount(format!("{}%", r.str("rate")));
                 cell(ui, r.str("agency"));
-                cell(ui, r.list("members").iter().map(|m| m.str("name").to_owned()).collect::<Vec<_>>().join(" + "));
+                cell(
+                    ui,
+                    r.list("members")
+                        .iter()
+                        .map(|m| m.str("name").to_owned())
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                );
             });
         }
     });
@@ -770,17 +998,37 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
             name: r.str("name").to_owned(),
             rate: r.str("rate").to_owned(),
             agency: r.str("agency").to_owned(),
-            members: r.list("members").iter().map(|m| m.str("name").to_owned()).collect(),
+            members: r
+                .list("members")
+                .iter()
+                .map(|m| m.str("name").to_owned())
+                .collect(),
             error: None,
         });
     }
-    let liability =
-        app.read("report.sales_tax_liability", json!({"preset": "all", "today": app.today()})).unwrap_or(Value::Null);
+    let liability = app
+        .read(
+            "report.sales_tax_liability",
+            json!({"preset": "all", "today": app.today()}),
+        )
+        .unwrap_or(Value::Null);
     let cols = vec![
-        Column { weight: 2, ..col("Rate") },
-        Column { width: 120, ..col_num("Collected") },
-        Column { width: 120, ..col_num("Paid") },
-        Column { width: 120, ..col_num("Balance") },
+        Column {
+            weight: 2,
+            ..col("Rate")
+        },
+        Column {
+            width: 120,
+            ..col_num("Collected")
+        },
+        Column {
+            width: 120,
+            ..col_num("Paid")
+        },
+        Column {
+            width: 120,
+            ..col_num("Balance")
+        },
     ];
     ui.table("Sales tax owed", cols, |ui| {
         for (i, r) in liability.list("rates").iter().enumerate() {
@@ -798,9 +1046,19 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
                 .list("rates")
                 .iter()
                 .filter(|r| !fmt::is_zero(r.str("balance")) && !fmt::is_negative(r.str("balance")))
-                .map(|r| (r.str("rate").to_owned(), r.str("name").to_owned(), r.str("balance").to_owned()))
+                .map(|r| {
+                    (
+                        r.str("rate").to_owned(),
+                        r.str("name").to_owned(),
+                        r.str("balance").to_owned(),
+                    )
+                })
                 .collect();
-            app.sales.pay_tax = Some(PayTaxForm { date: fmt::date(&app.today()), amounts, ..PayTaxForm::default() });
+            app.sales.pay_tax = Some(PayTaxForm {
+                date: fmt::date(&app.today()),
+                amounts,
+                ..PayTaxForm::default()
+            });
         }
     });
 }
@@ -892,7 +1150,11 @@ fn editor(app: &mut App, ui: &mut Ui) {
         return;
     };
     refresh_preview(app, &mut e);
-    let title = if e.kind == "estimate" { "Estimate" } else { "Invoice" };
+    let title = if e.kind == "estimate" {
+        "Estimate"
+    } else {
+        "Invoice"
+    };
     let mut close = false;
     ui.row(|ui| {
         if ui.icon_button("back", "< Back", false).clicked() {
@@ -919,12 +1181,18 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 new_customer = true;
             }
         });
-        let hint = e.preview.as_ref().map(|p| p.str("number").to_owned()).unwrap_or_default();
+        let hint = e
+            .preview
+            .as_ref()
+            .map(|p| p.str("number").to_owned())
+            .unwrap_or_default();
         ui.form("Number", |ui| {
             ui.width(140).hint(hint);
             ui.field("Number", &mut e.number);
         });
-        ui.form("Date", |ui| super::register::date_field(ui, "Date", &mut e.date));
+        ui.form("Date", |ui| {
+            super::register::date_field(ui, "Date", &mut e.date)
+        });
         if e.kind == "invoice" {
             ui.form("Terms", |ui| {
                 let l: Vec<&str> = TERMS.iter().map(|t| t.0).collect();
@@ -934,7 +1202,10 @@ fn editor(app: &mut App, ui: &mut Ui) {
             ui.form("Status", |ui| {
                 if e.id.is_some() && e.status != "converted" {
                     let l: Vec<&str> = ESTIMATE_STATUSES.iter().map(|s| s.1).collect();
-                    let mut i = ESTIMATE_STATUSES.iter().position(|s| s.0 == e.status).unwrap_or(0);
+                    let mut i = ESTIMATE_STATUSES
+                        .iter()
+                        .position(|s| s.0 == e.status)
+                        .unwrap_or(0);
                     if choice(ui, "Estimate status", &mut i, &l) {
                         status_pick = ESTIMATE_STATUSES.get(i).map(|s| s.0);
                     }
@@ -943,11 +1214,21 @@ fn editor(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-        let label = if e.kind == "invoice" { "Due date" } else { "Valid until" };
+        let label = if e.kind == "invoice" {
+            "Due date"
+        } else {
+            "Valid until"
+        };
         let hint = e
             .preview
             .as_ref()
-            .map(|p| fmt::date(if e.kind == "invoice" { p.str("due_date") } else { p.str("expires") }))
+            .map(|p| {
+                fmt::date(if e.kind == "invoice" {
+                    p.str("due_date")
+                } else {
+                    p.str("expires")
+                })
+            })
             .unwrap_or_default();
         ui.form(label, |ui| {
             // An empty due date shows the computed one as its placeholder.
@@ -979,7 +1260,10 @@ fn editor(app: &mut App, ui: &mut Ui) {
         }
     });
     if let Some(s) = status_pick {
-        match app.run("estimate.set_status", json!({"estimate": e.id, "status": s})) {
+        match app.run(
+            "estimate.set_status",
+            json!({"estimate": e.id, "status": s}),
+        ) {
             Ok(v) => e.status = v.str("status").to_owned(),
             Err(err) => e.error = Some(err.display()),
         }
@@ -991,7 +1275,10 @@ fn editor(app: &mut App, ui: &mut Ui) {
         });
     }
     if new_customer {
-        app.sales.customer_form = Some(CustomerForm { for_editor: true, ..CustomerForm::default() });
+        app.sales.customer_form = Some(CustomerForm {
+            for_editor: true,
+            ..CustomerForm::default()
+        });
     }
     lines_grid(app, ui, &mut e);
     totals(ui, &e);
@@ -1029,17 +1316,43 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
         accounts_where(&l, |a| a.str("type") == "income")
     };
     let what = if items_on { "item" } else { "account" };
-    let computed: Vec<Value> = e.preview.as_ref().map(|p| p.at("totals").list("lines").to_vec()).unwrap_or_default();
+    let computed: Vec<Value> = e
+        .preview
+        .as_ref()
+        .map(|p| p.at("totals").list("lines").to_vec())
+        .unwrap_or_default();
     let mut remove = None;
     let mut swap = None;
     let cols = vec![
-        Column { weight: 3, ..col(if items_on { "Item" } else { "Account" }) },
-        Column { weight: 3, ..col("Description") },
-        Column { width: 64, ..col_num("Qty") },
-        Column { width: 90, ..col_num("Rate") },
-        Column { width: 100, ..col_num("Amount") },
-        Column { width: 64, align: Align::Center, ..col("Taxable") },
-        Column { width: 160, ..col("") },
+        Column {
+            weight: 3,
+            ..col(if items_on { "Item" } else { "Account" })
+        },
+        Column {
+            weight: 3,
+            ..col("Description")
+        },
+        Column {
+            width: 64,
+            ..col_num("Qty")
+        },
+        Column {
+            width: 90,
+            ..col_num("Rate")
+        },
+        Column {
+            width: 100,
+            ..col_num("Amount")
+        },
+        Column {
+            width: 64,
+            align: Align::Center,
+            ..col("Taxable")
+        },
+        Column {
+            width: 160,
+            ..col("")
+        },
     ];
     let n = e.lines.len();
     ui.table("Lines", cols, |ui| {
@@ -1063,7 +1376,9 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                     ui.field(&format!("Line {k} quantity"), &mut l.quantity);
                     ui.hint(c.str("rate")).align(Align::Right).mono();
                     ui.field(&format!("Line {k} rate"), &mut l.rate);
-                    ui.hint(fmt::group(c.str("amount"))).align(Align::Right).mono();
+                    ui.hint(fmt::group(c.str("amount")))
+                        .align(Align::Right)
+                        .mono();
                     ui.field(&format!("Line {k} amount"), &mut l.amount);
                     let mut taxable = l.taxable.unwrap_or(c.at("taxable").as_bool() == Some(true));
                     ui.tip("Taxable").named(format!("Line {k} taxable"));
@@ -1073,11 +1388,17 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                 }
                 ui.row(|ui| {
                     ui.enabled(i > 0).tip("Move up");
-                    if ui.icon_button("chevron-small", &format!("Move line {k} up"), false).clicked() {
+                    if ui
+                        .icon_button("chevron-small", &format!("Move line {k} up"), false)
+                        .clicked()
+                    {
                         swap = Some((i.saturating_sub(1), i));
                     }
                     ui.enabled(i + 1 < n).tip("Move down");
-                    if ui.icon_button("chevron-down", &format!("Move line {k} down"), false).clicked() {
+                    if ui
+                        .icon_button("chevron-down", &format!("Move line {k} down"), false)
+                        .clicked()
+                    {
                         swap = Some((i, i + 1));
                     }
                     ui.tip(format!("Remove line {k}"));
@@ -1102,7 +1423,10 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
             e.lines.push(LineDraft::default());
         }
         if ui.button("Add subtotal").clicked() {
-            e.lines.push(LineDraft { subtotal: true, ..LineDraft::default() });
+            e.lines.push(LineDraft {
+                subtotal: true,
+                ..LineDraft::default()
+            });
         }
     });
 }
@@ -1112,7 +1436,16 @@ fn totals(ui: &mut Ui, e: &Editor) {
         return;
     };
     let t = p.at("totals");
-    let cols = vec![Column { weight: 3, ..col("") }, Column { width: 140, ..col_num("") }];
+    let cols = vec![
+        Column {
+            weight: 3,
+            ..col("")
+        },
+        Column {
+            width: 140,
+            ..col_num("")
+        },
+    ];
     ui.table("", cols, |ui| {
         ui.table_row("Subtotal#totals", false, false, |ui| {
             ui.label("Subtotal");
@@ -1127,7 +1460,8 @@ fn totals(ui: &mut Ui, e: &Editor) {
         ui.table_row("Total#totals", false, false, |ui| {
             ui.bold();
             ui.label("Total");
-            ui.bold().named(format!("Total {}", fmt::group(t.str("total"))));
+            ui.bold()
+                .named(format!("Total {}", fmt::group(t.str("total"))));
             ui.amount(fmt::group(t.str("total")));
         });
     });
@@ -1161,7 +1495,8 @@ fn buttons(ui: &mut Ui, e: &Editor) -> Option<&'static str> {
                 if ui.button("PDF…").clicked() {
                     out = Some("pdf");
                 }
-                if !draft && !void && e.status != "paid" && ui.button("Record payment…").clicked() {
+                if !draft && !void && e.status != "paid" && ui.button("Record payment…").clicked()
+                {
                     out = Some("payment");
                 }
                 if ui.button("Duplicate").clicked() {
@@ -1210,7 +1545,10 @@ pub(crate) fn save_pdf(app: &mut App, p: &Value) -> Result<(), String> {
     for w in p.list("warnings") {
         app.notify(w.as_str().unwrap_or_default().to_owned());
     }
-    app.emit(AppEvent::SaveBytes { file_name: p.str("file_name").to_owned(), data });
+    app.emit(AppEvent::SaveBytes {
+        file_name: p.str("file_name").to_owned(),
+        data,
+    });
     Ok(())
 }
 
@@ -1225,13 +1563,23 @@ fn act(app: &mut App, e: &mut Editor, action: &'static str) {
                     set(&mut a, kind, json!(id));
                     let r = app.run(&format!("{kind}.update"), a);
                     match (r, action) {
-                        (Ok(_), "finalise") => app.run("invoice.finalize", json!({"invoice": id})).map(Some),
+                        (Ok(_), "finalise") => app
+                            .run("invoice.finalize", json!({"invoice": id}))
+                            .map(Some),
                         (r, _) => r.map(Some),
                     }
                 }
                 None => {
                     if kind == "invoice" {
-                        set(&mut a, "status", json!(if action == "finalise" { "open" } else { "draft" }));
+                        set(
+                            &mut a,
+                            "status",
+                            json!(if action == "finalise" {
+                                "open"
+                            } else {
+                                "draft"
+                            }),
+                        );
                     }
                     app.run(&format!("{kind}.create"), a).map(Some)
                 }
@@ -1250,11 +1598,22 @@ fn act(app: &mut App, e: &mut Editor, action: &'static str) {
             open_payment(app, &customer);
             Ok(None)
         }
-        "duplicate" => app.run(&format!("{kind}.duplicate"), json!({kind: id, "date": app.today()})).map(Some),
-        "convert" => match app.run("estimate.convert", json!({"estimate": id, "date": app.today()})) {
+        "duplicate" => app
+            .run(
+                &format!("{kind}.duplicate"),
+                json!({kind: id, "date": app.today()}),
+            )
+            .map(Some),
+        "convert" => match app.run(
+            "estimate.convert",
+            json!({"estimate": id, "date": app.today()}),
+        ) {
             Ok(v) => {
                 let inv = v.at("invoice").str("id").to_owned();
-                app.notify_with(format!("Converted to invoice {}", v.at("invoice").str("number")), MessageAction::Undo);
+                app.notify_with(
+                    format!("Converted to invoice {}", v.at("invoice").str("number")),
+                    MessageAction::Undo,
+                );
                 open_editor(app, "invoice", &inv);
                 return;
             }
@@ -1275,7 +1634,15 @@ fn act(app: &mut App, e: &mut Editor, action: &'static str) {
             e.error = None;
             let new_id = v.str("id").to_owned();
             app.notify_with(
-                format!("{} {} saved", if kind == "estimate" { "Estimate" } else { "Invoice" }, v.str("number")),
+                format!(
+                    "{} {} saved",
+                    if kind == "estimate" {
+                        "Estimate"
+                    } else {
+                        "Invoice"
+                    },
+                    v.str("number")
+                ),
                 MessageAction::Undo,
             );
             open_editor(app, kind, &new_id);
@@ -1293,32 +1660,47 @@ fn confirm_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let (kind, id, number) = (e.kind, e.id.clone().unwrap_or_default(), e.number.clone());
-    let noun = if kind == "estimate" { "estimate" } else { "invoice" };
+    let noun = if kind == "estimate" {
+        "estimate"
+    } else {
+        "invoice"
+    };
     let verb = if what == "void" { "Void" } else { "Delete" };
     let mut go = false;
     let mut cancel = ui.dialog_closed("sales-confirm");
-    ui.dialog("sales-confirm", &format!("{verb} {noun} {number}?"), 440, |ui| {
-        ui.label(if what == "void" {
-            "The invoice stays in the list as void and its transaction is voided."
-        } else {
-            "The document and its transaction are removed. You can undo this."
-        });
-        ui.actions(|ui| {
-            if ui.button("Cancel").clicked() {
-                cancel = true;
-            }
-            if ui.primary(format!("{verb} {noun}")).clicked() {
-                go = true;
-            }
-        });
-    });
+    ui.dialog(
+        "sales-confirm",
+        &format!("{verb} {noun} {number}?"),
+        440,
+        |ui| {
+            ui.label(if what == "void" {
+                "The invoice stays in the list as void and its transaction is voided."
+            } else {
+                "The document and its transaction are removed. You can undo this."
+            });
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.primary(format!("{verb} {noun}")).clicked() {
+                    go = true;
+                }
+            });
+        },
+    );
     if cancel && let Some(e) = app.sales.editor.as_mut() {
         e.confirm = None;
     }
     if go {
         match app.run(&format!("{kind}.{what}"), json!({kind: id})) {
             Ok(_) => {
-                app.notify_with(format!("{number} {}", if what == "void" { "voided" } else { "deleted" }), MessageAction::Undo);
+                app.notify_with(
+                    format!(
+                        "{number} {}",
+                        if what == "void" { "voided" } else { "deleted" }
+                    ),
+                    MessageAction::Undo,
+                );
                 if what == "void" {
                     open_editor(app, kind, &id);
                 } else {
@@ -1350,8 +1732,11 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
 }
 
 pub(crate) fn open_payment(app: &mut App, customer: &str) {
-    app.sales.payment =
-        Some(PaymentForm { customer: customer.to_owned(), date: fmt::date(&app.today()), ..PaymentForm::default() });
+    app.sales.payment = Some(PaymentForm {
+        customer: customer.to_owned(),
+        date: fmt::date(&app.today()),
+        ..PaymentForm::default()
+    });
 }
 
 fn accounts_of(app: &mut App, pred: impl Fn(&Value) -> bool) -> Vec<String> {
@@ -1381,7 +1766,11 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
                             i.str("id").to_owned(),
                             i.str("number").to_owned(),
                             i.str("balance").to_owned(),
-                            if fmt::is_zero(i.str("apply")) { String::new() } else { i.str("apply").to_owned() },
+                            if fmt::is_zero(i.str("apply")) {
+                                String::new()
+                            } else {
+                                i.str("apply").to_owned()
+                            },
                         )
                     })
                     .collect();
@@ -1390,7 +1779,9 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
         }
     }
     let customers = names(&app.lists().customers, true);
-    let targets = accounts_of(app, |a| matches!(a.str("subtype"), "bank" | "cash" | "clearing"));
+    let targets = accounts_of(app, |a| {
+        matches!(a.str("subtype"), "bank" | "cash" | "clearing")
+    });
     let mut save = false;
     let mut cancel = ui.dialog_closed("record-payment");
     ui.dialog("record-payment", "Record payment", 580, |ui| {
@@ -1410,11 +1801,30 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
             });
             text_row(ui, "Reference", &mut f.reference, "check number");
             ui.form("Deposit to", |ui| {
-                pick(ui, "Deposit to", &mut f.deposit_to, &targets, Some("Default (Payments to Deposit)"));
+                pick(
+                    ui,
+                    "Deposit to",
+                    &mut f.deposit_to,
+                    &targets,
+                    Some("Default (Payments to Deposit)"),
+                );
             });
         });
         if !f.applies.is_empty() {
-            let cols = vec![Column { weight: 2, ..col("Invoice") }, Column { weight: 2, ..col("Balance") }, Column { width: 120, ..col_num("Apply") }];
+            let cols = vec![
+                Column {
+                    weight: 2,
+                    ..col("Invoice")
+                },
+                Column {
+                    weight: 2,
+                    ..col("Balance")
+                },
+                Column {
+                    width: 120,
+                    ..col_num("Apply")
+                },
+            ];
             ui.table("Apply to open invoices", cols, |ui| {
                 ui.visible_rows(5);
                 for (_, number, balance, apply) in &mut f.applies {
@@ -1431,10 +1841,16 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
         }
         if let Some(info) = &f.info {
             if !f.edited {
-                ui.label(format!("Credit left: {}", fmt::group(info.str("credit_left"))));
+                ui.label(format!(
+                    "Credit left: {}",
+                    fmt::group(info.str("credit_left"))
+                ));
             }
             if !fmt::is_zero(info.str("existing_credit")) {
-                ui.secondary(format!("The customer already has {} of credit.", fmt::group(info.str("existing_credit"))));
+                ui.secondary(format!(
+                    "The customer already has {} of credit.",
+                    fmt::group(info.str("existing_credit"))
+                ));
             }
         }
         if let Some(err) = &f.error {
@@ -1468,7 +1884,10 @@ fn payment_dialog(app: &mut App, ui: &mut Ui) {
         set(&mut a, "apply", Value::Array(apply));
         match app.run("payment.receive", a) {
             Ok(v) => {
-                app.notify_with(format!("Payment of {} recorded", fmt::group(v.str("amount"))), MessageAction::Undo);
+                app.notify_with(
+                    format!("Payment of {} recorded", fmt::group(v.str("amount"))),
+                    MessageAction::Undo,
+                );
                 if let Some(id) = app.sales.editor.as_ref().and_then(|e| e.id.clone()) {
                     open_editor(app, "invoice", &id);
                 }
@@ -1484,7 +1903,11 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.sales.deposit.take() else {
         return;
     };
-    let waiting = array(app.backend.invoke("payment.list", json!({"undeposited": true})).ok());
+    let waiting = array(
+        app.backend
+            .invoke("payment.list", json!({"undeposited": true}))
+            .ok(),
+    );
     let key = format!("{}|{:?}", app.generation, f.chosen);
     if key != f.total_key {
         f.total_key = key;
@@ -1511,7 +1934,12 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
             for p in &waiting {
                 let id = p.str("id").to_owned();
                 let mut on = f.chosen.contains(&id);
-                let label = format!("{} {} {}", fmt::date(p.str("date")), p.str("customer_name"), fmt::group(p.str("amount")));
+                let label = format!(
+                    "{} {} {}",
+                    fmt::date(p.str("date")),
+                    p.str("customer_name"),
+                    fmt::group(p.str("amount"))
+                );
                 ui.row(|ui| {
                     if ui.checkbox(&mut on, &label).clicked() {
                         if on {
@@ -1544,7 +1972,10 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
         let a = json!({"bank_account": f.bank, "date": fmt::date_arg_lenient(&f.date), "payments": f.chosen});
         match app.run("deposit.create", a) {
             Ok(v) => {
-                app.notify_with(format!("Deposit of {} saved", fmt::group(v.str("total"))), MessageAction::Undo);
+                app.notify_with(
+                    format!("Deposit of {} saved", fmt::group(v.str("total"))),
+                    MessageAction::Undo,
+                );
                 return;
             }
             Err(e) => f.error = Some(e.display()),
@@ -1561,7 +1992,11 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
     let tax_on = on(app, "sales-tax");
     let mut save = false;
     let mut cancel = ui.dialog_closed("customer-form");
-    let title = if f.id.is_some() { "Edit customer" } else { "New customer" };
+    let title = if f.id.is_some() {
+        "Edit customer"
+    } else {
+        "New customer"
+    };
     ui.dialog("customer-form", title, 580, |ui| {
         ui.group(|ui| {
             text_row(ui, "Customer name", &mut f.name, "");
@@ -1647,10 +2082,16 @@ fn item_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let discount = ITEM_KINDS.get(f.kind).map(|k| k.0) == Some("discount");
-    let accounts = accounts_of(app, |a| a.str("type") == "income" || (discount && a.str("type") == "expense"));
+    let accounts = accounts_of(app, |a| {
+        a.str("type") == "income" || (discount && a.str("type") == "expense")
+    });
     let mut save = false;
     let mut cancel = ui.dialog_closed("item-form");
-    let title = if f.id.is_some() { "Edit item" } else { "New item" };
+    let title = if f.id.is_some() {
+        "Edit item"
+    } else {
+        "New item"
+    };
     ui.dialog("item-form", title, 540, |ui| {
         ui.group(|ui| {
             text_row(ui, "Item name", &mut f.name, "");
@@ -1660,7 +2101,11 @@ fn item_dialog(app: &mut App, ui: &mut Ui) {
             });
             text_row(ui, "Description", &mut f.description, "printed on lines");
             text_row(ui, "SKU", &mut f.sku, "optional");
-            let price_label = if discount && f.percent { "Percent" } else { "Price" };
+            let price_label = if discount && f.percent {
+                "Percent"
+            } else {
+                "Price"
+            };
             text_row(ui, price_label, &mut f.price, "0.00");
             if discount {
                 ui.form("", |ui| {
@@ -1719,8 +2164,13 @@ fn rate_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.sales.rate_form.take() else {
         return;
     };
-    let singles: Vec<String> =
-        app.lists().rates.iter().filter(|r| r.str("kind") == "rate").map(|r| r.str("name").to_owned()).collect();
+    let singles: Vec<String> = app
+        .lists()
+        .rates
+        .iter()
+        .filter(|r| r.str("kind") == "rate")
+        .map(|r| r.str("name").to_owned())
+        .collect();
     let mut save = false;
     let mut cancel = ui.dialog_closed("rate-form");
     let title = match (f.group, f.id.is_some()) {
@@ -1782,7 +2232,11 @@ fn rate_dialog(app: &mut App, ui: &mut Ui) {
                 "tax_rate.update"
             }
             None => {
-                set(&mut a, "kind", json!(if f.group { "group" } else { "rate" }));
+                set(
+                    &mut a,
+                    "kind",
+                    json!(if f.group { "group" } else { "rate" }),
+                );
                 "tax_rate.create"
             }
         };
@@ -1801,7 +2255,9 @@ fn pay_tax_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.sales.pay_tax.take() else {
         return;
     };
-    let from = accounts_of(app, |a| matches!(a.str("subtype"), "bank" | "cash" | "credit-card"));
+    let from = accounts_of(app, |a| {
+        matches!(a.str("subtype"), "bank" | "cash" | "credit-card")
+    });
     let mut save = false;
     let mut cancel = ui.dialog_closed("pay-sales-tax");
     ui.dialog("pay-sales-tax", "Pay sales tax", 500, |ui| {
@@ -1847,7 +2303,10 @@ fn pay_tax_dialog(app: &mut App, ui: &mut Ui) {
         let a = json!({"from_account": f.from, "date": fmt::date_arg_lenient(&f.date), "amounts": amounts});
         match app.run("sales_tax.pay", a) {
             Ok(v) => {
-                app.notify_with(format!("Sales tax of {} paid", fmt::group(v.str("total"))), MessageAction::Undo);
+                app.notify_with(
+                    format!("Sales tax of {} paid", fmt::group(v.str("total"))),
+                    MessageAction::Undo,
+                );
                 return;
             }
             Err(e) => f.error = Some(e.display()),
@@ -1860,7 +2319,9 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.sales.refund.take() else {
         return;
     };
-    let from = accounts_of(app, |a| matches!(a.str("subtype"), "bank" | "cash" | "credit-card"));
+    let from = accounts_of(app, |a| {
+        matches!(a.str("subtype"), "bank" | "cash" | "credit-card")
+    });
     let mut save = false;
     let mut cancel = ui.dialog_closed("refund");
     ui.dialog("refund", &format!("Refund {}", f.customer), 460, |ui| {
@@ -1891,7 +2352,10 @@ fn refund_dialog(app: &mut App, ui: &mut Ui) {
             "amount": amount_arg(&f.amount), "date": fmt::date_arg_lenient(&f.date)});
         match app.run("customer.refund", a) {
             Ok(v) => {
-                app.notify_with(format!("Refund of {} saved", fmt::group(v.str("amount"))), MessageAction::Undo);
+                app.notify_with(
+                    format!("Refund of {} saved", fmt::group(v.str("amount"))),
+                    MessageAction::Undo,
+                );
                 return;
             }
             Err(e) => f.error = Some(e.display()),

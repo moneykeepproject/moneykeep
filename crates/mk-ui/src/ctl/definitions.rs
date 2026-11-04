@@ -82,7 +82,10 @@ fn action_word(a: &str) -> &'static str {
 /// Open the install review for a `.mkdef` file (dialog or drop).
 pub(crate) fn open_file(app: &mut App, name: &str, bytes: &[u8]) {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    match app.run("definition.inspect", json!({"content_base64": b64, "name": name})) {
+    match app.run(
+        "definition.inspect",
+        json!({"content_base64": b64, "name": name}),
+    ) {
         Ok(v) => {
             let choices = v
                 .list("items")
@@ -110,7 +113,11 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
 }
 
 fn join(h: &Value, k: &str) -> String {
-    h.list(k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+    h.list(k)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn review_dialog(app: &mut App, ui: &mut Ui) {
@@ -260,18 +267,32 @@ fn item_row(ui: &mut Ui, r: &mut Review, i: &Value) {
             }
             ui.secondary(action_word(action));
             if action == "conflict" {
-                let opts = [("replace", "Replace"), ("rename", "Rename…"), ("skip", "Skip")];
+                let opts = [
+                    ("replace", "Replace"),
+                    ("rename", "Rename…"),
+                    ("skip", "Skip"),
+                ];
                 let mut sel = opts.iter().position(|o| o.0 == choice).unwrap_or(2);
                 let labels: Vec<String> = opts.iter().map(|o| o.1.to_owned()).collect();
                 ui.width(140);
-                if ui.combo(&format!("Conflict choice for {}", i.str("name")), &mut sel, &labels).changed() {
+                if ui
+                    .combo(
+                        &format!("Conflict choice for {}", i.str("name")),
+                        &mut sel,
+                        &labels,
+                    )
+                    .changed()
+                {
                     let c = opts.get(sel).map_or("skip", |o| o.0);
                     r.choices.insert(key.clone(), (c.into(), rename.clone()));
                 }
                 if choice == "rename" {
                     let mut name = rename.clone();
                     ui.width(200);
-                    if ui.field(&format!("New name for {}", i.str("name")), &mut name).changed() {
+                    if ui
+                        .field(&format!("New name for {}", i.str("name")), &mut name)
+                        .changed()
+                    {
                         r.choices.insert(key.clone(), ("rename".into(), name));
                     }
                 }
@@ -322,7 +343,11 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             let counts: Vec<String> = p
                 .at("counts")
                 .as_object()
-                .map(|o| o.iter().map(|(k, n)| format!("{n} {}", kind_title(k).to_lowercase())).collect())
+                .map(|o| {
+                    o.iter()
+                        .map(|(k, n)| format!("{n} {}", kind_title(k).to_lowercase()))
+                        .collect()
+                })
                 .unwrap_or_default();
             ui.secondary(format!(
                 "{} · installed {} · {}",
@@ -332,7 +357,10 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             ));
             let edited = p.list("edited").len();
             if edited > 0 {
-                ui.label(format!("{edited} item{} edited since install", if edited == 1 { "" } else { "s" }));
+                ui.label(format!(
+                    "{edited} item{} edited since install",
+                    if edited == 1 { "" } else { "s" }
+                ));
             }
             ui.scope(p.str("id").to_owned(), |ui| {
                 ui.row(|ui| {
@@ -355,8 +383,16 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
 fn names_of(p: &Value, kind: &str) -> Vec<String> {
     p.list("items")
         .iter()
-        .filter(|i| i.str("kind") == kind && i.at("keep_reason").as_str() != Some("no longer in the book"))
-        .map(|i| if kind == "rule" || kind == "dashboard" { i.str("object").to_owned() } else { i.str("name").to_owned() })
+        .filter(|i| {
+            i.str("kind") == kind && i.at("keep_reason").as_str() != Some("no longer in the book")
+        })
+        .map(|i| {
+            if kind == "rule" || kind == "dashboard" {
+                i.str("object").to_owned()
+            } else {
+                i.str("name").to_owned()
+            }
+        })
         .collect()
 }
 
@@ -392,27 +428,40 @@ fn uninstall_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut confirm = false;
     let mut cancel = ui.dialog_closed("definition-uninstall") || ui.key("escape");
-    ui.dialog("definition-uninstall", &format!("Uninstall {}", p.str("name")), 520, |ui| {
-        let (gone, kept): (Vec<&Value>, Vec<&Value>) = p.list("items").iter().partition(|i| i.at("keep_reason").is_null());
-        ui.heading("Will be removed");
-        for i in &gone {
-            ui.label(format!("{}: {}", kind_title(i.str("kind")), i.str("name")));
-        }
-        if !kept.is_empty() {
-            ui.heading("Kept");
-            for i in &kept {
-                ui.label(format!("{}: {} ({})", kind_title(i.str("kind")), i.str("name"), i.str("keep_reason")));
+    ui.dialog(
+        "definition-uninstall",
+        &format!("Uninstall {}", p.str("name")),
+        520,
+        |ui| {
+            let (gone, kept): (Vec<&Value>, Vec<&Value>) = p
+                .list("items")
+                .iter()
+                .partition(|i| i.at("keep_reason").is_null());
+            ui.heading("Will be removed");
+            for i in &gone {
+                ui.label(format!("{}: {}", kind_title(i.str("kind")), i.str("name")));
             }
-        }
-        ui.actions(|ui| {
-            if ui.button("Cancel").clicked() {
-                cancel = true;
+            if !kept.is_empty() {
+                ui.heading("Kept");
+                for i in &kept {
+                    ui.label(format!(
+                        "{}: {} ({})",
+                        kind_title(i.str("kind")),
+                        i.str("name"),
+                        i.str("keep_reason")
+                    ));
+                }
             }
-            if ui.primary("Uninstall").clicked() {
-                confirm = true;
-            }
-        });
-    });
+            ui.actions(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui.primary("Uninstall").clicked() {
+                    confirm = true;
+                }
+            });
+        },
+    );
     if confirm {
         match app.run("definition.uninstall", json!({"id": p.str("id")})) {
             Ok(v) => app.notify_with(
@@ -435,34 +484,41 @@ fn details_dialog(app: &mut App, ui: &mut Ui) {
     let Some(id) = app.defs.details.take() else {
         return;
     };
-    let Some(p) = super::util::array(app.read("definition.list", json!({}))).into_iter().find(|p| p.str("id") == id)
+    let Some(p) = super::util::array(app.read("definition.list", json!({})))
+        .into_iter()
+        .find(|p| p.str("id") == id)
     else {
         return;
     };
     let mut close = ui.dialog_closed("definition-details") || ui.key("escape");
-    ui.dialog("definition-details", &format!("{} {}", p.str("name"), p.str("version")), 560, |ui| {
-        ui.label(format!("Id: {}", p.str("id")));
-        if !p.str("file_name").is_empty() {
-            ui.label(format!("File: {}", p.str("file_name")));
-        }
-        ui.row(|ui| {
-            ui.label("SHA-256:");
-            ui.mono();
-            ui.label(p.str("sha256"));
-        });
-        for i in p.list("items") {
-            let mut line = format!("{}: {}", kind_title(i.str("kind")), i.str("name"));
-            if i.at("edited").as_bool() == Some(true) {
-                line.push_str(" (edited since install)");
+    ui.dialog(
+        "definition-details",
+        &format!("{} {}", p.str("name"), p.str("version")),
+        560,
+        |ui| {
+            ui.label(format!("Id: {}", p.str("id")));
+            if !p.str("file_name").is_empty() {
+                ui.label(format!("File: {}", p.str("file_name")));
             }
-            ui.label(line);
-        }
-        ui.actions(|ui| {
-            if ui.button("Close").clicked() {
-                close = true;
+            ui.row(|ui| {
+                ui.label("SHA-256:");
+                ui.mono();
+                ui.label(p.str("sha256"));
+            });
+            for i in p.list("items") {
+                let mut line = format!("{}: {}", kind_title(i.str("kind")), i.str("name"));
+                if i.at("edited").as_bool() == Some(true) {
+                    line.push_str(" (edited since install)");
+                }
+                ui.label(line);
             }
-        });
-    });
+            ui.actions(|ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        },
+    );
     if !close {
         app.defs.details = Some(id);
     }
@@ -471,16 +527,33 @@ fn details_dialog(app: &mut App, ui: &mut Ui) {
 // ----- Create definition file -------------------------------------------------------------
 
 fn open_create(app: &mut App) {
-    let candidates = app.read("definition.candidates", json!({})).unwrap_or(Value::Null);
-    app.defs.create = Some(CreateForm { version: "1.0.0".into(), candidates, ..CreateForm::default() });
+    let candidates = app
+        .read("definition.candidates", json!({}))
+        .unwrap_or(Value::Null);
+    app.defs.create = Some(CreateForm {
+        version: "1.0.0".into(),
+        candidates,
+        ..CreateForm::default()
+    });
 }
 
 fn split_list(s: &str) -> Vec<String> {
-    s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned).collect()
+    s.split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn export_args(f: &CreateForm) -> Value {
-    let chosen = |k: &str| f.chosen.get(k).cloned().unwrap_or_default().into_iter().collect::<Vec<_>>();
+    let chosen = |k: &str| {
+        f.chosen
+            .get(k)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     let mut args = json!({
         "id": f.id.trim(), "version": f.version.trim(), "name": f.name.trim(),
         "authors": split_list(&f.authors), "tags": split_list(&f.tags),
@@ -491,7 +564,11 @@ fn export_args(f: &CreateForm) -> Value {
         "securities": chosen("securities"),
         "dashboards": chosen("dashboards"),
     });
-    for (k, v) in [("description", &f.description), ("license", &f.license), ("homepage", &f.homepage)] {
+    for (k, v) in [
+        ("description", &f.description),
+        ("license", &f.license),
+        ("homepage", &f.homepage),
+    ] {
         if !v.trim().is_empty() {
             set(&mut args, k, json!(v.trim()));
         }
@@ -595,7 +672,11 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
     if validate || save {
         match app.backend.invoke("definition.export", export_args(&f)) {
             Ok(v) => {
-                let warnings: Vec<&str> = v.list("warnings").iter().filter_map(Value::as_str).collect();
+                let warnings: Vec<&str> = v
+                    .list("warnings")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
                 f.result = Some(Ok(if warnings.is_empty() {
                     format!("Valid: {} items", v.at("items"))
                 } else {

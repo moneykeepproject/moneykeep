@@ -52,7 +52,9 @@ pub struct PhoneView<A: PageApp + 'static> {
 
 impl<A: PageApp + 'static> Clone for PhoneView<A> {
     fn clone(&self) -> Self {
-        PhoneView { shared: Rc::clone(&self.shared) }
+        PhoneView {
+            shared: Rc::clone(&self.shared),
+        }
     }
 }
 
@@ -128,7 +130,11 @@ impl<A: PageApp + 'static> PhoneView<A> {
 
     /// A key no element took.
     pub fn key(&self, name: &str) -> bool {
-        let used = self.shared.app.try_borrow_mut().is_ok_and(|mut a| a.key(name));
+        let used = self
+            .shared
+            .app
+            .try_borrow_mut()
+            .is_ok_and(|mut a| a.key(name));
         if used {
             self.refresh();
         }
@@ -185,7 +191,11 @@ impl<A: PageApp + 'static> PhoneView<A> {
     pub fn run(&self, every_ms: u64) -> Result<(), slint::PlatformError> {
         let timer = slint::Timer::default();
         let me = self.clone();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(every_ms), move || me.tick());
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(every_ms),
+            move || me.tick(),
+        );
         self.shared.window.run()
     }
 }

@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common::*;
+use mk_ui::AppEvent;
 use mk_views::testing::Role;
-use mk_ui::{AppEvent};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -78,7 +78,10 @@ fn open_sales(h: &mut H, tab: &str) {
 fn retype(h: &mut H, label: &str, text: &str) {
     h.get_by_label(label).focus();
     h.run();
-    h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, mk_views::testing::Key::A);
+    h.key_press_modifiers(
+        mk_views::testing::Modifiers::COMMAND,
+        mk_views::testing::Key::A,
+    );
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();

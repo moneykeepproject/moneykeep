@@ -92,7 +92,12 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
         let _ = app.test_invoke("account.create", a);
     }
     let txns = [
-        ("2026-06-01", "Opening balance", "Opening Balances", "-2450.00"),
+        (
+            "2026-06-01",
+            "Opening balance",
+            "Opening Balances",
+            "-2450.00",
+        ),
         ("2026-06-30", "Employer Inc", "Salary", "-3200.00"),
         ("2026-07-31", "Employer Inc", "Salary", "-3200.00"),
         ("2026-08-31", "Employer Inc", "Salary", "-3350.00"),
@@ -109,14 +114,24 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
     ];
     for (date, payee, other, value) in txns {
         let neg = value.starts_with('-');
-        let money = if neg { value.trim_start_matches('-').to_owned() } else { format!("-{value}") };
+        let money = if neg {
+            value.trim_start_matches('-').to_owned()
+        } else {
+            format!("-{value}")
+        };
         let made = app.test_invoke(
             "txn.create",
             json!({"date": date, "payee": payee, "splits": [
                 {"account": other, "value": value}, {"account": "Assets:Checking", "value": money}]}),
         );
         // Older rows cleared or reconciled, so the register shows every status mark.
-        let state = if date < "2026-09-01" { "r" } else if date < "2026-10-20" { "c" } else { "n" };
+        let state = if date < "2026-09-01" {
+            "r"
+        } else if date < "2026-10-20" {
+            "c"
+        } else {
+            "n"
+        };
         if let Ok(v) = made
             && let Some(id) = v.get("id").and_then(|i| i.as_str())
             && state != "n"
@@ -157,7 +172,9 @@ fn shots() -> Vec<Shot> {
         (
             "register",
             Box::new(|a: &mut App| {
-                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+                a.navigate(mk_ui::View::Register {
+                    account: "Assets:Checking".into(),
+                });
             }),
         ),
         (
@@ -171,14 +188,18 @@ fn shots() -> Vec<Shot> {
         (
             "popup",
             Box::new(|a: &mut App| {
-                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+                a.navigate(mk_ui::View::Register {
+                    account: "Assets:Checking".into(),
+                });
                 a.key("", "ctrl+n");
             }),
         ),
         (
             "calculator",
             Box::new(|a: &mut App| {
-                a.navigate(mk_ui::View::Register { account: "Assets:Checking".into() });
+                a.navigate(mk_ui::View::Register {
+                    account: "Assets:Checking".into(),
+                });
                 a.act("top/Calculator", mk_ui::ctl::Ev::Click, "");
             }),
         ),

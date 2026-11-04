@@ -84,7 +84,10 @@ const METHODS: [(&str, &str); 3] = [
 ];
 
 fn label_of(table: &[(&str, &str)], key: &str) -> String {
-    table.iter().find(|(k, _)| *k == key).map_or(key.to_owned(), |(_, l)| (*l).to_owned())
+    table
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(key.to_owned(), |(_, l)| (*l).to_owned())
 }
 
 fn index_of(table: &[(&str, &str)], key: &str) -> usize {
@@ -244,7 +247,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
 }
 
 fn money(ui: &mut Ui, text: &str) {
-    ui.tone(if fmt::is_negative(text) { Tone::Decrease } else { Tone::Normal });
+    ui.tone(if fmt::is_negative(text) {
+        Tone::Decrease
+    } else {
+        Tone::Normal
+    });
     ui.amount(fmt::group(text));
 }
 
@@ -254,20 +261,54 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         super::register::date_field(ui, "As of", &mut app.inv.as_of);
     });
     let as_of = fmt::date_arg_lenient(&app.inv.as_of);
-    let Some(h) = app.read("inv.holdings", json!({"accounts": [account], "as_of": as_of})) else {
+    let Some(h) = app.read(
+        "inv.holdings",
+        json!({"accounts": [account], "as_of": as_of}),
+    ) else {
         return;
     };
-    let acc = h.at("accounts").as_array().and_then(|a| a.first().cloned()).unwrap_or(Value::Null);
+    let acc = h
+        .at("accounts")
+        .as_array()
+        .and_then(|a| a.first().cloned())
+        .unwrap_or(Value::Null);
     let cols = vec![
-        Column { weight: 3, ..col("Security") },
-        Column { width: 90, ..col_num("Shares") },
-        Column { width: 90, ..col_num("Price") },
-        Column { width: 110, ..col("Price date") },
-        Column { width: 120, ..col_num("Market value") },
-        Column { width: 120, ..col_num("Cost basis") },
-        Column { width: 100, ..col_num("Gain") },
-        Column { width: 72, ..col_num("Gain %") },
-        Column { width: 72, ..col_num("Weight") },
+        Column {
+            weight: 3,
+            ..col("Security")
+        },
+        Column {
+            width: 90,
+            ..col_num("Shares")
+        },
+        Column {
+            width: 90,
+            ..col_num("Price")
+        },
+        Column {
+            width: 110,
+            ..col("Price date")
+        },
+        Column {
+            width: 120,
+            ..col_num("Market value")
+        },
+        Column {
+            width: 120,
+            ..col_num("Cost basis")
+        },
+        Column {
+            width: 100,
+            ..col_num("Gain")
+        },
+        Column {
+            width: 72,
+            ..col_num("Gain %")
+        },
+        Column {
+            width: 72,
+            ..col_num("Weight")
+        },
     ];
     let mut open = None;
     ui.table("Holdings", cols, |ui| {
@@ -313,7 +354,11 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         }
         for (title, value, basis) in [
             ("Cash", acc.str("cash").to_owned(), String::new()),
-            ("Total", acc.str("total").to_owned(), acc.str("basis").to_owned()),
+            (
+                "Total",
+                acc.str("total").to_owned(),
+                acc.str("basis").to_owned(),
+            ),
         ] {
             ui.table_row(title, false, false, |ui| {
                 ui.bold();
@@ -347,14 +392,38 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
         rows.reverse();
     }
     let cols = vec![
-        Column { width: 110, ..col("Date") },
-        Column { width: 130, ..col("Action") },
-        Column { weight: 2, ..col("Security") },
-        Column { width: 90, ..col_num("Shares") },
-        Column { width: 90, ..col_num("Price") },
-        Column { width: 100, ..col_num("Commission") },
-        Column { width: 120, ..col_num("Cash amount") },
-        Column { width: 120, ..col_num("Cash balance") },
+        Column {
+            width: 110,
+            ..col("Date")
+        },
+        Column {
+            width: 130,
+            ..col("Action")
+        },
+        Column {
+            weight: 2,
+            ..col("Security")
+        },
+        Column {
+            width: 90,
+            ..col_num("Shares")
+        },
+        Column {
+            width: 90,
+            ..col_num("Price")
+        },
+        Column {
+            width: 100,
+            ..col_num("Commission")
+        },
+        Column {
+            width: 120,
+            ..col_num("Cash amount")
+        },
+        Column {
+            width: 120,
+            ..col_num("Cash balance")
+        },
     ];
     let mut edit = None;
     ui.table("Activity", cols, |ui| {
@@ -409,7 +478,10 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
 // ----- action forms ----------------------------------------------------------------------
 
 pub(crate) fn open_form(app: &mut App, action: &str, account: &str) {
-    let action = ACTIONS.iter().find(|(k, _)| *k == action).map_or("buy", |(k, _)| *k);
+    let action = ACTIONS
+        .iter()
+        .find(|(k, _)| *k == action)
+        .map_or("buy", |(k, _)| *k);
     app.inv.form = Some(ActionForm {
         action,
         account: account.to_owned(),
@@ -427,7 +499,10 @@ fn open_edit(app: &mut App, txn: &str, account: &str) {
         return;
     };
     let a = m.at("args");
-    let action = ACTIONS.iter().find(|(k, _)| *k == m.str("action")).map_or("buy", |(k, _)| *k);
+    let action = ACTIONS
+        .iter()
+        .find(|(k, _)| *k == m.str("action"))
+        .map_or("buy", |(k, _)| *k);
     let security = app
         .backend
         .invoke("security.get", json!({"security": a.str("security")}))
@@ -453,13 +528,27 @@ fn open_edit(app: &mut App, txn: &str, account: &str) {
     if action == "shares_in" {
         f.lots_in = lots
             .iter()
-            .map(|l| [l.str("acquired").to_owned(), l.str("quantity").to_owned(), l.str("basis").to_owned()])
+            .map(|l| {
+                [
+                    l.str("acquired").to_owned(),
+                    l.str("quantity").to_owned(),
+                    l.str("basis").to_owned(),
+                ]
+            })
             .collect();
     } else if !lots.is_empty() {
         f.choose = true;
         f.lot_rows = lots
             .iter()
-            .map(|l| (l.str("lot").to_owned(), String::new(), String::new(), String::new(), l.str("quantity").to_owned()))
+            .map(|l| {
+                (
+                    l.str("lot").to_owned(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    l.str("quantity").to_owned(),
+                )
+            })
             .collect();
     }
     app.inv.form = Some(f);
@@ -506,7 +595,11 @@ fn form_args(f: &ActionForm) -> Value {
         put(&mut a, "amount", &f.total);
     }
     if has(f, "kind") {
-        set(&mut a, "kind", json!(KINDS.get(f.kind).map_or("ordinary", |k| k.0)));
+        set(
+            &mut a,
+            "kind",
+            json!(KINDS.get(f.kind).map_or("ordinary", |k| k.0)),
+        );
     }
     if has(f, "ratio") {
         put(&mut a, "ratio_new", &f.ratio_new);
@@ -537,7 +630,10 @@ fn form_args(f: &ActionForm) -> Value {
 }
 
 fn hint(key: &str) -> &'static str {
-    HINTS.iter().find(|(k, _)| *k == key).map_or("", |(_, h)| *h)
+    HINTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, h)| *h)
 }
 
 fn needs_security(f: &ActionForm) -> bool {
@@ -572,14 +668,24 @@ fn missing(f: &ActionForm) -> Option<(&'static str, &'static str)> {
 fn plain_error(e: &crate::UiError, f: &ActionForm) -> (Option<&'static str>, String) {
     let msg = e.message.as_str();
     if e.code == "insufficient_shares" {
-        let held = msg.rsplit_once(": ").map(|(_, h)| h.trim_end_matches(" held").to_owned()).unwrap_or_default();
+        let held = msg
+            .rsplit_once(": ")
+            .map(|(_, h)| h.trim_end_matches(" held").to_owned())
+            .unwrap_or_default();
         let sym = f.security.trim().to_ascii_uppercase();
-        return (Some("quantity"), format!("You hold {held} shares of {sym} in this account on that date"));
+        return (
+            Some("quantity"),
+            format!("You hold {held} shares of {sym} in this account on that date"),
+        );
     }
     let m = msg.strip_prefix("invalid arguments: ").unwrap_or(msg);
     let pick = [
         ("give a quantity", "quantity", "Enter the number of shares"),
-        ("the quantity must be", "quantity", "Enter a number of shares above zero"),
+        (
+            "the quantity must be",
+            "quantity",
+            "Enter a number of shares above zero",
+        ),
         ("give a price", "price", "Enter the price per share"),
         ("the price must be", "price", "Enter a price above zero"),
         ("give the security", "security", "Choose a security"),
@@ -591,12 +697,18 @@ fn plain_error(e: &crate::UiError, f: &ActionForm) -> (Option<&'static str>, Str
     for (needle, field, text) in pick {
         if m.contains(needle) {
             // Dates are asked for in the chosen format (revision 20).
-            let text = if field == "date" { fmt::date_style().error() } else { text.to_owned() };
+            let text = if field == "date" {
+                fmt::date_style().error()
+            } else {
+                text.to_owned()
+            };
             return (Some(field), text);
         }
     }
     let mut c = m.chars();
-    let text = c.next().map_or(String::new(), |x| x.to_uppercase().collect::<String>() + c.as_str());
+    let text = c.next().map_or(String::new(), |x| {
+        x.to_uppercase().collect::<String>() + c.as_str()
+    });
     (None, text)
 }
 
@@ -686,7 +798,11 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
             f.lot_rows = open
                 .iter()
                 .map(|l| {
-                    let typed = old.iter().find(|o| o.0 == l.str("lot")).map(|o| o.4.clone()).unwrap_or_default();
+                    let typed = old
+                        .iter()
+                        .find(|o| o.0 == l.str("lot"))
+                        .map(|o| o.4.clone())
+                        .unwrap_or_default();
                     (
                         l.str("lot").to_owned(),
                         l.str("acquired").to_owned(),
@@ -702,15 +818,33 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
 
 /// The error shown next to `key`, if any.
 fn field_error(f: &ActionForm, key: &str) -> Option<String> {
-    let from_preview = f.preview_error.as_ref().filter(|(k, _)| *k == Some(key)).map(|(_, m)| m.clone());
-    let from_save = f.error.as_ref().filter(|(k, _)| *k == Some(key)).map(|(_, m)| m.clone());
+    let from_preview = f
+        .preview_error
+        .as_ref()
+        .filter(|(k, _)| *k == Some(key))
+        .map(|(_, m)| m.clone());
+    let from_save = f
+        .error
+        .as_ref()
+        .filter(|(k, _)| *k == Some(key))
+        .map(|(_, m)| m.clone());
     from_save.or(from_preview)
 }
 
 /// A labelled number field with its error under it.
-fn number_row(ui: &mut Ui, f_err: Option<String>, label: &str, name: &str, hint_key: &str, text: &mut String) -> bool {
+fn number_row(
+    ui: &mut Ui,
+    f_err: Option<String>,
+    label: &str,
+    name: &str,
+    hint_key: &str,
+    text: &mut String,
+) -> bool {
     let changed = ui.form(label, |ui| {
-        ui.width(300).mono().align(super::ui::Align::Right).hint(hint(hint_key));
+        ui.width(300)
+            .mono()
+            .align(super::ui::Align::Right)
+            .hint(hint(hint_key));
         ui.field(name, text).changed()
     });
     if let Some(e) = f_err {
@@ -728,14 +862,27 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     // The Security drop-down (revision 10b): held securities for Sell and Move
     // shares out, every security otherwise; a single choice is preselected.
     let mut items: Vec<(String, String)> = if held_only {
-        f.held.iter().map(|(sym, q)| (sym.clone(), format!("{sym} — {q} held"))).collect()
+        f.held
+            .iter()
+            .map(|(sym, q)| (sym.clone(), format!("{sym} — {q} held")))
+            .collect()
     } else {
         super::util::array(app.read("security.list", json!({})))
             .iter()
-            .map(|s| (s.str("symbol").to_owned(), format!("{} — {}", s.str("symbol"), s.str("name"))))
+            .map(|s| {
+                (
+                    s.str("symbol").to_owned(),
+                    format!("{} — {}", s.str("symbol"), s.str("name")),
+                )
+            })
             .collect()
     };
-    if !f.preselected && f.editing.is_none() && f.security.trim().is_empty() && held_only && items.len() == 1 {
+    if !f.preselected
+        && f.editing.is_none()
+        && f.security.trim().is_empty()
+        && held_only
+        && items.len() == 1
+    {
         if let Some((sym, _)) = items.first() {
             f.security = sym.clone();
         }
@@ -745,7 +892,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         items.insert(0, (String::new(), "No security".to_owned()));
     }
     let title = form_title(f.action, f.editing.is_some());
-    let (mut save, mut cancel, mut delete, mut void, mut create_security) = (false, false, false, false, false);
+    let (mut save, mut cancel, mut delete, mut void, mut create_security) =
+        (false, false, false, false, false);
     cancel |= ui.dialog_closed("inv-form");
     if ui.key("escape") {
         cancel = true;
@@ -754,7 +902,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     ui.dialog("inv-form", &title, 600, |ui| {
         ui.group(|ui| {
             let e = field_error(&f, "date");
-            ui.form("Date", |ui| super::register::date_field(ui, "Date field", &mut f.date));
+            ui.form("Date", |ui| {
+                super::register::date_field(ui, "Date field", &mut f.date)
+            });
             if let Some(e) = e {
                 ui.form("", |ui| ui.error_text(e));
             }
@@ -763,7 +913,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 let opts: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
                 let mut idx = items
                     .iter()
-                    .position(|(sym, _)| !sym.is_empty() && sym.eq_ignore_ascii_case(f.security.trim()))
+                    .position(|(sym, _)| {
+                        !sym.is_empty() && sym.eq_ignore_ascii_case(f.security.trim())
+                    })
                     .or_else(|| (!needs_security(&f) && f.security.trim().is_empty()).then_some(0))
                     .unwrap_or(usize::MAX);
                 ui.width(300);
@@ -782,7 +934,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 }
             });
             if held_only && f.held.is_empty() {
-                ui.form("", |ui| ui.secondary("No shares are held in this account on that date."));
+                ui.form("", |ui| {
+                    ui.secondary("No shares are held in this account on that date.")
+                });
             }
             if let Some(ns) = &mut f.new_security {
                 ui.form("", |ui| {
@@ -792,7 +946,12 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     ui.field("New security name", &mut ns[1]);
                 });
                 ui.form("", |ui| {
-                    super::form::choice(ui, "New security kind", &mut f.new_kind, &SEC_KINDS.map(|k| k.1));
+                    super::form::choice(
+                        ui,
+                        "New security kind",
+                        &mut f.new_kind,
+                        &SEC_KINDS.map(|k| k.1),
+                    );
                     if ui.button("Create security").clicked() {
                         create_security = true;
                     }
@@ -802,13 +961,34 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 ui.form("", |ui| ui.error_text(e));
             }
             if has(&f, "quantity") {
-                number_row(ui, field_error(&f, "quantity"), "Shares", "Shares field", "quantity", &mut f.quantity);
+                number_row(
+                    ui,
+                    field_error(&f, "quantity"),
+                    "Shares",
+                    "Shares field",
+                    "quantity",
+                    &mut f.quantity,
+                );
             }
             if has(&f, "price") {
-                number_row(ui, field_error(&f, "price"), "Price", "Price field", "price", &mut f.price);
+                number_row(
+                    ui,
+                    field_error(&f, "price"),
+                    "Price",
+                    "Price field",
+                    "price",
+                    &mut f.price,
+                );
             }
             if has(&f, "commission") {
-                number_row(ui, field_error(&f, "commission"), "Commission", "Commission field", "commission", &mut f.commission);
+                number_row(
+                    ui,
+                    field_error(&f, "commission"),
+                    "Commission",
+                    "Commission field",
+                    "commission",
+                    &mut f.commission,
+                );
             }
             if has(&f, "kind") {
                 ui.form("Kind", |ui| {
@@ -816,16 +996,40 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 });
             }
             if has(&f, "amount") {
-                number_row(ui, field_error(&f, "amount"), "Amount", "Amount field", "amount", &mut f.total);
+                number_row(
+                    ui,
+                    field_error(&f, "amount"),
+                    "Amount",
+                    "Amount field",
+                    "amount",
+                    &mut f.total,
+                );
             }
             if has(&f, "ratio") {
-                number_row(ui, field_error(&f, "ratio"), "New shares", "New shares field", "ratio", &mut f.ratio_new);
-                number_row(ui, field_error(&f, "ratio_old"), "For old shares", "Old shares field", "ratio", &mut f.ratio_old);
+                number_row(
+                    ui,
+                    field_error(&f, "ratio"),
+                    "New shares",
+                    "New shares field",
+                    "ratio",
+                    &mut f.ratio_new,
+                );
+                number_row(
+                    ui,
+                    field_error(&f, "ratio_old"),
+                    "For old shares",
+                    "Old shares field",
+                    "ratio",
+                    &mut f.ratio_old,
+                );
             }
             if has(&f, "total") {
                 let err = field_error(&f, "total");
                 let changed = ui.form("Total", |ui| {
-                    ui.width(300).mono().align(super::ui::Align::Right).hint(hint("total"));
+                    ui.width(300)
+                        .mono()
+                        .align(super::ui::Align::Right)
+                        .hint(hint("total"));
                     ui.tip("Overwrite to match the broker's statement");
                     ui.field("Total field", &mut f.total).changed()
                 });
@@ -854,7 +1058,8 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             }
             let add = ui.row(|ui| ui.button("Add lot").clicked());
             if add || f.lots_in.is_empty() {
-                f.lots_in.push([String::new(), String::new(), String::new()]);
+                f.lots_in
+                    .push([String::new(), String::new(), String::new()]);
             }
         }
         if held_only {
@@ -900,7 +1105,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     });
     if create_security && let Some(ns) = f.new_security.clone() {
         let kind = SEC_KINDS.get(f.new_kind).map_or("stock", |k| k.0);
-        match app.run("security.create", json!({"symbol": ns[0].trim(), "name": ns[1].trim(), "kind": kind})) {
+        match app.run(
+            "security.create",
+            json!({"symbol": ns[0].trim(), "name": ns[1].trim(), "kind": kind}),
+        ) {
             Ok(s) => {
                 f.security = s.str("symbol").to_owned();
                 f.new_security = None;
@@ -937,7 +1145,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     };
     match result {
         Some(Ok(_)) => {
-            app.notify_with(format!("{} saved.", label_of(&ACTIONS, f.action)), MessageAction::Undo);
+            app.notify_with(
+                format!("{} saved.", label_of(&ACTIONS, f.action)),
+                MessageAction::Undo,
+            );
         }
         Some(Err(e)) => {
             f.error = Some(plain_error(&e, &f));
@@ -950,7 +1161,11 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
 
 /// The Sell form's lots and estimated gains (from `inv.preview`).
 fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
-    let method = f.preview.as_ref().map(|p| p.at("investment").str("method").to_owned()).unwrap_or_default();
+    let method = f
+        .preview
+        .as_ref()
+        .map(|p| p.at("investment").str("method").to_owned())
+        .unwrap_or_default();
     ui.row(|ui| {
         if f.choose {
             ui.label("Method: chosen lots");
@@ -966,10 +1181,22 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
     });
     if f.choose {
         let cols = vec![
-            Column { width: 110, ..col("Acquired") },
-            Column { width: 100, ..col_num("Shares") },
-            Column { width: 110, ..col_num("Basis") },
-            Column { width: 130, ..col_num("Shares to sell") },
+            Column {
+                width: 110,
+                ..col("Acquired")
+            },
+            Column {
+                width: 100,
+                ..col_num("Shares")
+            },
+            Column {
+                width: 110,
+                ..col_num("Basis")
+            },
+            Column {
+                width: 130,
+                ..col_num("Shares to sell")
+            },
         ];
         ui.table("Choose lots", cols, |ui| {
             for (i, r) in f.lot_rows.iter_mut().enumerate() {
@@ -993,11 +1220,26 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
         return;
     }
     let cols = vec![
-        Column { width: 110, ..col("Acquired") },
-        Column { width: 100, ..col_num("Shares") },
-        Column { width: 110, ..col_num("Basis") },
-        Column { width: 100, ..col("Term") },
-        Column { width: 110, ..col_num("Gain") },
+        Column {
+            width: 110,
+            ..col("Acquired")
+        },
+        Column {
+            width: 100,
+            ..col_num("Shares")
+        },
+        Column {
+            width: 110,
+            ..col_num("Basis")
+        },
+        Column {
+            width: 100,
+            ..col("Term")
+        },
+        Column {
+            width: 110,
+            ..col_num("Gain")
+        },
     ];
     ui.table("Lots sold", cols, |ui| {
         for (i, portion) in d.list("portions").iter().enumerate() {
@@ -1007,21 +1249,33 @@ fn sell_preview(ui: &mut Ui, f: &mut ActionForm) {
                 ui.amount(portion.str("quantity"));
                 ui.mono();
                 ui.amount(fmt::group(portion.str("basis")));
-                ui.label(if portion.str("term") == "long" { "Long-term" } else { "Short-term" });
+                ui.label(if portion.str("term") == "long" {
+                    "Long-term"
+                } else {
+                    "Short-term"
+                });
                 ui.mono();
                 ui.amount(fmt::group(portion.str("gain")));
             });
         }
     });
     if f.action == "sell" {
-        ui.label(format!("Short-term gain {}", fmt::group(d.str("short_term_gain"))));
-        ui.label(format!("Long-term gain {}", fmt::group(d.str("long_term_gain"))));
+        ui.label(format!(
+            "Short-term gain {}",
+            fmt::group(d.str("short_term_gain"))
+        ));
+        ui.label(format!(
+            "Long-term gain {}",
+            fmt::group(d.str("long_term_gain"))
+        ));
         ui.secondary(NOTE);
         if let Some(w) = &f.wash {
             ui.card("Possible wash sale", |ui| {
                 let recent = w.list("recent");
                 if recent.is_empty() {
-                    ui.label("No purchases of this security (or its wash group) in the last 30 days.");
+                    ui.label(
+                        "No purchases of this security (or its wash group) in the last 30 days.",
+                    );
                 } else {
                     ui.label("Purchases in the last 30 days:");
                     for r in recent {
@@ -1045,17 +1299,38 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let as_of = fmt::date_arg_lenient(&app.inv.as_of);
-    let data = app.read("inv.lots", json!({"account": account, "security": symbol, "as_of": as_of}));
+    let data = app.read(
+        "inv.lots",
+        json!({"account": account, "security": symbol, "as_of": as_of}),
+    );
     let mut close = ui.dialog_closed("inv-lots") || ui.key("escape");
     ui.dialog("inv-lots", &format!("Lots of {symbol}"), 720, |ui| {
         if let Some(d) = &data {
             let cols = vec![
-                Column { width: 110, ..col("Acquired") },
-                Column { width: 100, ..col_num("Shares") },
-                Column { width: 110, ..col_num("Basis") },
-                Column { width: 100, ..col_num("Per share") },
-                Column { width: 100, ..col("Term") },
-                Column { width: 130, ..col_num("Unrealised gain") },
+                Column {
+                    width: 110,
+                    ..col("Acquired")
+                },
+                Column {
+                    width: 100,
+                    ..col_num("Shares")
+                },
+                Column {
+                    width: 110,
+                    ..col_num("Basis")
+                },
+                Column {
+                    width: 100,
+                    ..col_num("Per share")
+                },
+                Column {
+                    width: 100,
+                    ..col("Term")
+                },
+                Column {
+                    width: 130,
+                    ..col_num("Unrealised gain")
+                },
             ];
             ui.table("", cols, |ui| {
                 for (i, l) in d.list("lots").iter().enumerate() {
@@ -1067,7 +1342,11 @@ fn lots_dialog(app: &mut App, ui: &mut Ui) {
                         ui.amount(fmt::group(l.str("basis")));
                         ui.mono();
                         ui.amount(fmt::group(l.str("basis_per_share")));
-                        ui.label(if l.str("term") == "long" { "Long-term" } else { "Short-term" });
+                        ui.label(if l.str("term") == "long" {
+                            "Long-term"
+                        } else {
+                            "Short-term"
+                        });
                         ui.mono();
                         ui.amount(fmt::group(l.str("unrealized_gain")));
                     });
@@ -1132,12 +1411,30 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
     });
     let from = super::inv_import::provenance(app);
     let cols = vec![
-        Column { width: 90, ..col("Symbol") },
-        Column { weight: 3, ..col("Name") },
-        Column { width: 120, ..col("Kind") },
-        Column { width: 150, ..col("Basis method") },
-        Column { width: 170, ..col_num("Latest price") },
-        Column { width: 100, ..col_num("Shares held") },
+        Column {
+            width: 90,
+            ..col("Symbol")
+        },
+        Column {
+            weight: 3,
+            ..col("Name")
+        },
+        Column {
+            width: 120,
+            ..col("Kind")
+        },
+        Column {
+            width: 150,
+            ..col("Basis method")
+        },
+        Column {
+            width: 170,
+            ..col_num("Latest price")
+        },
+        Column {
+            width: 100,
+            ..col_num("Shares held")
+        },
     ];
     let mut pick = None;
     ui.table("Securities", cols, |ui| {
@@ -1159,7 +1456,11 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
                 let lp = if latest.is_null() {
                     "no price".to_owned()
                 } else {
-                    format!("{}  {}", fmt::group(latest.str("price")), fmt::date(latest.str("date")))
+                    format!(
+                        "{}  {}",
+                        fmt::group(latest.str("price")),
+                        fmt::date(latest.str("date"))
+                    )
                 };
                 ui.mono();
                 ui.amount(lp);
@@ -1181,7 +1482,11 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         ui.card(&format!("Price history: {}", s.str("symbol")), |ui| {
             for p in prices.iter().rev().take(200) {
                 ui.mono();
-                ui.label(format!("{}  {}", fmt::date(p.str("date")), fmt::group(p.str("price"))));
+                ui.label(format!(
+                    "{}  {}",
+                    fmt::date(p.str("date")),
+                    fmt::group(p.str("price"))
+                ));
             }
         });
     }
@@ -1196,7 +1501,11 @@ fn security_form(app: &mut App, ui: &mut Ui) {
     };
     let mut save = false;
     let mut cancel = ui.dialog_closed("security-form") || ui.key("escape");
-    let title = if f.editing.is_some() { "Edit security" } else { "New security" };
+    let title = if f.editing.is_some() {
+        "Edit security"
+    } else {
+        "New security"
+    };
     ui.dialog("security-form", title, 520, |ui| {
         ui.group(|ui| {
             ui.form("Symbol", |ui| {
@@ -1265,7 +1574,20 @@ fn prices_dialog(app: &mut App, ui: &mut Ui) {
         if rows.is_empty() {
             ui.label("No security is held.");
         }
-        let cols = vec![Column { width: 110, ..col("Security") }, Column { width: 150, ..col("Date") }, Column { width: 140, ..col_num("Price") }];
+        let cols = vec![
+            Column {
+                width: 110,
+                ..col("Security")
+            },
+            Column {
+                width: 150,
+                ..col("Date")
+            },
+            Column {
+                width: 140,
+                ..col_num("Price")
+            },
+        ];
         ui.table("", cols, |ui| {
             for (sym, date, price) in rows.iter_mut() {
                 ui.table_row(sym.as_str(), false, false, |ui| {
@@ -1318,12 +1640,21 @@ fn prices_dialog(app: &mut App, ui: &mut Ui) {
 pub(crate) fn import_prices(app: &mut App, name: &str, bytes: &[u8]) {
     use base64::Engine;
     let content = base64::engine::general_purpose::STANDARD.encode(bytes);
-    match app.run("price.import", json!({"file_name": name, "content_base64": content})) {
+    match app.run(
+        "price.import",
+        json!({"file_name": name, "content_base64": content}),
+    ) {
         Ok(v) => {
-            let warnings: Vec<String> =
-                v.list("warnings").iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
-            let mut text =
-                format!("Imported {} price(s) from {name}; {} row(s) skipped.", v.at("stored"), v.at("skipped"));
+            let warnings: Vec<String> = v
+                .list("warnings")
+                .iter()
+                .filter_map(|w| w.as_str().map(str::to_owned))
+                .collect();
+            let mut text = format!(
+                "Imported {} price(s) from {name}; {} row(s) skipped.",
+                v.at("stored"),
+                v.at("skipped")
+            );
             if !warnings.is_empty() {
                 text.push(' ');
                 text.push_str(&warnings.join(" "));

@@ -30,7 +30,13 @@ pub(crate) fn choice(ui: &mut Ui, label: &str, selected: &mut usize, items: &[&s
 
 /// A drop-down over text options; `none` adds an empty choice with that label.
 /// Returns whether the value changed.
-pub(crate) fn pick(ui: &mut Ui, label: &str, current: &mut String, options: &[String], none: Option<&str>) -> bool {
+pub(crate) fn pick(
+    ui: &mut Ui,
+    label: &str,
+    current: &mut String,
+    options: &[String],
+    none: Option<&str>,
+) -> bool {
     let mut all: Vec<String> = Vec::new();
     if let Some(n) = none {
         all.push(n.to_owned());
@@ -40,7 +46,10 @@ pub(crate) fn pick(ui: &mut Ui, label: &str, current: &mut String, options: &[St
     let mut idx = if current.is_empty() {
         if none.is_some() { 0 } else { usize::MAX }
     } else {
-        options.iter().position(|o| o == current).map_or(usize::MAX, |i| i + offset)
+        options
+            .iter()
+            .position(|o| o == current)
+            .map_or(usize::MAX, |i| i + offset)
     };
     ui.width(240);
     let resp = ui.combo(label, &mut idx, &all);
@@ -68,7 +77,13 @@ pub(crate) fn pick(ui: &mut Ui, label: &str, current: &mut String, options: &[St
 }
 
 /// A labelled drop-down row.
-pub(crate) fn pick_row(ui: &mut Ui, label: &str, current: &mut String, options: &[String], none: Option<&str>) -> bool {
+pub(crate) fn pick_row(
+    ui: &mut Ui,
+    label: &str,
+    current: &mut String,
+    options: &[String],
+    none: Option<&str>,
+) -> bool {
     ui.form(label, |ui| pick(ui, label, current, options, none))
 }
 

@@ -426,8 +426,17 @@ pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String) -> super::u
     let style = fmt::date_style();
     // The rest of the pattern after what is typed (the field draws it greyed
     // while focused; it is never part of the value).
-    let guide = if text.is_empty() { None } else { style.guide(text) }.unwrap_or("").to_owned();
-    ui.hint(pattern.clone()).width(140).error(problem).tip(format!("Date, format {pattern}"));
+    let guide = if text.is_empty() {
+        None
+    } else {
+        style.guide(text)
+    }
+    .unwrap_or("")
+    .to_owned();
+    ui.hint(pattern.clone())
+        .width(140)
+        .error(problem)
+        .tip(format!("Date, format {pattern}"));
     let r = ui.field(name, text);
     ui.set_last_text(&guide);
     r
@@ -467,7 +476,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         }
         // A linked account syncs its connection on request (revision 17).
         let id = header.at("account").str("id").to_owned();
-        let feed = super::accounts::linked_accounts(app).into_iter().find(|f| f.0 == id);
+        let feed = super::accounts::linked_accounts(app)
+            .into_iter()
+            .find(|f| f.0 == id);
         if let Some((_, conn, label, _)) = feed {
             if let Some(job) = super::connections::job_of(app, &conn) {
                 super::connections::syncing_row(app, ui, job, &label);
@@ -486,7 +497,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     }
     keys(app, ui);
     // The date column fits the longest date in the chosen format.
-    let longest = mk_core::Date::from_ymd(2026, 9, 30).map(|d| fmt::date_style().format(d)).unwrap_or_default();
+    let longest = mk_core::Date::from_ymd(2026, 9, 30)
+        .map(|d| fmt::date_style().format(d))
+        .unwrap_or_default();
     let date_w = narrow_width(&longest, 72);
     // Amount columns fit the longest balance shown (the old toolkit measured the
     // loaded amounts the same way), at least their title.

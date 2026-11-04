@@ -255,7 +255,11 @@ fn wrap_estimate(r: &Row) -> (f32, f32) {
         return (0.0, 0.0);
     }
     let est = |it: &mk_ui::ctl::ui::Item| -> f32 {
-        let text = if it.text.is_empty() { &it.label } else { &it.text };
+        let text = if it.text.is_empty() {
+            &it.label
+        } else {
+            &it.text
+        };
         #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
         let chars = text.chars().count().min(200) as f32 * 7.6;
         #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
@@ -712,7 +716,13 @@ impl PageCache {
         let sections = self.main.sync(&page.sections, images);
         let board = self.board.sync(&page.board, images);
         let rows = page.board.iter().map(|b| b.y + b.h).max().unwrap_or(0);
-        let meta = (page.title.clone(), page.side_width, page.scroll, page.board_edit, rows);
+        let meta = (
+            page.title.clone(),
+            page.side_width,
+            page.scroll,
+            page.board_edit,
+            rows,
+        );
         if self.prev.as_ref() == Some(&meta) {
             return None;
         }

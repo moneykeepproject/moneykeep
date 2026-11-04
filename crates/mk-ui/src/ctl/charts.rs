@@ -32,7 +32,9 @@ fn to_f(d: Decimal) -> f64 {
 
 /// Whole currency units with thousands separators.
 fn whole(v: f64) -> String {
-    let d = Decimal::from_f64_retain(v.round()).unwrap_or_default().round();
+    let d = Decimal::from_f64_retain(v.round())
+        .unwrap_or_default()
+        .round();
     fmt::group(&d.to_string())
 }
 
@@ -108,10 +110,19 @@ impl Axis {
         let ticks = ticks(lo, hi);
         let lo = ticks.first().copied().unwrap_or(0.0);
         let hi = ticks.last().copied().unwrap_or(1.0);
-        Self { lo, hi, ticks, plot }
+        Self {
+            lo,
+            hi,
+            ticks,
+            plot,
+        }
     }
     fn y(&self, v: f64) -> f64 {
-        let span = if self.hi > self.lo { self.hi - self.lo } else { 1.0 };
+        let span = if self.hi > self.lo {
+            self.hi - self.lo
+        } else {
+            1.0
+        };
         self.plot.bottom - (v - self.lo) / span * (self.plot.bottom - self.plot.top)
     }
     fn note(&self) -> String {
@@ -122,7 +133,12 @@ impl Axis {
         let mut grid = String::new();
         for t in &self.ticks {
             let y = self.y(*t);
-            let _ = write!(grid, "M {} L {} ", g.pt(self.plot.left, y), g.pt(self.plot.right, y));
+            let _ = write!(
+                grid,
+                "M {} L {} ",
+                g.pt(self.plot.left, y),
+                g.pt(self.plot.right, y)
+            );
             c.labels.push(ChartLabel {
                 text: whole(*t),
                 x: g.x(self.plot.left - 6.0),
@@ -139,7 +155,11 @@ impl Axis {
         });
         let zero = self.y(0.0);
         c.paths.push(ChartPath {
-            commands: format!("M {} L {}", g.pt(self.plot.left, zero), g.pt(self.plot.right, zero)),
+            commands: format!(
+                "M {} L {}",
+                g.pt(self.plot.left, zero),
+                g.pt(self.plot.right, zero)
+            ),
             stroke: Some(0),
             stroke_width: 1,
             series: MUTED,
@@ -230,7 +250,11 @@ pub(crate) fn hbars(ui: &mut Ui, width: i32, items: &[(String, Decimal)], desc: 
     let w = f64::from(width.max(240));
     let g = Geo { w, h };
     let label_w = (w * 0.3).clamp(90.0, 200.0);
-    let max = items.iter().map(|(_, v)| to_f(*v)).fold(0.0f64, f64::max).max(1.0);
+    let max = items
+        .iter()
+        .map(|(_, v)| to_f(*v))
+        .fold(0.0f64, f64::max)
+        .max(1.0);
     let mut c = Chart {
         height: h as i32,
         ..Chart::default()
@@ -248,7 +272,13 @@ pub(crate) fn hbars(ui: &mut Ui, width: i32, items: &[(String, Decimal)], desc: 
         }
         let shown = if text_w(label) > label_w - 10.0 {
             let keep = ((label_w - 10.0) / CHAR_W).max(4.0) as usize;
-            format!("{}…", label.chars().take(keep.saturating_sub(1)).collect::<String>())
+            format!(
+                "{}…",
+                label
+                    .chars()
+                    .take(keep.saturating_sub(1))
+                    .collect::<String>()
+            )
         } else {
             label.clone()
         };
@@ -302,10 +332,16 @@ pub(crate) fn paired_sized(
     if labels.is_empty() {
         return;
     }
-    let (w, h) = (f64::from(width.max(240)), f64::from(height).max(BOTTOM + 40.0));
+    let (w, h) = (
+        f64::from(width.max(240)),
+        f64::from(height).max(BOTTOM + 40.0),
+    );
     let g = Geo { w, h };
     let plot = Plot::new(w, h);
-    let all: Vec<f64> = series.iter().flat_map(|(_, v)| v.iter().map(|d| to_f(*d))).collect();
+    let all: Vec<f64> = series
+        .iter()
+        .flat_map(|(_, v)| v.iter().map(|d| to_f(*d)))
+        .collect();
     let axis = Axis::new(all.into_iter(), plot);
     let mut c = Chart {
         height: h as i32,
@@ -360,9 +396,21 @@ pub(crate) fn paired_sized(
     });
     x_labels(&g, plot, labels, &centers, &mut c);
     c.legend = vec![
-        LegendEntry { series: ACCENT, text: series[0].0.to_owned(), ..LegendEntry::default() },
-        LegendEntry { series: MUTED, text: series[1].0.to_owned(), ..LegendEntry::default() },
-        LegendEntry { series: TEXT, text: series[2].0.to_owned(), ..LegendEntry::default() },
+        LegendEntry {
+            series: ACCENT,
+            text: series[0].0.to_owned(),
+            ..LegendEntry::default()
+        },
+        LegendEntry {
+            series: MUTED,
+            text: series[1].0.to_owned(),
+            ..LegendEntry::default()
+        },
+        LegendEntry {
+            series: TEXT,
+            text: series[2].0.to_owned(),
+            ..LegendEntry::default()
+        },
     ];
     ui.chart(desc, c);
 }
@@ -391,10 +439,16 @@ pub(crate) fn lines_sized(
     if labels.is_empty() {
         return;
     }
-    let (w, h) = (f64::from(width.max(240)), f64::from(height).max(BOTTOM + 40.0));
+    let (w, h) = (
+        f64::from(width.max(240)),
+        f64::from(height).max(BOTTOM + 40.0),
+    );
     let g = Geo { w, h };
     let plot = Plot::new(w, h);
-    let all: Vec<f64> = series.iter().flat_map(|(_, v)| v.iter().map(|d| to_f(*d))).collect();
+    let all: Vec<f64> = series
+        .iter()
+        .flat_map(|(_, v)| v.iter().map(|d| to_f(*d)))
+        .collect();
     let axis = Axis::new(all.into_iter(), plot);
     let mut c = Chart {
         height: h as i32,

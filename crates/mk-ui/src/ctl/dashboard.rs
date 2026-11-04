@@ -141,7 +141,10 @@ fn get(app: &mut App, id: &str) -> Option<Value> {
     {
         return Some(v.clone());
     }
-    let v = app.backend.invoke("dashboard.get", json!({"dashboard": id})).ok()?;
+    let v = app
+        .backend
+        .invoke("dashboard.get", json!({"dashboard": id}))
+        .ok()?;
     app.dash.current = Some((app.generation, id.to_owned(), v.clone()));
     Some(v)
 }
@@ -169,8 +172,16 @@ fn cells_of(d: &Value) -> Vec<(String, Cell)> {
     d.list("blocks")
         .iter()
         .map(|b| {
-            let n = |k: &str| b.at(k).as_u64().and_then(|x| u32::try_from(x).ok()).unwrap_or(0);
-            (b.str("id").to_owned(), Cell::new(n("x"), n("y"), n("w"), n("h")))
+            let n = |k: &str| {
+                b.at(k)
+                    .as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .unwrap_or(0)
+            };
+            (
+                b.str("id").to_owned(),
+                Cell::new(n("x"), n("y"), n("w"), n("h")),
+            )
         })
         .collect()
 }
@@ -179,7 +190,9 @@ fn min_of(d: &Value, block: &str) -> (u32, u32) {
     d.list("blocks")
         .iter()
         .find(|b| b.str("id") == block)
-        .map_or((grid::MIN_W, grid::MIN_H), |b| grid::min_size(b.str("type")))
+        .map_or((grid::MIN_W, grid::MIN_H), |b| {
+            grid::min_size(b.str("type"))
+        })
 }
 
 /// Keep an edit session in step with the stored blocks: added blocks join at the
@@ -240,7 +253,10 @@ fn drop_block(app: &mut App, d: &Value, block: &str, target: Cell) {
     let t = Cell::new(
         target.x,
         target.y,
-        target.w.max(min_w).min(grid::COLUMNS - target.x.min(grid::COLUMNS - 1)),
+        target
+            .w
+            .max(min_w)
+            .min(grid::COLUMNS - target.x.min(grid::COLUMNS - 1)),
         target.h.max(min_h),
     );
     let all: Vec<Cell> = e.cells.iter().map(|x| x.1).collect();
@@ -262,7 +278,10 @@ fn finish_edit(app: &mut App, d: &Value) {
         .iter()
         .map(|(b, c)| json!({"block": b, "x": c.x, "y": c.y, "w": c.w, "h": c.h}))
         .collect();
-    if let Err(err) = app.run("dashboard.move_blocks", json!({"dashboard": e.dashboard, "layout": layout})) {
+    if let Err(err) = app.run(
+        "dashboard.move_blocks",
+        json!({"dashboard": e.dashboard, "layout": layout}),
+    ) {
         app.dash.error = Some(err.display());
         app.dash.edit = Some(e);
     }
@@ -273,16 +292,30 @@ fn finish_edit(app: &mut App, d: &Value) {
 /// Go where an attention item, a shortcut or a block points.
 fn go(app: &mut App, t: &Value) {
     match (t.str("kind"), t.str("screen")) {
-        ("account", _) => app.navigate(View::Register { account: t.str("account").to_owned() }),
+        ("account", _) => app.navigate(View::Register {
+            account: t.str("account").to_owned(),
+        }),
         ("dashboard", _) => {
             let id = t.str("dashboard").to_owned();
             open(app, &id);
         }
-        ("report", _) => super::reports::open(app, t.str("report"), t.str("preset"), t.str("from"), t.str("to")),
+        ("report", _) => super::reports::open(
+            app,
+            t.str("report"),
+            t.str("preset"),
+            t.str("from"),
+            t.str("to"),
+        ),
         ("action", _) => action(app, t),
-        (_, "import") => app.navigate(View::Import { batch: t.str("batch").to_owned() }),
-        (_, "reconcile") => app.navigate(View::Reconcile { account: t.str("account").to_owned() }),
-        (_, "register") => app.navigate(View::Register { account: t.str("account").to_owned() }),
+        (_, "import") => app.navigate(View::Import {
+            batch: t.str("batch").to_owned(),
+        }),
+        (_, "reconcile") => app.navigate(View::Reconcile {
+            account: t.str("account").to_owned(),
+        }),
+        (_, "register") => app.navigate(View::Register {
+            account: t.str("account").to_owned(),
+        }),
         (_, "scheduled") => app.navigate(View::Scheduled),
         (_, "purchases") => app.navigate(View::Purchases),
         (_, "sales") => app.navigate(View::Sales),
@@ -362,7 +395,15 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, id: Option<String>) {
     blocks(app, ui, &d, &id);
 }
 
-const DASH_MENU: [&str; 7] = ["Rename…", "Duplicate…", "Set as startup", "Reset to standard", "Delete…", "Move up", "Move down"];
+const DASH_MENU: [&str; 7] = [
+    "Rename…",
+    "Duplicate…",
+    "Set as startup",
+    "Reset to standard",
+    "Delete…",
+    "Move up",
+    "Move down",
+];
 
 /// The header: the dashboard's icon and name, the ⋯ menu at the far right, and
 /// Done just left of it while editing (dashboards.md revision 3).
@@ -400,7 +441,9 @@ fn header(app: &mut App, ui: &mut Ui, d: &Value) {
     });
     if edit {
         ui.board_edit(true);
-        ui.secondary("Drag a block by its title bar, or focus it and use the arrow keys (Shift to resize).");
+        ui.secondary(
+            "Drag a block by its title bar, or focus it and use the arrow keys (Shift to resize).",
+        );
     }
 }
 
@@ -423,7 +466,11 @@ fn dashboard_entries(home: bool, in_list: bool) -> Vec<&'static str> {
     if in_list {
         v.extend(["Move up", "Move down"]);
     }
-    v.push(if home { "Reset to standard" } else { "Delete…" });
+    v.push(if home {
+        "Reset to standard"
+    } else {
+        "Delete…"
+    });
     v
 }
 
@@ -439,7 +486,13 @@ fn dashboard_action(app: &mut App, entry: &str, id: &str, name: &str) {
                 .unwrap_or_default();
             app.dash.naming = Some((Naming::Rename(id.to_owned()), name.to_owned(), None));
         }
-        "Duplicate…" => app.dash.naming = Some((Naming::Duplicate(id.to_owned()), format!("{name} copy"), None)),
+        "Duplicate…" => {
+            app.dash.naming = Some((
+                Naming::Duplicate(id.to_owned()),
+                format!("{name} copy"),
+                None,
+            ))
+        }
         "Set as startup" => {
             if let Err(e) = app.run("dashboard.set_startup", json!({"dashboard": id})) {
                 app.dash.error = Some(e.display());
@@ -462,7 +515,11 @@ fn reorder(app: &mut App, id: &str, delta: i64) {
     let Some(i) = ids.iter().position(|x| x == id) else {
         return;
     };
-    let j = if delta < 0 { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < ids.len()) };
+    let j = if delta < 0 {
+        i.checked_sub(1)
+    } else {
+        Some(i + 1).filter(|j| *j < ids.len())
+    };
     let Some(j) = j else {
         return;
     };
@@ -502,7 +559,12 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
     let narrow = width < BOARD_COLUMNS * MIN_COLUMN;
     let colw = (width - GAP * (BOARD_COLUMNS - 1)) / BOARD_COLUMNS;
     // While dragging or resizing, the others make room where the block would land.
-    let moving = app.dash.edit.as_ref().filter(|_| edit).and_then(|e| e.moving.clone());
+    let moving = app
+        .dash
+        .edit
+        .as_ref()
+        .filter(|_| edit)
+        .and_then(|e| e.moving.clone());
     let mut shown = base.clone();
     if let Some((m, target)) = &moving
         && let Some(i) = shown.iter().position(|(b, _)| b == m)
@@ -513,7 +575,9 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         }
     }
     if d.list("blocks").is_empty() {
-        ui.secondary("This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.");
+        ui.secondary(
+            "This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.",
+        );
     }
     // Outside Edit layout, list blocks stop at their content (in whole grid rows)
     // and the board closes up, so the gaps stay even; the saved layout is unchanged.
@@ -521,7 +585,11 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         let dash = d.str("id").to_owned();
         let mut fitted: Vec<Cell> = Vec::with_capacity(shown.len());
         for (bid, c) in &shown {
-            let b = d.list("blocks").iter().find(|x| x.str("id") == bid).cloned();
+            let b = d
+                .list("blocks")
+                .iter()
+                .find(|x| x.str("id") == bid)
+                .cloned();
             let fit = b.and_then(|b| {
                 let data = block_data(app, &dash, bid);
                 content_rows(&b, &data)
@@ -580,8 +648,13 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
                     ui.amount(bal);
                 }
                 let entries = block_entries(edit);
-                ui.icon("more").tip("More").named(format!("Menu for {title}"));
-                menu_pick = ui.menu("", &entries).chosen.and_then(|i| entries.get(i).cloned());
+                ui.icon("more")
+                    .tip("More")
+                    .named(format!("Menu for {title}"));
+                menu_pick = ui
+                    .menu("", &entries)
+                    .chosen
+                    .and_then(|i| entries.get(i).cloned());
             });
             body(app, ui, &b, &data, body_w, body_h);
         });
@@ -610,7 +683,10 @@ fn content_rows(b: &Value, data: &Value) -> Option<u32> {
             let groups = data.list("groups");
             data.list("accounts").len()
                 + groups.len()
-                + groups.iter().map(|g| g.list("accounts").len()).sum::<usize>()
+                + groups
+                    .iter()
+                    .map(|g| g.list("accounts").len())
+                    .sum::<usize>()
                 + usize::from(data.at("missing").as_u64().unwrap_or(0) > 0)
         }
         "attention" => data.list("items").len().max(1),
@@ -655,7 +731,12 @@ fn block_key(app: &mut App, d: &Value, bid: &str, k: &str) {
         return;
     };
     let target = match verb {
-        "drag" | "drop" => Cell::new(a.min(grid::COLUMNS.saturating_sub(cur.w)), b.min(grid::MAX_Y), cur.w, cur.h),
+        "drag" | "drop" => Cell::new(
+            a.min(grid::COLUMNS.saturating_sub(cur.w)),
+            b.min(grid::MAX_Y),
+            cur.w,
+            cur.h,
+        ),
         _ => Cell::new(cur.x, cur.y, a.max(1), b.max(1)),
     };
     match verb {
@@ -670,12 +751,24 @@ fn block_key(app: &mut App, d: &Value, bid: &str, k: &str) {
 }
 
 fn block_entries(edit: bool) -> Vec<String> {
-    let mut v: Vec<String> = ["Settings…", "Refresh", "Duplicate", "Remove"].iter().map(|s| (*s).to_owned()).collect();
+    let mut v: Vec<String> = ["Settings…", "Refresh", "Duplicate", "Remove"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
     if edit {
         v.extend(
-            ["Move up", "Move down", "Move left", "Move right", "Wider", "Narrower", "Taller", "Shorter"]
-                .iter()
-                .map(|s| (*s).to_owned()),
+            [
+                "Move up",
+                "Move down",
+                "Move left",
+                "Move right",
+                "Wider",
+                "Narrower",
+                "Taller",
+                "Shorter",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned()),
         );
     }
     v
@@ -690,7 +783,8 @@ fn block_menu(app: &mut App, d: &Value, b: &Value, entry: &str) {
             app.dash.data.remove(&(dash, bid));
         }
         "Duplicate" => {
-            let mut args = json!({"dashboard": dash, "type": b.str("type"), "settings": b.at("settings")});
+            let mut args =
+                json!({"dashboard": dash, "type": b.str("type"), "settings": b.at("settings")});
             if let Some(t) = b.at("title").as_str() {
                 set(&mut args, "title", json!(t));
             }
@@ -699,7 +793,10 @@ fn block_menu(app: &mut App, d: &Value, b: &Value, entry: &str) {
             }
         }
         "Remove" => {
-            if let Err(e) = app.run("dashboard.remove_block", json!({"dashboard": dash, "block": bid})) {
+            if let Err(e) = app.run(
+                "dashboard.remove_block",
+                json!({"dashboard": dash, "block": bid}),
+            ) {
                 app.dash.error = Some(e.display());
             }
         }
@@ -721,7 +818,10 @@ fn block_menu(app: &mut App, d: &Value, b: &Value, entry: &str) {
 
 /// Whether clicking the block's title goes somewhere.
 fn opens_something(b: &Value, data: &Value) -> bool {
-    matches!(b.str("type"), "account_transactions" | "net_worth" | "report_summary" | "chart") && data.str("status") == "ok"
+    matches!(
+        b.str("type"),
+        "account_transactions" | "net_worth" | "report_summary" | "chart"
+    ) && data.str("status") == "ok"
 }
 
 fn open_block(app: &mut App, b: &Value, data: &Value) {
@@ -737,7 +837,13 @@ fn open_block(app: &mut App, b: &Value, data: &Value) {
     } else if o.str("screen") == "budget" {
         app.navigate(View::Budget);
     } else if !o.str("report").is_empty() {
-        super::reports::open(app, o.str("report"), o.str("preset"), o.str("from"), o.str("to"));
+        super::reports::open(
+            app,
+            o.str("report"),
+            o.str("preset"),
+            o.str("from"),
+            o.str("to"),
+        );
     }
 }
 
@@ -766,7 +872,11 @@ fn body(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height:
 }
 
 /// A list of clickable rows; returns the index of a clicked row.
-fn row_list(ui: &mut Ui, cols: Vec<Column>, rows: &[(String, Vec<(String, bool, Tone)>)]) -> Option<usize> {
+fn row_list(
+    ui: &mut Ui,
+    cols: Vec<Column>,
+    rows: &[(String, Vec<(String, bool, Tone)>)],
+) -> Option<usize> {
     let mut clicked = None;
     ui.table("", cols, |ui| {
         for (i, (name, cells)) in rows.iter().enumerate() {
@@ -804,11 +914,26 @@ fn account_rows(app: &mut App, ui: &mut Ui, data: &Value, width: i32) {
     }
     let wide = width > 420;
     let account = data.at("account").str("id").to_owned();
-    let mut cols = vec![Column { width: 96, ..col("") }, Column { weight: 2, ..col("") }];
+    let mut cols = vec![
+        Column {
+            width: 96,
+            ..col("")
+        },
+        Column {
+            weight: 2,
+            ..col("")
+        },
+    ];
     if wide {
-        cols.push(Column { weight: 2, ..col("") });
+        cols.push(Column {
+            weight: 2,
+            ..col("")
+        });
     }
-    cols.push(Column { width: 110, ..col_num("") });
+    cols.push(Column {
+        width: 110,
+        ..col_num("")
+    });
     let list: Vec<(String, Vec<(String, bool, Tone)>)> = rows
         .iter()
         .map(|r| {
@@ -838,11 +963,26 @@ fn scheduled_rows(app: &mut App, ui: &mut Ui, data: &Value) {
         return;
     }
     let cols = vec![
-        Column { width: 64, ..col("") },
-        Column { width: 120, ..col("") },
-        Column { weight: 2, ..col("") },
-        Column { weight: 2, ..col("") },
-        Column { width: 110, ..col_num("") },
+        Column {
+            width: 64,
+            ..col("")
+        },
+        Column {
+            width: 120,
+            ..col("")
+        },
+        Column {
+            weight: 2,
+            ..col("")
+        },
+        Column {
+            weight: 2,
+            ..col("")
+        },
+        Column {
+            width: 110,
+            ..col_num("")
+        },
     ];
     let mut edit = None;
     let mut enter = None;
@@ -852,13 +992,20 @@ fn scheduled_rows(app: &mut App, ui: &mut Ui, data: &Value) {
             let payee = o.str("shown_payee").to_owned();
             let amount = fmt::group(o.str("shown_amount"));
             let overdue = o.at("overdue").as_bool() == Some(true);
-            let label = format!("Scheduled {payee} due {due}, {amount}{}", if overdue { ", overdue" } else { "" });
+            let label = format!(
+                "Scheduled {payee} due {due}, {amount}{}",
+                if overdue { ", overdue" } else { "" }
+            );
             let r = ui.table_row(&label, false, true, |ui| {
                 ui.named(format!("Enter {payee} due {due}"));
                 if ui.button("Enter").clicked() {
                     enter = Some(i);
                 }
-                let when = if overdue { format!("Overdue {due}") } else { due.clone() };
+                let when = if overdue {
+                    format!("Overdue {due}")
+                } else {
+                    due.clone()
+                };
                 if overdue {
                     ui.tone(Tone::Decrease);
                 }
@@ -882,7 +1029,16 @@ fn scheduled_rows(app: &mut App, ui: &mut Ui, data: &Value) {
 }
 
 fn balances(app: &mut App, ui: &mut Ui, data: &Value) {
-    let cols = vec![Column { weight: 3, ..col("") }, Column { width: 130, ..col_num("") }];
+    let cols = vec![
+        Column {
+            weight: 3,
+            ..col("")
+        },
+        Column {
+            width: 130,
+            ..col_num("")
+        },
+    ];
     let mut go_to = None;
     ui.table("", cols, |ui| {
         let mut line = |ui: &mut Ui, a: &Value, indent: i32| {
@@ -927,20 +1083,35 @@ fn balances(app: &mut App, ui: &mut Ui, data: &Value) {
 
 fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
     let cur = data.str("currency");
-    ui.heading(format!("Net worth {} {cur}", fmt::group(data.str("net_worth"))));
+    ui.heading(format!(
+        "Net worth {} {cur}",
+        fmt::group(data.str("net_worth"))
+    ));
     ui.label(format!(
         "Assets {}  ·  Liabilities {}",
         fmt::group(data.str("assets")),
         fmt::group(data.str("liabilities"))
     ));
     let change = data.str("change");
-    let sign = if fmt::is_negative(change) || fmt::is_zero(change) { "" } else { "+" };
+    let sign = if fmt::is_negative(change) || fmt::is_zero(change) {
+        ""
+    } else {
+        "+"
+    };
     ui.secondary(format!("Change this month {sign}{}", fmt::group(change)));
-    let values: Vec<Decimal> = data.list("sparkline").iter().map(|v| dec(v.as_str().unwrap_or("0"))).collect();
+    let values: Vec<Decimal> = data
+        .list("sparkline")
+        .iter()
+        .map(|v| dec(v.as_str().unwrap_or("0")))
+        .collect();
     if values.len() > 1 {
         let desc = format!(
             "Net worth, last 12 months: {}",
-            values.iter().map(|v| fmt::group(&v.to_string())).collect::<Vec<_>>().join(", ")
+            values
+                .iter()
+                .map(|v| fmt::group(&v.to_string()))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         // The card's full width with month labels and a value axis, drawn like the
         // reports' line charts (review of ui-slint.md revision 2).
@@ -963,34 +1134,57 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
 fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
     let h = (height - 24).max(80);
     let strs = |v: &Value| -> Vec<Decimal> {
-        v.as_array().map(|a| a.iter().map(|x| dec(x.as_str().unwrap_or("0"))).collect()).unwrap_or_default()
+        v.as_array()
+            .map(|a| a.iter().map(|x| dec(x.as_str().unwrap_or("0"))).collect())
+            .unwrap_or_default()
     };
     let labels: Vec<String> = data
         .list("labels")
         .iter()
         .map(|l| {
             let s = l.as_str().unwrap_or_default();
-            if s.len() == 10 { fmt::date(s) } else { s.to_owned() }
+            if s.len() == 10 {
+                fmt::date(s)
+            } else {
+                s.to_owned()
+            }
         })
         .collect();
     let series = data.list("series");
     match data.str("chart") {
         "hbars" => {
-            let items: Vec<(String, Decimal)> =
-                data.list("items").iter().map(|i| (i.str("label").to_owned(), dec(i.str("amount")))).collect();
+            let items: Vec<(String, Decimal)> = data
+                .list("items")
+                .iter()
+                .map(|i| (i.str("label").to_owned(), dec(i.str("amount"))))
+                .collect();
             if items.is_empty() {
                 ui.secondary("Nothing spent in this period.");
                 return;
             }
             let desc = format!(
                 "Spending chart: {}",
-                items.iter().map(|(n, v)| format!("{n} {}", fmt::group(&v.to_string()))).collect::<Vec<_>>().join(", ")
+                items
+                    .iter()
+                    .map(|(n, v)| format!("{n} {}", fmt::group(&v.to_string())))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
             charts::hbars(ui, width, &items, &desc);
         }
         "paired" => {
-            let get = |k: usize| series.get(k).map(|s| strs(s.at("values"))).unwrap_or_default();
-            let name = |k: usize| series.get(k).map(|s| s.str("name").to_owned()).unwrap_or_default();
+            let get = |k: usize| {
+                series
+                    .get(k)
+                    .map(|s| strs(s.at("values")))
+                    .unwrap_or_default()
+            };
+            let name = |k: usize| {
+                series
+                    .get(k)
+                    .map(|s| s.str("name").to_owned())
+                    .unwrap_or_default()
+            };
             let (a, b, c) = (get(0), get(1), get(2));
             let (na, nb, nc) = (name(0), name(1), name(2));
             let desc = format!(
@@ -1006,17 +1200,30 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .collect::<Vec<_>>()
                     .join("; ")
             );
-            charts::paired_sized(ui, width, h, &labels, [(&na, &a), (&nb, &b), (&nc, &c)], &desc);
+            charts::paired_sized(
+                ui,
+                width,
+                h,
+                &labels,
+                [(&na, &a), (&nb, &b), (&nc, &c)],
+                &desc,
+            );
         }
         _ => {
-            let lines: Vec<(String, Vec<Decimal>)> =
-                series.iter().map(|s| (s.str("name").to_owned(), strs(s.at("values")))).collect();
-            let refs: Vec<(&str, Vec<Decimal>)> = lines.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+            let lines: Vec<(String, Vec<Decimal>)> = series
+                .iter()
+                .map(|s| (s.str("name").to_owned(), strs(s.at("values"))))
+                .collect();
+            let refs: Vec<(&str, Vec<Decimal>)> =
+                lines.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
             let desc = format!(
                 "Chart: {}",
                 lines
                     .iter()
-                    .map(|(n, v)| format!("{n} ending at {}", fmt::group(&v.last().copied().unwrap_or_default().to_string())))
+                    .map(|(n, v)| format!(
+                        "{n} ending at {}",
+                        fmt::group(&v.last().copied().unwrap_or_default().to_string())
+                    ))
                     .collect::<Vec<_>>()
                     .join("; ")
             );
@@ -1044,8 +1251,19 @@ pub(crate) fn icon_symbols() -> Vec<&'static str> {
         .iter()
         .copied()
         .chain([
-            "register", "report", "calendar", "receipt", "camera", "calculator", "import", "reconcile", "dashboard",
-            "gear", "invoice", "bill", "plus",
+            "register",
+            "report",
+            "calendar",
+            "receipt",
+            "camera",
+            "calculator",
+            "import",
+            "reconcile",
+            "dashboard",
+            "gear",
+            "invoice",
+            "bill",
+            "plus",
         ])
         .collect()
 }
@@ -1053,8 +1271,16 @@ pub(crate) fn icon_symbols() -> Vec<&'static str> {
 /// An icon field: a menu (named "`label`: shown") listing every symbol; with
 /// `default`, a first choice leaves it to the target.
 fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
-    let none = if default { "Default for the target" } else { "No icon" };
-    let shown = if value.is_empty() { if default { "Default" } else { "None" }.to_owned() } else { value.clone() };
+    let none = if default {
+        "Default for the target"
+    } else {
+        "No icon"
+    };
+    let shown = if value.is_empty() {
+        if default { "Default" } else { "None" }.to_owned()
+    } else {
+        value.clone()
+    };
     let mut entries = vec![none.to_owned()];
     entries.extend(icon_symbols().iter().map(|s| format!("Icon {s}")));
     ui.form(label, |ui| {
@@ -1062,8 +1288,18 @@ fn icon_picker(ui: &mut Ui, label: &str, value: &mut String, default: bool) {
             ui.icon(&format!("sym-{value}"));
         }
         ui.named(format!("{label}: {shown}"));
-        if let Some(i) = ui.menu(if value.is_empty() { &shown } else { "" }, &entries).chosen {
-            *value = if i == 0 { String::new() } else { icon_symbols().get(i - 1).map(|s| (*s).to_owned()).unwrap_or_default() };
+        if let Some(i) = ui
+            .menu(if value.is_empty() { &shown } else { "" }, &entries)
+            .chosen
+        {
+            *value = if i == 0 {
+                String::new()
+            } else {
+                icon_symbols()
+                    .get(i - 1)
+                    .map(|s| (*s).to_owned())
+                    .unwrap_or_default()
+            };
         }
     });
 }
@@ -1142,24 +1378,56 @@ fn bills(app: &mut App, ui: &mut Ui, data: &Value) {
         return;
     }
     let cols = vec![
-        Column { width: 140, ..col("") },
-        Column { weight: 2, ..col("") },
-        Column { weight: 2, ..col("") },
-        Column { width: 110, ..col_num("") },
+        Column {
+            width: 140,
+            ..col("")
+        },
+        Column {
+            weight: 2,
+            ..col("")
+        },
+        Column {
+            weight: 2,
+            ..col("")
+        },
+        Column {
+            width: 110,
+            ..col_num("")
+        },
     ];
     let list: Vec<(String, Vec<(String, bool, Tone)>)> = rows
         .iter()
         .map(|r| {
             let due = fmt::date(r.str("due"));
             let overdue = r.at("overdue").as_bool() == Some(true);
-            let when = if overdue { format!("Overdue {due}") } else { due.clone() };
+            let when = if overdue {
+                format!("Overdue {due}")
+            } else {
+                due.clone()
+            };
             let amount = fmt::group(r.str("amount"));
-            let what = if r.str("kind") == "bill" { "Bill" } else { "Invoice" };
-            let name = format!("{what} {} {} due {due}, {amount}", r.str("number"), r.str("name"));
+            let what = if r.str("kind") == "bill" {
+                "Bill"
+            } else {
+                "Invoice"
+            };
+            let name = format!(
+                "{what} {} {} due {due}, {amount}",
+                r.str("number"),
+                r.str("name")
+            );
             (
                 name,
                 vec![
-                    (when, false, if overdue { Tone::Decrease } else { Tone::Normal }),
+                    (
+                        when,
+                        false,
+                        if overdue {
+                            Tone::Decrease
+                        } else {
+                            Tone::Normal
+                        },
+                    ),
                     plain(r.str("name")),
                     plain(format!("{what} {}", r.str("number"))),
                     money(amount),
@@ -1168,7 +1436,11 @@ fn bills(app: &mut App, ui: &mut Ui, data: &Value) {
         })
         .collect();
     if let Some(r) = row_list(ui, cols, &list).and_then(|i| rows.get(i)) {
-        app.navigate(if r.str("kind") == "bill" { View::Purchases } else { View::Sales });
+        app.navigate(if r.str("kind") == "bill" {
+            View::Purchases
+        } else {
+            View::Sales
+        });
     }
 }
 
@@ -1199,12 +1471,21 @@ pub(crate) fn list_pane(app: &mut App, ui: &mut Ui) -> bool {
             ui.next().grow();
             ui.quiet().label(name.clone());
             if d.at("startup").as_bool() == Some(true) {
-                ui.named("Startup dashboard").tip("Opens when the book opens");
+                ui.named("Startup dashboard")
+                    .tip("Opens when the book opens");
                 ui.icon_image("star-filled");
             }
-            let entries: Vec<String> = dashboard_entries(home, true).iter().map(|s| (*s).to_owned()).collect();
-            ui.icon("more").tip("More").named(format!("Menu for dashboard {name}"));
-            pick = ui.menu("", &entries).chosen.and_then(|i| entries.get(i).cloned());
+            let entries: Vec<String> = dashboard_entries(home, true)
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+            ui.icon("more")
+                .tip("More")
+                .named(format!("Menu for dashboard {name}"));
+            pick = ui
+                .menu("", &entries)
+                .chosen
+                .and_then(|i| entries.get(i).cloned());
         });
         if r.clicked() {
             open(app, &id);
@@ -1258,7 +1539,11 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
             if ui.button("Cancel").clicked() {
                 close = true;
             }
-            let label = if matches!(kind, Naming::Rename(_)) { "Save" } else { "Create" };
+            let label = if matches!(kind, Naming::Rename(_)) {
+                "Save"
+            } else {
+                "Create"
+            };
             if ui.primary(label).clicked() {
                 go_ahead = true;
             }
@@ -1267,7 +1552,10 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
     if go_ahead && !close {
         let r = match &kind {
             Naming::New => app.run("dashboard.create", json!({"name": name})),
-            Naming::Rename(id) => app.run("dashboard.update", json!({"dashboard": id, "name": name, "icon": icon})),
+            Naming::Rename(id) => app.run(
+                "dashboard.update",
+                json!({"dashboard": id, "name": name, "icon": icon}),
+            ),
             Naming::Duplicate(id) => app.run("dashboard.create", json!({"name": name, "from": id})),
         };
         match r {
@@ -1282,7 +1570,11 @@ fn naming_dialog(app: &mut App, ui: &mut Ui) {
         }
     }
     app.dash.naming_icon = icon;
-    app.dash.naming = if close { None } else { Some((kind, name, error)) };
+    app.dash.naming = if close {
+        None
+    } else {
+        Some((kind, name, error))
+    };
 }
 
 fn delete_dialog(app: &mut App, ui: &mut Ui) {
@@ -1321,14 +1613,26 @@ fn picker(app: &mut App, ui: &mut Ui) {
     };
     let mut close = ui.dialog_closed("add-block");
     ui.dialog("add-block", "Add block", 560, |ui| {
-        let cols = vec![Column { width: 170, ..col("") }, Column { weight: 3, ..col("") }];
+        let cols = vec![
+            Column {
+                width: 170,
+                ..col("")
+            },
+            Column {
+                weight: 3,
+                ..col("")
+            },
+        ];
         ui.table("", cols, |ui| {
             for t in grid::BLOCK_TYPES {
                 ui.table_row(t.name, false, false, |ui| {
                     if ui.button(t.title).clicked() {
                         close = true;
                         if matches!(t.name, "net_worth" | "attention") {
-                            if let Err(e) = app.run("dashboard.add_block", json!({"dashboard": dash, "type": t.name})) {
+                            if let Err(e) = app.run(
+                                "dashboard.add_block",
+                                json!({"dashboard": dash, "type": t.name}),
+                            ) {
                                 app.dash.error = Some(e.display());
                             }
                         } else {
@@ -1354,10 +1658,18 @@ fn new_form(dash: &str, kind: &str) -> BlockForm {
     let mut f = BlockForm {
         dashboard: dash.to_owned(),
         kind: kind.to_owned(),
-        mode: if kind == "scheduled" { "next".into() } else { "recent".into() },
+        mode: if kind == "scheduled" {
+            "next".into()
+        } else {
+            "recent".into()
+        },
         n: "5".into(),
         direction: "either".into(),
-        days: if kind == "bills_due" { "14".into() } else { "30".into() },
+        days: if kind == "bills_due" {
+            "14".into()
+        } else {
+            "30".into()
+        },
         source: "groups".into(),
         chart: "spending".into(),
         period: "this_month".into(),
@@ -1386,9 +1698,19 @@ fn accounts(app: &mut App) -> Vec<(String, String)> {
 
 fn form_for(app: &mut App, dash: &str, b: &Value) -> BlockForm {
     let accts = accounts(app);
-    let name = |id: &str| accts.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()).unwrap_or_default();
+    let name = |id: &str| {
+        accts
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default()
+    };
     let st = b.at("settings");
-    let num = |k: &str, d: &str| st.at(k).as_u64().map_or_else(|| d.to_owned(), |n| n.to_string());
+    let num = |k: &str, d: &str| {
+        st.at(k)
+            .as_u64()
+            .map_or_else(|| d.to_owned(), |n| n.to_string())
+    };
     let mut f = new_form(dash, b.str("type"));
     f.block = Some(b.str("id").to_owned());
     f.title = b.at("title").as_str().unwrap_or_default().to_owned();
@@ -1406,8 +1728,16 @@ fn form_for(app: &mut App, dash: &str, b: &Value) -> BlockForm {
     if !st.str("source").is_empty() {
         f.source = st.str("source").to_owned();
     }
-    f.accounts = st.list("accounts").iter().map(|x| name(x.as_str().unwrap_or_default())).collect();
-    f.groups = st.list("groups").iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+    f.accounts = st
+        .list("accounts")
+        .iter()
+        .map(|x| name(x.as_str().unwrap_or_default()))
+        .collect();
+    f.groups = st
+        .list("groups")
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect();
     if !st.str("chart").is_empty() {
         f.chart = st.str("chart").to_owned();
     }
@@ -1451,7 +1781,10 @@ fn form_for(app: &mut App, dash: &str, b: &Value) -> BlockForm {
 /// A combo over (value, title) choices.
 fn combo(ui: &mut Ui, label: &str, value: &mut String, choices: &[(&str, &str)]) {
     let titles: Vec<String> = choices.iter().map(|(_, t)| (*t).to_owned()).collect();
-    let mut idx = choices.iter().position(|(v, _)| v == value).unwrap_or(usize::MAX);
+    let mut idx = choices
+        .iter()
+        .position(|(v, _)| v == value)
+        .unwrap_or(usize::MAX);
     ui.form(label, |ui| {
         ui.width(240);
         if ui.combo(label, &mut idx, &titles).changed
@@ -1501,7 +1834,12 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             match f.kind.as_str() {
                 "account_transactions" => {
                     account_combo(ui, "Account", &mut f.account, &accts);
-                    combo(ui, "Show", &mut f.mode, &[("recent", "Most recent"), ("above", "Above an amount")]);
+                    combo(
+                        ui,
+                        "Show",
+                        &mut f.mode,
+                        &[("recent", "Most recent"), ("above", "Above an amount")],
+                    );
                     text_row(ui, "How many", &mut f.n);
                     if f.mode == "above" {
                         text_row(ui, "Amount at least", &mut f.amount);
@@ -1509,7 +1847,11 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                             ui,
                             "Direction",
                             &mut f.direction,
-                            &[("either", "Either direction"), ("in", "Money in"), ("out", "Money out")],
+                            &[
+                                ("either", "Either direction"),
+                                ("in", "Money in"),
+                                ("out", "Money out"),
+                            ],
                         );
                         text_row(ui, "Within the last days", &mut f.days);
                     }
@@ -1518,7 +1860,12 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     });
                 }
                 "scheduled" => {
-                    combo(ui, "Show", &mut f.mode, &[("next", "The next few"), ("days", "The next days")]);
+                    combo(
+                        ui,
+                        "Show",
+                        &mut f.mode,
+                        &[("next", "The next few"), ("days", "The next days")],
+                    );
                     if f.mode == "next" {
                         text_row(ui, "How many", &mut f.n);
                     } else {
@@ -1528,10 +1875,22 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     checklist(ui, &mut f.accounts, accts.iter().map(|(_, n)| n.as_str()));
                 }
                 "balances" => {
-                    combo(ui, "Show", &mut f.source, &[("groups", "Account groups"), ("accounts", "Chosen accounts")]);
+                    combo(
+                        ui,
+                        "Show",
+                        &mut f.source,
+                        &[
+                            ("groups", "Account groups"),
+                            ("accounts", "Chosen accounts"),
+                        ],
+                    );
                     if f.source == "groups" {
                         ui.label("Groups (none ticked: all but categories)");
-                        checklist(ui, &mut f.groups, crate::base::accounts::GROUPS.iter().copied());
+                        checklist(
+                            ui,
+                            &mut f.groups,
+                            crate::base::accounts::GROUPS.iter().copied(),
+                        );
                     } else {
                         checklist(ui, &mut f.accounts, accts.iter().map(|(_, n)| n.as_str()));
                     }
@@ -1621,7 +1980,9 @@ fn checklist<'a>(ui: &mut Ui, set: &mut BTreeSet<String>, items: impl Iterator<I
 fn period_fields(ui: &mut Ui, f: &mut BlockForm) {
     combo(ui, "Period", &mut f.period, &PERIODS);
     if f.period == "custom" {
-        ui.form("From", |ui| super::register::date_field(ui, "From", &mut f.from));
+        ui.form("From", |ui| {
+            super::register::date_field(ui, "From", &mut f.from)
+        });
         ui.form("To", |ui| super::register::date_field(ui, "To", &mut f.to));
     }
 }
@@ -1630,7 +1991,12 @@ fn shortcut_fields(ui: &mut Ui, f: &mut BlockForm, accts: &[(String, String)], d
     if f.button_size.is_empty() {
         f.button_size = "medium".into();
     }
-    combo(ui, "Button size", &mut f.button_size, &[("small", "Small"), ("medium", "Medium"), ("large", "Large")]);
+    combo(
+        ui,
+        "Button size",
+        &mut f.button_size,
+        &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
+    );
     let mut remove = None;
     let n = f.buttons.len();
     for (i, b) in f.buttons.iter_mut().enumerate() {
@@ -1652,7 +2018,9 @@ fn shortcut_fields(ui: &mut Ui, f: &mut BlockForm, accts: &[(String, String)], d
                 ],
             );
             match b.kind.as_str() {
-                "account" => account_combo(ui, &format!("Button {k} account"), &mut b.account, accts),
+                "account" => {
+                    account_combo(ui, &format!("Button {k} account"), &mut b.account, accts)
+                }
                 "report" => {
                     let reports: Vec<(&str, &str)> = super::reports::REPORTS.to_vec();
                     combo(ui, &format!("Button {k} report"), &mut b.report, &reports);
@@ -1675,7 +2043,8 @@ fn shortcut_fields(ui: &mut Ui, f: &mut BlockForm, accts: &[(String, String)], d
                     ],
                 ),
                 "dashboard" => {
-                    let d: Vec<(&str, &str)> = dashes.iter().map(|x| (x.as_str(), x.as_str())).collect();
+                    let d: Vec<(&str, &str)> =
+                        dashes.iter().map(|x| (x.as_str(), x.as_str())).collect();
                     combo(ui, &format!("Button {k} dashboard"), &mut b.dashboard, &d);
                 }
                 _ => {
@@ -1724,7 +2093,11 @@ fn shortcut_fields(ui: &mut Ui, f: &mut BlockForm, accts: &[(String, String)], d
 }
 
 fn save_form(app: &mut App, f: &BlockForm) -> Result<(), String> {
-    let num = |s: &str| -> Value { s.trim().parse::<u64>().map_or(json!(s.trim()), |n| json!(n)) };
+    let num = |s: &str| -> Value {
+        s.trim()
+            .parse::<u64>()
+            .map_or(json!(s.trim()), |n| json!(n))
+    };
     let date = |s: &str| -> Result<String, String> { fmt::date_arg(s) };
     let settings = match f.kind.as_str() {
         "account_transactions" => {
@@ -1787,7 +2160,11 @@ fn save_form(app: &mut App, f: &BlockForm) -> Result<(), String> {
                     x
                 })
                 .collect();
-            let size = if f.button_size.is_empty() { "medium" } else { f.button_size.as_str() };
+            let size = if f.button_size.is_empty() {
+                "medium"
+            } else {
+                f.button_size.as_str()
+            };
             json!({"buttons": buttons, "button_size": size})
         }
         "bills_due" => json!({"days": num(&f.days)}),

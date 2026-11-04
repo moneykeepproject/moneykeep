@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use crate::common::*;
 use mk_commands::{KdfParams, Session};
-use mk_views::testing::Harness;
 use mk_ui::ctl::App;
 use mk_ui::{AppEvent, Screen, UserConfig};
+use mk_views::testing::Harness;
 use serde_json::json;
 
 type H = Harness;
@@ -254,8 +254,12 @@ fn app_desktop_at51_net_worth_last_column_scrollbar_and_axis_labels() {
     click(&mut h, "Period");
     click(&mut h, "This year");
     h.run();
-    let window = mk_views::testing::Rect::from_min_size(mk_views::testing::Pos2::ZERO, mk_views::testing::vec2(1200.0, 800.0));
-    let oct19: Vec<mk_views::testing::Rect> = h.query_all_by_label("10-19").map(|n| n.rect()).collect();
+    let window = mk_views::testing::Rect::from_min_size(
+        mk_views::testing::Pos2::ZERO,
+        mk_views::testing::vec2(1200.0, 800.0),
+    );
+    let oct19: Vec<mk_views::testing::Rect> =
+        h.query_all_by_label("10-19").map(|n| n.rect()).collect();
     assert!(!oct19.is_empty());
     assert!(oct19.iter().all(|r| window.contains_rect(*r)), "{oct19:?}");
     assert!(

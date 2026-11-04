@@ -9,9 +9,9 @@
 )]
 
 use crate::common::*;
+use mk_ui::{AppEvent, DateOrder, Theme, UserConfig, View};
 use mk_views::testing::Key;
 use mk_views::testing::{Role, Toggled};
-use mk_ui::{AppEvent, DateOrder, Theme, UserConfig, View};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -314,11 +314,20 @@ fn app_desktop_at172_scroll_bar_width_setting() {
         });
         assert_eq!(h.state().scroll_bar_width(), used);
         for d in 6..29 {
-            spend(&mut h, &format!("2026-10-{d:02}"), "Corner Grocery", "", "1.00");
+            spend(
+                &mut h,
+                &format!("2026-10-{d:02}"),
+                "Corner Grocery",
+                "",
+                "1.00",
+            );
         }
         open_register(&mut h, "Assets:Checking");
         h.run();
-        assert!((register_bar(&h).width() - used as f32).abs() < 0.01, "{saved} drawn as {used}");
+        assert!(
+            (register_bar(&h).width() - used as f32).abs() < 0.01,
+            "{saved} drawn as {used}"
+        );
     }
     // Reset display settings restores 14.
     click(&mut h, "Settings");
@@ -334,7 +343,11 @@ fn contrast(a: u32, b: u32) -> f32 {
     let lum = |c: u32| {
         let ch = |v: u32| {
             let v = (v & 0xff) as f32 / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c)
     };
@@ -351,7 +364,13 @@ fn app_desktop_at173_scroll_bar_visible_without_hover_with_contrast() {
         };
         let (mut h, _b) = book_with(config);
         for d in 6..29 {
-            spend(&mut h, &format!("2026-10-{d:02}"), "Corner Grocery", "", "1.00");
+            spend(
+                &mut h,
+                &format!("2026-10-{d:02}"),
+                "Corner Grocery",
+                "",
+                "1.00",
+            );
         }
         let id = cmd(&mut h, "account.get", json!({"account": "Assets:Checking"}))["id"]
             .as_str()
@@ -365,10 +384,16 @@ fn app_desktop_at173_scroll_bar_visible_without_hover_with_contrast() {
         let bar = register_bar(&h);
         assert!(bar.height() > 100.0, "{theme:?}: {bar:?}");
         assert_eq!(h.is_dark(), theme == Theme::Dark);
-        let (track, handle) = (h.theme_color("scroll-track"), h.theme_color("scroll-handle"));
+        let (track, handle) = (
+            h.theme_color("scroll-track"),
+            h.theme_color("scroll-handle"),
+        );
         let ratio = contrast(handle, track);
         assert!(ratio >= 3.0, "{theme:?}: handle/track contrast {ratio:.2}");
-        assert!(contrast(track, h.theme_color("surface")) > 1.0, "the track differs from the panel");
+        assert!(
+            contrast(track, h.theme_color("surface")) > 1.0,
+            "the track differs from the panel"
+        );
     }
 }
 

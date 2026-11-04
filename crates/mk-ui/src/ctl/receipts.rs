@@ -55,7 +55,11 @@ fn picture_of(app: &mut App, id: &str, max_side: Option<u32>) -> Option<Rc<Pictu
     app.backend
         .invoke("receipt.thumbnail", args)
         .ok()
-        .and_then(|v| v.get("png_base64").and_then(Value::as_str).map(str::to_owned))
+        .and_then(|v| {
+            v.get("png_base64")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
         .and_then(|png| png_picture(&png, max_side.unwrap_or(512).max(512)))
 }
@@ -82,18 +86,30 @@ pub(crate) fn tile(app: &mut App, ui: &mut Ui, r: &Value, name: &str) -> bool {
     let pic = thumbnail(app, r.str("id"));
     ui.tip(name);
     match pic {
-        Some(p) => ui.picture(&format!("Receipt thumbnail {name}"), p, TILE).clicked(),
+        Some(p) => ui
+            .picture(&format!("Receipt thumbnail {name}"), p, TILE)
+            .clicked(),
         None => {
-            let label = if r.str("kind") == "pdf" { format!("PDF receipt {name}") } else { format!("Receipt {name}") };
+            let label = if r.str("kind") == "pdf" {
+                format!("PDF receipt {name}")
+            } else {
+                format!("Receipt {name}")
+            };
             ui.named(label);
-            ui.button(if r.str("kind") == "pdf" { "PDF" } else { "?" }).clicked()
+            ui.button(if r.str("kind") == "pdf" { "PDF" } else { "?" })
+                .clicked()
         }
     }
 }
 
 /// Thumbnails of `items` in a row; each opens the viewer, with View and (when
 /// `removable`) Remove beside it.
-pub(crate) fn strip(app: &mut App, ui: &mut Ui, items: &[Value], removable: bool) -> Option<StripAction> {
+pub(crate) fn strip(
+    app: &mut App,
+    ui: &mut Ui,
+    items: &[Value],
+    removable: bool,
+) -> Option<StripAction> {
     let mut act = None;
     ui.wrap(|ui| {
         for (n, r) in items.iter().enumerate() {
@@ -123,16 +139,24 @@ pub(crate) fn view(app: &mut App, r: &Value) {
     if r.str("kind") == "pdf" {
         app.receipts.confirm_pdf = Some((id, name));
     } else {
-        app.receipts.viewer = Some(Viewer { id, file_name: name, zoom: 100, quarter: 0 });
+        app.receipts.viewer = Some(Viewer {
+            id,
+            file_name: name,
+            zoom: 100,
+            quarter: 0,
+        });
     }
 }
 
 fn target_args(app: &App, target: ReceiptTarget) -> Option<Value> {
     match target {
         ReceiptTarget::Inbox => Some(json!({})),
-        ReceiptTarget::ExpenseForm => {
-            app.expenses.form.as_ref().and_then(|f| f.id.clone()).map(|id| json!({"expense": id}))
-        }
+        ReceiptTarget::ExpenseForm => app
+            .expenses
+            .form
+            .as_ref()
+            .and_then(|f| f.id.clone())
+            .map(|id| json!({"expense": id})),
         ReceiptTarget::TransactionPopup => app
             .register
             .popup
@@ -166,18 +190,29 @@ pub(crate) fn add_files(app: &mut App, target: ReceiptTarget, files: Vec<PickedF
         let bytes = match f.bytes {
             Ok(b) => b,
             Err(msg) => {
-                app.notify_error(&crate::UiError::new("invalid_args", format!("{}: {msg}", f.name)));
+                app.notify_error(&crate::UiError::new(
+                    "invalid_args",
+                    format!("{}: {msg}", f.name),
+                ));
                 continue;
             }
         };
         match add_one(app, target, &f.name, &bytes, false) {
             Ok(()) => added += 1,
             Err(e) if e.code == "duplicate_receipt" => {
-                app.receipts.dup =
-                    Some(Pending { target, name: f.name, bytes, message: e.message, rest: queue.collect() });
+                app.receipts.dup = Some(Pending {
+                    target,
+                    name: f.name,
+                    bytes,
+                    message: e.message,
+                    rest: queue.collect(),
+                });
                 return;
             }
-            Err(e) => app.notify_error(&crate::UiError::new(&e.code, format!("{}: {}", f.name, e.message))),
+            Err(e) => app.notify_error(&crate::UiError::new(
+                &e.code,
+                format!("{}: {}", f.name, e.message),
+            )),
         }
     }
     if added > 0 && target == ReceiptTarget::Inbox {
@@ -186,11 +221,20 @@ pub(crate) fn add_files(app: &mut App, target: ReceiptTarget, files: Vec<PickedF
     }
 }
 
-fn add_one(app: &mut App, target: ReceiptTarget, name: &str, bytes: &[u8], allow_duplicate: bool) -> Result<(), crate::UiError> {
+fn add_one(
+    app: &mut App,
+    target: ReceiptTarget,
+    name: &str,
+    bytes: &[u8],
+    allow_duplicate: bool,
+) -> Result<(), crate::UiError> {
     let attach = target_args(app, target);
     let mut args = attach.clone().unwrap_or_else(|| json!({}));
     if let Some(o) = args.as_object_mut() {
-        o.insert("content_base64".into(), json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+        o.insert(
+            "content_base64".into(),
+            json!(base64::engine::general_purpose::STANDARD.encode(bytes)),
+        );
         o.insert("file_name".into(), json!(name));
         o.insert("source".into(), json!("desktop"));
         o.insert("allow_duplicate".into(), json!(allow_duplicate));
@@ -255,7 +299,9 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut choice = ui.dialog_closed("receipt-open-pdf").then_some(false);
     ui.dialog("receipt-open-pdf", "Open PDF receipt", 460, |ui| {
-        ui.label(format!("Open {name} in your PDF viewer? MoneyKeep never shows PDF files itself."));
+        ui.label(format!(
+            "Open {name} in your PDF viewer? MoneyKeep never shows PDF files itself."
+        ));
         // expenses.md revision 2: the viewer gets a decrypted copy on disk.
         ui.label("A temporary unencrypted copy will be opened.");
         ui.actions(|ui| {
@@ -278,7 +324,10 @@ fn pdf_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     match base64::engine::general_purpose::STANDARD.decode(v.str("content_base64")) {
-        Ok(data) => app.emit(AppEvent::OpenReceiptPdf { file_name: name, data }),
+        Ok(data) => app.emit(AppEvent::OpenReceiptPdf {
+            file_name: name,
+            data,
+        }),
         Err(_) => app.notify("This PDF can't be read."),
     }
 }
@@ -306,7 +355,11 @@ fn turned(p: &Picture, quarter: u8) -> Picture {
             out.extend_from_slice(&c);
         }
     }
-    Picture { width: u32::try_from(nw).unwrap_or(0), height: u32::try_from(nh).unwrap_or(0), rgba: out }
+    Picture {
+        width: u32::try_from(nw).unwrap_or(0),
+        height: u32::try_from(nh).unwrap_or(0),
+        rgba: out,
+    }
 }
 
 fn large(app: &mut App, id: &str, quarter: u8) -> Option<Rc<Picture>> {
@@ -316,7 +369,13 @@ fn large(app: &mut App, id: &str, quarter: u8) -> Option<Rc<Picture>> {
     {
         return p.clone();
     }
-    let pic = picture_of(app, id, Some(VIEW_SIDE)).map(|p| if quarter == 0 { p } else { Rc::new(turned(&p, quarter)) });
+    let pic = picture_of(app, id, Some(VIEW_SIDE)).map(|p| {
+        if quarter == 0 {
+            p
+        } else {
+            Rc::new(turned(&p, quarter))
+        }
+    });
     app.receipts.large = Some((id.to_owned(), quarter, pic.clone()));
     pic
 }
@@ -329,42 +388,51 @@ fn viewer(app: &mut App, ui: &mut Ui) {
     let max_w = (app.window_width - 200).max(240);
     let max_h = (app.window_height - 260).max(200);
     let mut close = ui.dialog_closed("receipt-viewer");
-    ui.dialog("receipt-viewer", &format!("Receipt: {}", v.file_name), max_w + 48, |ui| {
-        ui.close_label("Close");
-        ui.row(|ui| {
-            if ui.button("Zoom out").clicked() {
-                v.zoom = v.zoom.saturating_sub(25).max(25);
+    ui.dialog(
+        "receipt-viewer",
+        &format!("Receipt: {}", v.file_name),
+        max_w + 48,
+        |ui| {
+            ui.close_label("Close");
+            ui.row(|ui| {
+                if ui.button("Zoom out").clicked() {
+                    v.zoom = v.zoom.saturating_sub(25).max(25);
+                }
+                ui.label(format!("{} %", v.zoom));
+                if ui.button("Zoom in").clicked() {
+                    v.zoom = (v.zoom + 25).min(400);
+                }
+                if ui.button("Fit").clicked() {
+                    v.zoom = 100;
+                }
+                ui.tip("Turn the picture for viewing (the stored receipt is not changed)");
+                if ui.button("Rotate").clicked() {
+                    v.quarter = (v.quarter + 1) % 4;
+                }
+            });
+            match &pic {
+                Some(p) => {
+                    let (w, h) = (i64::from(p.width.max(1)), i64::from(p.height.max(1)));
+                    // Fitted (never enlarged), then zoomed.
+                    let fit_w = (i64::from(max_w)).min(w).min(w * i64::from(max_h) / h);
+                    let shown = fit_w * i64::from(v.zoom) / 100;
+                    ui.row(|ui| {
+                        ui.picture(
+                            "Receipt picture",
+                            p.clone(),
+                            i32::try_from(shown).unwrap_or(max_w),
+                        );
+                    });
+                }
+                None => ui.label("This picture can't be shown."),
             }
-            ui.label(format!("{} %", v.zoom));
-            if ui.button("Zoom in").clicked() {
-                v.zoom = (v.zoom + 25).min(400);
-            }
-            if ui.button("Fit").clicked() {
-                v.zoom = 100;
-            }
-            ui.tip("Turn the picture for viewing (the stored receipt is not changed)");
-            if ui.button("Rotate").clicked() {
-                v.quarter = (v.quarter + 1) % 4;
-            }
-        });
-        match &pic {
-            Some(p) => {
-                let (w, h) = (i64::from(p.width.max(1)), i64::from(p.height.max(1)));
-                // Fitted (never enlarged), then zoomed.
-                let fit_w = (i64::from(max_w)).min(w).min(w * i64::from(max_h) / h);
-                let shown = fit_w * i64::from(v.zoom) / 100;
-                ui.row(|ui| {
-                    ui.picture("Receipt picture", p.clone(), i32::try_from(shown).unwrap_or(max_w));
-                });
-            }
-            None => ui.label("This picture can't be shown."),
-        }
-        ui.actions(|ui| {
-            if ui.button("Close").clicked() {
-                close = true;
-            }
-        });
-    });
+            ui.actions(|ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        },
+    );
     app.receipts.viewer = if close { None } else { Some(v) };
 }
 

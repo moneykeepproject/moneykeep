@@ -4,10 +4,10 @@
 
 use crate::common::*;
 use mk_commands::{KdfParams, Session};
-use mk_views::testing::Key;
-use mk_views::testing::Harness;
 use mk_ui::ctl::App;
 use mk_ui::{AppEvent, RecentBook, Screen, TileCache, TileIcon, UserConfig};
+use mk_views::testing::Harness;
+use mk_views::testing::Key;
 use serde_json::json;
 
 type H = Harness;

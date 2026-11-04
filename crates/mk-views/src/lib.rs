@@ -20,6 +20,6 @@ mod window;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use window::Views;
 /// The toolkit, for the app shells that drive the windows (event loop, timers).
 pub use slint;
+pub use window::Views;

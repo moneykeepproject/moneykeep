@@ -224,12 +224,18 @@ fn receipt_items(app: &mut App, p: &Popup) -> Option<Vec<Value>> {
         return None;
     }
     let mut list: Vec<Value> = match &p.entry.editing {
-        Some(t) => super::util::array(app.backend.invoke("receipt.list", json!({"transaction": t})).ok()),
+        Some(t) => super::util::array(
+            app.backend
+                .invoke("receipt.list", json!({"transaction": t}))
+                .ok(),
+        ),
         None => Vec::new(),
     };
     if !p.receipts_pending.is_empty() {
         list.extend(
-            super::expenses::inbox(app).into_iter().filter(|r| p.receipts_pending.iter().any(|x| x == r.str("id"))),
+            super::expenses::inbox(app)
+                .into_iter()
+                .filter(|r| p.receipts_pending.iter().any(|x| x == r.str("id"))),
         );
     }
     Some(list)
@@ -578,7 +584,11 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                     if f == Field::Date {
                         // The rest of the pattern after the typed text (drawn greyed).
                         let typed = p.entry.date.clone();
-                        let guide = if typed.is_empty() { None } else { fmt::date_style().guide(&typed) };
+                        let guide = if typed.is_empty() {
+                            None
+                        } else {
+                            fmt::date_style().guide(&typed)
+                        };
                         ui.set_last_text(guide.unwrap_or(""));
                     }
                     if resp.focused && matches!(f, Field::Date | Field::Decrease | Field::Increase)
@@ -778,12 +788,18 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
     }
     split_editor(ui, header, &mut p, &mut act);
     if add_receipt {
-        app.emit(AppEvent::ChooseReceiptFiles { target: crate::ReceiptTarget::TransactionPopup });
+        app.emit(AppEvent::ChooseReceiptFiles {
+            target: crate::ReceiptTarget::TransactionPopup,
+        });
     }
     match receipt_act {
         Some(super::receipts::StripAction::View(r)) => super::receipts::view(app, &r),
         Some(super::receipts::StripAction::Remove(id)) => {
-            let cmd = if p.receipts_pending.iter().any(|x| *x == id) { "receipt.delete" } else { "receipt.unlink" };
+            let cmd = if p.receipts_pending.iter().any(|x| *x == id) {
+                "receipt.delete"
+            } else {
+                "receipt.unlink"
+            };
             match app.run(cmd, json!({"receipt": id})) {
                 Ok(_) => {
                     p.receipts_pending.retain(|x| *x != id);

@@ -8,9 +8,9 @@
 )]
 
 use crate::common::*;
+use mk_ui::View;
 use mk_views::testing::Role;
 use mk_views::testing::{Key, Modifiers};
-use mk_ui::{View};
 use serde_json::{Value, json};
 
 type H = mk_views::testing::Harness;

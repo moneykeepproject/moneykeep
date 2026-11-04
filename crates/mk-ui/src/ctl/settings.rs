@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use super::App;
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array, display_name, png_picture, tile_color};
-use crate::theme::{self, Density, Theme};
-use crate::base::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
 use crate::base::about::MAX_DESCRIPTION;
+use crate::base::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
 use crate::base::recent::{COLORS, SYMBOLS, TileIcon, tile_from_info};
+use crate::theme::{self, Density, Theme};
 use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
@@ -335,7 +335,10 @@ fn font_picker(app: &mut App, ui: &mut Ui, number: bool) {
             .collect();
         options.extend(shown.iter().map(|f| f.family.clone()));
         let value = current.clone().unwrap_or_else(|| builtin.to_owned());
-        let mut idx = options.iter().position(|o| *o == value).unwrap_or(usize::MAX);
+        let mut idx = options
+            .iter()
+            .position(|o| *o == value)
+            .unwrap_or(usize::MAX);
         ui.next().width(240);
         let resp = ui.combo_search(
             label,

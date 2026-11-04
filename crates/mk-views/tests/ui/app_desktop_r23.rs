@@ -10,10 +10,10 @@
 )]
 
 use crate::common::*;
-use mk_views::testing::Role;
-use mk_views::testing::{Key, Modifiers, pos2};
 use mk_ui::ctl::App;
 use mk_ui::{AccountsPaneConfig, AppEvent, UserConfig};
+use mk_views::testing::Role;
+use mk_views::testing::{Key, Modifiers, pos2};
 use serde_json::json;
 
 type H = mk_views::testing::Harness;

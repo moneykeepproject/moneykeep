@@ -181,7 +181,9 @@ impl Views {
             let built = match self.shared.app.try_borrow_mut() {
                 Ok(mut app) => {
                     let win = self.shared.window.window();
-                    self.shared.built_size.set((win.size().width, win.size().height));
+                    self.shared
+                        .built_size
+                        .set((win.size().width, win.size().height));
                     let scale = win.scale_factor().max(0.5);
                     #[allow(clippy::float_arithmetic, clippy::cast_possible_truncation)]
                     let width = (win.size().width as f32 / scale) as i32;

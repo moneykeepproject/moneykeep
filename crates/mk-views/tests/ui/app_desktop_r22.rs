@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common::*;
-use mk_ui::{UserConfig};
+use mk_ui::UserConfig;
 use serde_json::json;
 
 type H = mk_views::testing::Harness;
@@ -90,7 +90,10 @@ fn app_desktop_at128_date_range_subtitle_uses_the_full_format() {
     for (field, text) in [("From date", "01/10/2026"), ("To date", "22/10/2026")] {
         h.get_by_label(field).focus();
         h.run();
-        h.key_press_modifiers(mk_views::testing::Modifiers::COMMAND, mk_views::testing::Key::A);
+        h.key_press_modifiers(
+            mk_views::testing::Modifiers::COMMAND,
+            mk_views::testing::Key::A,
+        );
         h.run();
         h.get_by_label(field).type_text(text);
         h.run();

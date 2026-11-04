@@ -4,9 +4,9 @@
 
 use serde_json::{Value, json};
 
-use super::{App, AppEvent};
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array};
+use super::{App, AppEvent};
 use crate::base::accounts::{GROUPS, first_amount, group_of, members_where};
 use crate::{AccountsPaneConfig, View};
 

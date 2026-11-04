@@ -96,7 +96,10 @@ impl DesktopApp {
                         .to_owned();
                     match std::fs::read(&p) {
                         Ok(bytes) => self.views.app_mut().import_file(&name, &bytes),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -112,7 +115,10 @@ impl DesktopApp {
                         .to_owned();
                     match std::fs::read(&p) {
                         Ok(bytes) => self.views.app_mut().import_prices(&name, &bytes),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -131,7 +137,10 @@ impl DesktopApp {
                         .to_owned();
                     match std::fs::read(&p) {
                         Ok(bytes) => self.views.app_mut().open_definition(&name, &bytes),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {name}: {e}")),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Cannot read {name}: {e}")),
                     }
                 }
             }
@@ -154,8 +163,14 @@ impl DesktopApp {
                 }
                 if let Some(p) = dialog.save_file() {
                     match std::fs::write(&p, content) {
-                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved the recovery key at {}", p.display())),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Saved the recovery key at {}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -172,8 +187,14 @@ impl DesktopApp {
             AppEvent::SaveBytes { file_name, data } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, data) {
-                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved {}", p.display())),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -196,7 +217,9 @@ impl DesktopApp {
                             dir.display()
                         ));
                     } else {
-                        self.views.app_mut().watch_reported(&format!("Couldn't save {}", failed.join("; ")));
+                        self.views
+                            .app_mut()
+                            .watch_reported(&format!("Couldn't save {}", failed.join("; ")));
                     }
                 }
             }
@@ -207,7 +230,10 @@ impl DesktopApp {
                 if let Some(p) = file {
                     match std::fs::read(&p) {
                         Ok(bytes) => self.views.app_mut().set_template_logo(&template, &bytes),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {}: {e}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
                 }
             }
@@ -225,7 +251,10 @@ impl DesktopApp {
                     };
                     match bytes {
                         Ok(bytes) => self.views.app_mut().set_book_icon(&bytes),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Cannot read {}: {e}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Cannot read {}: {e}", p.display())),
                     }
                 }
             }
@@ -260,7 +289,10 @@ impl DesktopApp {
             AppEvent::OpenReceiptPdf { file_name, data } => {
                 match self.pdf_copies.open(&file_name, &data) {
                     Ok(()) => {}
-                    Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't open {file_name}: {e}")),
+                    Err(e) => self
+                        .views
+                        .app_mut()
+                        .watch_reported(&format!("Couldn't open {file_name}: {e}")),
                 }
             }
             AppEvent::SaveExpenseReport {
@@ -272,24 +304,37 @@ impl DesktopApp {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, data) {
                         Ok(()) => {
-                            self.views.app_mut().watch_reported(&format!("Saved {}", p.display()));
+                            self.views
+                                .app_mut()
+                                .watch_reported(&format!("Saved {}", p.display()));
                             self.views.app_mut().expense_report_saved(&expenses);
                         }
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
             AppEvent::BookClosed => self.pdf_copies.clear(),
             AppEvent::OpenLink { url } => {
                 if let Err(e) = open_link(&url) {
-                    self.views.app_mut().watch_reported(&format!("Couldn't open {url}: {e}"));
+                    self.views
+                        .app_mut()
+                        .watch_reported(&format!("Couldn't open {url}: {e}"));
                 }
             }
             AppEvent::SaveFile { file_name, content } => {
                 if let Some(p) = rfd::FileDialog::new().set_file_name(&file_name).save_file() {
                     match std::fs::write(&p, content) {
-                        Ok(()) => self.views.app_mut().watch_reported(&format!("Saved {}", p.display())),
-                        Err(e) => self.views.app_mut().watch_reported(&format!("Couldn't save {}: {e}", p.display())),
+                        Ok(()) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Saved {}", p.display())),
+                        Err(e) => self
+                            .views
+                            .app_mut()
+                            .watch_reported(&format!("Couldn't save {}: {e}", p.display())),
                     }
                 }
             }
@@ -465,7 +510,11 @@ fn dropped(path: &std::path::Path) -> mk_ui::PickedFile {
         Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_owned();
     mk_ui::PickedFile { name, bytes }
 }
 
@@ -521,15 +570,19 @@ fn main() -> Result<(), slint::PlatformError> {
     let started = std::time::Instant::now();
     let tick_app = Rc::downgrade(&desktop);
     let ticker = slint::Timer::default();
-    ticker.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
-        if let Some(d) = tick_app.upgrade() {
-            let v = d.borrow().views.clone();
-            v.tick(started.elapsed().as_secs_f64());
-            if let Ok(mut d) = d.try_borrow_mut() {
-                d.after();
+    ticker.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(100),
+        move || {
+            if let Some(d) = tick_app.upgrade() {
+                let v = d.borrow().views.clone();
+                v.tick(started.elapsed().as_secs_f64());
+                if let Ok(mut d) = d.try_borrow_mut() {
+                    d.after();
+                }
             }
-        }
-    });
+        },
+    );
     let setup_views = views.clone();
     slint::Timer::single_shot(std::time::Duration::ZERO, move || {
         let win = setup_views.window().window();

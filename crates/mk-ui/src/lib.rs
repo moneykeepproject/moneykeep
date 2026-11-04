@@ -18,13 +18,13 @@ mod layout;
 pub mod theme;
 
 pub use app_icon::{APP_ICON_SIZE, app_icon_on, app_icon_rgba};
-pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
-pub use theme::{Density, Theme};
 pub use base::{
     AccountsPaneConfig, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
     PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
 };
 pub use ctl::App;
+pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
+pub use theme::{Density, Theme};
 
 /// An installed font family offered in Settings → Display.
 #[derive(Debug, Clone, PartialEq, Eq)]

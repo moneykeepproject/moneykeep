@@ -7,11 +7,11 @@ use std::collections::HashMap;
 
 use std::rc::Rc;
 
-use mk_ui::ctl::ui::{Item as UiItem, Kind, Picture, Tone, Ui};
 use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
     SubmissionStatus, Tags, msg,
 };
+use mk_ui::ctl::ui::{Item as UiItem, Kind, Picture, Tone, Ui};
 
 use crate::outbox::{Action, Item, Outbox, Outcome, Photo, State, Storage};
 
@@ -715,11 +715,17 @@ impl<P: Platform> CaptureApp<P> {
         if let Some(t) = self.thumbs.get(key) {
             return Some(Rc::clone(t));
         }
-        let n = usize::try_from(p.thumb_w).ok()?.saturating_mul(usize::try_from(p.thumb_h).ok()?);
+        let n = usize::try_from(p.thumb_w)
+            .ok()?
+            .saturating_mul(usize::try_from(p.thumb_h).ok()?);
         if n.saturating_mul(4) != p.thumb.len() {
             return None;
         }
-        let pic = Rc::new(Picture { width: p.thumb_w, height: p.thumb_h, rgba: p.thumb.clone() });
+        let pic = Rc::new(Picture {
+            width: p.thumb_w,
+            height: p.thumb_h,
+            rgba: p.thumb.clone(),
+        });
         self.thumbs.insert(key.to_owned(), Rc::clone(&pic));
         Some(pic)
     }
@@ -802,8 +808,18 @@ impl<P: Platform> CaptureApp<P> {
                 &mut self.pair_code,
             );
             self.pair_code = self.pair_code.chars().take(12).collect();
-            Self::field(ui, "Name for this phone", "Name for this phone", "", &mut self.device_name);
-            self.device_name = self.device_name.chars().take(api::MAX_DEVICE_NAME).collect();
+            Self::field(
+                ui,
+                "Name for this phone",
+                "Name for this phone",
+                "",
+                &mut self.device_name,
+            );
+            self.device_name = self
+                .device_name
+                .chars()
+                .take(api::MAX_DEVICE_NAME)
+                .collect();
             let waiting = self.pending.iter().any(|(_, w)| *w == Pending::Pair);
             ui.row(|ui| {
                 ui.enabled(!waiting);
@@ -854,7 +870,13 @@ impl<P: Platform> CaptureApp<P> {
         })
         .unwrap_or_default();
         self.pair_error = None;
-        self.api("POST", "/pair", Some(body), Some("application/json"), Pending::Pair);
+        self.api(
+            "POST",
+            "/pair",
+            Some(body),
+            Some("application/json"),
+            Pending::Pair,
+        );
     }
 
     fn home(&mut self, ui: &mut Ui) {
@@ -863,7 +885,11 @@ impl<P: Platform> CaptureApp<P> {
         ui.row(|ui| {
             // A 44 px tap target.
             ui.icon("list").named("Menu").tip("Menu").width(44);
-            let entries = ["Refresh".to_owned(), "About this phone".to_owned(), "Sign out".to_owned()];
+            let entries = [
+                "Refresh".to_owned(),
+                "About this phone".to_owned(),
+                "Sign out".to_owned(),
+            ];
             chosen = ui.menu("", &entries).chosen;
             ui.big_heading("MoneyKeep capture");
         });
@@ -887,11 +913,27 @@ impl<P: Platform> CaptureApp<P> {
         }
         // The actions as tiles (revision 5).
         let waiting = self.outbox.items.len();
-        let outbox_name = if waiting == 0 { "Outbox".to_owned() } else { format!("Outbox, {waiting} waiting") };
+        let outbox_name = if waiting == 0 {
+            "Outbox".to_owned()
+        } else {
+            format!("Outbox, {waiting} waiting")
+        };
         let tiles = [
             ("sym-camera", "Take photo", "Take photo".to_owned(), true, 0),
-            ("gallery", "Choose photos", "Choose photos".to_owned(), true, 0),
-            ("receipt-pencil", "Enter expense", "Enter expense".to_owned(), true, 0),
+            (
+                "gallery",
+                "Choose photos",
+                "Choose photos".to_owned(),
+                true,
+                0,
+            ),
+            (
+                "receipt-pencil",
+                "Enter expense",
+                "Enter expense".to_owned(),
+                true,
+                0,
+            ),
             ("outbox", "Outbox", outbox_name, false, waiting),
             ("sent", "Sent", "Sent".to_owned(), false, 0),
         ];
@@ -951,7 +993,11 @@ impl<P: Platform> CaptureApp<P> {
         let installed = self.p.install().installed;
         ui.dialog("about", "About this phone", 360, |ui| {
             ui.label(storage);
-            ui.label(if installed { "Running as the installed app" } else { "Running in the browser" });
+            ui.label(if installed {
+                "Running as the installed app"
+            } else {
+                "Running in the browser"
+            });
             ui.secondary("MoneyKeep capture is part of MoneyKeep (Apps for Financial Management).");
             ui.about_slint();
             ui.actions(|ui| {
@@ -988,7 +1034,10 @@ impl<P: Platform> CaptureApp<P> {
         for i in &self.outbox.items {
             let status = match i.state {
                 State::Draft => "Saved for later".to_owned(),
-                State::NeedsAttention => i.last_error.clone().unwrap_or_else(|| "Needs attention".into()),
+                State::NeedsAttention => i
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "Needs attention".into()),
                 State::Queued if self.outbox.unpaired => msg::DISCONNECTED.to_owned(),
                 State::Queued if !online => "Waiting for a connection".to_owned(),
                 State::Queued if i.next_try_ms > now => format!(
@@ -1035,7 +1084,11 @@ impl<P: Platform> CaptureApp<P> {
         let mut del_sub: Option<String> = None;
         for s in waiting.iter().chain(collected.iter()) {
             let local = self.outbox.sent.iter().find(|x| x.client_id == s.client_id);
-            let fields = if s.fields.is_empty() { local.map(|l| l.fields.clone()).unwrap_or_default() } else { s.fields.clone() };
+            let fields = if s.fields.is_empty() {
+                local.map(|l| l.fields.clone()).unwrap_or_default()
+            } else {
+                s.fields.clone()
+            };
             ui.scope(s.id.clone(), |ui| {
                 ui.card("", |ui| {
                     ui.bold();
@@ -1053,8 +1106,10 @@ impl<P: Platform> CaptureApp<P> {
                             });
                         }
                         SubmissionStatus::Collected => {
-                            let day =
-                                s.collected_at.map(|t| api::format_date(t.div_euclid(86_400))).unwrap_or_default();
+                            let day = s
+                                .collected_at
+                                .map(|t| api::format_date(t.div_euclid(86_400)))
+                                .unwrap_or_default();
                             ui.label(format!("Collected on {day}"));
                         }
                     }
@@ -1067,7 +1122,13 @@ impl<P: Platform> CaptureApp<P> {
             self.screen = Screen::Form;
         }
         if let Some(id) = del_sub {
-            self.api("DELETE", &format!("/expenses/{id}"), None, None, Pending::DeleteSent(id.clone()));
+            self.api(
+                "DELETE",
+                &format!("/expenses/{id}"),
+                None,
+                None,
+                Pending::DeleteSent(id.clone()),
+            );
         }
     }
 
@@ -1076,7 +1137,11 @@ impl<P: Platform> CaptureApp<P> {
             self.screen = Screen::Home;
             return;
         };
-        ui.big_heading(if f.server_id.is_some() { "Change expense" } else { "Expense" });
+        ui.big_heading(if f.server_id.is_some() {
+            "Change expense"
+        } else {
+            "Expense"
+        });
         // Photo strip.
         let mut remove: Option<usize> = None;
         let photos = f.photos.clone();
@@ -1212,9 +1277,16 @@ fn summary(f: &ExpenseFields, photos: usize) -> String {
         parts.push(v.clone());
     }
     if photos > 0 {
-        parts.push(format!("{photos} photo{}", if photos == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{photos} photo{}",
+            if photos == 1 { "" } else { "s" }
+        ));
     }
-    if parts.is_empty() { "Expense".into() } else { parts.join(" · ") }
+    if parts.is_empty() {
+        "Expense".into()
+    } else {
+        parts.join(" · ")
+    }
 }
 
 /// A picker from a published list (free text when nothing was published yet).
@@ -1229,9 +1301,20 @@ fn pick(ui: &mut Ui, label: &str, value: &mut String, choices: &[String]) {
         }
         let mut options = vec!["None".to_owned()];
         options.extend(choices.iter().cloned());
-        let mut idx = if value.is_empty() { 0 } else { choices.iter().position(|c| c == value).map_or(usize::MAX, |i| i + 1) };
+        let mut idx = if value.is_empty() {
+            0
+        } else {
+            choices
+                .iter()
+                .position(|c| c == value)
+                .map_or(usize::MAX, |i| i + 1)
+        };
         if ui.combo(&caption, &mut idx, &options).changed() {
-            *value = if idx == 0 { String::new() } else { options.get(idx).cloned().unwrap_or_default() };
+            *value = if idx == 0 {
+                String::new()
+            } else {
+                options.get(idx).cloned().unwrap_or_default()
+            };
         }
     });
 }
@@ -1695,14 +1778,26 @@ mod tests {
         let mut h = Phone::new(paired_app(true), 400.0, 800.0);
         h.run_steps(3);
         let menu = h.get_by_label("Menu").rect();
-        let title = h.query_all_by_label_contains("MoneyKeep capture").map(|n| n.rect()).next().unwrap();
-        assert!(menu.max.x <= title.min.x, "menu {menu:?} left of title {title:?}");
-        assert!((menu.center().y - title.center().y).abs() < 20.0, "same row");
+        let title = h
+            .query_all_by_label_contains("MoneyKeep capture")
+            .map(|n| n.rect())
+            .next()
+            .unwrap();
+        assert!(
+            menu.max.x <= title.min.x,
+            "menu {menu:?} left of title {title:?}"
+        );
+        assert!(
+            (menu.center().y - title.center().y).abs() < 20.0,
+            "same row"
+        );
         assert!(menu.width() >= 44.0 && menu.height() >= 44.0, "{menu:?}");
         // Nothing sits left of the menu button in the title row.
         let left_of_menu = h
             .query_all_by_label_contains("")
-            .filter(|n| n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0)
+            .filter(|n| {
+                n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0
+            })
             .count();
         assert_eq!(left_of_menu, 0);
         h.get_by_label("Menu").click();
@@ -1730,8 +1825,15 @@ mod tests {
         assert_eq!(app.outbox.items.len(), 1);
         let mut h = Phone::new(app, 400.0, 800.0);
         h.run_steps(3);
-        let names = ["Take photo", "Choose photos", "Enter expense", "Outbox, 1 waiting", "Sent"];
-        let rects: Vec<mk_views::testing::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        let names = [
+            "Take photo",
+            "Choose photos",
+            "Enter expense",
+            "Outbox, 1 waiting",
+            "Sent",
+        ];
+        let rects: Vec<mk_views::testing::Rect> =
+            names.iter().map(|n| h.get_by_label(n).rect()).collect();
         // A grid of two columns on a phone: rows of two, tiles 120–160 px square.
         for r in &rects {
             assert!((120.0..=161.0).contains(&r.width()), "{r:?}");
@@ -1760,9 +1862,14 @@ mod tests {
         assert!(h.query_by_label("Take photo").is_some());
         // Wider screens: three per row.
         let wide = Phone::new(paired_app(false), 640.0, 800.0);
-        let r: Vec<mk_views::testing::Rect> =
-            ["Take photo", "Choose photos", "Enter expense"].iter().map(|n| wide.get_by_label(n).rect()).collect();
-        assert!((r[0].top() - r[2].top()).abs() < 1.0, "three in a row: {r:?}");
+        let r: Vec<mk_views::testing::Rect> = ["Take photo", "Choose photos", "Enter expense"]
+            .iter()
+            .map(|n| wide.get_by_label(n).rect())
+            .collect();
+        assert!(
+            (r[0].top() - r[2].top()).abs() < 1.0,
+            "three in a row: {r:?}"
+        );
         assert!((120.0..=161.0).contains(&r[0].width()));
     }
 

@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use moneykeep_capture::outbox::Storage;
-use moneykeep_capture::ui::{CaptureApp, Install, PickedPhoto, Platform, Request, Response};
 use mk_views::phone::PhoneView;
 use mk_views::slint;
+use moneykeep_capture::outbox::Storage;
+use moneykeep_capture::ui::{CaptureApp, Install, PickedPhoto, Platform, Request, Response};
 use slint::ComponentHandle;
 
 #[derive(Default)]
@@ -70,7 +70,11 @@ impl Platform for Review {
         Vec::new()
     }
     fn install(&self) -> Install {
-        Install { installed: true, can_prompt: false, ios: false }
+        Install {
+            installed: true,
+            can_prompt: false,
+            ios: false,
+        }
     }
 }
 
@@ -81,7 +85,10 @@ fn app() -> CaptureApp<Review> {
         "merchants": ["Corner Grocery", "Office Depot"]}"#;
     let mut a = CaptureApp::new(Review {
         store: Mem::default(),
-        loaded: Some(vec![("token".into(), "review-token".into()), ("lists".into(), lists.into())]),
+        loaded: Some(vec![
+            ("token".into(), "review-token".into()),
+            ("lists".into(), lists.into()),
+        ]),
     });
     a.tick();
     a
@@ -104,7 +111,9 @@ fn main() {
         for shot in ["phone-home", "phone-form", "phone-about"] {
             let v = PhoneView::new(app()).unwrap();
             v.window().set_theme_choice(theme);
-            v.window().window().set_size(slint::LogicalSize::new(390.0, 800.0));
+            v.window()
+                .window()
+                .set_size(slint::LogicalSize::new(390.0, 800.0));
             match shot {
                 "phone-form" => v.act("tile:Enter expense", 0, ""),
                 "phone-about" => v.act("Menu", 5, "1"),

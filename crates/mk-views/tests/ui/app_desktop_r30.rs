@@ -11,9 +11,9 @@ use crate::common::*;
 use mk_commands::Session;
 use mk_commands::capture_setup::testing::{FakeCloudflare, FakeHost, TEST_TOKEN};
 use mk_commands::connect::{Connector, MemorySecrets};
-use mk_views::testing::Role;
+use mk_ui::UserConfig;
 use mk_ui::ctl::App;
-use mk_ui::{UserConfig};
+use mk_views::testing::Role;
 use serde_json::json;
 
 type H = mk_views::testing::Harness;

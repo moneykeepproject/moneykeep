@@ -930,7 +930,11 @@ impl Ui {
         self.begin_section(SectionKind::Table, title);
         if let Some(s) = self.section_mut() {
             // The scrolling part's width rides in `row_height` (periods plus gaps).
-            let end = if total { columns.len().saturating_sub(1) } else { columns.len() };
+            let end = if total {
+                columns.len().saturating_sub(1)
+            } else {
+                columns.len()
+            };
             let periods = columns.get(1..end).unwrap_or(&[]);
             let gaps = i32::try_from(periods.len().saturating_sub(1)).unwrap_or(0) * 12;
             s.row_height = periods.iter().map(|c| c.width).sum::<i32>() + gaps;

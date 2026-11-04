@@ -70,7 +70,10 @@ pub(crate) struct AddFlow {
 impl std::fmt::Debug for AddFlow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print the token.
-        f.debug_struct("AddFlow").field("step", &self.step).field("host", &self.host).finish_non_exhaustive()
+        f.debug_struct("AddFlow")
+            .field("step", &self.step)
+            .field("host", &self.host)
+            .finish_non_exhaustive()
     }
 }
 
@@ -101,8 +104,7 @@ pub(crate) struct ManualForm {
 
 const OFX_VERSIONS: [&str; 8] = ["103", "102", "151", "160", "200", "203", "211", "220"];
 const BANK_TYPES: [&str; 5] = ["CHECKING", "SAVINGS", "MONEYMRKT", "CREDITLINE", "CD"];
-const NOT_SECURE: &str =
-    "This connection can't be saved securely: the book has no password and this computer has no credential store.";
+const NOT_SECURE: &str = "This connection can't be saved securely: the book has no password and this computer has no credential store.";
 
 /// The extra questions / password dialog of a sync (revision 19).
 #[derive(Clone, Default)]
@@ -120,7 +122,9 @@ pub(crate) struct ChallengeForm {
 
 impl std::fmt::Debug for ChallengeForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChallengeForm").field("connection", &self.connection).finish_non_exhaustive()
+        f.debug_struct("ChallengeForm")
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
     }
 }
 
@@ -180,7 +184,11 @@ fn providers(app: &mut App) -> Vec<(&'static str, &'static str)> {
         v.push(("snaptrade", "Brokerage (SnapTrade)"));
     }
     if app.module_on("payment-processing") {
-        v.extend([("stripe", "Stripe"), ("square", "Square"), ("paypal", "PayPal")]);
+        v.extend([
+            ("stripe", "Stripe"),
+            ("square", "Square"),
+            ("paypal", "PayPal"),
+        ]);
     }
     v
 }
@@ -221,11 +229,21 @@ fn when(t: &str) -> String {
 
 /// The result of a sync in words (banner).
 fn sync_message(v: &Value) -> String {
-    let r = v.at("connections").as_array().and_then(|a| a.first()).cloned();
+    let r = v
+        .at("connections")
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned();
     match r {
-        Some(r) if r.at("challenge").is_array() => format!("{}: Your bank asks extra questions.", r.str("label")),
-        Some(r) if r.at("error").is_object() => format!("{}: {}", r.str("label"), r.at("error").str("message")),
-        Some(r) if !r.str("skipped").is_empty() => format!("{}: {}", r.str("label"), r.str("skipped")),
+        Some(r) if r.at("challenge").is_array() => {
+            format!("{}: Your bank asks extra questions.", r.str("label"))
+        }
+        Some(r) if r.at("error").is_object() => {
+            format!("{}: {}", r.str("label"), r.at("error").str("message"))
+        }
+        Some(r) if !r.str("skipped").is_empty() => {
+            format!("{}: {}", r.str("label"), r.str("skipped"))
+        }
         Some(r) => {
             let n = r.at("new").as_u64().unwrap_or(0);
             let s = if n == 1 { "" } else { "s" };
@@ -243,7 +261,11 @@ fn start(app: &mut App, connection: &str, args: Value, report: bool) {
 
 fn start_cmd(app: &mut App, cmd: &str, connection: &str, args: Value, report: bool) {
     match app.backend.net_start(cmd, args.clone()) {
-        Ok(id) => app.conn.jobs.push(Job { id, connection: connection.to_owned(), report }),
+        Ok(id) => app.conn.jobs.push(Job {
+            id,
+            connection: connection.to_owned(),
+            report,
+        }),
         Err(e) if e.code == "unsupported" => match app.run(cmd, args) {
             Ok(v) if report => {
                 app.notify(sync_message(&v));
@@ -263,12 +285,21 @@ pub(crate) fn sync_now(app: &mut App, connection: &str) {
     if syncing(app, connection) {
         return;
     }
-    start(app, connection, json!({"connection": connection, "now": true}), true);
+    start(
+        app,
+        connection,
+        json!({"connection": connection, "now": true}),
+        true,
+    );
 }
 
 /// The running background sync of a connection ("" for a scheduled run of all).
 pub(crate) fn job_of(app: &App, connection: &str) -> Option<u64> {
-    app.conn.jobs.iter().find(|j| j.connection == connection || j.connection.is_empty()).map(|j| j.id)
+    app.conn
+        .jobs
+        .iter()
+        .find(|j| j.connection == connection || j.connection.is_empty())
+        .map(|j| j.id)
 }
 
 pub(crate) fn syncing(app: &App, connection: &str) -> bool {
@@ -324,7 +355,11 @@ pub(crate) fn poll(app: &mut App) -> bool {
 /// last sync is older than `bank-feeds.sync_interval_hours` (the command decides).
 pub(crate) fn scheduled(app: &mut App) {
     let now = app.now;
-    if app.conn.last_check.is_some_and(|t| !crate::layout::elapsed(now, t, 3600.0)) {
+    if app
+        .conn
+        .last_check
+        .is_some_and(|t| !crate::layout::elapsed(now, t, 3600.0))
+    {
         return;
     }
     app.conn.last_check = Some(now);
@@ -337,14 +372,24 @@ pub(crate) fn scheduled(app: &mut App) {
 /// A Sync now that came back with the bank's questions, a request for a one-time
 /// code, or "Sync needs your password" opens the dialog that answers it.
 fn open_challenge(app: &mut App, v: &Value) {
-    let Some(r) = v.at("connections").as_array().and_then(|a| a.first()).cloned() else {
+    let Some(r) = v
+        .at("connections")
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+    else {
         return;
     };
     let qs: Vec<(String, String, bool, String)> = r
         .list("challenge")
         .iter()
         .map(|q| {
-            (q.str("id").to_owned(), q.str("label").to_owned(), q.at("automatic").as_bool() == Some(true), String::new())
+            (
+                q.str("id").to_owned(),
+                q.str("label").to_owned(),
+                q.at("automatic").as_bool() == Some(true),
+                String::new(),
+            )
         })
         .collect();
     let token = r.at("error").str("code") == "auth_token";
@@ -392,7 +437,11 @@ fn challenge_dialog(app: &mut App, ui: &mut Ui) {
     let mut send = false;
     let mut cancel = ui.dialog_closed("connection-challenge") || ui.key("escape");
     let only_password = f.password && f.questions.is_empty() && !f.token;
-    let title = if only_password { "Password" } else { "Extra questions" };
+    let title = if only_password {
+        "Password"
+    } else {
+        "Extra questions"
+    };
     ui.dialog("connection-challenge", title, 560, |ui| {
         if only_password {
             ui.label(format!(
@@ -401,7 +450,10 @@ fn challenge_dialog(app: &mut App, ui: &mut Ui) {
             ));
             ui.group(|ui| masked(ui, "Password", &mut f.password_text, false));
         } else {
-            ui.label(format!("{}: your bank asks extra questions before it sends your statements.", f.label));
+            ui.label(format!(
+                "{}: your bank asks extra questions before it sends your statements.",
+                f.label
+            ));
             ui.group(|ui| {
                 questions(ui, &mut f.questions);
                 if f.token {
@@ -425,7 +477,11 @@ fn challenge_dialog(app: &mut App, ui: &mut Ui) {
         return;
     }
     if send {
-        let answers: Vec<Value> = f.questions.iter().map(|(id, _, _, a)| json!({"id": id, "answer": a})).collect();
+        let answers: Vec<Value> = f
+            .questions
+            .iter()
+            .map(|(id, _, _, a)| json!({"id": id, "answer": a}))
+            .collect();
         let mut a = json!({"connection": f.connection, "answers": answers});
         put(&mut a, "auth_token", &f.token_text);
         put(&mut a, "password", &f.password_text);
@@ -445,19 +501,27 @@ fn switch_host_dialog(app: &mut App, ui: &mut Ui) {
     };
     let mut go = false;
     let mut cancel = ui.dialog_closed("connection-switch-host") || ui.key("escape");
-    ui.dialog("connection-switch-host", &format!("Switch {label}"), 520, |ui| {
-        ui.big_heading(host.clone());
-        ui.label(format!("Your user id and password will be sent to {host}."));
-        ui.checkbox(&mut ticked, "I recognise this address as my bank's");
-        ui.actions(|ui| {
-            cancel |= ui.button("Cancel").clicked();
-            ui.enabled(ticked);
-            go = ui.primary("Switch").clicked();
-        });
-    });
+    ui.dialog(
+        "connection-switch-host",
+        &format!("Switch {label}"),
+        520,
+        |ui| {
+            ui.big_heading(host.clone());
+            ui.label(format!("Your user id and password will be sent to {host}."));
+            ui.checkbox(&mut ticked, "I recognise this address as my bank's");
+            ui.actions(|ui| {
+                cancel |= ui.button("Cancel").clicked();
+                ui.enabled(ticked);
+                go = ui.primary("Switch").clicked();
+            });
+        },
+    );
     if go {
         app.conn.error = app
-            .run("connect.set_ofx_profile", json!({"connection": id, "accept_new_host": true}))
+            .run(
+                "connect.set_ofx_profile",
+                json!({"connection": id, "accept_new_host": true}),
+            )
             .err()
             .map(|e| e.display());
         return;
@@ -468,7 +532,9 @@ fn switch_host_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 fn month_start(app: &App) -> String {
-    app.today().get(..8).map_or_else(String::new, |m| crate::fmt::date(&format!("{m}01")))
+    app.today()
+        .get(..8)
+        .map_or_else(String::new, |m| crate::fmt::date(&format!("{m}01")))
 }
 
 /// Settings → Connections.
@@ -499,7 +565,10 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                     ui.named(format!("Delete unused credential {}", i + 1));
                     if ui.button("Delete").clicked() {
                         app.conn.error = app
-                            .run("connect.delete_credential", json!({"credential": u.str("credential")}))
+                            .run(
+                                "connect.delete_credential",
+                                json!({"credential": u.str("credential")}),
+                            )
                             .err()
                             .map(|e| e.display());
                     }
@@ -616,7 +685,8 @@ fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str)
             let feed = matches!(c.str("provider"), "simplefin" | "ofx" | "");
             let earliest = c.str("earliest_imported").to_owned();
             if feed && !earliest.is_empty() && job_of(app, id).is_none() {
-                ui.enabled(active).named(format!("Fix dates of imported transactions {label}"));
+                ui.enabled(active)
+                    .named(format!("Fix dates of imported transactions {label}"));
                 if ui.button("Fix dates of imported transactions…").clicked() {
                     app.conn.fix_dates = Some((id.to_owned(), label.to_owned(), earliest));
                 }
@@ -654,13 +724,28 @@ fn open_proc_form(app: &mut App, id: &str) {
         .map(|m| {
             m.iter()
                 .map(|(k, x)| {
-                    (k.clone(), x.str("label").to_owned(), x.at("account").str("name").to_owned(), x.str("default").to_owned())
+                    (
+                        k.clone(),
+                        x.str("label").to_owned(),
+                        x.at("account").str("name").to_owned(),
+                        x.str("default").to_owned(),
+                    )
                 })
                 .collect()
         })
         .unwrap_or_default();
     // Categories in their natural order.
-    let order = ["sale", "refund", "fee", "dispute", "dispute_reversal", "adjustment", "reserve", "tax", "other"];
+    let order = [
+        "sale",
+        "refund",
+        "fee",
+        "dispute",
+        "dispute_reversal",
+        "adjustment",
+        "reserve",
+        "tax",
+        "other",
+    ];
     accounts.sort_by_key(|a| order.iter().position(|o| *o == a.0).unwrap_or(99));
     app.conn.proc_form = Some(ProcForm {
         connection: id.to_owned(),
@@ -717,7 +802,16 @@ fn proc_dialog(app: &mut App, ui: &mut Ui) {
         let accounts: serde_json::Map<String, Value> = f
             .accounts
             .iter()
-            .map(|(k, _, chosen, _)| (k.clone(), if chosen.is_empty() { Value::Null } else { json!(chosen) }))
+            .map(|(k, _, chosen, _)| {
+                (
+                    k.clone(),
+                    if chosen.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(chosen)
+                    },
+                )
+            })
             .collect();
         let mut a = json!({"connection": f.connection, "accounts": accounts,
             "mode": MODES.get(f.mode).map_or("summary", |m| m.0), "match_invoices": f.match_invoices});
@@ -737,7 +831,10 @@ fn proc_dialog(app: &mut App, ui: &mut Ui) {
 fn resume(app: &mut App, id: &str) {
     match app.run("connect.resume", json!({"connection": id})) {
         Ok(v) if v.at("resumable").as_bool() == Some(true) => {
-            app.conn.error = Some(format!("Not finished: {}", v.at("last_error").str("message")));
+            app.conn.error = Some(format!(
+                "Not finished: {}",
+                v.at("last_error").str("message")
+            ));
         }
         Ok(v) => {
             app.conn.error = None;
@@ -772,7 +869,10 @@ fn remote_choices(v: &Value) -> Vec<RemoteChoice> {
 }
 
 fn run(app: &mut App, cmd: &str, id: &str) {
-    app.conn.error = app.run(cmd, json!({"connection": id})).err().map(|e| e.display());
+    app.conn.error = app
+        .run(cmd, json!({"connection": id}))
+        .err()
+        .map(|e| e.display());
 }
 
 /// The dialogs (drawn over any view).
@@ -806,7 +906,12 @@ fn fix_dates_dialog(app: &mut App, ui: &mut Ui) {
     });
     if go {
         if !syncing(app, &id) {
-            start(app, &id, json!({"connection": id, "now": true, "from": earliest}), true);
+            start(
+                app,
+                &id,
+                json!({"connection": id, "now": true, "from": earliest}),
+                true,
+            );
         }
     } else if !cancel {
         app.conn.fix_dates = Some((id, label, earliest));
@@ -828,7 +933,10 @@ fn rename_dialog(app: &mut App, ui: &mut Ui) {
         });
     });
     if save {
-        match app.run("connect.set_label", json!({"connection": id, "label": label})) {
+        match app.run(
+            "connect.set_label",
+            json!({"connection": id, "label": label}),
+        ) {
             Ok(_) => return,
             Err(e) => app.conn.error = Some(e.display()),
         }
@@ -886,7 +994,11 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
     } else {
         Vec::new()
     };
-    let accounts = if f.step == 2 { app.lists().accounts.clone() } else { Vec::new() };
+    let accounts = if f.step == 2 {
+        app.lists().accounts.clone()
+    } else {
+        Vec::new()
+    };
     let mut copy = None;
     ui.dialog("add-connection", "Add connection", 600, |ui| {
         if f.step == 0 && offered.len() > 1 {
@@ -1094,7 +1206,11 @@ fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &
         for r in f.accounts.iter_mut() {
             if !r.linkable {
                 // Inactive at the bank (or not an investment account): shown, not linkable.
-                let status = if r.status.is_empty() { "not linkable" } else { r.status.as_str() };
+                let status = if r.status.is_empty() {
+                    "not linkable"
+                } else {
+                    r.status.as_str()
+                };
                 ui.named(format!("{} — {status} (not linkable)", r.name));
                 ui.secondary(format!("{} — {status}", r.name));
                 continue;
@@ -1125,7 +1241,10 @@ fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &
             };
             ui.form(&caption, |ui| {
                 ui.width(300);
-                if ui.combo(&format!("Link {}", r.name), &mut idx, &options).changed() {
+                if ui
+                    .combo(&format!("Link {}", r.name), &mut idx, &options)
+                    .changed()
+                {
                     r.target = match idx {
                         0 => String::new(),
                         1 => "+new".to_owned(),
@@ -1140,7 +1259,12 @@ fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &
             ui.heading("Add an account by hand");
             ui.group(|ui| {
                 ui.form("Account kind", |ui| {
-                    choice(ui, "Account kind", &mut m.kind, &["Bank", "Credit card", "Investment"]);
+                    choice(
+                        ui,
+                        "Account kind",
+                        &mut m.kind,
+                        &["Bank", "Credit card", "Investment"],
+                    );
                 });
                 if m.kind == 0 {
                     super::form::text_row(ui, "Bank id", &mut m.id, "");
@@ -1167,14 +1291,21 @@ fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &
             ui.checkbox(&mut f.pending, "Include pending transactions");
         });
         ui.form("", |ui| {
-            ui.checkbox(&mut f.auto, "Add new transactions automatically when nothing needs review");
+            ui.checkbox(
+                &mut f.auto,
+                "Add new transactions automatically when nothing needs review",
+            );
         });
     });
 }
 
 fn advance(app: &mut App, f: &mut AddFlow) {
     f.error = None;
-    let input = if f.provider == "paypal" { format!("{}:{}", f.token.trim(), f.secret.trim()) } else { f.token.clone() };
+    let input = if f.provider == "paypal" {
+        format!("{}:{}", f.token.trim(), f.secret.trim())
+    } else {
+        f.token.clone()
+    };
     match f.step {
         0 if f.provider == "ofx" => ofx_profile_step(app, f),
         5 | 6 => ofx_connect(app, f),
@@ -1224,7 +1355,10 @@ fn advance(app: &mut App, f: &mut AddFlow) {
                     // The credential is kept: the connection can be resumed later
                     // without a new token.
                     f.connection = Some(v.str("id").to_owned());
-                    f.error = Some(format!("Not finished — resume: {}", v.at("last_error").str("message")));
+                    f.error = Some(format!(
+                        "Not finished — resume: {}",
+                        v.at("last_error").str("message")
+                    ));
                     f.step = 4;
                 }
                 Ok(v) => {
@@ -1244,7 +1378,10 @@ fn advance(app: &mut App, f: &mut AddFlow) {
             };
             match app.run("connect.resume", json!({"connection": conn})) {
                 Ok(v) if v.at("resumable").as_bool() == Some(true) => {
-                    f.error = Some(format!("Not finished — resume: {}", v.at("last_error").str("message")));
+                    f.error = Some(format!(
+                        "Not finished — resume: {}",
+                        v.at("last_error").str("message")
+                    ));
                 }
                 Ok(v) => {
                     f.accounts = remote_choices(&v);
@@ -1316,9 +1453,15 @@ fn ofx_profile_step(app: &mut App, f: &mut AddFlow) {
         return;
     }
     let auth = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    f.host = auth.split(':').next().unwrap_or_default().to_ascii_lowercase();
-    f.client_uid =
-        app.read("connect.client_uid", json!({})).map(|v| v.str("client_uid").to_owned()).unwrap_or_default();
+    f.host = auth
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    f.client_uid = app
+        .read("connect.client_uid", json!({}))
+        .map(|v| v.str("client_uid").to_owned())
+        .unwrap_or_default();
     f.ack = false;
     f.step = 5;
 }
@@ -1334,7 +1477,11 @@ fn ofx_connect(app: &mut App, f: &mut AddFlow) {
         put(&mut inst, "fid", f.inst.fid.trim());
         put(&mut inst, "broker_id", f.inst.broker_id.trim());
         if f.inst.advanced {
-            put(&mut inst, "ofx_version", OFX_VERSIONS.get(f.inst.version).copied().unwrap_or("103"));
+            put(
+                &mut inst,
+                "ofx_version",
+                OFX_VERSIONS.get(f.inst.version).copied().unwrap_or("103"),
+            );
             put(&mut inst, "app_id", f.inst.app_id.trim());
             put(&mut inst, "app_ver", f.inst.app_ver.trim());
         }
@@ -1350,7 +1497,12 @@ fn ofx_connect(app: &mut App, f: &mut AddFlow) {
         set(
             &mut a,
             "answers",
-            Value::Array(f.questions.iter().map(|(id, _, _, ans)| json!({"id": id, "answer": ans})).collect()),
+            Value::Array(
+                f.questions
+                    .iter()
+                    .map(|(id, _, _, ans)| json!({"id": id, "answer": ans}))
+                    .collect(),
+            ),
         );
     }
     match app.run("connect.add", a) {
@@ -1368,7 +1520,12 @@ fn ofx_connect(app: &mut App, f: &mut AddFlow) {
                 .list("challenge")
                 .iter()
                 .map(|q| {
-                    (q.str("id").to_owned(), q.str("label").to_owned(), q.at("automatic").as_bool() == Some(true), String::new())
+                    (
+                        q.str("id").to_owned(),
+                        q.str("label").to_owned(),
+                        q.at("automatic").as_bool() == Some(true),
+                        String::new(),
+                    )
                 })
                 .collect();
             f.step = 6;
@@ -1405,12 +1562,19 @@ fn add_manual(app: &mut App, f: &mut AddFlow) {
     let (Some(conn), Some(m)) = (f.connection.clone(), f.manual.clone()) else {
         return;
     };
-    let kind = ["bank", "card", "investment"].get(m.kind).copied().unwrap_or("bank");
+    let kind = ["bank", "card", "investment"]
+        .get(m.kind)
+        .copied()
+        .unwrap_or("bank");
     let mut a = json!({"connection": conn, "kind": kind, "account_number": m.number.trim()});
     match kind {
         "bank" => {
             put(&mut a, "bank_id", m.id.trim());
-            put(&mut a, "account_type", BANK_TYPES.get(m.acct_type).copied().unwrap_or("CHECKING"));
+            put(
+                &mut a,
+                "account_type",
+                BANK_TYPES.get(m.acct_type).copied().unwrap_or("CHECKING"),
+            );
         }
         "investment" => put(&mut a, "broker_id", m.id.trim()),
         _ => {}

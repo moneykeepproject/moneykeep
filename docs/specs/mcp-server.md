@@ -2,8 +2,10 @@
 
 - **Area / module:** front end (`core`)
 - **Spec writer:** Claude session 2026-10-18 (spec-writer role; no target or prior-art source read)
-- **Date:** 2026-10-18 (revision 2: updated for MCP 2026-07-28)
-- **Status:** reviewed
+- **Date:** 2026-10-18 (revision 2: updated for MCP 2026-07-28; revision 3, 2026-11-04:
+  separate `keep-mcp` program, per-book AI access, access levels and permission
+  groups, the app's local control channel)
+- **Status:** revision 3 draft (revisions 1–2 implemented)
 
 ## Sources
 
@@ -20,17 +22,22 @@
 | 9 | Standard | MCP 2025-11-25 and earlier lifecycle (`initialize` handshake) — https://modelcontextprotocol.io/specification/2025-11-25 | Legacy era support |
 | 10 | Standard | JSON Schema 2020-12 — https://json-schema.org/ | Tool input schemas |
 | 11 | Design | MoneyKeep plan ("one command registry"), Phase 0/1 `mk-commands` | |
+| 12 | Owner decision | 2026-11-04: the MCP server becomes a separate, optional program (`keep-mcp`) that a future keep-launcher installs on request; every book has an AI access switch, off by default; access is read-only unless the owner chooses read and write; risky command groups need their own tick; password-protected books are used only through the running app after the owner allows the session; stdio only | |
+| 13 | Specs | `book-encryption.md` (exclusive use, secrets never over MCP), `ledger-audit-undo.md` (actors, per-actor undo, session records), `input-safety.md` (R6 data notes), `connectivity.md` and `mobile-capture.md` (`NOT_OVER_MCP`), `app-desktop.md` (Settings → Security, History; revision 33) | |
+| 14 | Standard | RFC 4648 (base16 for the control-channel token); Rust `std::net` loopback TCP | Control channel transport |
 
 ## Purpose
 
-AI agents and scripts drive MoneyKeep through the same commands as the GUI and CLI.
+AI agents and scripts drive MoneyKeep through the same commands as the GUI and CLI —
+but only when the owner of a book has said so, only as far as the owner has said, and
+in a way the owner can see and review (revision 3).
 
 ## Behaviour
 
 ### General
 
-- `moneykeep mcp <book> [--read-only]` runs an MCP server over the stdio transport for
-  one book file. Messages are newline-delimited JSON-RPC 2.0, one per line, with no
+- `moneykeep mcp <book> [--read-only]` (revision 3: now `keep-mcp <book>`, see below)
+  runs an MCP server over the stdio transport for one book file. Messages are newline-delimited JSON-RPC 2.0, one per line, with no
   embedded newlines. Nothing but MCP messages is written to stdout; logs go to stderr.
 - The server is **dual-era**: it serves modern clients (revision `2026-07-28`) and
   legacy clients (revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) from
@@ -191,6 +198,325 @@ As the invoked command.
     whose text parses to the same JSON as `structuredContent`.
 15. **Error-code hygiene.** A test drives every error path above and asserts no code in
     `-32000`…`-32019`, no `-32002`, and only `-32022` from the MCP-reserved range.
+
+## Revision 3 — keep-mcp, per-book AI access, control channel (2026-11-04)
+
+### Summary
+
+1. The server is no longer part of the `moneykeep` CLI. It ships as its own program,
+   **`keep-mcp`** (`apps/keep-mcp`), built from the same workspace so its tools always
+   match the command registry. People who do not want it never install it.
+2. Each book has **AI access** settings, stored in the book, **off by default**.
+3. With access on, the owner picks a **level** (read only, or read and write) and may
+   tick **permission groups** for risky commands.
+4. `keep-mcp` reaches a book either **directly** (plain books, when the owner allows
+   it) or **through the running MoneyKeep app** over a local **control channel**,
+   after the owner allows the session in the app. Password-protected books are only
+   ever reached through the app.
+5. The app shows when an assistant is connected, and History can show only AI changes.
+
+Everything in revision 2 about the protocol (both eras, tools, errors, subscriptions)
+still holds, except where this revision says otherwise.
+
+### Threat model (what the gate is and is not)
+
+- The AI access settings are a **consent and safety control**: they stop honest
+  software and an assistant's mistakes from reading or changing more than the owner
+  allowed. They are not a defence against malicious programs already running as the
+  same user, which can read a plain book file directly.
+- Whatever an assistant reads is sent to the AI service that runs it. The app says so
+  where the switch is (wording below).
+- No secret (book password, recovery key, bank credential, capture token) is ever
+  available to `keep-mcp` or sent over MCP or the control channel.
+
+### Behaviour
+
+#### AI access settings (per book)
+
+Stored in the book's settings table under module `core`, keys starting `ai_access.`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ai_access.enabled` | bool | `false` | AI assistants may use this book at all |
+| `ai_access.level` | `"read_only"` \| `"read_write"` | `"read_only"` | Which commands are available (below) |
+| `ai_access.groups` | array of group names | `[]` | Permission groups the owner ticked (below) |
+| `ai_access.app_only` | bool | `true` | Only through the running app, with approval each session. Always treated as `true` for a password-protected book |
+
+- These keys are changed only by a **session operation**, `set_ai_access`
+  (like the encryption operations: not a registry command, never a tool, never on the
+  control channel). It is available in the app (Settings → Security) and the CLI
+  (`moneykeep ai-access <book> [--on|--off] [--level read-only|read-write]
+  [--groups delete,settings,files,connections] [--app-only|--direct]`; with no flags it
+  prints the current settings as JSON).
+- `set_ai_access` writes a session audit record `book.ai_access_changed` with the old
+  and new settings. `history.undo` / `history.redo` skip it (it is a session record).
+- `setting.set` and `module.set_setting` refuse any key starting `ai_access.` with
+  `invalid_args` ("AI access is changed in Settings → Security"), for every actor.
+  `setting.get` may read them. Definition files cannot set them.
+- A book whose keys are missing or hold invalid values is treated as the defaults
+  (access off).
+
+#### Levels, groups and the exposed command set
+
+The **exposed set** for a book is computed in `mk-commands` (one function, used by both
+`keep-mcp` and the app's control channel, so the rules cannot drift):
+
+1. Start from the registry commands available in the book (disabled modules removed).
+2. Remove `NOT_OVER_MCP` (unchanged: credential, capture-token and receipt-file
+   commands are never offered).
+3. If access is off: the set is empty.
+4. **Read only:** keep commands with `mutates = false`.
+   **Read and write:** keep all commands.
+5. Remove every command in a permission group the owner has not ticked.
+
+Permission groups (a command may be in more than one; it is kept only if every group
+it belongs to is ticked). Membership is by rule, so future commands are covered:
+
+| Group | App label | Members (rule) |
+|---|---|---|
+| `delete` | Delete and void | mutating commands whose name ends in `.delete` or `.void`, plus `budget.remove_line` and `definition.uninstall` |
+| `settings` | Change features and book settings | mutating commands whose name starts with `module.` or `book.`, plus `setting.set` and `processor.set` |
+| `files` | Read files on this computer | any command whose arguments have a property named `path` (today: `import.stage`, `definition.install`, `definition.inspect`, `definition.validate`) |
+| `connections` | Use bank feeds and connections | every command `connect::is_network` reports, every mutating `connect.*` or `capture.*` command, and `capture.revoke_device`, `capture.publish_lists` |
+
+- `history.undo` / `history.redo` are ordinary write commands (no group). Undo is per
+  actor, so an assistant can only undo its own changes.
+- A unit test lists, for the current registry, exactly which commands fall in each
+  group, so a reviewer sees any change.
+- `tools/call` for a command outside the exposed set is the revision 2 protocol error
+  `-32602`, with a message that says why and where to change it, e.g.
+  "txn_delete is not available: this book allows read and write but not 'Delete and
+  void' (MoneyKeep → Settings → Security → AI assistant access)", or "AI access is
+  turned off for this book". The message never reveals secrets.
+- The exposed set is recomputed on **every** request (the owner may change settings
+  while a client is connected). If the sorted tool names differ from those last seen
+  on this connection, list-changed notifications go out as in revision 2 (tagged per
+  subscription for modern clients; untagged for a legacy session), right after the
+  response to the request that noticed it.
+- `instructions` (discover / initialize) state the level and ticked groups in one
+  sentence, e.g. "Access: read and write; delete and void allowed." When access is off
+  or the book cannot be reached, they say so and what the owner must do.
+
+#### `keep-mcp` program
+
+- `apps/keep-mcp`, binary `keep-mcp`, depends on `mk-mcp`, `mk-commands`, `mk-store`.
+  The `mcp` subcommand is **removed** from the `moneykeep` CLI (and its tests move to
+  `keep-mcp`). `mk-mcp` stays a library; the desktop app does not depend on it.
+- Usage:
+  - `keep-mcp <book>` — serve that book.
+  - `keep-mcp --app` — serve whichever book the running app has open (through the
+    app only).
+  - `keep-mcp config [--client claude-desktop|claude-code|generic] <book|--app>` —
+    print the JSON snippet to paste into that client's MCP configuration (command =
+    this executable's absolute path, args), and exit. It writes nothing.
+  - `--version`, `--help`.
+  - There is no `--read-only` flag any more (the book decides) and **no password
+    option**: `keep-mcp` ignores `MONEYKEEP_PASSWORD`, has no `--password-file`, and
+    never prompts.
+- Server name in `serverInfo` stays `moneykeep`; version is the workspace version.
+- **Choosing the route**, done at start and again on every request until a route
+  works (so the owner can open the app after the client started, without restarting
+  it):
+  1. If the app's control channel is advertised (discovery file below) and its book
+     is the requested book (same canonical path) — or `--app` was given — use the
+     **app route**.
+  2. Else, if the book is plain, `ai_access.enabled` is true and `ai_access.app_only`
+     is false — use the **direct route**: open the file itself (as revision 2 did),
+     actor `mcp:<client name>`.
+  3. Else **no route**: answer `server/discover` / `initialize` normally (with
+     instructions explaining the situation), `tools/list` with an empty list, and
+     `tools/call` with `-32602` and one of these messages:
+     - password-protected: "This book is password protected. Open it in MoneyKeep,
+       turn on AI assistant access, and allow this assistant when asked."
+     - app only: "This book allows AI access only through MoneyKeep. Open it in
+       MoneyKeep and allow this assistant when asked."
+     - access off: "AI access is turned off for this book (MoneyKeep → Settings →
+       Security)."
+     - not a book / missing file: the store's error message.
+- On the direct route the settings are read from the book on every request; if the
+  owner turns direct use off or access off, the next request finds no route.
+- On the app route, if the app closes the channel (book closed or locked, owner
+  pressed Disconnect, access turned off, app exited), `keep-mcp` goes back to choosing
+  a route on the next request; the tool set becomes empty and list-changed
+  notifications go out.
+- Errors from the control channel become tool execution errors (`isError: true`) for
+  command failures and `-32602` for "not available" refusals, exactly as on the direct
+  route.
+
+#### Control channel (the app side)
+
+The "JSON control channel" from the plan: commands as JSON over a local socket. In
+this revision it serves only `keep-mcp` (client kind `keep-mcp`); other clients may be
+added by later specs.
+
+- **When it listens.** Only while the app has a book open **and** that book has
+  `ai_access.enabled = true` (any `app_only` value). It stops listening, and closes
+  every connection, when the book closes or locks, or access is turned off.
+- **Transport.** TCP on `127.0.0.1`, port chosen by the OS. Never any other address.
+- **Discovery file.** `<app config dir>/control.json`, written when listening starts
+  and deleted when it stops (and on clean exit; a stale file whose `pid` is not
+  running is ignored and replaced). Contents:
+  `{"version":1,"port":<u16>,"token":"<64 hex chars>","pid":<u32>,"book_path":"<canonical path>"}`.
+  The token is 32 random bytes from the OS, base16, new each time listening starts.
+  On Unix the file is created with mode 0600; on Windows it lives in the per-user
+  config folder.
+- **Framing.** Newline-delimited JSON, one object per line, at most 4 MiB per line
+  (longer → the app closes the connection). A first line that is not a JSON object
+  (for example an HTTP request line) closes the connection with no reply.
+- **Hello.** The client's first message:
+  `{"hello":"moneykeep-control/1","token":"…","client":{"name":"<MCP client name>","kind":"keep-mcp"},"book_path":"<canonical path>"|null}`.
+  The app compares the token in constant time. Replies, then (except `ok`) closes:
+  - `{"ok":true,"book":{"name":"…","path":"…"},"level":"…","groups":[…]}`
+  - `{"error":{"code":"bad_token"|"wrong_book"|"access_off"|"denied"|"approval_timeout"|"busy","message":"…"}}`
+- **Approval.** On a valid hello the app shows a dialog (wording below) unless this
+  (book, client name) pair was already allowed since the book was opened. The reply
+  waits for the answer; no answer within 120 seconds → `approval_timeout`. Allowing
+  writes a session audit record `ai.session_allowed` (client name, level, groups).
+  Denying sends `denied`. Approval is forgotten when the book closes or locks, when
+  the owner presses Disconnect, or when AI access settings change.
+- **Requests** after `ok`:
+  - `{"id":<n>,"op":"list"}` → `{"id":<n>,"commands":[<CommandSpec JSON>…],"level":"…","groups":[…]}` — the exposed set.
+  - `{"id":<n>,"op":"call","command":"txn.create","args":{…}}` →
+    `{"id":<n>,"result":<command JSON>}` or
+    `{"id":<n>,"error":{"code":"<CLI error code>","message":"…"}}`; a command outside
+    the exposed set → `{"id":<n>,"error":{"code":"not_available","message":"…"}}`.
+  - Calls run one at a time on the app's worker, on the open session, with actor
+    `mcp:<client name>`, through the registry like any GUI action, and the app's
+    screens refresh afterwards as for any change.
+- **Events** the app may send at any time after `ok`:
+  `{"event":"tools_changed"}` (settings or modules changed) and
+  `{"event":"closed","reason":"book_closed"|"locked"|"disconnected"|"access_off"|"app_exit"}`
+  (then it closes the connection).
+- At most 4 connections; a fifth hello gets `busy`.
+- The channel never carries secrets and has no operation for session operations
+  (encryption, `set_ai_access`, credentials).
+
+#### App: Settings → Security → AI assistant access
+
+A new group at the end of Settings → Security (per book):
+
+- Switch **Allow AI assistants to use this book** (off by default). Under it, always
+  visible, the note: "An AI assistant on this computer can use this book through the
+  keep-mcp program. What the assistant reads is sent to the AI service you use, under
+  that service's terms. Its changes are recorded in History and can be undone."
+- When on:
+  - **Access**: radio buttons **Read only** / **Read and write**.
+  - **Also allow** (enabled only with Read and write, except "Read files on this
+    computer", which also applies to read-only commands): four tick boxes with the
+    group labels above.
+  - **Only through MoneyKeep, and ask me each time** (ticked by default). For a
+    password-protected book it is ticked and disabled, with the note "Password-protected
+    books are only used through MoneyKeep."
+  - When `keep-mcp` is not installed next to the app (no `keep-mcp` executable found
+    in the app's folder or on `PATH`): the line "keep-mcp is not installed. Install it
+    (for example from keep-launcher) to connect an assistant." (informational only).
+  - Button **Copy assistant setup…**: shows the `keep-mcp config` snippet for this
+    book (chosen client) with a Copy button, when `keep-mcp` is found.
+- Every change calls `set_ai_access` immediately.
+
+#### App: approval dialog, indicator, History
+
+- **Approval dialog** (modal, shown even if the window is in the background; the app
+  requests attention from the OS): title "Allow AI assistant?", text "<client name>
+  wants to use <book name> through keep-mcp. Access: <Read only | Read and write>
+  <; also: group labels>." Buttons **Allow** (default) and **Deny**.
+- **Indicator**: while at least one assistant is connected over the control channel, a
+  small icon button in the top bar, accessible name "AI assistant connected", tooltip
+  "Connected: <client names>". Clicking it opens a pop-up listing each client with
+  its access, a **Disconnect** button per client, and **Open AI history**.
+- **History** gains a filter **Changes by AI assistants** (entries whose actor starts
+  `mcp:`), also reached from **Open AI history**. Session records
+  `book.ai_access_changed` and `ai.session_allowed` appear in History like the
+  encryption records.
+
+#### Packaging for keep-launcher
+
+- `apps/keep-mcp/keep-app.toml` describes the component for a future keep-launcher:
+  `id = "keep-mcp"`, `name = "keep-mcp"`, `description = "Lets AI assistants use
+  MoneyKeep books you allow"`, `optional = true`, `default_install = false`,
+  `requires = ["moneykeep"]`, `binary = "keep-mcp"`, and `install_note` with the
+  privacy sentence from Settings. keep-launcher's own behaviour is out of scope here.
+- `cargo xtask ci` builds `keep-mcp`. The default build of the desktop app and the
+  `moneykeep` CLI must not link `mk-mcp` (the layering check enforces it).
+
+#### Unchanged from revision 2
+
+General stdio rules, dual-era handling, tool naming and schemas, success and error
+shapes, error-code hygiene, subscriptions, legacy era, single writer (direct route).
+Revision 2's `--read-only` behaviour is replaced by `ai_access.level`.
+
+### Ledger effect
+
+As the invoked command. `set_ai_access` and approvals write session records only.
+
+### Edge cases
+
+- The owner turns access off while a direct-route client is mid-session: the next
+  request gets no route; a command already running finishes.
+- Read only with `files` ticked: `definition.inspect` and `definition.validate` are
+  exposed, `import.stage` is not (it mutates).
+- A module enabled by the owner in the app adds tools; a connected client gets a
+  list-changed notification on its next request (direct) or on `tools_changed` (app).
+- Two MoneyKeep app instances: the second sees a live `control.json` and does not
+  listen; Settings shows "Another MoneyKeep window is serving AI assistants."
+- `keep-mcp <book>` where the app has a *different* book open: the app route is not
+  used; the direct-route rules apply to the requested book.
+- An empty or whitespace client name is `unknown` (actor `mcp:unknown`), as before.
+
+### Acceptance tests
+
+Revision 2's AT1–AT15 keep passing, run against `keep-mcp` (direct route) on a plain
+test book with access on, level read and write, all groups, `app_only = false`, except
+that AT5's read-only case is now set up with `ai_access.level = "read_only"`.
+
+16. **Off by default.** A new book: `set_ai_access` defaults are off/read
+    only/no groups/app only. `keep-mcp` on it: `tools/list` is empty and
+    `tools/call account_list` gets `-32602` whose message says access is off.
+17. **Read only.** Access on, read only, direct: only non-mutating tools are listed;
+    `txn_create` gets `-32602` naming read only.
+18. **Groups.** Read and write with no groups: `txn_create` works, `txn_delete`,
+    `module_enable`, `import_stage` and `connect_sync` are absent. Ticking each group
+    in turn adds exactly that group's commands. The group-membership unit test lists
+    each group's commands for the current registry.
+19. **Live settings change.** With a modern subscription open, changing the level
+    from read only to read and write through `set_ai_access` (another `Store` handle on
+    the same plain book) makes the next request's response followed by one tagged
+    `notifications/tools/list_changed`.
+20. **Settings cannot be changed by commands.** `setting.set` with key
+    `ai_access.enabled` is refused with `invalid_args` for actor `cli` and over MCP;
+    `set_ai_access` records `book.ai_access_changed`, which `history.undo` skips.
+21. **Encrypted book.** `keep-mcp` on an encrypted test book with access on and no app
+    running lists no tools and refuses calls with the password-protected message;
+    `MONEYKEEP_PASSWORD` set in its environment changes nothing.
+22. **App only.** A plain book with access on and `app_only = true`: no app → the
+    app-only message; with a test control-channel server (the real app-side handler,
+    driven without a window, approval answered Allow by the test) advertising this
+    book → tools work and changes are audited `mcp:<client name>`.
+23. **Control channel hello.** Wrong token → `bad_token` and close; other book →
+    `wrong_book`; access off → `access_off`; Deny → `denied`; no answer in 120 s
+    (injected clock) → `approval_timeout`; an HTTP request line → closed with no
+    reply; a fifth connection → `busy`; a line over 4 MiB → closed.
+24. **Control channel scope.** After `ok`, `list` equals the exposed set; a call
+    outside it → `not_available`; locking the book sends `closed`/`locked`, removes
+    `control.json`, and `keep-mcp` then lists no tools.
+25. **Discovery file.** Listening writes `control.json` with a 64-hex token and the
+    canonical book path (mode 0600 on Unix); stopping deletes it; a stale file with a
+    dead `pid` is replaced.
+26. **No secrets.** Neither `keep-mcp` nor the control channel offers any
+    `NOT_OVER_MCP` command or session operation; a scan of every control-channel and
+    MCP response in the test suite finds no password, recovery key or token value.
+27. **CLI.** `moneykeep mcp` no longer exists; `moneykeep ai-access <book> --on
+    --level read-write --groups delete --direct` then `moneykeep ai-access <book>`
+    prints those settings. `keep-mcp config --client claude-desktop <book>` prints
+    JSON whose command is an absolute path to `keep-mcp`.
+28. **App UI** (Slint testing backend): Settings → Security shows the AI group with
+    the switch off and the privacy note; turning it on shows Access, Also allow and
+    the app-only box (ticked; disabled for an encrypted book); the approval dialog
+    shows the client name and access, and Allow/Deny answer the test hello; while
+    connected the top-bar indicator is present with accessible name "AI assistant
+    connected"; Disconnect sends `closed`/`disconnected`; History's "Changes by AI
+    assistants" filter shows only `mcp:` entries.
+29. **Layering.** `moneykeep-app` and `moneykeep-cli` do not depend on `mk-mcp`.
 
 ## Clean-room check
 

@@ -2172,3 +2172,12 @@ etc.) — and the password prompt looks old and wordy.
    recovery key and Cancel are reachable by their accessible names and have tooltips;
    the key button switches modes; a wrong password shows the one-line error and
    clears the field.
+
+## Revision 33 — AI assistant access (2026-11-04, owner decision)
+
+Settings → Security gains the **AI assistant access** group, the approval dialog, the
+top-bar "AI assistant connected" indicator and History's **Changes by AI assistants**
+filter. They are specified in `mcp-server.md` revision 3 (sections "App: Settings →
+Security → AI assistant access" and "App: approval dialog, indicator, History"),
+together with the local control channel the app runs while a book with AI access is
+open. Acceptance test: `mcp-server.md` AT28.

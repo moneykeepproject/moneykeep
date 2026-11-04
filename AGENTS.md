@@ -64,6 +64,7 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `apps/keep-mcp` | Optional MCP server program (`keep-mcp`), separate install; per-book AI access rules in `mcp-server.md` |
 | `crates/mk-core` | Money, ids, dates, ledger types, errors. Pure data, no IO |
 | `crates/mk-ledger` | Ledger rules: validation and balance arithmetic. Pure logic, no IO |
+| `crates/mk-control` | Local control channel (loopback JSON, discovery file, approval) — app side and the keep-mcp client |
 | `crates/mk-mcp` | MCP server library over stdio (registry commands as tools); used only by `apps/keep-mcp` |
 | `crates/mk-watch` | Watched-folder importer shared by the CLI and the app (file IO, no UI) |
 | `crates/mk-ui` | The toolkit-free UI controller: application state, view models (plain Rust), formatting and registry command calls; no Slint, no book access, no IO |

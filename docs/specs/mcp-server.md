@@ -279,6 +279,10 @@ it belongs to is ticked). Membership is by rule, so future commands are covered:
 | `files` | Read files on this computer | any command whose arguments have a property named `path` (today: `import.stage`, `definition.install`, `definition.inspect`, `definition.validate`) |
 | `connections` | Use bank feeds and connections | every command `connect::is_network` reports, every mutating `connect.*` or `capture.*` command, and `capture.revoke_device`, `capture.publish_lists` |
 
+- Read only never offers a `connections` command, including the non-mutating ones
+  that reach the network (`capture.status`, `capture.test`, `capture.setup_plan`,
+  `capture.devices`): read only means no network side effects. This is intended
+  (confirmed by the spec writer, 2026-11-04).
 - `history.undo` / `history.redo` are ordinary write commands (no group). Undo is per
   actor, so an assistant can only undo its own changes.
 - A unit test lists, for the current registry, exactly which commands fall in each

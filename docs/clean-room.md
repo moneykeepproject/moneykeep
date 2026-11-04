@@ -140,6 +140,7 @@ only to `docs/specs/`.
 | Dashboards (`dashboards`, `app-desktop` rev. 31) | Claude session 2026-10-28 (spec-writer; sources: egui docs, WCAG 2.2; owner request; no target product observed) | Claude implementer subagent session (inputs: docs/specs + public library docs) |
 | UI toolkit change to Slint (`ui-slint`) | Claude session 2026-11-02 (spec-writer; sources: Slint documentation and licence texts; owner decisions; no target product observed) | Claude implementer subagent session (inputs: docs/specs + Slint documentation) |
 | Slint UI revision 2: real `.slint` screens (`ui-slint` rev 2) | Claude session 2026-11-02 (spec-writer; sources: Slint documentation; owner decision; no target product observed) | Claude implementer subagent session (inputs: docs/specs + Slint documentation) |
+| Desktop rev 32: one click and minimal password prompt (`app-desktop` rev 32) | Claude session 2026-11-04 (spec-writer; sources: owner report; no target product observed) | Claude implementer subagent session (inputs: docs/specs + Slint documentation) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the structural template project's repository layouts and READMEs (not a target

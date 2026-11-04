@@ -2133,3 +2133,42 @@ with a title bar (drag handle in edit mode), ⋯ menu and a resize handle in edi
 and a dashed outline marks the drop cell while dragging. Tests 184–186: the Home
 dashboard replaces the old Home screen with the same information; dragging and the
 keyboard alternative move a block; the Dashboards tab opens the list.
+
+## Revision 32 — one click, and a minimal password prompt (2026-11-04, owner report)
+
+Owner report on the Slint build: many controls need **two clicks** — opening a book
+from its tile, and the icon buttons at the right of the top bar (Settings, Close book,
+etc.) — and the password prompt looks old and wordy.
+
+1. **One click everywhere.** Every button, icon button, tile, tab, chip, link and menu
+   item acts on the first click (press and release over it), whatever happened just
+   before: the pointer has just moved onto it, a tooltip is showing or pending, the
+   window has just gained focus, another control holds keyboard focus, or the view
+   model has just been rebuilt. A tooltip never takes a click, and rebuilding a model
+   must not replace the element under the pointer between press and release. The
+   implementer finds the actual cause on the real window (winit backend), fixes it at
+   the source rather than per screen, and adds tests that reproduce it.
+   Test 187: for a book tile, a top-bar icon button (Settings), a left-rail tab and a
+   dialog button — pointer moves onto the control and clicks at once; and pointer rests
+   until the tooltip shows, then clicks — each acts after exactly one click.
+2. **Password prompt** (replaces the prompt part of revision 17's "Start screen and
+   opening"; behaviour and error codes unchanged):
+   - A compact card dialog: a lock icon and the book's name as the only heading; one
+     password field, centred horizontally and vertically in the dialog, with the
+     placeholder "Password" and focus already in it; nothing else in the body.
+   - Buttons are icons with tooltips and accessible names: **Open** (primary, unlock
+     icon, also Enter), **Use recovery key instead** (key icon, small, beside the
+     field or at the dialog's bottom left), and **Cancel** as the × in the top-right
+     corner (also Esc). No text labels on these buttons.
+   - The key button switches the field to a recovery key field (placeholder "Recovery
+     key"); its tooltip and name then read **Use password instead**.
+   - Errors show as one short line under the field (`wrong_password`: "Wrong
+     password." / "Wrong recovery key."); the field is cleared and keeps focus.
+     `book_in_use` and `book_damaged` keep their messages and the **Open previous
+     version** button (revision 17).
+   - While unlocking, the Open button shows a spinner instead of its icon; there is no
+     separate "Unlocking…" text.
+   Test 188: the prompt has exactly one text field, centred in the dialog; Open,
+   recovery key and Cancel are reachable by their accessible names and have tooltips;
+   the key button switches modes; a wrong password shows the one-line error and
+   clears the field.

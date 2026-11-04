@@ -109,6 +109,9 @@ fn receivable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
     {
         return Ok(Some(a.id));
     }
+    if let Some(a) = crate::chart::roles::holder(&chart, crate::chart::roles::RECEIVABLE) {
+        return Ok(Some(a.id));
+    }
     Ok(chart
         .accounts
         .iter()
@@ -531,6 +534,20 @@ fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
             }
         }
     }
+    // chart-presets.md: an account holding the retained_earnings role shows the
+    // computed retained earnings as its own balance instead of a separate line.
+    let retained_holder =
+        crate::chart::roles::holder(&chart, crate::chart::roles::RETAINED_EARNINGS)
+            .filter(|h| h.account_type == AccountType::Equity && !h.placeholder)
+            .map(|h| h.id);
+    let mut retained_line = retained;
+    if let Some(h) = retained_holder
+        && !retained.is_zero()
+    {
+        let e = own.entry(h).or_default();
+        *e = minus(*e, retained);
+        retained_line = Decimal::ZERO;
+    }
     // Totals including descendants, shown with the section's natural sign.
     let section = |ty: AccountType| -> (Vec<Value>, Decimal) {
         let sign = if ty == AccountType::Asset {
@@ -580,13 +597,13 @@ fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
     let (assets, ta) = section(AccountType::Asset);
     let (liabilities, tl) = section(AccountType::Liability);
     let (mut equity, te_accounts) = section(AccountType::Equity);
-    if !retained.is_zero() {
-        equity.push(json!({"account": null, "name": "Retained earnings", "full_name": "Retained earnings", "level": 0, "balance": money(retained), "computed": true}));
+    if !retained_line.is_zero() {
+        equity.push(json!({"account": null, "name": "Retained earnings", "full_name": "Retained earnings", "level": 0, "balance": money(retained_line), "computed": true}));
     }
     if !net.is_zero() {
         equity.push(json!({"account": null, "name": "Net income", "full_name": "Net income", "level": 0, "balance": money(net), "computed": true}));
     }
-    let te = plus(plus(te_accounts, retained), net);
+    let te = plus(plus(te_accounts, retained_line), net);
     let le = plus(tl, te);
     let difference = minus(ta, le);
     Ok(json!({

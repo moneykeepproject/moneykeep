@@ -23,7 +23,7 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add(
         "account.update",
-        "Change an account's name, code, description, subtype or placeholder flag",
+        "Change an account's name, code, description, tax line, subtype or placeholder flag",
         true,
         update,
     );
@@ -192,6 +192,9 @@ pub(crate) fn account_json(ctx: &Ctx<'_>, chart: &Chart, a: &Account) -> Command
     let mut v = serde_json::to_value(a)?;
     if let Some(o) = v.as_object_mut() {
         o.insert("full_name".into(), json!(chart.full_name(a.id)));
+        if let Some(p) = a.role.as_deref().and_then(crate::chart::role_purpose) {
+            o.insert("role_purpose".into(), json!(p));
+        }
         o.insert("has_splits".into(), json!(ctx.tx.account_ever_used(a.id)?));
     }
     Ok(v)
@@ -247,6 +250,27 @@ fn clean_opt(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+/// A tax line (chart-presets.md): 1-40 printable characters after trimming, no line
+/// breaks. Returns the trimmed text.
+pub(crate) fn check_tax_line(s: &str) -> CommandResult<String> {
+    let t = s.trim();
+    let n = t.chars().count();
+    if n == 0 || n > 40 {
+        return Err(CommandError::InvalidArgs(format!(
+            "a tax line is 1 to 40 characters (this one has {n})"
+        )));
+    }
+    if t.chars().any(char::is_control) {
+        return Err(CommandError::InvalidArgs(
+            "a tax line is one line of printable text".into(),
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+pub(crate) const TAX_LINE_ON_HEADING: &str =
+    "Remove the tax line first: totals can't be posted to a heading.";
+
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -272,6 +296,10 @@ struct CreateArgs {
     description: Option<String>,
     #[serde(default)]
     placeholder: bool,
+    /// Where the account's total goes on a tax return, e.g. "Sch C L18" (1-40
+    /// characters; not on a placeholder). Empty means none.
+    #[serde(default)]
+    tax_line: Option<String>,
 }
 
 fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
@@ -314,6 +342,14 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
     if let Some(d) = &description {
         check_description(d)?;
     }
+    let tax_line = clean_opt(a.tax_line)
+        .map(|t| check_tax_line(&t))
+        .transpose()?;
+    if tax_line.is_some() && a.placeholder {
+        return Err(CommandError::Rejected(
+            "a placeholder (heading) account cannot have a tax line".into(),
+        ));
+    }
     let account = Account {
         id: AccountId::new(),
         name,
@@ -326,6 +362,8 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         placeholder: a.placeholder,
         archived: false,
         created_at: now_rfc3339()?,
+        tax_line,
+        role: None,
     };
     ctx.save_account(None, &account)?;
     let chart = Chart::load(ctx)?;
@@ -365,6 +403,9 @@ struct UpdateArgs {
     /// Allowed only while the account has never had a split.
     #[serde(default)]
     commodity: Option<CommodityCode>,
+    /// New tax line; null or an empty string removes it.
+    #[serde(default)]
+    tax_line: Patch<String>,
 }
 
 fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
@@ -418,6 +459,9 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     if new.subtype != old.subtype || new.commodity != old.commodity {
         check_commodity(ctx, new.subtype, &new.commodity)?;
     }
+    if let Some(t) = a.tax_line.0 {
+        new.tax_line = clean_opt(t).map(|t| check_tax_line(&t)).transpose()?;
+    }
     if let Some(p) = a.placeholder {
         if p && !old.placeholder && live {
             return Err(CommandError::Rejected(
@@ -425,6 +469,9 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
             ));
         }
         new.placeholder = p;
+    }
+    if new.placeholder && new.tax_line.is_some() {
+        return Err(CommandError::Rejected(TAX_LINE_ON_HEADING.into()));
     }
     if new != old {
         ctx.save_account(Some(&old), &new)?;
@@ -672,6 +719,25 @@ pub(crate) fn check_account_transition(
                     ));
                 }
                 check_commodity(ctx, t.subtype, &t.commodity)?;
+            }
+            if t.placeholder && t.tax_line.is_some() {
+                return Err(CommandError::Rejected(TAX_LINE_ON_HEADING.into()));
+            }
+            if let Some(tl) = &t.tax_line
+                && check_tax_line(tl)? != *tl
+            {
+                return Err(CommandError::InvalidArgs("invalid tax line".into()));
+            }
+            if let Some(r) = &t.role
+                && changed(&|c| c.role.as_ref() != Some(r))
+                && chart
+                    .accounts
+                    .iter()
+                    .any(|o| o.id != t.id && o.role.as_ref() == Some(r))
+            {
+                return Err(CommandError::Rejected(format!(
+                    "another account already holds the role {r}"
+                )));
             }
             if t.placeholder && live && changed(&|c| !c.placeholder) {
                 return Err(CommandError::Rejected(

@@ -325,6 +325,20 @@ CREATE TABLE f1099_form (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEF
 CREATE INDEX f1099_form_grp ON f1099_form (grp, ord);
 "#,
     },
+    Migration {
+        version: 16,
+        name: "account tax lines and roles",
+        fix: None,
+        sql: r#"
+-- chart-presets.md: an optional tax-line hint per account, and the program's role for
+-- an account (at most one account per role).
+ALTER TABLE account ADD COLUMN tax_line TEXT;
+ALTER TABLE account ADD COLUMN role TEXT;
+CREATE UNIQUE INDEX account_role ON account (role) WHERE role IS NOT NULL;
+UPDATE account SET role = 'opening_balances'
+ WHERE id = (SELECT opening_account_id FROM book LIMIT 1);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

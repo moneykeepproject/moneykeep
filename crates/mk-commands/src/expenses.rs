@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::accounts::Chart;
-use crate::module_settings::{self as ms, account_or_create};
+use crate::module_settings::{self as ms};
 use crate::sales::{date_ord, invalid, money, new_id, rejected, require_open_period};
 use crate::txns::validate_change;
 use crate::{CommandError, CommandResult, Ctx, Registry, is_module_enabled};
@@ -975,7 +975,8 @@ fn uncategorized_other(chart: &Chart, t: &Transaction) -> Option<usize> {
     }
     t.splits.iter().position(|s| {
         chart.get(s.account).is_some_and(|a| {
-            a.parent.is_none() && a.name.eq_ignore_ascii_case(crate::import::UNCAT_EXPENSE)
+            a.role.as_deref() == Some(crate::chart::roles::UNCATEGORIZED_EXPENSE)
+                || (a.parent.is_none() && a.name.eq_ignore_ascii_case(crate::import::UNCAT_EXPENSE))
         })
     })
 }
@@ -1078,9 +1079,10 @@ fn expense_post(ctx: &Ctx<'_>, a: PostArgs) -> CommandResult<Value> {
         .category
         .ok_or_else(|| CommandError::Integrity("ready expense without category".into()))?;
     let credit = if e.personal() {
-        account_or_create(
+        crate::module_settings::account_or_create_role(
             ctx,
             "expenses.reimbursement_account",
+            Some(crate::chart::roles::REIMBURSEMENTS),
             "Reimbursements Payable",
             AccountType::Liability,
             AccountSubtype::Payable,

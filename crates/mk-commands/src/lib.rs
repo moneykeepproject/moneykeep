@@ -10,6 +10,7 @@ mod balances;
 mod book_profile;
 mod builtin;
 mod changes;
+pub mod chart;
 pub mod connect;
 mod corporate;
 mod dashboards;
@@ -384,6 +385,7 @@ impl Registry {
         capture::register(&mut r);
         capture_setup::register(&mut r);
         dashboards::register(&mut r);
+        chart::register(&mut r);
         r
     }
 

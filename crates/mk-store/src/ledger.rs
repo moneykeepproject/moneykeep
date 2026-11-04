@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::{StoreError, StoreResult, WriteTx};
 
 const ACCOUNT_COLS: &str = "id, name, type, subtype, parent_id, commodity, code, description, \
-                            placeholder, archived, created_at";
+                            placeholder, archived, created_at, tax_line, role";
 
 /// Filter for [`WriteTx::transactions`].
 #[derive(Debug, Clone, Default)]
@@ -61,6 +61,8 @@ type RawAccount = (
     bool,
     bool,
     String,
+    Option<String>,
+    Option<String>,
 );
 
 fn raw_account(r: &Row<'_>) -> rusqlite::Result<RawAccount> {
@@ -76,12 +78,27 @@ fn raw_account(r: &Row<'_>) -> rusqlite::Result<RawAccount> {
         r.get(8)?,
         r.get(9)?,
         r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
     ))
 }
 
 fn to_account(raw: RawAccount) -> StoreResult<Account> {
-    let (id, name, ty, sub, parent, commodity, code, description, placeholder, archived, created) =
-        raw;
+    let (
+        id,
+        name,
+        ty,
+        sub,
+        parent,
+        commodity,
+        code,
+        description,
+        placeholder,
+        archived,
+        created,
+        tax_line,
+        role,
+    ) = raw;
     Ok(Account {
         id: parse("account id", &id)?,
         name,
@@ -94,6 +111,8 @@ fn to_account(raw: RawAccount) -> StoreResult<Account> {
         placeholder,
         archived,
         created_at: created,
+        tax_line,
+        role,
     })
 }
 
@@ -220,13 +239,14 @@ impl WriteTx<'_> {
     pub fn put_account(&self, a: &Account) -> StoreResult<()> {
         self.tx.execute(
             &format!(
-                "INSERT INTO account ({ACCOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO account ({ACCOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET
                    name = excluded.name, type = excluded.type, subtype = excluded.subtype,
                    parent_id = excluded.parent_id, commodity = excluded.commodity,
                    code = excluded.code, description = excluded.description,
                    placeholder = excluded.placeholder, archived = excluded.archived,
-                   created_at = excluded.created_at"
+                   created_at = excluded.created_at, tax_line = excluded.tax_line,
+                   role = excluded.role"
             ),
             params![
                 a.id.to_string(),
@@ -240,6 +260,8 @@ impl WriteTx<'_> {
                 a.placeholder,
                 a.archived,
                 a.created_at,
+                a.tax_line,
+                a.role,
             ],
         )?;
         Ok(())

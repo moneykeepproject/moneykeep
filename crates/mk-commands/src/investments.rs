@@ -1170,6 +1170,8 @@ fn new_account(
         placeholder: false,
         archived: false,
         created_at: now_rfc3339()?,
+        tax_line: None,
+        role: None,
     };
     ctx.save_account(None, &a)?;
     Ok(a)
@@ -1183,17 +1185,37 @@ pub(crate) fn ensure_top(
     ty: AccountType,
     subtype: AccountSubtype,
 ) -> CommandResult<AccountId> {
-    if let Some(a) = chart
-        .accounts
-        .iter()
-        .find(|a| a.parent.is_none() && a.account_type == ty && a.name.eq_ignore_ascii_case(name))
+    use crate::chart::roles;
+    // chart-presets.md: the investments auto accounts are found by role first; the
+    // account found by name or created gets the role.
+    let role = match (ty, name) {
+        (AccountType::Income, "Dividends") => Some(roles::INV_DIVIDENDS),
+        (AccountType::Income, "Interest") => Some(roles::INV_INTEREST),
+        (AccountType::Income, "Realized Gains") => Some(roles::INV_REALIZED),
+        (AccountType::Expense, "Investment Fees") => Some(roles::INV_FEES),
+        _ => None,
+    };
+    if let Some(r) = role
+        && let Some(a) = roles::holder(chart, r)
     {
         return Ok(a.id);
     }
-    let base: CommodityCode = base_currency(ctx)?.parse()?;
-    let a = new_account(ctx, name, ty, subtype, None, base)?;
-    let id = a.id;
-    chart.accounts.push(a);
+    let id =
+        if let Some(a) = chart.accounts.iter().find(|a| {
+            a.parent.is_none() && a.account_type == ty && a.name.eq_ignore_ascii_case(name)
+        }) {
+            a.id
+        } else {
+            let base: CommodityCode = base_currency(ctx)?.parse()?;
+            let a = new_account(ctx, name, ty, subtype, None, base)?;
+            let id = a.id;
+            chart.accounts.push(a);
+            id
+        };
+    if let Some(r) = role {
+        roles::give(ctx, id, r)?;
+        *chart = Chart::load(ctx)?;
+    }
     Ok(id)
 }
 

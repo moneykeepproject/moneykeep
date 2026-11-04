@@ -265,8 +265,8 @@ impl Store {
             params![BookId::new().to_string(), name, base_currency.as_str(), now],
         )?;
         tx.execute(
-            "INSERT INTO account (id, name, type, subtype, commodity, created_at)
-             VALUES (?1, 'Opening Balances', ?2, ?3, ?4, ?5)",
+            "INSERT INTO account (id, name, type, subtype, commodity, created_at, role)
+             VALUES (?1, 'Opening Balances', ?2, ?3, ?4, ?5, 'opening_balances')",
             params![
                 opening,
                 AccountType::Equity.as_str(),

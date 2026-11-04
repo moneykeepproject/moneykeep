@@ -199,6 +199,14 @@ pub struct Account {
     pub placeholder: bool,
     pub archived: bool,
     pub created_at: String,
+    /// Where the account's total goes on a tax return (chart-presets.md): a free-text
+    /// hint such as "Sch C L18". Never on a placeholder.
+    #[serde(default)]
+    pub tax_line: Option<String>,
+    /// The fixed job the account does for the program (chart-presets.md "Roles"),
+    /// e.g. `receivable`. Set only by the program; at most one account per role.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 /// One leg of a transaction.

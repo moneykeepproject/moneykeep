@@ -1050,6 +1050,20 @@ pub(crate) fn account_or_create(
     ty: AccountType,
     subtype: AccountSubtype,
 ) -> CommandResult<mk_core::AccountId> {
+    account_or_create_role(ctx, key, None, name, ty, subtype)
+}
+
+/// [`account_or_create`] with the chart-presets.md lookup rule: when no setting
+/// names an account, the account holding `role` is used; failing that, the account
+/// found by name or newly created gets the role.
+pub(crate) fn account_or_create_role(
+    ctx: &Ctx<'_>,
+    key: &str,
+    role: Option<&str>,
+    name: &str,
+    ty: AccountType,
+    subtype: AccountSubtype,
+) -> CommandResult<mk_core::AccountId> {
     let chart = Chart::load(ctx)?;
     if let Some(id) = get(ctx, key)?.as_str()
         && let Ok(a) = chart.resolve(id)
@@ -1057,17 +1071,24 @@ pub(crate) fn account_or_create(
         return Ok(a.id);
     }
     // An existing top-level account of that name and subtype, else a new one.
-    if let Some(a) = chart
-        .accounts
-        .iter()
-        .find(|a| a.parent.is_none() && a.name.eq_ignore_ascii_case(name) && a.subtype == subtype)
-    {
-        return Ok(a.id);
+    let find = |a: &mk_core::Account| {
+        a.parent.is_none() && a.name.eq_ignore_ascii_case(name) && a.subtype == subtype
+    };
+    let create = |ctx: &Ctx<'_>| -> CommandResult<mk_core::AccountId> {
+        let v = crate::accounts::create_json(
+            ctx,
+            json!({"name": name, "type": ty, "subtype": subtype}),
+        )?;
+        v.get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| CommandError::Integrity("account without id".into()))
+    };
+    match role {
+        Some(r) => crate::chart::roles::find_or_create(ctx, r, &find, &create),
+        None => match chart.accounts.iter().find(|a| find(a)) {
+            Some(a) => Ok(a.id),
+            None => create(ctx),
+        },
     }
-    let v =
-        crate::accounts::create_json(ctx, json!({"name": name, "type": ty, "subtype": subtype}))?;
-    v.get("id")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| CommandError::Integrity("account without id".into()))
 }

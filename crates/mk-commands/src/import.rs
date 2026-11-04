@@ -1603,10 +1603,18 @@ fn link_transfer(
 // ----- views -------------------------------------------------------------------
 
 fn other_name(chart: &Chart, o: &Other) -> String {
+    let by_role = |role: &str, fallback: &str| {
+        crate::chart::roles::holder(chart, role)
+            .map_or_else(|| fallback.to_owned(), |a| chart.full_name(a.id))
+    };
     match o {
         Other::Account(a) => chart.full_name(*a),
-        Other::UncategorizedExpense => UNCAT_EXPENSE.into(),
-        Other::UncategorizedIncome => UNCAT_INCOME.into(),
+        Other::UncategorizedExpense => {
+            by_role(crate::chart::roles::UNCATEGORIZED_EXPENSE, UNCAT_EXPENSE)
+        }
+        Other::UncategorizedIncome => {
+            by_role(crate::chart::roles::UNCATEGORIZED_INCOME, UNCAT_INCOME)
+        }
     }
 }
 
@@ -1937,12 +1945,42 @@ fn uncategorized_account(
     which: Other,
     currency: &CommodityCode,
 ) -> CommandResult<AccountId> {
-    let (name, ty) = match which {
-        Other::UncategorizedExpense => (UNCAT_EXPENSE, AccountType::Expense),
-        Other::UncategorizedIncome => (UNCAT_INCOME, AccountType::Income),
+    let (name, ty, role) = match which {
+        Other::UncategorizedExpense => (
+            UNCAT_EXPENSE,
+            AccountType::Expense,
+            crate::chart::roles::UNCATEGORIZED_EXPENSE,
+        ),
+        Other::UncategorizedIncome => (
+            UNCAT_INCOME,
+            AccountType::Income,
+            crate::chart::roles::UNCATEGORIZED_INCOME,
+        ),
         Other::Account(a) => return Ok(a),
     };
     let chart = Chart::load(ctx)?;
+    // chart-presets.md lookup rule: the account holding the role first.
+    if let Some(a) = crate::chart::roles::holder(&chart, role) {
+        return Ok(a.id);
+    }
+    let id = uncategorized_by_name(ctx, &chart, name, ty, currency)?;
+    let base = ctx.tx.info()?.base_currency;
+    let in_base = Chart::load(ctx)?
+        .get(id)
+        .is_some_and(|a| a.commodity.as_str() == base);
+    if in_base {
+        crate::chart::roles::give(ctx, id, role)?;
+    }
+    Ok(id)
+}
+
+fn uncategorized_by_name(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    name: &str,
+    ty: AccountType,
+    currency: &CommodityCode,
+) -> CommandResult<AccountId> {
     if let Some(a) = chart
         .accounts
         .iter()
@@ -1973,6 +2011,8 @@ fn uncategorized_account(
         placeholder: false,
         archived: false,
         created_at: now_rfc3339()?,
+        tax_line: None,
+        role: None,
     };
     ctx.save_account(None, &account)?;
     Ok(account.id)

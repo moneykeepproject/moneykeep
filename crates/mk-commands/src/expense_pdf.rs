@@ -312,7 +312,7 @@ pub(crate) fn render(r: &Report) -> (Vec<u8>, Vec<char>) {
 }
 
 /// Write the file: catalog, page tree, two fonts, the images, then pages.
-fn assemble(pages: &[(Page, Vec<usize>)], images: &[&Item]) -> Vec<u8> {
+pub(crate) fn assemble(pages: &[(Page, Vec<usize>)], images: &[&Item]) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let mut obj = |out: &mut Vec<u8>, body: &[u8]| {

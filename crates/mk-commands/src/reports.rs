@@ -97,6 +97,16 @@ pub(crate) struct Dates {
     today: Option<Date>,
 }
 
+impl Dates {
+    /// Use `preset last_year` when no dates were given (report.tax_summary).
+    pub(crate) fn or_last_year(mut self) -> Self {
+        if self.from.is_none() && self.to.is_none() && self.preset.is_none() {
+            self.preset = Some(Preset::LastYear);
+        }
+        self
+    }
+}
+
 fn invalid(m: impl Into<String>) -> CommandError {
     CommandError::InvalidArgs(m.into())
 }
@@ -947,11 +957,12 @@ fn payees(ctx: &Ctx<'_>, a: PayeesArgs) -> CommandResult<Value> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ExportArgs {
-    /// spending, income_expense, net_worth, cash_flow or payees.
+    /// spending, income_expense, net_worth, cash_flow, payees, tax_summary, …
     report: String,
     /// The report's own arguments.
     #[serde(default)]
     args: Option<Value>,
+    /// csv (every report) or pdf (tax_summary).
     #[serde(default = "csv_format")]
     format: String,
 }
@@ -1032,10 +1043,13 @@ fn rows_of(v: &Value) -> Vec<Value> {
 }
 
 fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
+    let name = a.report.trim_start_matches("report.").to_owned();
+    if name == "tax_summary" && a.format == "pdf" {
+        return crate::chart::tax_summary::export_pdf(ctx, a.args.unwrap_or_else(|| json!({})));
+    }
     if a.format != "csv" {
         return Err(invalid(format!("unknown format {:?}; use csv", a.format)));
     }
-    let name = a.report.trim_start_matches("report.").to_owned();
     let args = a.args.unwrap_or_else(|| json!({}));
     let other = match crate::inv_reports::export(ctx, &name, args.clone())? {
         Some(x) => Some(x),
@@ -1071,6 +1085,7 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
         "net_worth" => net_worth(ctx, crate::parse_args(args)?)?,
         "cash_flow" => cash_flow(ctx, crate::parse_args(args)?)?,
         "payees" => payees(ctx, crate::parse_args(args)?)?,
+        "tax_summary" => crate::chart::tax_summary::report_json(ctx, args.clone())?,
         other => return Err(invalid(format!("unknown report {other:?}"))),
     };
     let content = match name.as_str() {
@@ -1152,6 +1167,7 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
             c.row(&["Closing".into(), s(at(&data, "closing"))]);
             c.out
         }
+        "tax_summary" => crate::chart::tax_summary::csv(&data),
         _ => {
             let mut c = Csv::new(&[
                 "Payee".into(),

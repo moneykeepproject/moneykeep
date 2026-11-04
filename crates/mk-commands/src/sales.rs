@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::Chart;
-use crate::module_settings::{self as ms, account_or_create, check_terms, terms_label};
+use crate::module_settings::{self as ms, check_terms, terms_label};
 use crate::txns::validate_change;
 use crate::{CommandError, CommandResult, Ctx, Registry, is_module_enabled};
 
@@ -558,9 +558,10 @@ pub(crate) fn module_on(ctx: &Ctx<'_>, m: &str) -> CommandResult<bool> {
 }
 
 fn receivable(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
-    account_or_create(
+    crate::module_settings::account_or_create_role(
         ctx,
         "invoicing.receivable_account",
+        Some(crate::chart::roles::RECEIVABLE),
         "Accounts Receivable",
         AccountType::Asset,
         AccountSubtype::Receivable,
@@ -568,28 +569,29 @@ fn receivable(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
 }
 
 pub(crate) fn clearing(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
-    let chart = Chart::load(ctx)?;
-    if let Some(a) = chart.accounts.iter().find(|a| {
+    let find = |a: &mk_core::Account| {
         a.parent.is_none()
             && a.subtype == AccountSubtype::Clearing
             && a.name.eq_ignore_ascii_case("Payments to Deposit")
-    }) {
-        return Ok(a.id);
-    }
-    let v = crate::accounts::create_json(
-        ctx,
-        json!({"name": "Payments to Deposit", "type": "asset", "subtype": "clearing"}),
-    )?;
-    v.get("id")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| CommandError::Integrity("account without id".into()))
+    };
+    let create = |ctx: &Ctx<'_>| -> CommandResult<AccountId> {
+        let v = crate::accounts::create_json(
+            ctx,
+            json!({"name": "Payments to Deposit", "type": "asset", "subtype": "clearing"}),
+        )?;
+        v.get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| CommandError::Integrity("account without id".into()))
+    };
+    crate::chart::roles::find_or_create(ctx, crate::chart::roles::DEPOSIT_CLEARING, &find, &create)
 }
 
 fn liability(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
-    account_or_create(
+    crate::module_settings::account_or_create_role(
         ctx,
         "sales-tax.liability_account",
+        Some(crate::chart::roles::SALES_TAX),
         "Sales Tax Payable",
         AccountType::Liability,
         AccountSubtype::TaxPayable,

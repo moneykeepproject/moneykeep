@@ -73,7 +73,8 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
 fn is_session_record(e: &AuditEntry) -> bool {
     matches!(
         e.command.as_str(),
-        "book.encrypted"
+        "book.create"
+            | "book.encrypted"
             | "book.password_changed"
             | "book.recovery_key_changed"
             | "book.decrypted"

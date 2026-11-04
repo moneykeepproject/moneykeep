@@ -86,7 +86,22 @@ pub(crate) fn known_module(name: &str) -> CommandResult<&'static modules::Module
 }
 
 fn module_enable(ctx: &Ctx<'_>, a: ModuleArgs) -> CommandResult<Value> {
-    let target = known_module(&a.module)?;
+    let (order, newly_enabled) = enable_module(ctx, &a.module)?;
+    // chart-presets.md: a book with a starter chart also gets the module's accounts.
+    let accounts_added = crate::chart::add_module_packs(ctx, &newly_enabled)?;
+    Ok(json!({
+        "enabled": order,
+        "newly_enabled": newly_enabled,
+        "accounts_added": accounts_added,
+    }))
+}
+
+/// Turn `module` on with its requirements; returns (all of them, those newly on).
+pub(crate) fn enable_module(
+    ctx: &Ctx<'_>,
+    module: &str,
+) -> CommandResult<(Vec<&'static str>, Vec<&'static str>)> {
+    let target = known_module(module)?;
     // Requirements first (depth-first), then the module itself.
     let mut order: Vec<&'static str> = Vec::new();
     collect_requirements(target, &mut order)?;
@@ -100,7 +115,7 @@ fn module_enable(ctx: &Ctx<'_>, a: ModuleArgs) -> CommandResult<Value> {
     if order.contains(&crate::dimensions::FUNDS) {
         crate::dimensions::ensure_general(ctx)?;
     }
-    Ok(json!({ "enabled": order, "newly_enabled": newly_enabled }))
+    Ok((order, newly_enabled))
 }
 
 fn collect_requirements(
@@ -179,6 +194,11 @@ pub(crate) fn check_setting_target(ctx: &Ctx<'_>, module: &str, key: &str) -> Co
     if key.is_empty() || key == ENABLED_KEY {
         return Err(CommandError::InvalidArgs(
             "use module.enable / module.disable to toggle a module".into(),
+        ));
+    }
+    if module == CORE && key.starts_with("chart.") {
+        return Err(CommandError::Rejected(
+            "the book's starter chart settings are set by the program".into(),
         ));
     }
     if module != CORE {

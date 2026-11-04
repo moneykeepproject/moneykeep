@@ -36,8 +36,65 @@ impl std::fmt::Debug for Session {
 impl Session {
     /// Create a new book file.
     pub fn create(path: &Path, name: &str, currency: &str, actor: &str) -> CommandResult<Self> {
+        Self::create_with_preset(path, name, currency, actor, None)
+    }
+
+    /// Create a new book file, optionally from a starter chart (chart-presets.md).
+    /// An unknown preset is refused before any file is written.
+    pub fn create_with_preset(
+        path: &Path,
+        name: &str,
+        currency: &str,
+        actor: &str,
+        preset: Option<&str>,
+    ) -> CommandResult<Self> {
         let code = CommodityCode::new(currency.trim())?;
-        Ok(Self::wrap(Store::create(path, name, &code)?, actor))
+        if let Some(p) = preset {
+            crate::chart::check_preset(p)?;
+        }
+        let mut s = Self::wrap(Store::create(path, name, &code)?, actor);
+        if let Some(p) = preset {
+            s.apply_preset_or_remove(path, p)?;
+        }
+        Ok(s)
+    }
+
+    /// Apply a preset to the book just created; on failure the new file is removed.
+    fn apply_preset_or_remove(&mut self, path: &Path, preset: &str) -> CommandResult<()> {
+        if let Err(e) = self.apply_preset(preset) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut p = path.as_os_str().to_owned();
+                p.push(suffix);
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The preset part of book creation: one audit entry (`book.create`), not an
+    /// undo step of its own.
+    fn apply_preset(&mut self, preset: &str) -> CommandResult<()> {
+        static SPEC: crate::CommandSpec = crate::CommandSpec {
+            name: "book.create",
+            summary: "Create a book from a starter chart",
+            module: crate::modules::CORE,
+            mutates: true,
+            args: crate::args_schema::<crate::builtin::NoArgs>,
+        };
+        let args = serde_json::json!({ "preset": preset });
+        self.registry.execute(
+            &mut self.store,
+            &self.actor,
+            &SPEC,
+            args,
+            None,
+            &|ctx, a| {
+                let p = a.get("preset").and_then(Value::as_str).unwrap_or_default();
+                crate::chart::apply_at_creation(ctx, p)
+            },
+        )?;
+        Ok(())
     }
 
     /// Open an existing book file (a plain book; an encrypted one fails with
@@ -62,7 +119,27 @@ impl Session {
         recovery: bool,
         kdf: KdfParams,
     ) -> CommandResult<(Self, Option<String>)> {
+        Self::create_encrypted_with_preset(
+            path, name, currency, actor, password, recovery, kdf, None,
+        )
+    }
+
+    /// [`Session::create_encrypted`] with an optional starter chart.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_encrypted_with_preset(
+        path: &Path,
+        name: &str,
+        currency: &str,
+        actor: &str,
+        password: &str,
+        recovery: bool,
+        kdf: KdfParams,
+        preset: Option<&str>,
+    ) -> CommandResult<(Self, Option<String>)> {
         let code = CommodityCode::new(currency.trim())?;
+        if let Some(p) = preset {
+            crate::chart::check_preset(p)?;
+        }
         let (store, key) = Store::create_encrypted(path, name, &code, password, recovery, kdf)?;
         let mut s = Self::wrap(store, actor);
         s.kdf = kdf;
@@ -70,6 +147,9 @@ impl Session {
             "book.encrypted",
             serde_json::json!({"recovery_key": recovery}),
         )?;
+        if let Some(p) = preset {
+            s.apply_preset_or_remove(path, p)?;
+        }
         Ok((s, key))
     }
 
@@ -163,6 +243,19 @@ impl Session {
     pub fn in_memory(name: &str, currency: &str, actor: &str) -> CommandResult<Self> {
         let code = CommodityCode::new(currency.trim())?;
         Ok(Self::wrap(Store::in_memory(name, &code)?, actor))
+    }
+
+    /// A book held in memory, created from a starter chart (tests and previews).
+    pub fn in_memory_with_preset(
+        name: &str,
+        currency: &str,
+        actor: &str,
+        preset: &str,
+    ) -> CommandResult<Self> {
+        crate::chart::check_preset(preset)?;
+        let mut s = Self::in_memory(name, currency, actor)?;
+        s.apply_preset(preset)?;
+        Ok(s)
     }
 
     fn wrap(store: Store, actor: &str) -> Self {

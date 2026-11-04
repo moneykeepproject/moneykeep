@@ -99,7 +99,7 @@ impl ItemKind {
     /// Keys an item of this kind may have (besides `key` and `x_` extensions).
     fn known(self) -> &'static [&'static str] {
         match self {
-            ItemKind::Category => &["path", "type", "description", "code"],
+            ItemKind::Category => &["path", "type", "description", "code", "tax_line"],
             ItemKind::Security => &["symbol", "name", "kind", "basis_method", "cusip"],
             ItemKind::BankProfile => &[
                 "name",
@@ -148,7 +148,7 @@ impl ItemKind {
     /// Fixed key order for written files.
     fn order(self) -> &'static [&'static str] {
         match self {
-            ItemKind::Category => &["key", "path", "type", "description", "code"],
+            ItemKind::Category => &["key", "path", "type", "description", "code", "tax_line"],
             ItemKind::Security => &["key", "symbol", "name", "kind", "basis_method", "cusip"],
             ItemKind::BankProfile => &[
                 "key",
@@ -1066,11 +1066,24 @@ pub fn canonical_rule(
 
 /// Canonical fields of a category.
 pub fn canonical_category(path: &str, kind: &str, description: Option<&str>) -> Value {
+    canonical_category_tax(path, kind, description, None)
+}
+
+/// Canonical fields of a category with its optional tax line (chart-presets.md).
+pub fn canonical_category_tax(
+    path: &str,
+    kind: &str,
+    description: Option<&str>,
+    tax_line: Option<&str>,
+) -> Value {
     let mut m = Map::new();
     m.insert("path".into(), Value::String(path.to_owned()));
     m.insert("type".into(), Value::String(kind.to_owned()));
     if let Some(d) = description.filter(|d| !d.trim().is_empty()) {
         m.insert("description".into(), Value::String(d.to_owned()));
+    }
+    if let Some(t) = tax_line.filter(|t| !t.trim().is_empty()) {
+        m.insert("tax_line".into(), Value::String(t.trim().to_owned()));
     }
     Value::Object(m)
 }
@@ -1159,7 +1172,18 @@ fn parse_item(
             if m.get("code").is_some_and(|c| !c.is_string()) {
                 p.error(format!("{path}.code: must be a string"));
             }
-            let mut c = canonical_category(&cat_path, &t, get_str(&m, "description"));
+            let tax_line = get_str(&m, "tax_line");
+            if m.get("tax_line").is_some_and(|c| !c.is_string())
+                || tax_line.is_some_and(|t| {
+                    let n = t.trim().chars().count();
+                    n == 0 || n > 40 || t.chars().any(char::is_control)
+                })
+            {
+                p.error(format!(
+                    "{path}.tax_line: must be 1-40 characters of printable text"
+                ));
+            }
+            let mut c = canonical_category_tax(&cat_path, &t, get_str(&m, "description"), tax_line);
             if let (Some(o), Some(code)) = (c.as_object_mut(), get_str(&m, "code")) {
                 o.insert("code".into(), Value::String(code.to_owned()));
             }

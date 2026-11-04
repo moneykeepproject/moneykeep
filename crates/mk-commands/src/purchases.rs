@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::Chart;
-use crate::module_settings::{self as ms, account_or_create, check_terms, terms_label};
+use crate::module_settings::{self as ms, check_terms, terms_label};
 use crate::sales::{
     Party, RefundSource, add, cash, date_ord, decimals, due_from, find_party, group, invalid,
     items, load, money, mul, new_id, parties, post_txn, post_txn_numbered, rejected, remove_txn,
@@ -455,9 +455,10 @@ fn save_payment(ctx: &Ctx<'_>, p: &BillPayment) -> CommandResult<()> {
 }
 
 pub(crate) fn payable(ctx: &Ctx<'_>) -> CommandResult<AccountId> {
-    account_or_create(
+    crate::module_settings::account_or_create_role(
         ctx,
         "bills.payable_account",
+        Some(crate::chart::roles::PAYABLE),
         "Accounts Payable",
         AccountType::Liability,
         AccountSubtype::Payable,
@@ -470,6 +471,9 @@ pub(crate) fn payable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
     if let Some(id) = ms::get(ctx, "bills.payable_account")?.as_str()
         && let Ok(a) = chart.resolve(id)
     {
+        return Ok(Some(a.id));
+    }
+    if let Some(a) = crate::chart::roles::holder(&chart, crate::chart::roles::PAYABLE) {
         return Ok(Some(a.id));
     }
     Ok(chart

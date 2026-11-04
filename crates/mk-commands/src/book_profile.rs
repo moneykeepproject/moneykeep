@@ -316,6 +316,7 @@ pub(crate) fn info_json(ctx: &Ctx<'_>) -> CommandResult<Value> {
             "opening_balances_account".into(),
             json!(ctx.tx.opening_account_id()?),
         );
+        o.insert("chart".into(), crate::chart::info(ctx)?);
         if let Some(p) = profile.as_object() {
             for (k, val) in p {
                 o.insert(k.clone(), val.clone());

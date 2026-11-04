@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use base64::Engine;
 use mk_core::{AccountId, AccountType};
 use mk_import::definition::{
-    DefItem, Definition, Header, ItemKind, canonical_bank_profile, canonical_category,
-    canonical_inv_profile, canonical_rule, canonical_security, file_sha256, key_from_name,
-    parse_definition, write_definition,
+    DefItem, Definition, Header, ItemKind, canonical_bank_profile, canonical_inv_profile,
+    canonical_rule, canonical_security, file_sha256, key_from_name, parse_definition,
+    write_definition,
 };
 use mk_import::{Action, CsvProfile, InvProfile};
 use mk_store::{Doc, DocTable};
@@ -288,10 +288,11 @@ impl Book {
 
     fn category_canonical(&self, id: AccountId) -> Option<Value> {
         let a = self.chart.get(id)?;
-        Some(canonical_category(
+        Some(mk_import::definition::canonical_category_tax(
             &self.chart.full_name(id),
             type_word(a.account_type)?,
             a.description.as_deref(),
+            a.tax_line.as_deref(),
         ))
     }
 
@@ -1024,6 +1025,7 @@ fn apply(
             let path = rename.unwrap_or_else(|| item.name.clone());
             let kind = f.get("type").and_then(Value::as_str).unwrap_or("expense");
             let desc = f.get("description").cloned().unwrap_or(Value::Null);
+            let tax_line = f.get("tax_line").cloned().unwrap_or(Value::Null);
             if let (Op::Replace, Some(obj)) = (op, &p.existing) {
                 let chart = Chart::load(ctx)?;
                 let acc = chart.resolve(obj)?;
@@ -1033,10 +1035,27 @@ fn apply(
                         chart.full_name(acc.id)
                     )));
                 }
-                crate::accounts::update_json(ctx, json!({"account": obj, "description": desc}))?;
+                let placeholder = acc.placeholder;
+                let mut args = json!({"account": obj, "description": desc});
+                if !placeholder
+                    && !tax_line.is_null()
+                    && let Some(o) = args.as_object_mut()
+                {
+                    o.insert("tax_line".into(), tax_line.clone());
+                }
+                crate::accounts::update_json(ctx, args)?;
                 return Ok((obj.clone(), None));
             }
             let id = ensure_category(ctx, &path, kind, &desc)?;
+            if !tax_line.is_null() {
+                let chart = Chart::load(ctx)?;
+                if chart.get(id).is_some_and(|a| !a.placeholder) {
+                    crate::accounts::update_json(
+                        ctx,
+                        json!({"account": id.to_string(), "tax_line": tax_line}),
+                    )?;
+                }
+            }
             Ok((id.to_string(), None))
         }
         ItemKind::Security => {

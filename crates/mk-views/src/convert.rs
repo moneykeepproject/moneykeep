@@ -245,8 +245,6 @@ impl Items {
     }
 }
 
-/// A list of rows (each with its items).
-
 /// A wrapping row's estimated widest item and total width (logical pixels): the
 /// view lays it out on one line when it fits, else as a grid of equal cells.
 fn wrap_estimate(r: &Row) -> (f32, f32) {
@@ -282,6 +280,7 @@ fn wrap_estimate(r: &Row) -> (f32, f32) {
     (cell, total)
 }
 
+/// A list of rows (each with its items).
 #[derive(Default)]
 pub(crate) struct Rows {
     model: Rc<VecModel<sl::RowVm>>,

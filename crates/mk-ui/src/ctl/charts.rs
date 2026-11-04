@@ -376,7 +376,7 @@ pub(crate) fn paired_sized(
             commands: cmd,
             fill: Some(0),
             series: if k == 0 { ACCENT } else { MUTED },
-            label: series[k].0.to_owned(),
+            label: series.get(k).map(|x| x.0.to_owned()).unwrap_or_default(),
             ..ChartPath::default()
         });
     }

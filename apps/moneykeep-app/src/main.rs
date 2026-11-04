@@ -518,8 +518,6 @@ fn dropped(path: &std::path::Path) -> mk_ui::PickedFile {
     mk_ui::PickedFile { name, bytes }
 }
 
-/// The window title.
-
 /// MoneyKeep's own calculator icon for the window and taskbar (app-desktop.md
 /// revision 25), drawn by the UI crate at start-up: RGBA pixels and the side
 /// length. (The Windows executable's file icon is not embedded: that needs a
@@ -596,7 +594,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let drop_views = setup_views.clone();
         win.on_winit_window_event(move |_, event| {
             if let winit::event::WindowEvent::DroppedFile(path) = event {
-                let file = dropped(&path);
+                let file = dropped(path);
                 drop_views.with_app(|a| a.drop_files(vec![file]));
             }
             slint::winit_030::EventResult::Propagate

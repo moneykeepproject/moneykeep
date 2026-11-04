@@ -625,7 +625,7 @@ impl Harness {
                 let counted = shapes
                     .iter()
                     .any(|s| s.text == label && s.rect.expand(1.0).contains(c));
-                (!counted && sz.width > 1.0).then(|| Shape {
+                (!counted && sz.width > 1.0).then_some(Shape {
                     kind: "text",
                     text: label,
                     rect,
@@ -981,8 +981,7 @@ impl Harness {
         // floating calculator.
         let top_dialog = out
             .iter()
-            .filter(|f| f.tag == "dialog")
-            .last()
+            .rfind(|f| f.tag == "dialog")
             .map(|f| (f.rect, f.item.clone()));
         out.retain(|f| f.tag != "dialog");
         if let Some((d, top_id)) = top_dialog {

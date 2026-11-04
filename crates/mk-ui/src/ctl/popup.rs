@@ -795,7 +795,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
     match receipt_act {
         Some(super::receipts::StripAction::View(r)) => super::receipts::view(app, &r),
         Some(super::receipts::StripAction::Remove(id)) => {
-            let cmd = if p.receipts_pending.iter().any(|x| *x == id) {
+            let cmd = if p.receipts_pending.contains(&id) {
                 "receipt.delete"
             } else {
                 "receipt.unlink"

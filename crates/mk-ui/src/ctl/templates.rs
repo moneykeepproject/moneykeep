@@ -40,13 +40,16 @@ pub(crate) struct TemplateForm {
     pub error: Option<String>,
 }
 
+/// A logo preview: (template id, generation) and the picture.
+type Preview = ((String, u64), Option<Rc<Picture>>);
+
 #[derive(Debug, Default)]
 pub(crate) struct TemplatesState {
     pub form: Option<TemplateForm>,
     /// The last logo upload's refusal (shown under the logo).
     pub logo_error: Option<String>,
     /// The logo preview for (template id, generation).
-    preview: Option<((String, u64), Option<Rc<Picture>>)>,
+    preview: Option<Preview>,
 }
 
 fn form_from(t: &Value) -> TemplateForm {

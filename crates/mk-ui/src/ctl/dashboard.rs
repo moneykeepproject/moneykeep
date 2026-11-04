@@ -18,6 +18,11 @@ use crate::View;
 use crate::fmt;
 
 /// The narrowest a grid column may be before blocks stack in one column.
+/// A block placed on the board: id, cell and the ghost of where it would land.
+type Placed = (String, (i32, i32, i32, i32), Option<(i32, i32, i32, i32)>);
+/// A list row: its accessible name and its cells (text, amount?, tone).
+type ListRow = (String, Vec<(String, bool, Tone)>);
+
 const MIN_COLUMN: i32 = 60;
 const GAP: i32 = 8;
 
@@ -605,7 +610,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         }
     }
     // Narrow windows: one column in reading order, the saved layout unchanged.
-    let mut placed: Vec<(String, (i32, i32, i32, i32), Option<(i32, i32, i32, i32)>)> = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
     if narrow {
         let only: Vec<Cell> = shown.iter().map(|x| x.1).collect();
         let mut y = 0;
@@ -872,11 +877,7 @@ fn body(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height:
 }
 
 /// A list of clickable rows; returns the index of a clicked row.
-fn row_list(
-    ui: &mut Ui,
-    cols: Vec<Column>,
-    rows: &[(String, Vec<(String, bool, Tone)>)],
-) -> Option<usize> {
+fn row_list(ui: &mut Ui, cols: Vec<Column>, rows: &[ListRow]) -> Option<usize> {
     let mut clicked = None;
     ui.table("", cols, |ui| {
         for (i, (name, cells)) in rows.iter().enumerate() {
@@ -934,7 +935,7 @@ fn account_rows(app: &mut App, ui: &mut Ui, data: &Value, width: i32) {
         width: 110,
         ..col_num("")
     });
-    let list: Vec<(String, Vec<(String, bool, Tone)>)> = rows
+    let list: Vec<ListRow> = rows
         .iter()
         .map(|r| {
             let date = fmt::date(r.str("date"));
@@ -1395,7 +1396,7 @@ fn bills(app: &mut App, ui: &mut Ui, data: &Value) {
             ..col_num("")
         },
     ];
-    let list: Vec<(String, Vec<(String, bool, Tone)>)> = rows
+    let list: Vec<ListRow> = rows
         .iter()
         .map(|r| {
             let due = fmt::date(r.str("due"));

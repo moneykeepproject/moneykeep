@@ -882,10 +882,9 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         && f.security.trim().is_empty()
         && held_only
         && items.len() == 1
+        && let Some((sym, _)) = items.first()
     {
-        if let Some((sym, _)) = items.first() {
-            f.security = sym.clone();
-        }
+        f.security = sym.clone();
     }
     f.preselected = true;
     if !needs_security(&f) {

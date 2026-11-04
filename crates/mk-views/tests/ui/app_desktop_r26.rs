@@ -410,7 +410,11 @@ fn app_desktop_at166_missing_file_tile_and_remove() {
         .iter()
         .map(|r| r.path.clone())
         .collect();
-    assert_eq!(paths, [other.clone()], "its cache entry is gone");
+    assert_eq!(
+        paths,
+        std::slice::from_ref(&other),
+        "its cache entry is gone"
+    );
     assert!(TILE_IMAGES.with(|m| m.borrow().get(&gone).is_none()));
     assert!(events(&mut h).contains(&AppEvent::ConfigChanged));
     // The right-click menu offers Open and Remove from list.

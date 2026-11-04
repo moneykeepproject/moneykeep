@@ -880,7 +880,12 @@ export component DialogView inherits Rectangle {
     panel := Card {
         // Its own width, or wider when its content needs it (a split editor's
         // lines), never wider than the window.
-        width: min(max(dialog.width > 0 ? dialog.width : 480px, inner.min-width + 2 * Theme.s5 + Theme.scroll-width + Theme.s1), root.width - 32px);
+        property <length> own: min(dialog.width > 0 ? dialog.width : 480px, root.width - 32px);
+        width: min(max(own, inner.min-width + 2 * Theme.s5 + Theme.scroll-width + Theme.s1), root.width - 32px);
+        // Its left edge stays where its own width puts it; extra width grows to
+        // the right (moving left only to stay in the window), so the dialog does
+        // not move as its content changes.
+        x: max(16px, min((root.width - own) / 2, root.width - self.width - 16px));
         y: top;
         // The dialog's group (what is behind it is out of reach; the title above
         // names it).

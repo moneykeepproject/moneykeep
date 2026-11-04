@@ -38,9 +38,18 @@ impl Backend for Local {
     fn book_name(&self) -> Option<String> {
         self.name.clone()
     }
-    fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
+    fn chart_presets(&mut self) -> Result<Value, UiError> {
+        mk_commands::chart::presets_json().map_err(|e| UiError::new(e.code(), e.to_string()))
+    }
+    fn create_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        preset: Option<&str>,
+    ) -> Result<(), UiError> {
         self.session = Some(
-            Session::create(std::path::Path::new(path), name, currency, "app")
+            Session::create_with_preset(std::path::Path::new(path), name, currency, "app", preset)
                 .map_err(|e| UiError::new(e.code(), e.to_string()))?,
         );
         self.name = Some(name.to_owned());

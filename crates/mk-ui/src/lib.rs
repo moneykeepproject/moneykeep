@@ -148,8 +148,14 @@ pub trait Backend {
     fn invoke(&mut self, command: &str, args: Value) -> Result<Value, UiError>;
     /// The open book's display name, or `None` when no book is open.
     fn book_name(&self) -> Option<String>;
-    /// Create a book at `path` and open it.
-    fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError>;
+    /// Create a book at `path` (from the starter chart `preset`, if any) and open it.
+    fn create_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        preset: Option<&str>,
+    ) -> Result<(), UiError>;
     /// Open the book at `path`.
     fn open_book(&mut self, path: &str) -> Result<(), UiError>;
     /// Close the open book.
@@ -163,8 +169,14 @@ pub trait Backend {
         _currency: &str,
         _password: &str,
         _recovery: bool,
+        _preset: Option<&str>,
     ) -> Result<Option<String>, UiError> {
         Err(unsupported())
+    }
+    /// The built-in starter charts (`chart.presets`), readable before a book is open
+    /// (the Create a new book dialog, chart-presets.md).
+    fn chart_presets(&mut self) -> Result<Value, UiError> {
+        self.invoke("chart.presets", Value::Null)
     }
     /// Open a password-protected book with its password or recovery key.
     fn open_book_with(&mut self, _path: &str, _secret: &UiSecret) -> Result<(), UiError> {

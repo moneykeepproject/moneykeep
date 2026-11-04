@@ -49,6 +49,8 @@ pub(crate) struct ReportsState {
     /// A report to show when the view next draws (from a dashboard block or
     /// shortcut): command name, preset and custom From / To (ISO).
     pub pending: Option<(String, String, String, String)>,
+    /// The report shown last (a newly chosen Tax summary starts on Last year).
+    pub shown: String,
 }
 
 /// Which modules' reports are listed (looked up once per build).
@@ -312,6 +314,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     if app.reports.report >= listed(on).len() {
         app.reports.report = 0;
     }
+    let now = name(app, on);
+    if now != app.reports.shown {
+        // chart-presets.md: the Tax summary defaults to Last year.
+        if now == "tax_summary"
+            && let Some(p) = PRESETS.iter().position(|p| p.0 == "last_year")
+        {
+            app.reports.preset = p;
+        }
+        app.reports.shown = now.to_owned();
+    }
     ui.side(SIDE, |ui| {
         for (i, (_, title)) in listed(on).iter().enumerate() {
             let selected = app.reports.report == i;
@@ -492,6 +504,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "statement_of_activities" => activities(ui, &d),
         "statement_of_financial_position" => financial_position(ui, &d),
         "functional_expenses" => functional(ui, &d),
+        "tax_summary" => tax_summary(ui, &d),
         "fund_activity" => simple_table(
             ui,
             &d,
@@ -606,6 +619,20 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
                     file_name: e.str("file_name").to_owned(),
                     content: e.str("content").to_owned(),
                 });
+            }
+        }
+        if report == "tax_summary" && ui.button("Export PDF…").clicked() {
+            let a = json!({"report": report, "args": args(app, on), "format": "pdf"});
+            if let Some(e) = app.read("report.export", a) {
+                use base64::Engine;
+                if let Ok(data) =
+                    base64::engine::general_purpose::STANDARD.decode(e.str("content_base64"))
+                {
+                    app.emit(AppEvent::SaveBytes {
+                        file_name: e.str("file_name").to_owned(),
+                        data,
+                    });
+                }
             }
         }
     });
@@ -1910,4 +1937,130 @@ fn functional(ui: &mut Ui, d: &Value) {
         Kind::Total,
     ));
     period_table::show(ui, "functional", "Expense", &labels, &rows, Some("Total"));
+}
+
+// ----- Tax summary (chart-presets.md) ----------------------------------------------
+
+fn tax_summary(ui: &mut Ui, d: &Value) {
+    if let Some(y) = d.at("tax_year").as_i64() {
+        ui.secondary(format!("Tax lines for {y}"));
+    }
+    ui.secondary(d.str("note"));
+    let none = d.str("no_tax_lines");
+    if !none.is_empty() {
+        ui.banner(super::ui::Tone::Accent, |ui| {
+            ui.next().grow();
+            ui.label(none);
+        });
+    }
+    let account_cell = |ui: &mut Ui, r: &Value| {
+        let full = r.str("full_name");
+        ui.row(|ui| {
+            let code = r.str("code");
+            if !code.is_empty() {
+                ui.tone(super::ui::Tone::Secondary).mono();
+                ui.label(code);
+            }
+            ui.tip(full);
+            ui.label(full);
+        });
+    };
+    let activity = d.list("activity");
+    if !activity.is_empty() {
+        let cols = vec![
+            Column {
+                weight: 2,
+                ..col("Tax line and account")
+            },
+            col_num("Amount"),
+        ];
+        ui.table("Activity", cols, |ui| {
+            for g in activity {
+                let tag = g.str("tax_line");
+                heading_row(ui, tag);
+                for r in g.list("accounts") {
+                    ui.table_row(&format!("{tag}#{}", r.str("account")), false, false, |ui| {
+                        account_cell(ui, r);
+                        num(ui, r.str("amount"), false);
+                    });
+                    ui.indent_last(1);
+                }
+                ui.table_row(&format!("{tag}#total"), false, false, |ui| {
+                    ui.bold();
+                    ui.label(format!("Total {tag}"));
+                    num(ui, g.str("total"), true);
+                });
+                ui.indent_last(1);
+            }
+        });
+    }
+    let balance = d.list("balance");
+    if !balance.is_empty() {
+        let cols = vec![
+            Column {
+                weight: 2,
+                ..col("Tax line and account")
+            },
+            col_num("Beginning of year"),
+            col_num("End of year"),
+        ];
+        ui.table("Balances", cols, |ui| {
+            for g in balance {
+                let tag = g.str("tax_line");
+                heading_row(ui, tag);
+                for r in g.list("accounts") {
+                    ui.table_row(&format!("{tag}#{}", r.str("account")), false, false, |ui| {
+                        account_cell(ui, r);
+                        num(ui, r.str("beginning"), false);
+                        num(ui, r.str("end"), false);
+                    });
+                    ui.indent_last(1);
+                }
+                ui.table_row(&format!("{tag}#total"), false, false, |ui| {
+                    ui.bold();
+                    ui.label(format!("Total {tag}"));
+                    num(ui, g.str("beginning"), true);
+                    num(ui, g.str("end"), true);
+                });
+                ui.indent_last(1);
+            }
+        });
+    }
+    let untagged = d.at("untagged");
+    if !untagged.is_null() {
+        let rows = untagged.list("accounts");
+        let cols = vec![
+            Column {
+                weight: 2,
+                ..col("Account")
+            },
+            col_num("Amount"),
+        ];
+        ui.table("Not tagged", cols, |ui| {
+            if rows.is_empty() {
+                ui.table_row("untagged#none", false, false, |ui| {
+                    ui.tone(super::ui::Tone::Secondary);
+                    ui.label("Every income and expense account with activity has a tax line.");
+                    ui.label("");
+                });
+            }
+            for r in rows {
+                ui.table_row(
+                    &format!("untagged#{}", r.str("account")),
+                    false,
+                    false,
+                    |ui| {
+                        account_cell(ui, r);
+                        num(ui, r.str("amount"), false);
+                    },
+                );
+            }
+            ui.table_row("untagged#total", false, false, |ui| {
+                ui.bold();
+                ui.label("Total not tagged");
+                num(ui, untagged.str("total"), true);
+            });
+        });
+    }
+    excluded(ui, d);
 }

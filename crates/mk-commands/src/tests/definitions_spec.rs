@@ -605,3 +605,34 @@ fn dashboard_items_are_validated() {
     assert_eq!(got["blocks"][0]["settings"], json!({"depth": 3}));
     assert_eq!(got["blocks"][0]["known"], false);
 }
+
+/// chart-presets.md: categories carry an optional tax line in definition files.
+#[test]
+fn category_tax_line_round_trips() {
+    let mut b = Book::new();
+    let content = format!(
+        "{}\n[[category]]\nkey = \"rent\"\npath = \"Rental:Repairs\"\ntype = \"expense\"\ntax_line = \"Sch E L14\"\n",
+        header("org.example.taxes")
+    );
+    install(&mut b, &content);
+    let a = b.run("account.get", json!({"account": "Rental:Repairs"}));
+    assert_eq!(a["tax_line"], "Sch E L14");
+    // The parent made for the path is not tagged.
+    let p = b.run("account.get", json!({"account": "Rental"}));
+    assert!(p["tax_line"].is_null());
+    let out = b.run(
+        "definition.export",
+        json!({"id": "org.example.taxes", "version": "1.0.0", "name": "Taxes",
+               "categories": ["Rental:Repairs"]}),
+    );
+    let text = out["content"].as_str().unwrap();
+    assert!(text.contains("tax_line = \"Sch E L14\""), "{text}");
+    // Too long a tax line is an error.
+    let bad = format!(
+        "{}\n[[category]]\nkey = \"x\"\npath = \"X\"\ntype = \"expense\"\ntax_line = \"{}\"\n",
+        header("org.example.bad"),
+        "y".repeat(41)
+    );
+    let v = inspect(&mut b, &bad);
+    assert!(errors(&v).contains("tax_line"), "{v}");
+}

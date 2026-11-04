@@ -33,14 +33,32 @@ pub(crate) struct NewAccount {
     pub name: String,
     pub kind: usize,
     pub parent: String,
+    pub code: String,
+    pub tax_line: String,
     pub opening: String,
     pub opening_date: String,
+    pub error: Option<String>,
+}
+
+/// The account dialog for an existing account (chart-presets.md: number, tax line,
+/// the role line).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EditAccount {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub description: String,
+    pub tax_line: String,
+    pub placeholder: bool,
+    pub role: String,
+    pub role_purpose: String,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct AccountsState {
     pub new: Option<NewAccount>,
+    pub edit: Option<EditAccount>,
     pub moving: Option<(String, String)>,
     pub renaming: Option<(String, String)>,
     pub error: Option<String>,
@@ -165,6 +183,9 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         if investments && ui.button("Securities").clicked() {
             app.navigate(View::Securities);
         }
+        if ui.button("Add accounts from a chart…").clicked() {
+            super::presets::open_add(app);
+        }
         if ui.button("Export IIF…").clicked() {
             super::iif::open_export(app);
         }
@@ -174,7 +195,98 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     }
     account_tree(app, ui);
     new_account_dialog(app, ui);
+    edit_account_dialog(app, ui);
     small_dialogs(app, ui);
+    super::presets::add_dialog(app, ui);
+}
+
+/// The tooltip of the Tax line field (app-desktop.md revision 34).
+const TAX_LINE_TIP: &str =
+    "Where this account's total goes on your return. A hint for reports, not tax advice.";
+
+/// The line shown for an account with a role.
+fn role_line(purpose: &str) -> String {
+    format!("Used by MoneyKeep for {purpose}")
+}
+
+fn tax_line_row(ui: &mut Ui, text: &mut String) {
+    ui.form("Tax line", |ui| {
+        ui.width(240);
+        ui.hint("e.g. Sch C L18");
+        ui.tip(TAX_LINE_TIP);
+        ui.field("Tax line", text);
+    });
+}
+
+fn open_edit(app: &mut App, a: &Value) {
+    app.accounts.edit = Some(EditAccount {
+        id: a.str("id").to_owned(),
+        name: a.str("name").to_owned(),
+        code: a.str("code").to_owned(),
+        description: a.str("description").to_owned(),
+        tax_line: a.str("tax_line").to_owned(),
+        placeholder: a.at("placeholder").as_bool() == Some(true),
+        role: a.str("role").to_owned(),
+        role_purpose: a.str("role_purpose").to_owned(),
+        error: None,
+    });
+}
+
+fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(mut d) = app.accounts.edit.clone() else {
+        return;
+    };
+    let mut close = ui.dialog_closed("edit-account");
+    ui.dialog("edit-account", "Edit account", 520, |ui| {
+        ui.group(|ui| {
+            text_row(ui, "Account name", &mut d.name, "");
+            text_row(ui, "Account number", &mut d.code, "e.g. 6010");
+            text_row(ui, "Description", &mut d.description, "");
+            if !d.placeholder {
+                tax_line_row(ui, &mut d.tax_line);
+            }
+            if !d.role_purpose.is_empty() {
+                ui.secondary(role_line(&d.role_purpose));
+            }
+            if let Some(e) = &d.error {
+                ui.error_text(e.clone());
+            }
+        });
+        ui.actions(|ui| {
+            let protected = d.role == "opening_balances";
+            ui.enabled(!protected);
+            if protected {
+                ui.tip(role_line(&d.role_purpose));
+            }
+            if ui.button("Delete").clicked() && !protected {
+                match app.run("account.delete", json!({"account": d.id})) {
+                    Ok(_) => close = true,
+                    Err(e) => d.error = Some(e.display()),
+                }
+            }
+            ui.spacer();
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+            if ui.primary("Save").clicked() {
+                let code = if d.code.trim().is_empty() {
+                    Value::Null
+                } else {
+                    json!(d.code.trim())
+                };
+                let mut args = json!({"account": d.id, "name": d.name, "code": code,
+                    "description": d.description});
+                if !d.placeholder {
+                    set(&mut args, "tax_line", json!(d.tax_line.trim()));
+                }
+                match app.run("account.update", args) {
+                    Ok(_) => close = true,
+                    Err(e) => d.error = Some(e.display()),
+                }
+            }
+        });
+    });
+    app.accounts.edit = if close { None } else { Some(d) };
 }
 
 fn account_tree(app: &mut App, ui: &mut Ui) {
@@ -253,6 +365,12 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
             } else {
                 Tone::Normal
             });
+            let code = a.str("code");
+            if !code.is_empty() {
+                ui.named(format!("Account number of {full}: {code}"));
+                ui.tone(Tone::Secondary).mono();
+                ui.label(code);
+            }
             if a.at("placeholder").as_bool() == Some(true) {
                 ui.bold();
             }
@@ -275,6 +393,13 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
                 ui.named(format!("{full}: {note}"));
                 ui.secondary(note);
             }
+            let tax = a.str("tax_line");
+            if !tax.is_empty() {
+                ui.spacer();
+                ui.named(format!("Tax line of {full}: {tax}"))
+                    .tip(TAX_LINE_TIP);
+                ui.secondary(tax);
+            }
         });
         ui.secondary(kind_label(a));
         ui.named(format!("Balance of {full}: {}", crate::fmt::group(balance)))
@@ -286,14 +411,18 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
             });
         ui.amount(crate::fmt::group(balance));
         let archived = a.at("archived").as_bool() == Some(true);
+        // The Opening Balances account cannot be deleted (its dialog says why).
+        let deletable = a.str("role") != "opening_balances";
         let entries: Vec<String> = [
             "Open register",
+            "Edit…",
             "Rename…",
             "Move to…",
             if archived { "Unarchive" } else { "Archive" },
             "Delete",
         ]
         .iter()
+        .filter(|e| deletable || **e != "Delete")
         .map(|s| (*s).to_owned())
         .collect();
         ui.named(format!("Actions for {full}"))
@@ -314,6 +443,7 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
         Some("Open register") => app.navigate(View::Register {
             account: id.clone(),
         }),
+        Some("Edit…") => open_edit(app, a),
         Some("Rename…") => app.accounts.renaming = Some((id.clone(), a.str("name").to_owned())),
         Some("Move to…") => app.accounts.moving = Some((id.clone(), String::new())),
         Some("Unarchive") => run(app, "account.unarchive"),
@@ -336,6 +466,8 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
                 super::form::choice(ui, "Account kind", &mut d.kind, &kinds);
             });
             text_row(ui, "Parent account (optional)", &mut d.parent, "");
+            text_row(ui, "Account number (optional)", &mut d.code, "e.g. 6010");
+            tax_line_row(ui, &mut d.tax_line);
             text_row(ui, "Opening balance (optional)", &mut d.opening, "");
             date_row(ui, "Opening balance date", &mut d.opening_date);
             if let Some(e) = &d.error {
@@ -362,6 +494,12 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
     let mut args = json!({"name": d.name, "type": ty, "subtype": sub});
     if !d.parent.trim().is_empty() {
         set(&mut args, "parent", json!(d.parent.trim()));
+    }
+    if !d.code.trim().is_empty() {
+        set(&mut args, "code", json!(d.code.trim()));
+    }
+    if !d.tax_line.trim().is_empty() {
+        set(&mut args, "tax_line", json!(d.tax_line.trim()));
     }
     let opening = crate::fmt::parse_entry(&d.opening)?;
     let date = crate::fmt::date_arg(&d.opening_date)?;

@@ -903,6 +903,15 @@ fn book(app: &mut App, ui: &mut Ui) {
             ui.error_text(e);
         }
     });
+    let started = info.at("chart").str("started_from").to_owned();
+    if !started.is_empty() {
+        ui.card("Chart of accounts", |ui| {
+            ui.form("Started from", |ui| {
+                ui.next().grow();
+                ui.label(started.clone());
+            });
+        });
+    }
     ui.card("Icon", |ui| icon_fields(app, ui, &info, &tile));
     ui.card("Colour", |ui| {
         ui.wrap(|ui| {

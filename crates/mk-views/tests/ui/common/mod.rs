@@ -85,9 +85,18 @@ impl Backend for LocalBackend {
     fn load_tile_image(&self, book_path: &str) -> Option<Vec<u8>> {
         TILE_IMAGES.with(|m| m.borrow().get(book_path).cloned())
     }
-    fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
+    fn chart_presets(&mut self) -> Result<Value, UiError> {
+        mk_commands::chart::presets_json().map_err(|e| UiError::new(e.code(), e.to_string()))
+    }
+    fn create_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        preset: Option<&str>,
+    ) -> Result<(), UiError> {
         self.session = Some(
-            Session::create(std::path::Path::new(path), name, currency, "app")
+            Session::create_with_preset(std::path::Path::new(path), name, currency, "app", preset)
                 .map_err(|e| err(&e))?,
         );
         self.name = Some(name.to_owned());
@@ -111,8 +120,9 @@ impl Backend for LocalBackend {
         currency: &str,
         password: &str,
         recovery: bool,
+        preset: Option<&str>,
     ) -> Result<Option<String>, UiError> {
-        let (s, key) = Session::create_encrypted(
+        let (s, key) = Session::create_encrypted_with_preset(
             std::path::Path::new(path),
             name,
             currency,
@@ -120,6 +130,7 @@ impl Backend for LocalBackend {
             password,
             recovery,
             KdfParams::TEST,
+            preset,
         )
         .map_err(|e| err(&e))?;
         self.session = Some(s);

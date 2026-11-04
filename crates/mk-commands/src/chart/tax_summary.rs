@@ -135,9 +135,7 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
             continue;
         };
         if acc.commodity.as_str() != base {
-            if !excluded.contains(&acc.id) {
-                excluded.push(acc.id);
-            }
+            active.insert(acc.id, true);
             continue;
         }
         if row.date < from {
@@ -165,6 +163,10 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
             any_tag = true;
         }
         if !in_base(acc.id) {
+            let in_period = within.contains_key(&acc.id) || active.contains_key(&acc.id);
+            if acc.tax_line.is_some() || in_period {
+                excluded.push(acc.id);
+            }
             continue;
         }
         let b = before.get(&acc.id).copied().unwrap_or_default();

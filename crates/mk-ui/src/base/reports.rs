@@ -1,12 +1,13 @@
 //! The reports offered (reports.md).
 
 /// (command name, title)
-pub(crate) const REPORTS: [(&str, &str); 29] = [
+pub(crate) const REPORTS: [(&str, &str); 30] = [
     ("spending", "Spending"),
     ("income_expense", "Income & expenses"),
     ("net_worth", "Net worth"),
     ("cash_flow", "Cash flow"),
     ("payees", "Payees"),
+    ("tax_summary", "Tax summary"),
     ("holdings", "Holdings"),
     ("realized_gains", "Realized gains"),
     ("investment_income", "Investment income"),

@@ -62,6 +62,10 @@ enum Cmd {
         /// With --password: do not create a recovery key.
         #[arg(long)]
         no_recovery_key: bool,
+        /// Start from a built-in chart of accounts (an id listed by `chart.presets`,
+        /// e.g. personal, personal_1040, schedule_c, small_business, nonprofit).
+        #[arg(long)]
+        preset: Option<String>,
     },
     /// Protect a plain book with a password (asked twice); prints the recovery key.
     Encrypt {
@@ -372,10 +376,15 @@ fn run(cli: Cli) -> Result<Value, Value> {
             currency,
             password,
             no_recovery_key,
+            preset,
         } => {
+            if let Some(p) = &preset {
+                // An unknown preset is refused before any file is written.
+                mk_commands::chart::check_preset(p).map_err(|e| e.to_json())?;
+            }
             if password {
                 let pw = s.new_password()?;
-                let (mut session, key) = Session::create_encrypted(
+                let (mut session, key) = Session::create_encrypted_with_preset(
                     &path,
                     &name,
                     &currency,
@@ -383,6 +392,7 @@ fn run(cli: Cli) -> Result<Value, Value> {
                     &pw,
                     !no_recovery_key,
                     KdfParams::DEFAULT,
+                    preset.as_deref(),
                 )
                 .map_err(|e| e.to_json())?;
                 let info = session
@@ -390,6 +400,20 @@ fn run(cli: Cli) -> Result<Value, Value> {
                     .map_err(|e| e.to_json())?;
                 return Ok(json!({ "created": path.display().to_string(), "book": info,
                     "password_protected": true, "recovery_key": key }));
+            }
+            if let Some(p) = &preset {
+                let mut session =
+                    Session::create_with_preset(&path, &name, &currency, "cli", Some(p))
+                        .map_err(|e| e.to_json())?;
+                let info = session
+                    .invoke("book.info", json!({}))
+                    .map_err(|e| e.to_json())?;
+                let accounts = session
+                    .invoke("account.list", json!({}))
+                    .map_err(|e| e.to_json())?;
+                let n = accounts.as_array().map_or(0, Vec::len);
+                return Ok(json!({ "created": path.display().to_string(), "book": info,
+                    "preset": p, "accounts": n }));
             }
             let currency = CommodityCode::new(&currency).map_err(|e| error("invalid_args", e))?;
             let store = Store::create(&path, &name, &currency).map_err(store_err)?;

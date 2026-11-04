@@ -31,6 +31,7 @@ mod investments;
 mod lists;
 mod period_table;
 mod popup;
+mod presets;
 mod purchases;
 mod rail;
 mod receipts;
@@ -195,6 +196,10 @@ pub struct App {
     modules: (u64, HashMap<String, bool>),
     pub(crate) iif: iif::IifState,
     pub(crate) lists: lists::Lists,
+    /// The built-in starter charts (chart-presets.md), read once.
+    pub(crate) chart_presets: Option<Vec<Value>>,
+    /// The Add accounts from a chart dialog.
+    pub(crate) add_chart: Option<presets::AddChart>,
 }
 
 impl std::fmt::Debug for App {
@@ -284,6 +289,8 @@ impl App {
             modules: (u64::MAX, HashMap::new()),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
+            chart_presets: None,
+            add_chart: None,
         };
         app.config.text_size = crate::base::display::clamp_size(app.config.text_size);
         app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
@@ -513,6 +520,11 @@ impl App {
         }
     }
 
+    /// Run a reading command; its error as text instead of a notice.
+    pub(crate) fn read_or_error(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        self.backend.invoke(command, args).map_err(|e| e.display())
+    }
+
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), false));
         self.message_action = None;
@@ -593,13 +605,17 @@ impl App {
     /// Create a book at `path` (after the save dialog) and show the main window.
     pub fn create_book(&mut self, path: &str, name: &str, currency: &str) {
         let description = std::mem::take(&mut self.start.description);
+        // The chart chosen in the Create a new book dialog (chart-presets.md); a book
+        // created without the dialog starts with Opening Balances only.
+        let preset = self.start.preset.take();
+        let preset = preset.as_deref();
         if self.start.protect {
             let password = std::mem::take(&mut self.start.password);
             self.start.confirm.clear();
             let recovery = !self.start.no_recovery;
             match self
                 .backend
-                .create_protected_book(path, name, currency, &password, recovery)
+                .create_protected_book(path, name, currency, &password, recovery, preset)
             {
                 Ok(key) => {
                     self.start.protect = false;
@@ -613,7 +629,7 @@ impl App {
             }
             return;
         }
-        match self.backend.create_book(path, name, currency) {
+        match self.backend.create_book(path, name, currency, preset) {
             Ok(()) => {
                 self.set_new_description(&description);
                 self.opened(path);

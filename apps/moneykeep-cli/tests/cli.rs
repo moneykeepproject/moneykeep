@@ -514,3 +514,30 @@ fn at27_cli_ai_access_and_no_mcp_subcommand() {
         .unwrap();
     assert!(!bad.status.success());
 }
+
+#[test]
+fn init_with_a_chart_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("p.moneykeep");
+    let book = book.to_str().unwrap();
+    let created = run_ok(&["init", book, "--preset", "personal_1040"]);
+    assert_eq!(created["preset"], "personal_1040");
+    assert_eq!(created["book"]["chart"]["tax_year"], 2025);
+    let w2 = run_ok(&["run", book, "account.get", r#"{"account":"4010"}"#]);
+    assert_eq!(w2["tax_line"], "1040 L1a");
+    // An unknown preset writes no file.
+    let other = dir.path().join("x.moneykeep");
+    let out = bin()
+        .args(["init", other.to_str().unwrap(), "--preset", "x"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown chart preset 'x'")
+    );
+    assert!(!other.exists());
+}

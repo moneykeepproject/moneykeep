@@ -366,6 +366,8 @@ fn is_mutating(command: &str) -> bool {
             | "dashboard.list"
             | "dashboard.get"
             | "dashboard.block_data"
+            | "chart.presets"
+            | "chart.preview_add"
     ) && !command.starts_with("report.")
 }
 
@@ -385,6 +387,7 @@ pub(crate) fn describe_command(command: &str) -> String {
         "account.archive" => "archive",
         "account.unarchive" => "unarchive",
         "account.delete" => "account delete",
+        "chart.add" => "accounts from a chart",
         "import.stage" => "import staging",
         "import.commit" => "import",
         "import.discard" => "import discard",

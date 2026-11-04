@@ -16,6 +16,7 @@ enum Request {
         path: String,
         name: String,
         currency: String,
+        preset: Option<String>,
     },
     Open {
         path: String,
@@ -26,6 +27,7 @@ enum Request {
         currency: String,
         password: String,
         recovery: bool,
+        preset: Option<String>,
     },
     OpenWith {
         path: String,
@@ -161,7 +163,8 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 currency,
                 password,
                 recovery,
-            } => Session::create_encrypted(
+                preset,
+            } => Session::create_encrypted_with_preset(
                 std::path::Path::new(&path),
                 &name,
                 &currency,
@@ -169,6 +172,7 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 &password,
                 recovery,
                 mk_commands::KdfParams::DEFAULT,
+                preset.as_deref(),
             )
             .map(|(s, key)| {
                 session = Some(s);
@@ -233,7 +237,14 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 path,
                 name,
                 currency,
-            } => Session::create(std::path::Path::new(&path), &name, &currency, "app")
+                preset,
+            } => Session::create_with_preset(
+                std::path::Path::new(&path),
+                &name,
+                &currency,
+                "app",
+                preset.as_deref(),
+            )
                 .map(|s| {
                     session = Some(s);
                     Value::Null
@@ -491,11 +502,22 @@ impl Backend for WorkerBackend {
         crate::config::load_tile_image(&crate::config::icons_dir()?, book_path)
     }
 
-    fn create_book(&mut self, path: &str, name: &str, currency: &str) -> Result<(), UiError> {
+    fn chart_presets(&mut self) -> Result<Value, UiError> {
+        mk_commands::chart::presets_json().map_err(|e| err(&e))
+    }
+
+    fn create_book(
+        &mut self,
+        path: &str,
+        name: &str,
+        currency: &str,
+        preset: Option<&str>,
+    ) -> Result<(), UiError> {
         self.call(Request::Create {
             path: path.to_owned(),
             name: name.to_owned(),
             currency: currency.to_owned(),
+            preset: preset.map(str::to_owned),
         })?;
         self.book = Some(name.to_owned());
         Ok(())
@@ -526,6 +548,7 @@ impl Backend for WorkerBackend {
         currency: &str,
         password: &str,
         recovery: bool,
+        preset: Option<&str>,
     ) -> Result<Option<String>, UiError> {
         let key = self.call(Request::CreateProtected {
             path: path.to_owned(),
@@ -533,6 +556,7 @@ impl Backend for WorkerBackend {
             currency: currency.to_owned(),
             password: password.to_owned(),
             recovery,
+            preset: preset.map(str::to_owned),
         })?;
         self.book = Some(name.to_owned());
         Ok(key.as_str().map(str::to_owned))
@@ -655,7 +679,7 @@ mod tests {
             b.invoke("book.info", json!({})).unwrap_err().code,
             "no_book"
         );
-        b.create_book(path.to_str().unwrap(), "Worker", "USD")
+        b.create_book(path.to_str().unwrap(), "Worker", "USD", None)
             .unwrap();
         assert_eq!(b.book_name().as_deref(), Some("Worker"));
         b.invoke("account.create", json!({"name": "Cash", "type": "asset"}))
@@ -682,7 +706,7 @@ mod tests {
         let p = path.to_str().unwrap();
         let mut b = WorkerBackend::start();
         let key = b
-            .create_protected_book(p, "Protected", "USD", "correct horse battery", true)
+            .create_protected_book(p, "Protected", "USD", "correct horse battery", true, None)
             .unwrap();
         assert!(key.unwrap().starts_with("MCRK-"));
         assert_eq!(b.protection(), (true, true));

@@ -18,6 +18,10 @@ pub(crate) struct StartState {
     pub confirm: String,
     pub no_recovery: bool,
     pub dialog: bool,
+    /// The chart of accounts list and its panel (chart-presets.md).
+    pub picker: super::presets::Picker,
+    /// The chart the next created book starts from (set by Create book…).
+    pub preset: Option<String>,
 }
 
 impl Default for StartState {
@@ -31,6 +35,11 @@ impl Default for StartState {
             confirm: String::new(),
             no_recovery: false,
             dialog: false,
+            picker: super::presets::Picker {
+                selected: super::presets::DEFAULT_PRESET.into(),
+                show_accounts: false,
+            },
+            preset: None,
         }
     }
 }
@@ -236,6 +245,10 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
     });
     if create {
         app.start.dialog = true;
+        app.start.picker = super::presets::Picker {
+            selected: super::presets::DEFAULT_PRESET.into(),
+            show_accounts: false,
+        };
         app.clear_message();
     }
     create_dialog(app, ui);
@@ -274,7 +287,8 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
         return;
     }
     let mut close = ui.dialog_closed("create-book");
-    ui.dialog("create-book", "Create a new book", 480, |ui| {
+    let presets = super::presets::presets(app);
+    ui.dialog("create-book", "Create a new book", 760, |ui| {
         if let Some((text, true)) = app.message.clone() {
             ui.error_text(text);
         }
@@ -297,6 +311,11 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        });
+        if !presets.is_empty() {
+            super::presets::picker(ui, &presets, &mut app.start.picker);
+        }
+        ui.group(|ui| {
             ui.checkbox(&mut app.start.protect, "Protect with a password");
             if app.start.protect {
                 ui.form("Password", |ui| {
@@ -340,6 +359,8 @@ fn create_dialog(app: &mut App, ui: &mut Ui) {
                 } else {
                     app.clear_message();
                     close = true;
+                    app.start.preset =
+                        Some(app.start.picker.selected.clone()).filter(|p| !p.is_empty());
                     app.emit(AppEvent::ChooseNewBookPath { name, currency });
                 }
             }

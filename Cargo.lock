@@ -3516,6 +3516,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

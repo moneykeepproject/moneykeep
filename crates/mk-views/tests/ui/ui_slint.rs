@@ -169,3 +169,41 @@ fn ui_slint_r2_at9_tiles_are_cards_with_centred_labels() {
         );
     }
 }
+
+/// Regression (owner's Windows build, 2026-11-03): build.rs once wrote absolute,
+/// canonicalised import paths into the generated item.slint and leaf.slint. On
+/// Windows (`\\?\C:\...`) they differed from the paths Slint resolves for relative
+/// imports, so vm.slint was loaded twice and its structs renamed (`ChartVm2`,
+/// `ItemVm2`), and the generated Rust failed with non-primitive casts. The views
+/// are now compiled from one copy of ui/ in the build folder with relative imports
+/// only.
+#[test]
+fn generated_views_use_relative_imports_and_load_each_file_once() {
+    let out = std::path::Path::new(env!("OUT_DIR"));
+    for name in ["item.slint", "leaf.slint"] {
+        let text = std::fs::read_to_string(out.join("ui").join(name)).unwrap();
+        for line in text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("import"))
+        {
+            let path = line.split_once("from \"").map(|(_, p)| p).unwrap_or("");
+            assert!(
+                !path.starts_with('/') && !path.starts_with('\\') && path.get(1..2) != Some(":"),
+                "{name}: absolute import: {line}"
+            );
+        }
+    }
+    let code = std::fs::read_to_string(out.join("app.rs")).unwrap();
+    // A struct renamed because its file was loaded twice ends in a digit (ChartVm2).
+    for vm in ["ItemVm", "CellVm", "ChartVm", "RowVm", "PageVm", "DialogVm"] {
+        for n in 2..=9 {
+            let twin = format!("{vm}{n}");
+            assert!(
+                !code
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|w| w == twin),
+                "the generated code has {twin}: a .slint file was loaded twice"
+            );
+        }
+    }
+}

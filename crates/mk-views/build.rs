@@ -7,9 +7,11 @@
 //! `ui/item.template` holds the item components. Two files are written from it
 //! into the build folder: `item.slint` (ItemView, whose cell groups use the leaf
 //! copy) and `leaf.slint` (the same components renamed with a Leaf suffix over
-//! `CellVm`), because a Slint component cannot contain itself.
+//! `CellVm`), because a Slint component cannot contain itself. They are written
+//! into a copy of `ui/` in the build folder and compiled from there, so every
+//! import stays relative (see `main`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Components copied into the leaf file under a `Leaf` suffix.
 const RENAMED: &[&str] = &[
@@ -50,28 +52,66 @@ fn replace_ident(text: &str, from: &str, to: &str) -> String {
     out
 }
 
+/// Write `bytes` to `path` unless it already holds them. Slint reports every file it
+/// reads with `cargo:rerun-if-changed`, so rewriting an unchanged copy would make
+/// Cargo rerun this script on every build.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+}
+
+/// Copy `from` (a folder) into `to`, keeping the relative layout; the item
+/// template is not copied (item.slint and leaf.slint are written from it).
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&path, &dest)?;
+        } else if path.extension().is_none_or(|e| e != "template") {
+            write_if_changed(&dest, &std::fs::read(&path)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// An import whose path is absolute (a leading slash or backslash, or a drive
+/// letter): every import in the views must stay relative, or Slint may load one file
+/// under two spellings and rename the second copy's structs (`ChartVm2`).
+fn absolute_import(text: &str) -> Option<&str> {
+    text.lines().find(|line| {
+        line.trim_start().starts_with("import")
+            && line.split_once("from \"").is_some_and(|(_, p)| {
+                p.starts_with('/') || p.starts_with('\\') || p.get(1..2) == Some(":")
+            })
+    })
+}
+
+fn fail(what: &str, e: impl std::fmt::Display) -> ! {
+    println!("cargo:warning={what}: {e}");
+    std::process::exit(1);
+}
+
 fn main() {
     let template = match std::fs::read_to_string("ui/item.template") {
         Ok(t) => t,
-        Err(e) => {
-            println!("cargo:warning=ui/item.template: {e}");
-            std::process::exit(1);
-        }
+        Err(e) => fail("ui/item.template", e),
     };
     println!("cargo:rerun-if-changed=ui");
+    // Everything is compiled from one copy of ui/ in the build folder, with the
+    // generated item.slint and leaf.slint beside the files they import, so every
+    // import (and every @image-url) is relative to that one folder. Absolute paths
+    // are avoided: on Windows a canonicalised path (`\\?\C:\...`) and the path Slint
+    // resolves for a relative import differ, and Slint then loads vm.slint twice.
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|_| ".".into()));
-    let ui = std::fs::canonicalize("ui").unwrap_or_else(|_| PathBuf::from("ui"));
-    let fix_imports = |t: &str| {
-        t.replace("from \"", &format!("from \"{}/", ui.display()))
-            .replace(
-                &format!("from \"{}/std-widgets.slint\"", ui.display()),
-                "from \"std-widgets.slint\"",
-            )
-            .replace(
-                &format!("from \"{}/leaf.slint\"", ui.display()),
-                "from \"leaf.slint\"",
-            )
-    };
+    let ui = out.join("ui");
+    if let Err(e) = copy_tree(Path::new("ui"), &ui) {
+        fail("copying ui into the build folder", e);
+    }
     let item = template
         .replace("// @leaf-import", "import { LeafView } from \"leaf.slint\";")
         .replace(
@@ -89,19 +129,19 @@ fn main() {
     // CellVm is already imported once.
     leaf = leaf.replace("import { CellVm, CellVm,", "import { CellVm,");
     let write = |name: &str, text: &str| {
-        if let Err(e) = std::fs::write(out.join(name), fix_imports(text)) {
-            println!("cargo:warning={name}: {e}");
-            std::process::exit(1);
+        if let Some(line) = absolute_import(text) {
+            fail(name, format!("absolute import path: {line}"));
+        }
+        if let Err(e) = write_if_changed(&ui.join(name), text.as_bytes()) {
+            fail(name, e);
         }
     };
     write("item.slint", &item);
     write("leaf.slint", &leaf);
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent".into())
-        .with_debug_info(true)
-        .with_include_paths(vec![out.clone()]);
-    if let Err(e) = slint_build::compile_with_config("ui/app.slint", config) {
-        println!("cargo:warning=app.slint: {e}");
-        std::process::exit(1);
+        .with_debug_info(true);
+    if let Err(e) = slint_build::compile_with_config(ui.join("app.slint"), config) {
+        fail("app.slint", e);
     }
 }

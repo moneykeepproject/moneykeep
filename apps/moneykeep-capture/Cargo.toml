@@ -49,6 +49,13 @@ web-sys = { version = "0.3", features = [
     "IdbVersionChangeEvent", "ImageData", "Location", "Navigator", "Request", "RequestInit", "RequestRedirect", "ResponseType", "Storage", "StorageManager",
     "Response", "Url", "Window",
 ] }
+# uuid needs a source of randomness on wasm32-unknown-unknown or it refuses to
+# compile (its rng.rs compile_error). It arrives through mk-core (ids: features v7,
+# hence rng) and Slint's accessibility feature (accesskit). The `js` feature, unified
+# into that one uuid build, takes random bytes from the browser's WebCrypto
+# (crypto.getRandomValues) and the v7 timestamp from Date.now() via wasm-bindgen,
+# instead of std's clock, which panics in the browser. Not used directly here.
+uuid = { version = "1", default-features = false, features = ["js"] }
 
 [dev-dependencies]
 # mobile-capture.md AT40, 42–43: the phone window driven on Slint's testing backend.

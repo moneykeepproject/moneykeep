@@ -75,7 +75,9 @@ fn wait_for(h: &mut H, part: &str) {
 
 /// Whether any node's label or value contains `part`.
 fn shows(h: &H, part: &str) -> bool {
-    labels_containing(h, "").iter().any(|l| l.contains(part))
+    // On screen, or found by scrolling the page (the Slint views do not lay out
+    // what is scrolled out of view for assistive technology).
+    h.on_screen_contains(part) || h.query_all_by_label_contains(part).next().is_some()
 }
 
 fn click_s(h: &mut H, label: &str) {

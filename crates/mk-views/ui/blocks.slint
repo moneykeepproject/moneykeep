@@ -626,8 +626,10 @@ component BlockView inherits Rectangle {
                     moved => {
                         if !self.pressed { return; }
                         moving = true;
-                        dx = self.mouse-x - self.pressed-x;
-                        dy = self.mouse-y - self.pressed-y;
+                        // The block follows the pointer, so the pointer's offset
+                        // from the press point is the step since the last move.
+                        dx += self.mouse-x - self.pressed-x;
+                        dy += self.mouse-y - self.pressed-y;
                         let nx = Math.max(0, Math.min(12 - block.w, Math.round((block.x * (colw + gap) + dx) / (colw + gap))));
                         let ny = Math.max(0, Math.round((block.y * (rowh + gap) + dy) / (rowh + gap)));
                         if nx != tx || ny != ty {
@@ -712,8 +714,9 @@ component BlockView inherits Rectangle {
             moved => {
                 if !self.pressed { return; }
                 sizing = true;
-                dw = self.mouse-x - self.pressed-x;
-                dh = self.mouse-y - self.pressed-y;
+                // The grip moves with the growing block (see the title bar).
+                dw += self.mouse-x - self.pressed-x;
+                dh += self.mouse-y - self.pressed-y;
                 let nw = Math.max(1, Math.round((block.w * colw + (block.w - 1) * gap + dw + gap) / (colw + gap)));
                 let nh = Math.max(1, Math.round((block.h * rowh + (block.h - 1) * gap + dh + gap) / (rowh + gap)));
                 if nw != tw || nh != th {

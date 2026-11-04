@@ -1,5 +1,5 @@
 //! AI assistant access in the app (mcp-server.md revision 3, app-desktop.md
-//! revision 32): Settings → Security → AI assistant access, the approval dialog,
+//! revision 33): Settings → Security → AI assistant access, the approval dialog,
 //! the top-bar "AI assistant connected" indicator with its pop-up, and History's
 //! "Changes by AI assistants" filter.
 //!

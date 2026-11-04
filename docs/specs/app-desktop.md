@@ -2181,3 +2181,12 @@ filter. They are specified in `mcp-server.md` revision 3 (sections "App: Setting
 Security → AI assistant access" and "App: approval dialog, indicator, History"),
 together with the local control channel the app runs while a book with AI access is
 open. Acceptance test: `mcp-server.md` AT28.
+
+## Revision 34 — chart of accounts presets and Tax summary (2026-11-04, owner request)
+
+Specified in `chart-presets.md`, section "Desktop (`app-desktop.md` revision 34)":
+the Create a new book dialog gains a **Chart of accounts** list of all presets with a
+description panel and Show accounts; Accounts shows codes and tax lines, the account
+dialog gains Account number and Tax line, and a new **Add accounts from a chart…**
+action; Reports gains **Tax summary**. Acceptance tests CP25–CP28 there; all layout
+rules of `ui-slint.md` rev 2 apply (8 px grid, cards, icons, one click).

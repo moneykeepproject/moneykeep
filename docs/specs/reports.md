@@ -217,3 +217,9 @@ Amended by `investments-core.md` ("Balances and reports"):
   and is listed under `excluded` with the reason "no price; counted at cost basis".
 - `report.export` also exports `report.holdings`, `report.realized_gains` and
   `report.investment_income` (they need the `investments` module).
+
+## Revision 4 (2026-11-04) — Tax summary
+
+`report.tax_summary` (totals by account tax line, with a beginning/end balance
+section for `Sch L` lines and a Not tagged section) is specified in
+`chart-presets.md`. The common rules above apply to it.

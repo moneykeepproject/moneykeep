@@ -152,3 +152,11 @@ None in this spec.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-11-04) — starter charts, tax lines, roles
+
+`chart-presets.md` adds the starter charts this spec left for later. Accounts gain
+an optional `tax_line` (user-editable) and a program-set `role`; "Default accounts"
+still holds for a book created without a preset (AT 8 unchanged). A book created
+from a preset also holds that preset's accounts. See `chart-presets.md` for the
+field rules, the role lookup rule and its acceptance tests (CP1–CP28).

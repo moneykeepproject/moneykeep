@@ -44,11 +44,21 @@ fn app_desktop_at1_create_book_from_start_screen() {
     h.run();
     assert_eq!(h.state().screen(), Screen::Main);
     assert!(has(&h, "Household"), "book name in the top bar");
-    open_pane(&mut h, "All accounts");
-    assert!(
-        has(&h, "Account Opening Balances"),
-        "Opening Balances in the accounts pane"
-    );
+    // Revision 34: the dialog creates the book from its chart (Personal & Household
+    // by default), which holds Opening Balances among its accounts.
+    let ob = h
+        .state_mut()
+        .test_invoke(
+            "account.get",
+            serde_json::json!({"account": "Opening Balances"}),
+        )
+        .unwrap();
+    assert_eq!(ob["code"], "3900");
+    let info = h
+        .state_mut()
+        .test_invoke("book.info", serde_json::json!({}))
+        .unwrap();
+    assert_eq!(info["chart"]["preset"], "personal");
     assert!(path.exists());
     let recent: Vec<String> = h
         .state()

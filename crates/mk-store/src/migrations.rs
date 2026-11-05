@@ -310,6 +310,21 @@ CREATE INDEX receipt_grp ON receipt (grp, ord);
 CREATE TABLE receipt_file (id TEXT PRIMARY KEY, content BLOB NOT NULL, thumbnail BLOB);
 "#,
     },
+    Migration {
+        version: 15,
+        name: "information returns (Form1099Keep)",
+        fix: None,
+        sql: r#"
+-- Information returns kept by Form1099Keep (form1099keep-tables.md). MoneyKeep itself
+-- does not read these tables. Payers and recipients hold taxpayer id numbers, which
+-- Form1099Keep writes only while the book is password protected.
+CREATE TABLE f1099_payer (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE TABLE f1099_recipient (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- One row per form (grp = tax year).
+CREATE TABLE f1099_form (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX f1099_form_grp ON f1099_form (grp, ord);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

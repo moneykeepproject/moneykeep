@@ -56,6 +56,10 @@ pub(crate) enum Kind {
     OfxInstitution,
     Expense,
     Receipt,
+    /// Form1099Keep tables (migration v15).
+    F1099Payer,
+    F1099Recipient,
+    F1099Form,
 }
 
 impl Kind {
@@ -95,6 +99,9 @@ impl Kind {
             Kind::OfxInstitution => DocTable::OfxInstitution,
             Kind::Expense => DocTable::Expense,
             Kind::Receipt => DocTable::Receipt,
+            Kind::F1099Payer => DocTable::F1099Payer,
+            Kind::F1099Recipient => DocTable::F1099Recipient,
+            Kind::F1099Form => DocTable::F1099Form,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book | Kind::BookName => {
                 return None;
             }
@@ -136,6 +143,9 @@ impl Kind {
             DocTable::OfxInstitution => Kind::OfxInstitution,
             DocTable::Expense => Kind::Expense,
             DocTable::Receipt => Kind::Receipt,
+            DocTable::F1099Payer => Kind::F1099Payer,
+            DocTable::F1099Recipient => Kind::F1099Recipient,
+            DocTable::F1099Form => Kind::F1099Form,
         }
     }
 }

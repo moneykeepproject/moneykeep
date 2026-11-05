@@ -521,6 +521,10 @@ pub enum DocTable {
     OfxInstitution,
     Expense,
     Receipt,
+    /// Form1099Keep (migration v15).
+    F1099Payer,
+    F1099Recipient,
+    F1099Form,
 }
 
 impl DocTable {
@@ -559,6 +563,9 @@ impl DocTable {
             DocTable::OfxInstitution => "ofx_institution",
             DocTable::Expense => "expense",
             DocTable::Receipt => "receipt",
+            DocTable::F1099Payer => "f1099_payer",
+            DocTable::F1099Recipient => "f1099_recipient",
+            DocTable::F1099Form => "f1099_form",
         }
     }
 }

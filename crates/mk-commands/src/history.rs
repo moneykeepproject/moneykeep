@@ -245,7 +245,10 @@ fn apply(
         | Kind::AccountLink
         | Kind::OfxInstitution
         | Kind::Expense
-        | Kind::Receipt => 0,
+        | Kind::Receipt
+        | Kind::F1099Payer
+        | Kind::F1099Recipient
+        | Kind::F1099Form => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -380,7 +383,10 @@ fn apply(
             | Kind::AccountLink
             | Kind::OfxInstitution
             | Kind::Expense
-            | Kind::Receipt) => {
+            | Kind::Receipt
+            | Kind::F1099Payer
+            | Kind::F1099Recipient
+            | Kind::F1099Form) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

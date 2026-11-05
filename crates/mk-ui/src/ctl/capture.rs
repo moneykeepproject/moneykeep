@@ -17,18 +17,24 @@ pub(crate) enum Kind {
     Pair,
     Devices,
     Revoke,
-    Collect { report: bool },
+    Collect {
+        report: bool,
+    },
     Publish,
     // Guided setup and the status light (revision 29).
     Check,
     Plan,
     Apply,
-    Status { dialog: bool },
+    Status {
+        dialog: bool,
+    },
     QrCode,
     Remove,
     Start,
     Repair,
     Update,
+    /// Check (revision 8): the Access application against `server.toml`.
+    Access,
 }
 
 /// How often the status light checks while the app is open (seconds).
@@ -75,6 +81,9 @@ pub(crate) struct CaptureState {
     /// Update server asked "Update anyway?" (revision 4a).
     confirm_update: bool,
     remove_token: String,
+    /// The last Check answer (revision 8): its text, and whether the Access
+    /// application is gone (Create it again is offered).
+    pub(crate) access: Option<(String, bool)>,
 }
 
 /// Forget per-book state (a new book was opened).
@@ -142,6 +151,30 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.capture.last_status = None;
             app.generation += 1;
         }
+        (Kind::Access, Ok(v)) => {
+            let missing = v.at("app_missing").as_bool() == Some(true);
+            app.capture.access = Some((v.str("text").to_owned(), missing));
+            if !missing {
+                // The light shows whether phones get through now.
+                app.capture.last_status = Some(app.now);
+                start(
+                    app,
+                    "capture.status",
+                    json!({}),
+                    Kind::Status { dialog: false },
+                );
+                if app.capture.setup.open {
+                    start(
+                        app,
+                        "capture.status",
+                        json!({}),
+                        Kind::Status { dialog: true },
+                    );
+                }
+            }
+            app.generation += 1;
+        }
+        (Kind::Access, Err(e)) => app.capture.access = Some((e.display(), false)),
         (Kind::Repair, Ok(_)) => {
             app.notify("Cloudflare settings repaired: the phone stays signed in for 30 days.");
             app.generation += 1;
@@ -530,6 +563,12 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
     for p in status.list("problems").iter().skip(1) {
         ui.label(p.as_str().unwrap_or(""));
     }
+    access_check(
+        app,
+        ui,
+        &status,
+        setup.at("complete").as_bool() == Some(true),
+    );
     ui.wrap(|ui| {
         if app.capture.set_up {
             let checking = busy(app, Kind::Status { dialog: false });
@@ -604,6 +643,70 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
     });
     if complete {
         ui.secondary(format!("Phone address: https://{}", setup.str("address")));
+    }
+}
+
+/// Check (mobile-capture.md revision 8): shown while the capture server reports a
+/// refused Cloudflare sign-in, and with the last Check's answer (Create it again
+/// when the Access application is gone).
+pub(crate) fn access_check(app: &mut App, ui: &mut Ui, status: &Value, complete: bool) {
+    let refused = !status.at("access_problem").is_null();
+    let answer = app.capture.access.clone();
+    if !complete || (!refused && answer.is_none()) {
+        return;
+    }
+    let working = busy(app, Kind::Access);
+    if let Some((text, missing)) = &answer {
+        ui.label(text.clone());
+        if *missing {
+            ui.row(|ui| {
+                ui.enabled(!working);
+                if ui.primary("Create it again").clicked() {
+                    start(
+                        app,
+                        "capture.check_access",
+                        json!({"recreate": true}),
+                        Kind::Access,
+                    );
+                }
+            });
+        }
+    }
+    if refused {
+        ui.row(|ui| {
+            ui.enabled(!working)
+                .tip("Compare the Access application at Cloudflare with the capture server's settings and fix them (needs a Cloudflare API token)");
+            if ui.primary("Check").clicked() {
+                if has_token(app) {
+                    app.capture.access = None;
+                    start(app, "capture.check_access", json!({}), Kind::Access);
+                } else {
+                    app.notify(
+                        "Checking needs a Cloudflare API token: paste one and press Check token, then Check again.",
+                    );
+                    super::capture_setup::open(app, Some(1));
+                }
+            }
+            if working {
+                ui.progress("Checking", -1);
+            }
+        });
+    }
+}
+
+fn has_token(app: &mut App) -> bool {
+    settings_json(app)
+        .at("setup")
+        .at("has_cloudflare_token")
+        .as_bool()
+        == Some(true)
+}
+
+/// Run Check in the background (opening setup on a complete setup), when a
+/// Cloudflare token is stored.
+pub(crate) fn check_access_quietly(app: &mut App) {
+    if has_token(app) && !busy(app, Kind::Access) {
+        start(app, "capture.check_access", json!({}), Kind::Access);
     }
 }
 

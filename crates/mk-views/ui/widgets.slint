@@ -333,6 +333,79 @@ export component PrimaryButton inherits Rectangle {
     changed tip => { if ta.has-hover && tip != "" { Act.tip = tip; } }
 }
 
+// A plain (secondary) button on a touch screen (the phone window;
+// mobile-capture.md revision 8). Fluent's Button takes its colours from Fluent's
+// palette, which in the browser can resolve to another scheme than the theme's
+// card (the phone drew "Save for later" white on white); this one draws with
+// the theme: the card's surface, the field border (3:1 against the card) and the
+// main text colour.
+export component TouchButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <string> aid;
+    in property <string> tip;
+    callback clicked();
+    min-height: Theme.control-height;
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: Theme.field-border;
+    background: !enabled ? Theme.surface-alt : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.surface;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: -3px; y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.radius-small + 3px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+    lay := HorizontalLayout {
+        padding-left: Theme.s4;
+        padding-right: Theme.s4;
+        spacing: Theme.s1;
+        alignment: center;
+        if has-icon: Image {
+            source: icon;
+            colorize: enabled ? Theme.text : Theme.text-secondary;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: none;
+        }
+        if text != "": Text {
+            text: root.text;
+            color: enabled ? Theme.text : Theme.text-secondary;
+            font-size: Theme.body-size;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+}
+
 // A check box in the brand style.
 export component CheckMark inherits Rectangle {
     in property <string> text;

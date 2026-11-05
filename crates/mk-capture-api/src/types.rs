@@ -271,6 +271,18 @@ pub struct DesktopStatus {
     #[serde(default)]
     pub last_activity: Option<i64>,
     pub version: String,
+    /// The latest request Cloudflare Access refused, until a token passes again
+    /// (mobile-capture.md revision 8).
+    #[serde(default)]
+    pub access_problem: Option<AccessProblem>,
+}
+
+/// Why the capture server refused a phone's Cloudflare sign-in: the log text (no
+/// token contents) and when (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AccessProblem {
+    pub reason: String,
+    pub at: i64,
 }
 
 /// Every error answer: `{"error": {"code", "message"}}` plus field details.

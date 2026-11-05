@@ -31,6 +31,83 @@ pub fn init() {
     });
 }
 
+/// Use Slint's testing backend on this thread (once) with Slint's software
+/// renderer, so windows can be drawn into pixels (`PhoneHarness::pixels`). Text
+/// is then measured with the system's fonts rather than the backend's fixed
+/// metrics, so a test binary uses either this or [`init`], never both.
+pub fn init_rendering() {
+    BACKEND.with(|b| {
+        if !b.get() {
+            slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+                i_slint_backend_testing::TestingBackendOptions {
+                    mock_time: true,
+                    threading: false,
+                    renderer_name: Some("software".into()),
+                },
+            )))
+            .expect("platform already initialized");
+            b.set(true);
+        }
+    });
+}
+
+/// A drawn window: RGBA pixels, `width` × `height` physical pixels.
+#[derive(Debug, Clone)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub rgba: Vec<u8>,
+}
+
+impl Pixels {
+    /// The colour at logical point (`x`, `y`) as 0xRRGGBB.
+    pub fn at(&self, x: f32, y: f32) -> u32 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (px, py) = ((x * self.scale) as u32, (y * self.scale) as u32);
+        let px = px.min(self.width.saturating_sub(1));
+        let py = py.min(self.height.saturating_sub(1));
+        let i = ((py * self.width + px) * 4) as usize;
+        match self.rgba.get(i..i + 3) {
+            Some(&[r, g, b]) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+            _ => 0,
+        }
+    }
+
+    /// Every colour inside the logical rectangle `r`.
+    pub fn colors_in(&self, r: Rect) -> Vec<u32> {
+        let mut out = Vec::new();
+        let step = 1.0 / self.scale.max(1.0);
+        let mut y = r.top();
+        while y < r.bottom() {
+            let mut x = r.left();
+            while x < r.right() {
+                out.push(self.at(x, y));
+                x += step;
+            }
+            y += step;
+        }
+        out
+    }
+}
+
+/// WCAG 2.2 contrast ratio of two 0xRRGGBB colours (1 to 21).
+pub fn contrast(a: u32, b: u32) -> f64 {
+    fn lum(c: u32) -> f64 {
+        let ch = |v: u32| {
+            let s = f64::from(v & 0xff) / 255.0;
+            if s <= 0.039_28 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c)
+    }
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 /// What an element opens (AccessKit's has-popup).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HasPopup {
@@ -1594,6 +1671,10 @@ impl PhoneNode {
     pub fn selected(&self) -> bool {
         self.el.accessible_item_selected().unwrap_or(false)
     }
+    /// Replace a field's text, as typing does (no focus moves).
+    pub fn set_text(&self, text: &str) {
+        self.el.set_accessible_value(text);
+    }
     /// Tap it: its default action, or a press at its centre for a plain text.
     pub fn click(&self) {
         if self.el.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text) {
@@ -1629,6 +1710,34 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
         let mut h = PhoneHarness { view, step_ms: 250 };
         h.run_steps(2);
         h
+    }
+
+    /// A phone window drawn with Slint's software renderer (see
+    /// [`init_rendering`]), for checks of drawn colours.
+    pub fn rendered(app: A, width: f32, height: f32) -> Self {
+        init_rendering();
+        let view = crate::phone::PhoneView::new(app).expect("the testing backend creates windows");
+        view.window()
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        view.show().expect("the testing backend shows windows");
+        let mut h = PhoneHarness { view, step_ms: 250 };
+        h.run_steps(2);
+        h
+    }
+
+    /// The window as drawn now (needs [`PhoneHarness::rendered`]).
+    pub fn pixels(&self) -> Pixels {
+        let w = self.view.window().window();
+        let shot = w
+            .take_snapshot()
+            .expect("a window made by `rendered` can be drawn");
+        Pixels {
+            width: shot.width(),
+            height: shot.height(),
+            scale: w.scale_factor(),
+            rgba: shot.as_bytes().to_vec(),
+        }
     }
 
     pub fn view(&self) -> &crate::phone::PhoneView<A> {

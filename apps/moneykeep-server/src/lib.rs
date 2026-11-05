@@ -139,6 +139,8 @@ pub(crate) struct State {
     pub clock: Arc<Clock>,
     pub last_purge: AtomicI64,
     pub phone_app: Option<PhoneApp>,
+    /// The latest Access refusal, until a token passes again (revision 8).
+    pub access_problem: Mutex<Option<mk_capture_api::AccessProblem>>,
 }
 
 /// A running server; stops when dropped.
@@ -226,6 +228,7 @@ pub fn start(opts: Options) -> Result<Running, String> {
         clock: opts.clock,
         last_purge: AtomicI64::new(0),
         phone_app: opts.phone_app,
+        access_problem: Mutex::new(None),
     });
     let stopping = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();

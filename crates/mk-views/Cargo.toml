@@ -12,7 +12,9 @@ publish.workspace = true
 mk-core.workspace = true
 mk-ui.workspace = true
 slint = { workspace = true }
-i-slint-backend-testing = { workspace = true, optional = true }
+# `renderer-software`: drawn pixels for the phone field contrast test
+# (mobile-capture.md revision 8, test 59); a crate already in the build.
+i-slint-backend-testing = { workspace = true, optional = true, features = ["renderer-software"] }
 
 [build-dependencies]
 slint-build = { workspace = true }

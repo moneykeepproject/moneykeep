@@ -212,6 +212,25 @@ impl Config {
     }
 }
 
+/// Make `access_aud` in this `server.toml` text `aud` (mobile-capture.md revision 8,
+/// Check): the new text, or `None` when it already is. Other settings are kept.
+pub fn with_aud(text: &str, aud: &str) -> Result<Option<String>, String> {
+    let aud = aud.trim();
+    if aud.is_empty()
+        || !aud
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("The AUD tag must be letters, digits and dashes.".into());
+    }
+    let mut c = Config::parse(text)?;
+    if c.access_aud.trim() == aud {
+        return Ok(None);
+    }
+    c.access_aud = aud.to_owned();
+    Ok(Some(render(&c)))
+}
+
 pub fn is_loopback(ip: IpAddr) -> bool {
     ip.is_loopback()
 }
@@ -254,6 +273,21 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(Config::parse(&render(&c)).unwrap(), c);
+        // Revision 8: only `access_aud` changes; the same AUD writes nothing.
+        let text = render(&c);
+        let new = with_aud(&text, "0123abcd-new").unwrap().unwrap();
+        let back = Config::parse(&new).unwrap();
+        assert_eq!(back.access_aud, "0123abcd-new");
+        assert_eq!(
+            Config {
+                access_aud: c.access_aud.clone(),
+                ..back
+            },
+            c
+        );
+        assert_eq!(with_aud(&new, "0123abcd-new").unwrap(), None);
+        assert!(with_aud(&new, "bad\"aud").is_err());
+        assert!(with_aud(&new, " ").is_err());
         assert_eq!(
             Config {
                 access_team_domain: "https://Team.cloudflareaccess.com/".into(),

@@ -294,8 +294,14 @@ be lost; the phone keeps whatever it had not sent.
 
 ## Troubleshooting
 
-- Phone says "Not signed in" or "Sign in to Cloudflare again": the Access session
-  ended; tap **Sign in** (or open the app's address again) to sign in.
+- Phone says "Sign in to Cloudflare again": the Access session ended; tap **Sign
+  in** (or open the app's address again) to sign in.
+- Phone says "The capture server did not accept this Cloudflare sign-in": the
+  server's Access settings (usually `access_aud` in `server.toml`) do not match the
+  Access application. In MoneyKeep, Settings → Phone capture shows the reason;
+  press **Check**, which fixes `server.toml` and restarts the server
+  (`moneykeep-server set-aud --data DIR --aud TAG` does the same by hand; restart
+  the service after it).
 - Phone says "This phone was disconnected — pair again to send": it was revoked;
   pair it again (its unsent items are kept).
 - Upload refused with "Storage full": open MoneyKeep to collect, or raise

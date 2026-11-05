@@ -7,7 +7,15 @@ import { Palette } from "std-widgets.slint";
 export global Theme {
     // 0 follow the system, 1 light, 2 dark (Settings → Display).
     in property <int> choice: 0;
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Dark exactly when Slint's Fluent widgets draw dark (mobile-capture.md
+    // revision 8). Following the system, the window sets `Palette.color-scheme` to
+    // `unknown`; Fluent then follows the system's scheme, while a comparison with
+    // `ColorScheme.dark` reads `unknown` as light. A phone in dark mode drew our
+    // light card under Fluent's dark field: white text on a see-through fill,
+    // readable only once focus gave the field Fluent's dark fill. Fluent's own
+    // background tells which scheme it resolved, for every choice.
+    property <color> fluent-background: Palette.background;
+    out property <bool> dark: fluent-background.to-hsv().value < 0.5;
 
     // The number font (Settings → Display); empty for the built-in one.
     in property <string> number-font: "";
@@ -56,6 +64,12 @@ export global Theme {
     out property <color> hover: dark ? #3a3633 : #e9e5df;
     out property <color> pressed: dark ? #45403c : #ddd8d0;
     out property <color> border: dark ? #45413d : #dcd7cf;
+    // Text fields on the phone (mobile-capture.md revision 8): a fill of their own
+    // (light: darker than the card; dark: lighter), text 4.5:1 or more against it
+    // (main text about 13:1 and 10:1, muted text 4.8:1 and 5.6:1), a border 3:1
+    // against the card.
+    out property <color> field: dark ? #37332f : #efebe5;
+    out property <color> field-border: dark ? #857e76 : #8a8379;
     // Scroll bars: always shown, the handle at least 3:1 against the track.
     out property <color> scroll-track: dark ? #34312e : #ebe7e1;
     out property <color> scroll-handle: dark ? #a39d94 : #7a746b;

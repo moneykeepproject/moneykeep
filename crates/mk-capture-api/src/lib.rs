@@ -154,6 +154,9 @@ pub const SECURITY_HEADERS: [(&str, &str); 4] = [
 /// Messages shown to people (shared so every front end words them the same way).
 pub mod msg {
     pub const NOT_SIGNED_IN: &str = "Not signed in";
+    /// A 401 `access_refused` or `access_missing` (revision 8): the server's
+    /// settings, not the phone's sign-in, need fixing.
+    pub const ACCESS_REFUSED: &str = "The capture server did not accept this Cloudflare sign-in. On the computer, open phone capture setup and press Check.";
     pub const STORAGE_FULL: &str = "Storage full — open MoneyKeep on your computer to collect";
     pub const PICTURE: &str = "This picture can't be read.";
     pub const PHOTO_TYPE: &str =

@@ -123,7 +123,9 @@ pub(crate) fn open(app: &mut App, step: Option<usize>) {
     if let Some(sub) = d.address.split('.').next().filter(|x| !x.is_empty()) {
         d.subdomain = sub.to_owned();
     }
-    if setup.at("complete").as_bool() == Some(true) && step.is_none() && !d.open {
+    let complete = setup.at("complete").as_bool() == Some(true);
+    let reopened = complete && !d.open;
+    if complete && step.is_none() && !d.open {
         d.done = [true, true, true, true, true, false, false, false];
         d.step = 5;
     }
@@ -138,6 +140,10 @@ pub(crate) fn open(app: &mut App, step: Option<usize>) {
     }
     d.error = None;
     d.open = true;
+    // Revision 8: reopening a complete setup runs Check in the background.
+    if reopened {
+        super::capture::check_access_quietly(app);
+    }
 }
 
 /// Open the dialog at "Pair your phone" with a fresh QR code.
@@ -630,6 +636,7 @@ fn check(app: &mut App, ui: &mut Ui) {
             for p in v.list("problems").iter().skip(1) {
                 ui.label(p.as_str().unwrap_or(""));
             }
+            super::capture::access_check(app, ui, &v, true);
         }
         None => ui.label("Checking…"),
     }

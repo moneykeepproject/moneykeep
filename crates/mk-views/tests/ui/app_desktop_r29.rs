@@ -374,3 +374,43 @@ fn update_anyway_confirmation() {
     wait_for(&mut t.h, "The capture server was updated.");
     assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
 }
+
+/// mobile-capture.md revision 8, test 58 in the app: the capture server's refusal
+/// shows in Phone capture's status with **Check**, which rewrites `server.toml`
+/// with the Access application's AUD tag and restarts the server.
+#[test]
+fn check_access_from_settings() {
+    let mut t = start(true);
+    let id =
+        t.cf.with(|s| s.apps.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+    t.cf.with(|s| {
+        s.apps.get_mut(&id).unwrap()["aud"] = json!("rotated-aud");
+        s.access_problem = Some(json!({
+            "reason": "access token audience mismatch: expected old, got rotated-aud",
+            "at": 1_790_812_700,
+        }));
+    });
+    open_phone_capture(&mut t.h);
+    press(&mut t.h, "Check now");
+    wait_for(
+        &mut t.h,
+        "Phone requests are being refused by the capture server: access token audience mismatch",
+    );
+    t.cf.with(|s| s.access_problem = None);
+    t.h.get_by_role_and_label(Role::Button, "Check").click();
+    t.h.run_steps(2);
+    wait_for(&mut t.h, "Fixed: ");
+    assert!(
+        t.host
+            .with(|s| s.config_text.clone())
+            .unwrap()
+            .contains("access_aud = \"rotated-aud\"")
+    );
+    assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 1);
+    assert!(
+        t.cf.cf_calls()
+            .contains(&format!("GET /accounts/acc1/access/apps/{id}"))
+    );
+}

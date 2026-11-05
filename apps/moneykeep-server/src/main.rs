@@ -48,6 +48,14 @@ enum Cmd {
         #[arg(long, default_value = "")]
         service_client_id: String,
     },
+    /// Set server.toml's access_aud (MoneyKeep's Check, mobile-capture.md revision
+    /// 8); prints {"changed": bool}. The server reads it when it next starts.
+    SetAud {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        aud: String,
+    },
     /// Run the server in the foreground (for systemd, launchd or by hand).
     Run {
         #[arg(long)]
@@ -154,6 +162,21 @@ fn configure(
     )
 }
 
+fn set_aud(data: &Path, aud: &str) -> Result<(), String> {
+    let path = data.join(moneykeep_server::config::CONFIG_FILE);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let changed = match moneykeep_server::config::with_aud(&text, aud)? {
+        Some(new) => {
+            moneykeep_server::store::write_private(&path, new.as_bytes())?;
+            true
+        }
+        None => false,
+    };
+    println!("{}", serde_json::json!({ "changed": changed }));
+    Ok(())
+}
+
 fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
     let text = std::fs::read(plan_file).map_err(|e| format!("cannot read the plan: {e}"))?;
     let _ = std::fs::remove_file(plan_file);
@@ -238,6 +261,7 @@ fn main() -> ExitCode {
             client_url,
             service_client_id,
         } => configure(&data, team_domain, aud, listen, client_url, service_client_id),
+        Cmd::SetAud { data, aud } => set_aud(&data, &aud),
         Cmd::Run {
             data,
             allow_lan,

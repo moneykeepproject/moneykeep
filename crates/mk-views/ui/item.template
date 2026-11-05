@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
+import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, TouchButton, CheckMark, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
 // @leaf-import
 
 // Hover text: show the description of whatever the pointer rests on.
@@ -117,6 +117,203 @@ component Field inherits VerticalLayout {
     init => {
         if model-focus > 0 { pending = true; }
     }
+}
+
+// A text field on a touch screen (the phone window; mobile-capture.md revision
+// 8). Fluent's LineEdit takes its colours from Fluent's palette, not from the
+// theme; this one draws with the theme: a fill of its own (`Theme.field`), the
+// main text colour whether or not it has focus, the muted colour for the
+// placeholder, and focus adds the accent border only.
+component TouchField inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> model-text: item.value;
+    property <int> model-focus: item.focus;
+    property <int> model-select: item.select;
+    property <length> pad: 12px;
+    spacing: 2px;
+    box := Rectangle {
+        min-width: item.width > 0 ? item.width : 160px;
+        preferred-width: item.width > 0 ? item.width : 160px;
+        horizontal-stretch: item.grow ? 1 : 0;
+        min-height: Theme.field-height;
+        border-radius: Theme.radius-small;
+        background: item.enabled ? Theme.field : Theme.surface-alt;
+        border-width: ti.has-focus ? 2px : 1px;
+        border-color: ti.has-focus ? Theme.accent : Theme.field-border;
+        opacity: item.enabled ? 1 : 0.6;
+        // A tap anywhere in the box, its padding too, puts the cursor in it.
+        TouchArea {
+            enabled: item.enabled;
+            clicked => { ti.focus(); }
+        }
+        view := Rectangle {
+            x: pad;
+            width: max(1px, parent.width - 2 * pad);
+            height: parent.height;
+            clip: true;
+            Text {
+                width: 100%;
+                height: 100%;
+                vertical-alignment: center;
+                horizontal-alignment: ti.horizontal-alignment;
+                text: ti.text == "" && ti.preedit-text == "" ? item.placeholder : "";
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                accessible-role: none;
+            }
+            ti := TextInput {
+                // Long text scrolls so the cursor stays in view.
+                property <length> shift: 0px;
+                x: min(0px, max(view.width - self.width, self.shift));
+                width: max(view.width, self.preferred-width + 2px);
+                height: 100%;
+                vertical-alignment: center;
+                single-line: true;
+                text: item.value;
+                color: Theme.text;
+                font-size: Theme.body-size;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.text;
+                enabled: item.enabled;
+                input-type: item.kind == K.password ? InputType.password : InputType.text;
+                horizontal-alignment: item.align == 2 ? right : item.align == 1 ? center : left;
+                accessible-label: item.label;
+                accessible-id: (item.kind == K.password ? "password|" : "input|") + item.id;
+                accessible-description: item.desc;
+                accessible-placeholder-text: item.placeholder;
+                cursor-position-changed(p) => {
+                    if p.x + self.shift < 0px {
+                        self.shift = -p.x;
+                    } else if p.x + self.shift > view.width - 2px {
+                        self.shift = view.width - 2px - p.x;
+                    }
+                }
+                edited => { Act.act(item.id, E.edit, self.text); }
+                accepted => { Act.act(item.id, E.enter, self.text); }
+                changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+                key-pressed(e) => {
+                    if e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.Escape || e.text == Key.PageUp || e.text == Key.PageDown {
+                        if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+                    }
+                    reject
+                }
+            }
+        }
+    }
+    if item.error != "": Text {
+        text: item.error;
+        color: Theme.error;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+        min-height: Math.ceil(item.error.character-count * 7px / max(1px, self.width)) * (Theme.caption-size * 1.4);
+        accessible-role: text;
+        accessible-label: item.error;
+    }
+    changed model-text => { if ti.text != model-text { ti.text = model-text; } }
+    changed model-focus => {
+        if model-focus > 0 {
+            if ti.has-focus { Act.act(item.id, E.focus, ""); } else { ti.focus(); }
+        }
+    }
+    changed model-select => { if model-select > 0 { ti.select-all(); } }
+    property <bool> pending: false;
+    Timer {
+        interval: 1ms;
+        running: pending;
+        triggered => {
+            pending = false;
+            ti.focus();
+            if model-select > 0 { ti.select-all(); }
+        }
+    }
+    init => {
+        if model-focus > 0 { pending = true; }
+    }
+}
+
+// A multi-line field on a touch screen, drawn like `TouchField` (revision 8).
+component TouchMultiField inherits VerticalLayout {
+    in property <ItemVm> item;
+    property <string> model-text: item.value;
+    property <int> model-focus: item.focus;
+    property <length> pad: 12px;
+    spacing: 2px;
+    Rectangle {
+        min-width: item.width > 0 ? item.width : 240px;
+        min-height: max(96px, ti.preferred-height + 2 * pad);
+        horizontal-stretch: item.grow ? 1 : 0;
+        border-radius: Theme.radius-small;
+        background: item.enabled ? Theme.field : Theme.surface-alt;
+        border-width: ti.has-focus ? 2px : 1px;
+        border-color: ti.has-focus ? Theme.accent : Theme.field-border;
+        opacity: item.enabled ? 1 : 0.6;
+        clip: true;
+        TouchArea {
+            enabled: item.enabled;
+            clicked => { ti.focus(); }
+        }
+        Text {
+            x: pad;
+            y: pad;
+            width: parent.width - 2 * pad;
+            text: ti.text == "" && ti.preedit-text == "" ? item.placeholder : "";
+            color: Theme.text-secondary;
+            font-size: Theme.body-size;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        ti := TextInput {
+            x: pad;
+            y: pad;
+            width: parent.width - 2 * pad;
+            height: parent.height - 2 * pad;
+            single-line: false;
+            wrap: word-wrap;
+            text: item.value;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
+            enabled: item.enabled;
+            accessible-role: text-input;
+            accessible-label: item.label != "" ? item.label : item.text;
+            accessible-id: "multiline|" + item.id;
+            accessible-description: item.desc;
+            accessible-placeholder-text: item.placeholder;
+            edited => { Act.act(item.id, E.edit, self.text); }
+            changed has-focus => { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+            key-pressed(e) => {
+                // `number` 1: Enter saves instead of starting a new line.
+                if item.number == 1 && e.text == Key.Return && !e.modifiers.shift {
+                    Act.act(item.id, E.enter, self.text);
+                    return accept;
+                }
+                if e.text == Key.Escape || (e.modifiers.control && e.text == Key.Return) {
+                    if Act.key(item.id + "\n" + Keys.name(e)) { return accept; }
+                }
+                reject
+            }
+        }
+    }
+    if item.error != "": Text {
+        text: item.error;
+        color: Theme.error;
+        font-size: Theme.caption-size;
+        wrap: word-wrap;
+        min-height: Math.ceil(item.error.character-count * 7px / max(1px, self.width)) * (Theme.caption-size * 1.4);
+    }
+    changed model-text => { if ti.text != model-text { ti.text = model-text; } }
+    changed model-focus => { if model-focus > 0 { ti.focus(); } }
+    property <bool> pending: false;
+    Timer {
+        interval: 1ms;
+        running: pending;
+        triggered => {
+            pending = false;
+            ti.focus();
+        }
+    }
+    init => { if model-focus > 0 { pending = true; } }
 }
 
 // A field with suggestions below it (categories, payees, accounts).
@@ -1057,7 +1254,21 @@ export component ItemView inherits VerticalLayout {
     }
     // The button sits in a hover area for its tooltip (the area sees the
     // pointer over its child; clicks stay with the button).
-    if item.kind == K.button: TipArea {
+    // The phone draws its own plain buttons from the theme (revision 8).
+    if item.kind == K.button && Theme.touch: TouchButton {
+        text: item.text;
+        enabled: item.enabled;
+        min-width: item.width > 0 ? item.width : 0px;
+        min-height: max(Theme.control-height, item.number * 1px);
+        horizontal-stretch: item.grow ? 1 : 0;
+        has-icon: item.icon != "";
+        icon: item.icon != "" ? Icons.get(item.icon) : @image-url("");
+        name: name;
+        aid: "button|" + item.id;
+        tip: item.desc;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.button && !Theme.touch: TipArea {
         min-width: max(item.width, fb.min-width);
         preferred-width: max(item.width, fb.preferred-width);
         // `number`: a taller button (dashboard shortcuts), in pixels.
@@ -1091,9 +1302,13 @@ export component ItemView inherits VerticalLayout {
         tip: item.desc;
         clicked => { Act.act(item.id, E.click, ""); }
     }
-    if item.kind == K.field || item.kind == K.password: Field { item: item; }
+    // The phone draws its own fields (mobile-capture.md revision 8); the desktop
+    // keeps Fluent's.
+    if (item.kind == K.field || item.kind == K.password) && !Theme.touch: Field { item: item; }
+    if (item.kind == K.field || item.kind == K.password) && Theme.touch: TouchField { item: item; }
     if item.kind == K.suggest: SuggestField { item: item; }
-    if item.kind == K.multiline: MultiField { item: item; }
+    if item.kind == K.multiline && !Theme.touch: MultiField { item: item; }
+    if item.kind == K.multiline && Theme.touch: TouchMultiField { item: item; }
     if item.kind == K.check: CheckMark {
         // The controller decides; the box shows its answer.
         text: item.text;

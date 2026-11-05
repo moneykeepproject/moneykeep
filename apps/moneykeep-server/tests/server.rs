@@ -325,7 +325,12 @@ fn at01_access_tokens_are_checked() {
         let (s, body) = t.phone("GET", "/lists", Some(&jwt), Some(&token), None, None);
         assert_eq!(s, 401, "{what}");
         let v: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["error"]["message"], "Not signed in", "{what}");
+        assert_eq!(v["error"]["code"], "access_refused", "{what}");
+        assert_eq!(
+            v["error"]["message"],
+            mk_capture_api::msg::ACCESS_REFUSED,
+            "{what}"
+        );
     }
     // Leeway: expired 30 s ago is still accepted.
     let mut leeway = t.claims();
@@ -348,6 +353,59 @@ fn at01_access_tokens_are_checked() {
         t.phone("GET", "/lists", Some(&t.jwt()), None, None, None).0,
         401
     );
+}
+
+/// Test 56 (revision 8): a token for another Access application gets 401
+/// `access_refused` and the log names both AUDs; no token gets 401 `access_missing`
+/// and a log line; `desktop/status` reports the latest problem until a good request.
+#[test]
+fn at56_refused_access_tokens_are_explained() {
+    let t = start();
+    let token = t.pair();
+    let status = |t: &T| -> Value {
+        let (s, b) = t.desktop("GET", "/status", None);
+        assert_eq!(s, 200);
+        serde_json::from_slice(&b).unwrap()
+    };
+    assert_eq!(status(&t)["access_problem"], Value::Null);
+
+    let mut other = t.claims();
+    other["aud"] = json!(["0123abcd-other-application"]);
+    let (s, body) = t.phone(
+        "GET",
+        "/lists",
+        Some(&sign(&t.a, "kid-a", &other)),
+        Some(&token),
+        None,
+        None,
+    );
+    assert_eq!(s, 401);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"]["code"], "access_refused");
+    assert_eq!(v["error"]["message"], mk_capture_api::msg::ACCESS_REFUSED);
+    let line =
+        format!("access token audience mismatch: expected {AUD}, got 0123abcd-other-application");
+    assert!(t.log_text().contains(&line), "{}", t.log_text());
+    let p = status(&t)["access_problem"].clone();
+    assert_eq!(p["reason"], line.as_str());
+    assert_eq!(p["at"], t.clock.now());
+
+    // No token at all on a phone route.
+    let (s, body) = t.phone("GET", "/lists", None, Some(&token), None, None);
+    assert_eq!(s, 401);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["error"]["code"], "access_missing");
+    assert_eq!(v["error"]["message"], mk_capture_api::msg::ACCESS_REFUSED);
+    let missing = "request without a Cloudflare Access token on /api/v1/lists \u{2014} is this address behind Access?";
+    assert!(t.log_text().contains(missing), "{}", t.log_text());
+    assert_eq!(status(&t)["access_problem"]["reason"], missing);
+    // The server no longer sends `not_signed_in`, and the log holds no token.
+    assert!(!t.log_text().contains("not_signed_in"));
+    assert!(!t.log_text().contains(&t.jwt()[..40]));
+
+    // A good request clears it (the desktop's own status calls do not).
+    assert_eq!(t.get(&token, "/lists"), 200);
+    assert_eq!(status(&t)["access_problem"], Value::Null);
 }
 
 /// AT2: an unknown `kid` triggers one certificates refresh; a rotated key works after.

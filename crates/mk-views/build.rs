@@ -19,6 +19,8 @@ const RENAMED: &[&str] = &[
     "Field",
     "SuggestField",
     "MultiField",
+    "TouchField",
+    "TouchMultiField",
     "DropDown",
     "MenuButton",
     "Radio",

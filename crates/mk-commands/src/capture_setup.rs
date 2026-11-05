@@ -97,6 +97,13 @@ pub mod text {
     pub const UPDATE_ANYWAY: &str =
         "The built server can't be compared with the running one. Update anyway?";
     pub const COLLECT: &str = "Collecting from the server failed";
+    /// Revision 8: the capture server's latest Access refusal, in words.
+    pub fn access_problem(reason: &str) -> String {
+        format!(
+            "Phone requests are being refused by the capture server: {}.",
+            reason.trim_end_matches('.')
+        )
+    }
 }
 
 // ----- this computer ---------------------------------------------------------------------
@@ -233,6 +240,14 @@ pub trait CaptureHost: Send + Sync {
     /// permission prompt): stop, copy (old kept until the new one answers), register
     /// the install-folder path, start, check health; restore the old one on failure.
     fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String>;
+    /// Make `access_aud` in the server's `server.toml` this AUD tag (revision 8,
+    /// Check). Returns whether it changed and what was done; when it changed, the
+    /// server is restarted through Update server's path.
+    fn set_access_aud(
+        &self,
+        aud: &str,
+        update: &UpdateRequest,
+    ) -> Result<(bool, Vec<String>), String>;
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -243,6 +258,7 @@ pub(crate) enum HostOp {
     Uninstall(UninstallRequest),
     Start,
     Update(UpdateRequest),
+    SetAud(String, UpdateRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +267,8 @@ pub(crate) enum HostOut {
     Installed(InstallOutcome),
     Removed(Vec<String>),
     Started,
+    /// `server.toml`'s AUD tag: changed (and the server restarted), what was done.
+    AudSet(bool, Vec<String>),
     Failed(String),
 }
 
@@ -269,6 +287,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
         HostOp::Update(r) => h
             .update_server(r)
             .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::SetAud(aud, r) => h
+            .set_access_aud(aud, r)
+            .map_or_else(HostOut::Failed, |(c, done)| HostOut::AudSet(c, done)),
     }
 }
 
@@ -475,6 +496,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.start_server"
             | "capture.setup_repair"
             | "capture.update_server"
+            | "capture.check_access"
     )
 }
 
@@ -545,6 +567,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         MODULE,
+        "capture.check_access",
+        "Check phone capture's Access application against the capture server: the AUD tag in server.toml (rewritten and the server restarted when it differs) and the address (not offered over MCP)",
+        true,
+        network_only::<AccessArgs>,
+    );
+    r.add_in(
+        MODULE,
         "capture.forget_cloudflare_token",
         "Erase MoneyKeep's stored copy of the Cloudflare API token (not offered over MCP)",
         true,
@@ -603,6 +632,17 @@ struct RemoveArgs {
     /// A Cloudflare API token, when none is stored.
     #[serde(default)]
     token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AccessArgs {
+    /// A Cloudflare API token, when none is stored.
+    #[serde(default)]
+    token: Option<String>,
+    /// Create the Access application again (Check found it gone).
+    #[serde(default)]
+    recreate: bool,
 }
 
 fn invalid(m: impl Into<String>) -> CommandError {
@@ -945,6 +985,26 @@ pub(crate) enum Op {
     Repair {
         call: CfCall,
     },
+    /// Check (revision 8): the Access application as Cloudflare has it.
+    AccessRead {
+        mem: Mem,
+        call: CfCall,
+    },
+    /// Check: the application's domain set to the address.
+    AccessDomain {
+        aud: String,
+        changes: Vec<String>,
+        call: CfCall,
+    },
+    /// Check: the application made again.
+    AccessRecreate {
+        call: CfCall,
+    },
+    /// Check: `server.toml` given the application's AUD tag.
+    AccessAud {
+        aud: String,
+        changes: Vec<String>,
+    },
     Status {
         st: Box<StatusPlan>,
     },
@@ -1280,8 +1340,112 @@ impl Registry {
                 let req = call.req.clone();
                 job(c, Op::Repair { call }, vec![req], None)
             }
+            "capture.check_access" => {
+                let a: AccessArgs = crate::parse_args(args)?;
+                let token = match a.token.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(t) => token_shape(t)?,
+                    None => self.stored_token(store, actor)?,
+                };
+                let st = self.setup_read(store, actor, load)?;
+                let Some(app) = st.app.clone().filter(|_| st.complete) else {
+                    return Err(coded(
+                        "not_set_up",
+                        "Phone capture is not set up with the guided setup, so there is nothing to check.",
+                    ));
+                };
+                let acc = [("account", st.account_id()), ("app", app.as_str())];
+                if a.recreate {
+                    let call = cf(
+                        &token,
+                        HttpMethod::Post,
+                        "/accounts/{account}/access/apps",
+                        &acc[..1],
+                        "",
+                        Some(&app_body(&st)),
+                    );
+                    let req = call.req.clone();
+                    return job(c, Op::AccessRecreate { call }, vec![req], None);
+                }
+                let call = cf(
+                    &token,
+                    HttpMethod::Get,
+                    "/accounts/{account}/access/apps/{app}",
+                    &acc,
+                    "",
+                    None,
+                );
+                let req = call.req.clone();
+                job(
+                    c,
+                    Op::AccessRead {
+                        mem: Mem {
+                            token,
+                            ..Mem::default()
+                        },
+                        call,
+                    },
+                    vec![req],
+                    None,
+                )
+            }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
         }
+    }
+
+    /// Check, after the Access application's address is right (revision 8): record
+    /// its AUD tag when it differs and have the host bring `server.toml` in line
+    /// (which restarts the server only when the file changes).
+    fn access_aud(
+        &self,
+        store: &mut mk_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        aud: String,
+        mut changes: Vec<String>,
+    ) -> CommandResult<NetStep> {
+        let st = self.setup_read(store, actor, load)?;
+        if !aud.is_empty() && aud != st.aud {
+            let line = format!(
+                "AUD tag recorded: {aud} (was {})",
+                if st.aud.is_empty() {
+                    "none"
+                } else {
+                    st.aud.as_str()
+                }
+            );
+            let d = Detail {
+                method: "RECORD".into(),
+                path: "access_aud".into(),
+                result: line.clone(),
+            };
+            self.setup_write(
+                store,
+                actor,
+                "capture.check_access",
+                json!({"aud": aud}),
+                &|_, s| {
+                    s.aud.clone_from(&aud);
+                    s.detail(d.clone());
+                    Ok(())
+                },
+            )?;
+            changes.push(line);
+        }
+        if !aud.is_empty() && st.installed_server && c.host.is_some() {
+            let update = UpdateRequest {
+                allow_lan: st.device == "lan",
+            };
+            return job(
+                c,
+                Op::AccessAud {
+                    aud: aud.clone(),
+                    changes,
+                },
+                Vec::new(),
+                Some(HostOp::SetAud(aud, update)),
+            );
+        }
+        Ok(NetStep::Done(access_done(&st.hostname, changes)))
     }
 
     fn stored_token(
@@ -1965,6 +2129,170 @@ impl Registry {
                     "session_duration": SESSION_DURATION,
                 })))
             }
+            Op::AccessRead { mem, call } => {
+                let a = cf_answer(responses.first());
+                let d = a.detail(&call);
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.check_access",
+                    json!({"read": "access application"}),
+                    &|_, st| {
+                        st.detail(d.clone());
+                        Ok(())
+                    },
+                )?;
+                if a.status == 404 {
+                    let text = format!(
+                        "The Access application for {} no longer exists at Cloudflare. Create it again?",
+                        st.hostname
+                    );
+                    return Ok(NetStep::Done(json!({
+                        "ok": false,
+                        "app_missing": true,
+                        "text": text,
+                        "changes": [],
+                    })));
+                }
+                if !a.ok {
+                    return Err(a.error(&call));
+                }
+                let aud = str_of(&a.result, "aud").to_owned();
+                let domain = str_of(&a.result, "domain").trim().to_ascii_lowercase();
+                if !st.hostname.is_empty() && domain != st.hostname.to_ascii_lowercase() {
+                    // The address, the other fields as Cloudflare has them.
+                    let mut body = a.result.clone();
+                    if let Some(o) = body.as_object_mut() {
+                        for k in ["id", "aud", "created_at", "updated_at"] {
+                            o.remove(k);
+                        }
+                        o.insert("domain".into(), json!(st.hostname));
+                        if o.contains_key("self_hosted_domains") {
+                            o.insert("self_hosted_domains".into(), json!([st.hostname]));
+                        }
+                    }
+                    let app = st.app.clone().unwrap_or_default();
+                    let put = cf(
+                        &mem.token,
+                        HttpMethod::Put,
+                        "/accounts/{account}/access/apps/{app}",
+                        &[("account", st.account_id()), ("app", &app)],
+                        "",
+                        Some(&body),
+                    );
+                    let req = put.req.clone();
+                    let was = if domain.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        domain
+                    };
+                    return job(
+                        c,
+                        Op::AccessDomain {
+                            aud,
+                            changes: vec![format!(
+                                "Access application address set to {} (was {was})",
+                                st.hostname
+                            )],
+                            call: put,
+                        },
+                        vec![req],
+                        None,
+                    );
+                }
+                self.access_aud(store, actor, c, aud, Vec::new())
+            }
+            Op::AccessDomain { aud, changes, call } => {
+                let a = cf_answer(responses.first());
+                let d = a.detail(&call);
+                self.setup_write(
+                    store,
+                    actor,
+                    "capture.check_access",
+                    json!({"domain": "set"}),
+                    &|_, st| {
+                        st.detail(d.clone());
+                        Ok(())
+                    },
+                )?;
+                if !a.ok {
+                    return Err(a.error(&call));
+                }
+                self.access_aud(store, actor, c, aud, changes)
+            }
+            Op::AccessRecreate { call } => {
+                let a = cf_answer(responses.first());
+                let d = a.detail(&call);
+                let id = str_of(&a.result, "id").to_owned();
+                let ok = a.ok && !id.is_empty();
+                let st = self.setup_write(
+                    store,
+                    actor,
+                    "capture.check_access",
+                    json!({"recreate": true}),
+                    &|_, st| {
+                        st.detail(d.clone());
+                        if ok {
+                            st.app = Some(id.clone());
+                        }
+                        Ok(())
+                    },
+                )?;
+                if !ok {
+                    return Err(a.error(&call));
+                }
+                let aud = str_of(&a.result, "aud").to_owned();
+                let changes = vec![format!(
+                    "Access application created again for {}",
+                    st.hostname
+                )];
+                self.access_aud(store, actor, c, aud, changes)
+            }
+            Op::AccessAud { aud, mut changes } => {
+                let (changed, done) = match host_out {
+                    Some(HostOut::AudSet(changed, done)) => (changed, done),
+                    Some(HostOut::Failed(e)) => {
+                        return Err(coded(
+                            "check_failed",
+                            format!("The capture server's settings could not be changed: {e}"),
+                        ));
+                    }
+                    _ => {
+                        return Err(coded(
+                            "check_failed",
+                            "The capture server's settings could not be checked.",
+                        ));
+                    }
+                };
+                let st = if changed {
+                    let line = format!(
+                        "server.toml access_aud set to {aud}; the capture server was restarted"
+                    );
+                    let d = Detail {
+                        method: "CONFIGURE".into(),
+                        path: "server.toml".into(),
+                        result: if done.is_empty() {
+                            line.clone()
+                        } else {
+                            format!("{line} ({})", done.join("; "))
+                        },
+                    };
+                    changes.push(line);
+                    self.setup_write(
+                        store,
+                        actor,
+                        "capture.check_access",
+                        json!({"server_aud": aud}),
+                        &|_, st| {
+                            st.detail(d.clone());
+                            Ok(())
+                        },
+                    )?
+                } else {
+                    self.setup_read(store, actor, load)?
+                };
+                Ok(NetStep::Done(access_done(&st.hostname, changes)))
+            }
             Op::Status { st } => self.status_resume(store, actor, c, *st, &responses),
             Op::StatusHost { partial, .. } => {
                 let host = host_report(host_out);
@@ -2554,6 +2882,7 @@ impl Registry {
             "app_version": api::BUILD_VERSION,
             "waiting": desktop.as_ref().map(|d| d.waiting),
             "last_activity": desktop.as_ref().and_then(|d| d.last_activity),
+            "access_problem": desktop.as_ref().and_then(|d| d.access_problem.clone()),
             "checked_at": c.now(),
             "utc_offset_secs": c.utc_offset_secs,
             "can_start": false,
@@ -2571,6 +2900,10 @@ impl Registry {
             };
         };
         let mut problems: Vec<String> = Vec::new();
+        // Revision 8: why phones are refused comes first; Check fixes it.
+        if let Some(p) = desktop.as_ref().and_then(|d| d.access_problem.as_ref()) {
+            problems.push(text::access_problem(&p.reason));
+        }
         if public_ok == Some(false) {
             problems.push(text::TUNNEL.to_owned());
         }
@@ -2611,6 +2944,16 @@ impl Registry {
             None => Ok(NetStep::Done(v)),
         }
     }
+}
+
+/// Check's answer: what changed, in words.
+fn access_done(host: &str, changes: Vec<String>) -> Value {
+    let text = if changes.is_empty() {
+        format!("The Access application for {host} matches the capture server's settings.")
+    } else {
+        format!("Fixed: {}.", changes.join("; "))
+    };
+    json!({"ok": true, "app_missing": false, "text": text, "changes": changes})
 }
 
 fn status_json(state: &str, text: &str, problems: Vec<String>, extra: Value) -> Value {
@@ -2992,6 +3335,8 @@ pub mod testing {
         /// `GET /accounts` answers an empty list (a token without account-settings
         /// read access, app-desktop.md revision 30).
         pub hide_accounts: bool,
+        /// `desktop/status`'s `access_problem` (revision 8).
+        pub access_problem: Option<Value>,
     }
 
     /// A Cloudflare API and capture server answering through [`Fetcher`].
@@ -3030,6 +3375,7 @@ pub mod testing {
                     waiting: 0,
                     pairing_code: "ABCD2345".into(),
                     hide_accounts: false,
+                    access_problem: None,
                 })),
             }
         }
@@ -3249,6 +3595,10 @@ pub mod testing {
                     fail(403, 10000, "Authentication error")
                 }
                 ("GET", ["accounts", _, "access", "apps"]) => ok(Value::Array(s.apps.values().cloned().collect())),
+                ("GET", ["accounts", _, "access", "apps", id]) => match s.apps.get(*id) {
+                    Some(a) => ok(a.clone()),
+                    None => fail(404, 12130, "not found"),
+                },
                 ("POST", ["accounts", _, "access", "apps"]) => {
                     let id = format!("app-{new_id}");
                     let mut a = body.clone();
@@ -3345,7 +3695,8 @@ pub mod testing {
             }
             ("GET", api::DESKTOP_STATUS_PATH) if s.local_health => plain(
                 200,
-                json!({"waiting": s.waiting, "last_activity": 1_790_000_000, "version": s.server_version}),
+                json!({"waiting": s.waiting, "last_activity": 1_790_000_000, "version": s.server_version,
+                       "access_problem": s.access_problem}),
             ),
             ("POST", "/api/v1/desktop/pairing-codes") if s.local_health => plain(
                 201,
@@ -3376,6 +3727,8 @@ pub mod testing {
         pub fail_update: Option<String>,
         /// The `server.toml` text the fake "wrote" (what a real install writes).
         pub config_text: String,
+        /// `set_access_aud` calls that changed `server.toml` (revision 8).
+        pub aud_restarts: usize,
     }
 
     /// A computer with services, for tests.
@@ -3464,6 +3817,40 @@ pub mod testing {
                 s.updates.push(*req);
                 s.report.server = ServiceState::Running;
                 Ok(vec!["capture server updated and running".to_owned()])
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn set_access_aud(
+            &self,
+            aud: &str,
+            update: &UpdateRequest,
+        ) -> Result<(bool, Vec<String>), String> {
+            self.with(|s| {
+                let mut changed = false;
+                let lines: Vec<String> = s
+                    .config_text
+                    .lines()
+                    .map(|l| {
+                        if l.starts_with("access_aud") {
+                            let new = format!("access_aud = \"{aud}\"");
+                            changed = l != new;
+                            new
+                        } else {
+                            l.to_owned()
+                        }
+                    })
+                    .collect();
+                if !changed {
+                    return Ok((false, Vec::new()));
+                }
+                if let Some(e) = &s.fail_update {
+                    return Err(e.clone());
+                }
+                s.config_text = lines.join("\n") + "\n";
+                s.aud_restarts += 1;
+                s.updates.push(*update);
+                s.report.server = ServiceState::Running;
+                Ok((true, vec!["capture server updated and running".to_owned()]))
             })
             .unwrap_or_else(|| Err("fake poisoned".into()))
         }

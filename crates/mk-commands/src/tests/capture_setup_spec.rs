@@ -595,6 +595,7 @@ fn mcp_exposure() {
         "capture.start_server",
         "capture.setup_repair",
         "capture.update_server",
+        "capture.check_access",
     ] {
         assert!(NOT_OVER_MCP.contains(&name), "{name}");
     }
@@ -848,4 +849,131 @@ fn branding_old_name_light_and_update() {
     assert_eq!(v["problems"][0], text::OLD_NAME);
     assert_eq!(v["can_update"], true);
     assert_eq!(v["can_start"], false);
+}
+
+/// mobile-capture.md revision 8, test 58: the status names the server's latest
+/// Access refusal; Check with a changed `aud` records it, rewrites `server.toml` and
+/// restarts the server; a changed domain sends the `PUT` (other fields kept); a
+/// missing application is reported and can be made again.
+#[test]
+fn at58_check_access_application() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    let id =
+        t.cf.with(|s| s.apps.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+    let first_aud = format!("aud-{id}");
+    let host = t.host.clone();
+    let config = || host.with(|s| s.config_text.clone()).unwrap();
+    assert!(config().contains(&format!("access_aud = \"{first_aud}\"")));
+
+    // The status names the refusal first.
+    t.cf.with(|s| {
+        s.access_problem = Some(json!({
+            "reason": "access token audience mismatch: expected old-aud, got new-aud",
+            "at": 1_790_812_700,
+        }));
+    });
+    let v = status(&mut t);
+    assert_eq!(v["state"], "yellow");
+    assert_eq!(
+        v["problems"][0],
+        "Phone requests are being refused by the capture server: access token audience mismatch: expected old-aud, got new-aud."
+    );
+    assert_eq!(v["text"], v["problems"][0]);
+    assert_eq!(v["access_problem"]["at"], 1_790_812_700);
+
+    // Nothing differs: no change, no restart.
+    let out = t.b.run("capture.check_access", json!({}));
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["changes"], json!([]));
+    assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 0);
+    assert!(
+        t.cf.cf_calls()
+            .contains(&format!("GET /accounts/acc1/access/apps/{id}"))
+    );
+
+    // Cloudflare's application has another AUD tag now.
+    t.cf.with(|s| s.apps.get_mut(&id).unwrap()["aud"] = json!("rotated-aud"));
+    let out = t.b.run("capture.check_access", json!({}));
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(
+        config().contains("access_aud = \"rotated-aud\""),
+        "{}",
+        config()
+    );
+    assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 1, "restarted");
+    assert_eq!(
+        t.host.with(|s| s.updates.len()).unwrap(),
+        1,
+        "the update path"
+    );
+    let changes = out["changes"].to_string();
+    assert!(
+        changes.contains("AUD tag recorded: rotated-aud"),
+        "{changes}"
+    );
+    assert!(changes.contains("server.toml access_aud set to rotated-aud"));
+    let s = t.b.run("capture.settings", json!({}));
+    let details = s["setup"]["details"].to_string();
+    assert!(
+        details.contains("RECORD") && details.contains("CONFIGURE"),
+        "{details}"
+    );
+    // The recorded AUD matches but server.toml does not (the owner's report).
+    t.host.with(|s| {
+        s.config_text = s.config_text.replace("rotated-aud", &first_aud);
+    });
+    let out = t.b.run("capture.check_access", json!({}));
+    assert!(config().contains("access_aud = \"rotated-aud\""));
+    assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 2);
+    assert!(!out["changes"].to_string().contains("AUD tag recorded"));
+
+    // The application's domain differs: PUT with the address, the rest unchanged.
+    t.cf.with(|s| s.apps.get_mut(&id).unwrap()["domain"] = json!("capture.old.example.com"));
+    let out = t.b.run("capture.check_access", json!({}));
+    assert_eq!(out["ok"], true, "{out}");
+    let put = call_body(&t, "PUT", &format!("/access/apps/{id}"));
+    assert_eq!(put.len(), 1);
+    assert_eq!(put[0]["domain"], "capture.example.com");
+    assert_eq!(put[0]["session_duration"], "720h");
+    assert_eq!(put[0]["policies"].as_array().unwrap().len(), 2);
+    assert!(put[0].get("aud").is_none() && put[0].get("id").is_none());
+    assert!(
+        out["changes"]
+            .to_string()
+            .contains("address set to capture.example.com")
+    );
+    t.cf.with(|s| assert_eq!(s.apps[&id]["domain"], "capture.example.com"));
+
+    // The application is gone: reported, then made again on request.
+    t.cf.with(|s| s.apps.clear());
+    let out = t.b.run("capture.check_access", json!({}));
+    assert_eq!(out["ok"], false);
+    assert_eq!(out["app_missing"], true);
+    assert_eq!(
+        out["text"],
+        "The Access application for capture.example.com no longer exists at Cloudflare. Create it again?"
+    );
+    let out = t.b.run("capture.check_access", json!({"recreate": true}));
+    assert_eq!(out["ok"], true, "{out}");
+    let new_id =
+        t.cf.with(|s| s.apps.keys().next().cloned())
+            .unwrap()
+            .unwrap();
+    assert_ne!(new_id, id);
+    assert!(config().contains(&format!("access_aud = \"aud-{new_id}\"")));
+    assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 3);
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["setup"]["complete"], true);
+
+    // Before setup there is nothing to check.
+    let mut fresh = setup_book();
+    check(&mut fresh);
+    assert_eq!(
+        fresh.b.err("capture.check_access", json!({})).code(),
+        "not_set_up"
+    );
 }

@@ -237,7 +237,28 @@ pub fn is_access_login(r: &Response) -> bool {
                 .iter()
                 .find(|b| !b.is_ascii_whitespace())
                 .is_some_and(|b| *b == b'<'))
-        || (r.status == 401 && error_code(r) == "not_signed_in")
+}
+
+/// The capture server refused the Cloudflare sign-in (mobile-capture.md revision
+/// 8): a 401 `access_refused` or `access_missing`, or the older `not_signed_in`.
+/// Signing in again cannot help (Cloudflare already has a session); the server's
+/// settings need fixing, so this returns the message to show instead of **Sign in**.
+pub fn access_refused(r: &Response) -> Option<String> {
+    if r.status != 401 {
+        return None;
+    }
+    match error_code(r).as_str() {
+        "access_refused" | "access_missing" => {
+            let m = server_message(r);
+            Some(if m.trim().is_empty() {
+                msg::ACCESS_REFUSED.to_owned()
+            } else {
+                m
+            })
+        }
+        "not_signed_in" => Some(msg::ACCESS_REFUSED.to_owned()),
+        _ => None,
+    }
 }
 
 /// How an answer to an outbox request is treated. Only `not_paired` ends the
@@ -248,6 +269,9 @@ pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
             message: msg::SIGN_IN_AGAIN.into(),
         });
     }
+    if let Some(message) = access_refused(r) {
+        return Err(Outcome::Retry { message });
+    }
     match r.status {
         200 | 201 => Ok(r.body.clone()),
         0 => Err(Outcome::Retry {
@@ -255,7 +279,7 @@ pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
         }),
         401 if error_code(r) == "not_paired" => Err(Outcome::Unpaired),
         401 => Err(Outcome::Retry {
-            message: "Not signed in — reload the page to sign in again".into(),
+            message: msg::ACCESS_REFUSED.into(),
         }),
         400 | 404 | 409 | 413 | 415 | 422 => Err(Outcome::Refused {
             message: server_message(r),
@@ -476,6 +500,9 @@ impl<P: Platform> CaptureApp<P> {
                 } else if is_access_login(&r) {
                     self.signin = true;
                     self.pair_error = Some(msg::SIGN_IN_AGAIN.into());
+                } else if let Some(m) = access_refused(&r) {
+                    // The server's settings, not the sign-in (revision 8).
+                    self.pair_error = Some(m);
                 } else if r.status == 0 {
                     self.pair_error = Some("No connection. Try again when online.".into());
                 } else {
@@ -588,6 +615,8 @@ impl<P: Platform> CaptureApp<P> {
             self.forget_pairing();
         } else if is_access_login(r) {
             self.signin = true;
+        } else if let Some(m) = access_refused(r) {
+            self.banner = Some((true, m));
         }
     }
 
@@ -2164,10 +2193,6 @@ mod tests {
                 200,
                 "<!DOCTYPE html><html><title>Sign in ・ Cloudflare Access</title>",
             ),
-            (
-                401,
-                r#"{"error":{"code":"not_signed_in","message":"Not signed in"}}"#,
-            ),
         ] {
             let mut app = paired_app(true);
             let id = lists_request(&app);
@@ -2244,6 +2269,76 @@ mod tests {
             assert_eq!(app.p.starts, 1, "navigate to start called once");
             assert!(app.token.is_some(), "token kept");
         });
+    }
+
+    /// mobile-capture.md revision 8, test 57: `access_refused` while pairing shows
+    /// the server's message and no **Sign in** button, and does not set the sign-in
+    /// state; a 302 still shows **Sign in** (AT48 above). The outbox and a paired
+    /// phone's refresh say the same and keep the pairing.
+    #[test]
+    fn at57_refused_sign_in_is_explained_without_sign_in() {
+        let refused = format!(
+            r#"{{"error":{{"code":"access_refused","message":"{}"}}}}"#,
+            msg::ACCESS_REFUSED
+        );
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            ..Fake::default()
+        });
+        app.tick();
+        assert_eq!(app.screen, Screen::Pair);
+        app.pair_code = "ABCD2345".into();
+        app.device_name = "Phone".into();
+        app.send_pair();
+        let (id, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!(req.path, "/api/v1/pair");
+        reply(&mut app, id, 401, &refused);
+        app.tick();
+        assert!(!app.signin, "no sign-in state");
+        assert_eq!(app.pair_error.as_deref(), Some(msg::ACCESS_REFUSED));
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::ACCESS_REFUSED).is_some());
+        assert!(h.query_by_label("Sign in").is_none(), "no Sign in button");
+        assert!(h.query_by_label(msg::SIGN_IN_AGAIN).is_none());
+
+        // The outbox and the paired phone: the same words, the token kept.
+        for code in ["access_refused", "access_missing", "not_signed_in"] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"x"}}}}"#);
+            let want = if code == "not_signed_in" {
+                msg::ACCESS_REFUSED
+            } else {
+                "x"
+            };
+            assert_eq!(
+                classify(&Response {
+                    status: 401,
+                    body: body.clone().into_bytes(),
+                }),
+                Err(Outcome::Retry {
+                    message: want.into()
+                }),
+                "{code}"
+            );
+            let mut app = paired_app(true);
+            let id = lists_request(&app);
+            reply(&mut app, id, 401, &body);
+            app.tick();
+            assert!(app.token.is_some(), "{code}: pairing kept");
+            assert!(!app.signin, "{code}: no Sign in");
+            assert_eq!(app.banner, Some((true, want.to_owned())), "{code}");
+        }
+        // Any other 401 no longer says "reload the page".
+        assert_eq!(
+            classify(&Response {
+                status: 401,
+                body: Vec::new(),
+            }),
+            Err(Outcome::Retry {
+                message: msg::ACCESS_REFUSED.into()
+            })
+        );
     }
 
     fn pair_reply(app: &mut CaptureApp<Fake>) {

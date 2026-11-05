@@ -203,8 +203,20 @@ fn read_body(req: &mut tiny_http::Request, limit: usize) -> Result<Vec<u8>, Repl
     Ok(body)
 }
 
-fn not_signed_in() -> Reply {
-    error(401, "not_signed_in", msg::NOT_SIGNED_IN)
+/// A sent Access token failed the check (mobile-capture.md revision 8).
+fn access_refused() -> Reply {
+    error(401, "access_refused", msg::ACCESS_REFUSED)
+}
+
+/// Log why Access refused a request and keep it for `desktop/status`.
+fn refuse(state: &State, reason: &str, now: i64) {
+    (state.log)(reason);
+    if let Ok(mut p) = state.access_problem.lock() {
+        *p = Some(api::AccessProblem {
+            reason: reason.to_owned(),
+            at: now,
+        });
+    }
 }
 
 /// Answer one request.
@@ -311,25 +323,43 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
             Some(t) => match v.verify(&t, now) {
                 Ok(id) => Some(id),
                 Err(e) => {
-                    (state.log)(&e.describe());
+                    refuse(state, &e.describe(), now);
                     fail(state);
-                    return not_signed_in();
+                    return access_refused();
                 }
             },
             None if r.service_allowed() => None,
             None => {
+                refuse(
+                    state,
+                    &format!(
+                        "request without a Cloudflare Access token on {} \u{2014} is this address behind Access?",
+                        r.template()
+                    ),
+                    now,
+                );
                 fail(state);
-                return not_signed_in();
+                return error(401, "access_missing", msg::ACCESS_REFUSED);
             }
         };
         if let Some(Identity::Service(client_id)) = &identity {
             let expected = state.config.access_service_client_id.trim();
             let known = expected.is_empty() || expected == client_id;
             if !r.service_allowed() || !known {
-                (state.log)("a service token identity was refused for this address");
+                refuse(
+                    state,
+                    "a service token identity was refused for this address",
+                    now,
+                );
                 fail(state);
-                return not_signed_in();
+                return access_refused();
             }
+        }
+        // A token passed the check: the settings work again (revision 8).
+        if identity.is_some()
+            && let Ok(mut p) = state.access_problem.lock()
+        {
+            *p = None;
         }
     }
     if *r == Route::Health {
@@ -844,6 +874,7 @@ fn desktop_status(state: &State) -> Reply {
             waiting,
             last_activity: tryr!(state, s.last_activity()),
             version: crate::VERSION.to_owned(),
+            access_problem: state.access_problem.lock().ok().and_then(|p| p.clone()),
         },
     )
 }

@@ -160,6 +160,7 @@ pub type CommandResult<T> = Result<T, CommandError>;
 /// (expenses.md). Phone capture's server token and pairing codes stay local
 /// (mobile-capture.md).
 pub const NOT_OVER_MCP: &[&str] = &[
+    "capture.check_access",
     "capture.forget_cloudflare_token",
     "capture.pair_code",
     "capture.set_server",

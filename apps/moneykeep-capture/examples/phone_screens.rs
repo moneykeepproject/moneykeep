@@ -1,5 +1,6 @@
-//! Renders the phone app's home screen, expense form, amount keypad and calendar in
-//! light and dark into PNG files for review (ui-slint.md revision 2, Tests). Run under a display (or Xvfb)
+//! Renders the phone app's home screen, expense form, amount keypad, calendar and
+//! Pair screen in light and dark into PNG files for review (ui-slint.md revision 2,
+//! Tests). Run under a display (or Xvfb)
 //! with `SLINT_BACKEND=winit-software cargo run -p moneykeep-capture --example
 //! phone_screens -- <dir>`. A paired phone with a few published lists; no network.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::indexing_slicing)]
@@ -94,6 +95,16 @@ fn app() -> CaptureApp<Review> {
     a
 }
 
+/// A phone that has not been paired yet (the Pair screen).
+fn unpaired() -> CaptureApp<Review> {
+    let mut a = CaptureApp::new(Review {
+        store: Mem::default(),
+        loaded: Some(Vec::new()),
+    });
+    a.tick();
+    a
+}
+
 fn save_png(path: &std::path::Path, buf: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) {
     let file = std::fs::File::create(path).unwrap();
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), buf.width(), buf.height());
@@ -144,6 +155,31 @@ fn main() {
             v.show().unwrap();
             views.push((v, out.join(format!("phone7-{shot}-{word}.png"))));
         }
+    }
+    // Revision 8, test 59: the Pair screen with both fields filled and no field
+    // focused, light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        let v = PhoneView::new(unpaired()).unwrap();
+        v.window().set_theme_choice(theme);
+        v.window()
+            .window()
+            .set_size(slint::LogicalSize::new(390.0, 844.0));
+        v.act("Pairing code", 1, "ABCD2345");
+        v.act("Name for this phone", 1, "Owner's phone");
+        v.show().unwrap();
+        views.push((v, out.join(format!("phone8-pair-{word}.png"))));
+        // The form: Merchant and Purpose filled, nothing focused, Save for later
+        // in the bottom bar.
+        let v = PhoneView::new(app()).unwrap();
+        v.window().set_theme_choice(theme);
+        v.window()
+            .window()
+            .set_size(slint::LogicalSize::new(390.0, 844.0));
+        v.act("tile:Enter expense", 0, "");
+        v.act("Merchant", 1, "Corner Hardware");
+        v.act("Purpose (optional)", 1, "Shelf brackets");
+        v.show().unwrap();
+        views.push((v, out.join(format!("phone8-form-{word}.png"))));
     }
     slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {

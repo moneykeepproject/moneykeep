@@ -21,7 +21,8 @@ pub trait CertsSource: Send + Sync {
     fn fetch(&self) -> Result<Vec<u8>, String>;
 }
 
-/// Why a token was refused (never shown to the caller beyond "Not signed in").
+/// Why a token was refused (the caller only learns that it was refused,
+/// mobile-capture.md revision 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JwtError {
     Malformed,
@@ -29,7 +30,12 @@ pub enum JwtError {
     UnknownKey,
     Signature,
     Issuer,
-    Audience,
+    /// The token's `aud` does not contain the configured AUD tag: what was expected
+    /// and what the token carried (AUD tags are identifiers, not secrets; revision 8).
+    Audience {
+        expected: String,
+        got: Vec<String>,
+    },
     /// Expired or not yet valid beyond the leeway (often a wrong clock).
     Time,
     /// Neither a person's email nor a service token's Client ID.
@@ -46,7 +52,19 @@ impl JwtError {
             Self::UnknownKey => "access token signed by an unknown key".into(),
             Self::Signature => "access token signature invalid".into(),
             Self::Issuer => "access token issuer mismatch".into(),
-            Self::Audience => "access token audience mismatch".into(),
+            Self::Audience { expected, got } => {
+                let got = if got.is_empty() {
+                    "none".to_owned()
+                } else {
+                    got.join(", ")
+                };
+                let expected = if expected.is_empty() {
+                    "(access_aud is empty)"
+                } else {
+                    expected.as_str()
+                };
+                format!("access token audience mismatch: expected {expected}, got {got}")
+            }
             Self::Time => format!(
                 "access token outside its validity time (beyond {JWT_LEEWAY_SECS} s leeway) - check this computer's clock"
             ),
@@ -138,6 +156,15 @@ impl std::fmt::Debug for Verifier {
             .field("issuer", &self.issuer)
             .finish_non_exhaustive()
     }
+}
+
+/// An identifier from a token, fit for a log line: printable ASCII only, at most
+/// 80 characters (a signed token is still the sender's text).
+fn log_safe(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(80)
+        .collect()
 }
 
 fn b64(s: &str) -> Result<Vec<u8>, JwtError> {
@@ -239,7 +266,15 @@ impl Verifier {
             None => false,
         };
         if !aud_ok || self.aud.is_empty() {
-            return Err(JwtError::Audience);
+            let got = match claims.aud {
+                Some(Aud::One(a)) => vec![a],
+                Some(Aud::Many(v)) => v,
+                None => Vec::new(),
+            };
+            return Err(JwtError::Audience {
+                expected: self.aud.clone(),
+                got: got.iter().take(4).map(|a| log_safe(a)).collect(),
+            });
         }
         let exp = claims.exp.ok_or(JwtError::Time)?;
         if now > exp + JWT_LEEWAY_SECS {

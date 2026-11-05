@@ -368,6 +368,28 @@ impl CaptureHost for SystemHost {
         Ok(actions(&report))
     }
 
+    fn set_access_aud(
+        &self,
+        aud: &str,
+        update: &UpdateRequest,
+    ) -> Result<(bool, Vec<String>), String> {
+        // mobile-capture.md revision 8: the server's own `set-aud` rewrites only
+        // `access_aud`, and says whether anything changed; only then is the server
+        // restarted (Update server's path, which reads server.toml at start).
+        let d = self.active_dir()?.display().to_string();
+        let out = self.output(&["set-aud", "--data", &d, "--aud", aud])?;
+        let changed = serde_json::from_str::<Value>(out.trim())
+            .ok()
+            .and_then(|v| v.get("changed").and_then(Value::as_bool))
+            .ok_or("moneykeep-server did not say whether server.toml changed")?;
+        if !changed {
+            return Ok((false, Vec::new()));
+        }
+        let mut done = vec![format!("server.toml access_aud set to {aud}")];
+        done.extend(self.update_server(update)?);
+        Ok((true, done))
+    }
+
     fn start_server(&self) -> Result<(), String> {
         let dir = self.active_dir()?.to_path_buf();
         self.apply(&json!({"data_dir": dir, "start_server": true}))

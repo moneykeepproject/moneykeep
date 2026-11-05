@@ -239,3 +239,48 @@ spending by category) at its minimum size, at a medium size and at the narrow la
 shows every legend entry fully inside the block's bounds (no clipping) and a drawing
 area at least two text lines tall; making the block one row taller makes the drawing
 area taller and keeps the legend inside.
+
+## Revision 5 (2026-11-04) — clickable chart data (owner request)
+
+Owner request: on dashboard charts, clicking the data goes to the matching account,
+category or report. Until now a click anywhere on a Chart block opened the matching
+report.
+
+**What each piece of a chart opens** (the period is the block's period unless the
+piece is itself a period):
+
+| Chart kind | Click on | Opens |
+|---|---|---|
+| Spending by category | a category's bar | that category's register, date range = the block's period |
+| Income vs expenses | a month's income bar / expense bar | Income & expenses report for that month (expanded to its categories) |
+| Net worth over time | a point (month) | Net worth report as of that month's end |
+| Account balance over time | a point | the account's register, scrolled to and selecting the last transaction on or before that date |
+| Budget vs actual | a category's bar (budget or actual) | that category's register for the period; the budget figure's bar opens the Budget screen at that category when the budgets module is on |
+| Portfolio value | a point | Holdings report as of that date |
+| any | a legend entry | the same as clicking that series (a category → its register for the period; Income / Expenses → the Income & expenses report for the period) |
+| any | the title or empty chart area | the matching report with the block's period (as before) |
+
+Pieces that stand for "Other" (a grouped remainder) open the report for the period
+instead of a register. Reports-screen charts follow the same table.
+
+**How it looks and works**
+
+- Pointer over a clickable piece: the pointer becomes a hand, the piece is highlighted
+  (slightly lighter fill or a ring on a point), and a tooltip shows its label and
+  value ("Groceries — $412.50, Oct 2026"). Points on line charts have a hit area at
+  least 24 × 24 px (WCAG 2.5.8) even though they are drawn smaller.
+- One click opens it (no double-click), as everywhere else (app-desktop rev 32).
+  In **Edit layout** mode nothing in a block opens; clicks select or drag the block.
+- **Keyboard and screen readers:** Tab reaches the chart, then arrow keys move between
+  its pieces in reading order (left to right, then the legend); each piece has an
+  accessible name with its label and value and the role of a link; Enter or Space
+  opens it. The chart's overall description stays as now.
+- The phone and browser layouts get the same: tap opens; the tooltip shows on long
+  press.
+- Back (Alt+Left / the back button) returns to the dashboard.
+
+Tests 21–24: clicking a category bar in a spending-by-category block opens that
+category's register filtered to the block's period; clicking an income-vs-expenses
+month bar opens Income & expenses for that month; keyboard: Tab to the chart, Right
+arrow twice, Enter opens the third piece's target, and each piece exposes an accessible
+name with its value; in edit mode a click on a bar opens nothing.

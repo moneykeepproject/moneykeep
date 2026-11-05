@@ -1,5 +1,6 @@
-//! The phone screens (mobile-capture.md "WASM client"): Pair, Home (Take photo,
-//! Choose photos, Enter expense, Outbox, Sent) and the expense form. Everything the
+//! The phone screens (mobile-capture.md "WASM client"): Pair, then three tabs
+//! (revision 9): Expense (a new expense: the form), Outbox and Sent, with an item
+//! opened from a list on its own screen. Everything the
 //! browser does (requests, IndexedDB, the file input and the canvas) sits behind
 //! [`Platform`], so these screens build and run natively too.
 
@@ -124,17 +125,25 @@ enum Pending {
     DeleteSent(String),
 }
 
+/// The screens. Once paired, the app is three tabs (mobile-capture.md revision 9):
+/// Expense (a new expense), Outbox and Sent; an item opened from the Outbox or Sent
+/// list is shown on `Edit`, which returns to its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Loading,
     Pair,
-    Home,
-    Form,
-    /// The outbox list, opened from its tile (revision 5).
+    /// The Expense tab: the new-expense form.
+    Expense,
+    /// The Outbox tab.
     Outbox,
-    /// The sent list, opened from its tile.
+    /// The Sent tab.
     Sent,
+    /// An outbox item or a sent expense opened for changes.
+    Edit,
 }
+
+/// How long the "Sent" / "Saved for later" confirmation shows.
+const NOTICE_MS: i64 = 3_000;
 
 #[derive(Debug, Clone, Default)]
 struct Form {
@@ -200,6 +209,15 @@ pub struct CaptureApp<P: Platform> {
     sheet: Option<Sheet>,
     /// "Discard this expense?" is asked.
     discard: bool,
+    /// The Expense tab's unfinished new expense while another screen shows
+    /// (revision 9: switching tabs keeps it).
+    draft: Option<Form>,
+    /// The tab an opened item returns to.
+    edit_from: Screen,
+    /// "Sent" / "Saved for later" above the action row, until this time (ms).
+    notice: Option<(&'static str, i64)>,
+    /// "Clear this expense?" is asked.
+    clear_ask: bool,
 }
 
 impl<P: Platform> std::fmt::Debug for CaptureApp<P> {
@@ -316,6 +334,10 @@ impl<P: Platform> CaptureApp<P> {
             about: false,
             sheet: None,
             discard: false,
+            draft: None,
+            edit_from: Screen::Outbox,
+            notice: None,
+            clear_ask: false,
         }
     }
 
@@ -396,11 +418,11 @@ impl<P: Platform> CaptureApp<P> {
                         self.send_pair();
                     }
                 }
-                self.screen = if self.token.is_some() {
-                    Screen::Home
+                if self.token.is_some() {
+                    self.go_tab(Screen::Expense);
                 } else {
-                    Screen::Pair
-                };
+                    self.screen = Screen::Pair;
+                }
                 self.refresh();
                 self.last_refresh_ms = now;
             } else {
@@ -589,7 +611,7 @@ impl<P: Platform> CaptureApp<P> {
                 self.outbox.paired();
                 self.banner = None;
                 self.signin = false;
-                self.screen = Screen::Home;
+                self.go_tab(Screen::Expense);
                 self.refresh();
             }
             Err(_) => self.pair_error = Some(msg::PAIRING_NOT_SAVED.into()),
@@ -605,7 +627,12 @@ impl<P: Platform> CaptureApp<P> {
         self.outbox.unpaired = true;
         self.pair_reason = Some(msg::WAS_DISCONNECTED);
         self.banner = Some((true, msg::DISCONNECTED.into()));
-        if self.screen != Screen::Form {
+        // An expense being entered stays on screen (it can still be saved for
+        // later); otherwise the Pair screen shows.
+        let entering = self.screen == Screen::Edit
+            || (self.screen == Screen::Expense
+                && self.form.as_ref().is_some_and(Self::form_changed));
+        if !entering {
             self.screen = Screen::Pair;
         }
     }
@@ -621,9 +648,11 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn add_photo(&mut self, ph: PickedPhoto) {
-        let form = match &mut self.form {
-            Some(f) => f,
-            None => return,
+        // The form shown, or the Expense tab's kept one (a tab was switched while
+        // the picker was open).
+        let form = match (&mut self.form, &mut self.draft) {
+            (Some(f), _) | (None, Some(f)) => f,
+            (None, None) => return,
         };
         if form.photos.len() >= MAX_PHOTOS {
             form.error = Some(format!("An expense can have at most {MAX_PHOTOS} photos."));
@@ -640,13 +669,20 @@ impl<P: Platform> CaptureApp<P> {
         });
     }
 
-    /// Show `f` on the form screen; leaving it with changes asks first.
+    /// Show `f` (an outbox item or a sent expense) for changes; leaving it with
+    /// changes asks first, and it returns to the tab it was opened from.
     fn open_form(&mut self, mut f: Form) {
         f.baseline = Some((Self::fields_of(&f), f.photos.len()));
+        if self.screen == Screen::Expense {
+            self.draft = self.form.take();
+        }
+        if matches!(self.screen, Screen::Outbox | Screen::Sent) {
+            self.edit_from = self.screen;
+        }
         self.form = Some(f);
         self.sheet = None;
         self.discard = false;
-        self.screen = Screen::Form;
+        self.screen = Screen::Edit;
     }
 
     /// Whether the form differs from what it held when it opened.
@@ -654,27 +690,54 @@ impl<P: Platform> CaptureApp<P> {
         f.baseline.as_ref() != Some(&(Self::fields_of(f), f.photos.len()))
     }
 
-    /// The top bar's back arrow (or leaving the form otherwise): asks first when
-    /// the form has changes.
+    /// The top bar's back arrow (only on an opened item): asks first when it has
+    /// changes.
     fn back(&mut self) {
-        match self.screen {
-            Screen::Form => {
-                if self.form.as_ref().is_some_and(Self::form_changed) {
-                    self.discard = true;
-                } else {
-                    self.close_form();
-                }
+        if self.screen == Screen::Edit {
+            if self.form.as_ref().is_some_and(Self::form_changed) {
+                self.discard = true;
+            } else {
+                self.close_edit();
             }
-            Screen::Outbox | Screen::Sent => self.screen = Screen::Home,
-            _ => {}
         }
     }
 
-    fn close_form(&mut self) {
+    /// Leave an opened item for the tab it came from.
+    fn close_edit(&mut self) {
         self.form = None;
         self.sheet = None;
         self.discard = false;
-        self.screen = Screen::Home;
+        self.screen = self.edit_from;
+    }
+
+    /// A new expense with today's date (its baseline set, so changes show).
+    fn fresh_form(&mut self) -> Form {
+        let mut f = self.new_form();
+        f.baseline = Some((Self::fields_of(&f), 0));
+        f
+    }
+
+    /// Show a tab. Leaving the Expense tab keeps its unfinished expense as it is;
+    /// coming back shows it again (a new one when it was left untouched, so its
+    /// date is today's).
+    fn go_tab(&mut self, tab: Screen) {
+        if self.screen == tab {
+            return;
+        }
+        match self.screen {
+            Screen::Expense => self.draft = self.form.take(),
+            Screen::Edit => self.form = None,
+            _ => {}
+        }
+        self.sheet = None;
+        self.discard = false;
+        self.clear_ask = false;
+        self.screen = tab;
+        if tab == Screen::Expense {
+            let kept = self.draft.take().filter(Self::form_changed);
+            let f = kept.unwrap_or_else(|| self.fresh_form());
+            self.form = Some(f);
+        }
     }
 
     fn new_form(&mut self) -> Form {
@@ -799,7 +862,16 @@ impl<P: Platform> CaptureApp<P> {
         self.outbox.put(item, store);
         self.sheet = None;
         self.discard = false;
-        self.screen = Screen::Home;
+        if self.screen == Screen::Edit {
+            self.close_edit();
+        } else if self.token.is_none() {
+            self.screen = Screen::Pair;
+        } else {
+            // The Expense tab starts a new expense and confirms (revision 9).
+            self.form = Some(self.fresh_form());
+            let word = if send { "Sent" } else { "Saved for later" };
+            self.notice = Some((word, self.p.now_ms() + NOTICE_MS));
+        }
     }
 
     /// A photo's thumbnail as a picture (cached by `key`).
@@ -861,13 +933,92 @@ impl<P: Platform> CaptureApp<P> {
         match self.screen {
             Screen::Loading => ui.label("Loading…"),
             Screen::Pair => self.pair_screen(ui),
-            Screen::Home => self.home(ui),
-            Screen::Form => self.form_screen(ui),
+            Screen::Expense => {
+                self.install_hint(ui, false);
+                self.form_screen(ui);
+            }
+            Screen::Edit => self.form_screen(ui),
             Screen::Outbox => self.outbox_screen(ui),
             Screen::Sent => self.sent_screen(ui),
         }
+        self.tab_bar(ui);
         self.about_dialog(ui);
         self.discard_dialog(ui);
+        self.clear_dialog(ui);
+    }
+
+    /// The bottom tab bar, once paired, on the three tabs (revision 9): Expense,
+    /// Outbox (with the count of items waiting) and Sent.
+    fn tab_bar(&mut self, ui: &mut Ui) {
+        if self.token.is_none()
+            || !matches!(self.screen, Screen::Expense | Screen::Outbox | Screen::Sent)
+        {
+            return;
+        }
+        let waiting = self.outbox.items.len();
+        let tabs = [
+            (Screen::Expense, "Expense", "receipt-pencil", 0),
+            (Screen::Outbox, "Outbox", "outbox", waiting),
+            (Screen::Sent, "Sent", "sent", 0),
+        ];
+        let mut chosen = None;
+        ui.tab_bar(|ui| {
+            for (screen, text, icon, count) in tabs {
+                let mut name = text.to_owned();
+                if count > 0 {
+                    name.push_str(&format!(", {count} waiting"));
+                }
+                if screen == self.screen {
+                    name.push_str(", selected");
+                }
+                ui.next().id(format!("tab:{text}"));
+                let item = UiItem {
+                    kind: Kind::BottomTab,
+                    text: text.to_owned(),
+                    label: name,
+                    icon: icon.to_owned(),
+                    checked: screen == self.screen,
+                    number: i32::try_from(count).unwrap_or(i32::MAX),
+                    ..UiItem::default()
+                };
+                if ui.item(item, true).clicked() {
+                    chosen = Some(screen);
+                }
+            }
+        });
+        if let Some(tab) = chosen {
+            self.go_tab(tab);
+        }
+    }
+
+    /// "Clear this expense?" from the menu on the Expense tab.
+    fn clear_dialog(&mut self, ui: &mut Ui) {
+        if !self.clear_ask {
+            return;
+        }
+        let mut keep = ui.dialog_closed("clear");
+        let mut clear = false;
+        ui.dialog("clear", "Clear this expense?", 360, |ui| {
+            ui.close_label("Keep");
+            ui.label("What you entered is removed and a new expense starts.");
+            ui.actions(|ui| {
+                if ui.button("Clear").clicked() {
+                    clear = true;
+                }
+                if ui.primary("Keep").clicked() {
+                    keep = true;
+                }
+            });
+        });
+        if clear {
+            self.clear_ask = false;
+            self.sheet = None;
+            if self.screen == Screen::Expense {
+                self.form = Some(self.fresh_form());
+            }
+        } else if keep {
+            self.clear_ask = false;
+        }
     }
 
     /// The status light: offline, waiting to send, or connected.
@@ -888,17 +1039,26 @@ impl<P: Platform> CaptureApp<P> {
     /// screen title, the status light and the menu.
     fn top_bar(&mut self, ui: &mut Ui) {
         let title = match self.screen {
-            Screen::Form if self.form.as_ref().is_some_and(|f| f.server_id.is_some()) => {
+            Screen::Edit if self.form.as_ref().is_some_and(|f| f.server_id.is_some()) => {
                 "Change expense"
             }
-            Screen::Form => "Expense",
+            Screen::Edit | Screen::Expense => "Expense",
             Screen::Outbox => "Outbox",
             Screen::Sent => "Sent",
             _ => "MoneyKeep capture",
         };
-        let back = matches!(self.screen, Screen::Form | Screen::Outbox | Screen::Sent);
+        // Only an opened item has the back arrow; the tabs have none.
+        let back = self.screen == Screen::Edit;
         let paired = self.token.is_some() && self.screen != Screen::Pair;
         let (state, name) = self.status();
+        // Clear, on the Expense tab when the form has anything in it (revision 9).
+        let clearable =
+            self.screen == Screen::Expense && self.form.as_ref().is_some_and(Self::form_changed);
+        let mut entries = Vec::new();
+        if clearable {
+            entries.push("Clear".to_owned());
+        }
+        entries.extend(["Refresh", "About this phone", "Sign out"].map(str::to_owned));
         let mut go_back = false;
         let mut chosen = None;
         ui.toolbar(|ui| {
@@ -928,28 +1088,28 @@ impl<P: Platform> CaptureApp<P> {
             if paired {
                 // A 48 px tap target.
                 ui.icon("list").named("Menu").tip("Menu").width(48);
-                let entries = [
-                    "Refresh".to_owned(),
-                    "About this phone".to_owned(),
-                    "Sign out".to_owned(),
-                ];
-                chosen = ui.menu("", &entries).chosen;
+                chosen = ui
+                    .menu("", &entries)
+                    .chosen
+                    .and_then(|i| entries.get(i).cloned());
             }
         });
         if go_back {
             self.back();
         }
-        match chosen {
-            Some(0) => {
+        match chosen.as_deref() {
+            Some("Clear") => self.clear_ask = true,
+            Some("Refresh") => {
                 self.outbox.retry_now();
                 self.refresh();
             }
-            Some(1) => self.about = true,
-            Some(2) => {
+            Some("About this phone") => self.about = true,
+            Some("Sign out") => {
                 self.p.storage().delete(TOKEN_KEY);
                 self.token = None;
                 self.pair_reason = None;
                 self.form = None;
+                self.draft = None;
                 self.sheet = None;
                 self.screen = Screen::Pair;
             }
@@ -977,7 +1137,7 @@ impl<P: Platform> CaptureApp<P> {
             });
         });
         if discard {
-            self.close_form();
+            self.close_edit();
         } else if keep {
             self.discard = false;
         }
@@ -1004,6 +1164,9 @@ impl<P: Platform> CaptureApp<P> {
         if install.ios && !install.installed {
             ui.label(msg::IOS_INSTALL_FIRST);
         }
+        // The browser's install offer shows here too: on a first visit the phone
+        // is not paired yet (revision 9).
+        self.install_hint(ui, true);
         if self.saving.is_some() {
             ui.label("Saving the pairing…");
             return;
@@ -1042,10 +1205,13 @@ impl<P: Platform> CaptureApp<P> {
         });
     }
 
-    /// The Install hint, once, until dismissed (revision 3).
-    fn install_hint(&mut self, ui: &mut Ui) {
+    /// The Install hint, once, until dismissed (revision 3); `offer_only`: only the
+    /// browser's offer (**Install app**), not the iPhone note (the Pair screen has
+    /// its own).
+    fn install_hint(&mut self, ui: &mut Ui, offer_only: bool) {
         let install = self.p.install();
-        if install.installed || self.hint_dismissed || !(install.can_prompt || install.ios) {
+        let ios = install.ios && !offer_only;
+        if install.installed || self.hint_dismissed || !(install.can_prompt || ios) {
             return;
         }
         ui.card("", |ui| {
@@ -1086,77 +1252,6 @@ impl<P: Platform> CaptureApp<P> {
             Some("application/json"),
             Pending::Pair,
         );
-    }
-
-    fn home(&mut self, ui: &mut Ui) {
-        // The title and the menu are in the top bar (revision 7).
-        self.install_hint(ui);
-        if !self.lists.book_name.is_empty() {
-            ui.secondary(self.lists.book_name.clone());
-        }
-        // The actions as tiles (revision 5).
-        let waiting = self.outbox.items.len();
-        let outbox_name = if waiting == 0 {
-            "Outbox".to_owned()
-        } else {
-            format!("Outbox, {waiting} waiting")
-        };
-        let tiles = [
-            ("sym-camera", "Take photo", "Take photo".to_owned(), true, 0),
-            (
-                "gallery",
-                "Choose photos",
-                "Choose photos".to_owned(),
-                true,
-                0,
-            ),
-            (
-                "receipt-pencil",
-                "Enter expense",
-                "Enter expense".to_owned(),
-                true,
-                0,
-            ),
-            ("outbox", "Outbox", outbox_name, false, waiting),
-            ("sent", "Sent", "Sent".to_owned(), false, 0),
-        ];
-        let mut tapped = None;
-        ui.tiles("Actions", |ui| {
-            for (i, (icon, label, name, accent, badge)) in tiles.iter().enumerate() {
-                let item = UiItem {
-                    kind: Kind::ActionTile,
-                    text: (*label).to_owned(),
-                    label: name.clone(),
-                    icon: (*icon).to_owned(),
-                    color: Some(if *accent { ACCENT } else { NEUTRAL }),
-                    number: i32::try_from(*badge).unwrap_or(i32::MAX),
-                    ..UiItem::default()
-                };
-                ui.next().id(format!("tile:{label}"));
-                if ui.item(item, true).clicked() {
-                    tapped = Some(i);
-                }
-            }
-        });
-        match tapped {
-            Some(0) => {
-                let f = self.new_form();
-                self.open_form(f);
-                self.p.pick_photos(true);
-            }
-            Some(1) => {
-                let f = self.new_form();
-                self.open_form(f);
-                self.p.pick_photos(false);
-            }
-            Some(2) => {
-                let f = self.new_form();
-                self.open_form(f);
-            }
-            Some(3) => self.screen = Screen::Outbox,
-            Some(4) => self.screen = Screen::Sent,
-            _ => {}
-        }
     }
 
     /// About: storage, installation, and the toolkit's notice (AboutSlint).
@@ -1300,9 +1395,13 @@ impl<P: Platform> CaptureApp<P> {
     /// The expense form (revision 7): the Amount card, Date, Merchant, the pickers,
     /// Purpose, the receipt photos; Send and Save for later in the bottom bar.
     fn form_screen(&mut self, ui: &mut Ui) {
-        let Some(mut f) = self.form.take() else {
-            self.screen = Screen::Home;
-            return;
+        let mut f = match self.form.take() {
+            Some(f) => f,
+            None if self.screen == Screen::Expense => self.fresh_form(),
+            None => {
+                self.screen = self.edit_from;
+                return;
+            }
         };
         let lists = self.lists.clone();
         let today = api::parse_date(&self.p.today()).unwrap_or(0);
@@ -1456,9 +1555,22 @@ impl<P: Platform> CaptureApp<P> {
         if let Some(n) = open_photo {
             self.sheet = Some(Sheet::Photo(n));
         }
-        // The bottom bar: Send (full width) and Save for later.
+        // The action row: Send (wide) and Save for later, fixed above the tab bar,
+        // with the confirmation of the last one above it for a few seconds.
+        let now = self.p.now_ms();
+        if self.notice.is_some_and(|(_, until)| now >= until) {
+            self.notice = None;
+        }
+        let notice = self.notice.filter(|_| self.screen == Screen::Expense);
         let mut action = 0;
         ui.footer(|ui| {
+            if let Some((word, _)) = notice {
+                ui.row(|ui| {
+                    ui.next().grow().align(Align::Center);
+                    ui.bold();
+                    ui.label(word);
+                });
+            }
             ui.row(|ui| {
                 ui.next().grow();
                 if ui.primary("Send").clicked() {
@@ -1774,6 +1886,10 @@ impl<P: Platform> CaptureApp<P> {
                 self.about = false;
                 true
             }
+            _ if name == "escape" && self.clear_ask => {
+                self.clear_ask = false;
+                true
+            }
             _ => false,
         }
     }
@@ -1833,11 +1949,6 @@ impl<P: Platform + 'static> mk_views::phone::PageApp for CaptureApp<P> {
         format!("{:?}", self.screen)
     }
 }
-
-/// The capture actions' tile colour (white icons on it have a contrast above 4.5).
-const ACCENT: u32 = 0x1f_5f_bf;
-/// The other tiles' colour.
-const NEUTRAL: u32 = 0x5a_63_70;
 
 /// "2026-10-23 · Office Depot · 45.20 · 1 photo".
 fn summary(f: &ExpenseFields, photos: usize) -> String {
@@ -1925,6 +2036,8 @@ mod tests {
         sent: Vec<(u64, Request)>,
         answers: Vec<(u64, Response)>,
         next: u64,
+        /// Each new expense gets its own id.
+        ids: std::cell::Cell<u8>,
     }
 
     impl Platform for Fake {
@@ -1941,7 +2054,9 @@ mod tests {
             "Test phone".into()
         }
         fn random16(&self) -> [u8; 16] {
-            [3; 16]
+            let n = self.ids.get().wrapping_add(1);
+            self.ids.set(n);
+            [n; 16]
         }
         fn send(&mut self, req: Request) -> u64 {
             self.next += 1;
@@ -2042,7 +2157,7 @@ mod tests {
             &format!(r#"{{"device_id":"d","device_token":"{}"}}"#, "t".repeat(43)),
         );
         app.tick();
-        assert_eq!(app.screen, Screen::Home);
+        assert_eq!(app.screen, Screen::Expense);
         assert_eq!(app.p.store.0.get("token").map(String::len), Some(43));
         // An expense typed without a photo goes straight to POST /expenses.
         let mut f = app.new_form();
@@ -2153,7 +2268,7 @@ mod tests {
             ..Fake::default()
         });
         app.tick();
-        assert_eq!(app.screen, Screen::Home, "still paired");
+        assert_eq!(app.screen, Screen::Expense, "still paired");
         assert_eq!(app.token.as_deref(), Some(token.as_str()));
         assert!(
             !app.p.sent.iter().any(|(_, r)| r.path == "/api/v1/pair"),
@@ -2168,7 +2283,7 @@ mod tests {
             ..Fake::default()
         });
         app.tick();
-        assert_eq!(app.screen, Screen::Home);
+        assert_eq!(app.screen, Screen::Expense);
         app
     }
 
@@ -2200,7 +2315,7 @@ mod tests {
             app.tick();
             assert!(app.token.is_some(), "{status}: token kept");
             assert!(app.signin, "{status}: sign in again");
-            assert_eq!(app.screen, Screen::Home);
+            assert_eq!(app.screen, Screen::Expense);
             assert!(
                 app.lists.book_name.is_empty(),
                 "the HTML is not taken as lists"
@@ -2397,7 +2512,7 @@ mod tests {
         assert_eq!(app.screen, Screen::Pair, "not before the write completes");
         assert!(app.saving.is_some());
         app.tick();
-        assert_eq!(app.screen, Screen::Home);
+        assert_eq!(app.screen, Screen::Expense);
         assert!(app.p.marker);
         assert!(app.p.persist_asked >= 1);
         // A restart with the stored entries: still paired, persistence asked again.
@@ -2408,7 +2523,7 @@ mod tests {
             ..Fake::default()
         });
         again.tick();
-        assert_eq!(again.screen, Screen::Home);
+        assert_eq!(again.screen, Screen::Expense);
         assert_eq!(again.token.as_deref(), Some("k".repeat(43).as_str()));
         assert_eq!(again.p.persist_asked, 1);
         // Storage cleared by the browser: the Pair screen says so.
@@ -2433,10 +2548,11 @@ mod tests {
         let mut h = Phone::new(paired_app(true), 400.0, 800.0);
         h.run_steps(3);
         let menu = h.get_by_label("Menu").rect();
+        // Revision 9: the app opens on the Expense tab, whose title is "Expense".
         let title = h
-            .query_all_by_label_contains("MoneyKeep capture")
+            .query_all_by_label("Expense")
+            .find(|n| n.aid().starts_with("heading|"))
             .map(|n| n.rect())
-            .next()
             .unwrap();
         let light = h.get_by_label("Status: connected").rect();
         assert!(
@@ -2449,7 +2565,7 @@ mod tests {
         }
         assert!(menu.width() >= 48.0 && menu.height() >= 48.0, "{menu:?}");
         assert!(menu.max.y <= 56.0, "in the top bar");
-        // Home has no back arrow.
+        // The tabs have no back arrow.
         assert!(h.query_by_label("Back").is_none());
         h.get_by_label("Menu").click();
         h.run_steps(3);
@@ -2467,8 +2583,6 @@ mod tests {
     /// The paired app with the form open on a new expense.
     fn form_app() -> Phone {
         let mut h = Phone::new(paired_app(true), 390.0, 844.0);
-        h.run_steps(2);
-        h.get_by_label("Enter expense").click();
         h.run_steps(3);
         h
     }
@@ -2696,6 +2810,7 @@ mod tests {
                     "day|",
                     "thumb|",
                     "multiline|",
+                    "tab|",
                 ]
                 .iter()
                 .any(|p| aid.starts_with(p))
@@ -2723,8 +2838,9 @@ mod tests {
         t.len()
     }
 
-    /// Test 53: every tap target on Home, the form, the keypad and the calendar is
-    /// at least 48 px tall (calendar days at least 44 px), at 360 and 430 px wide.
+    /// Test 53: every tap target on the form (the Expense tab, with its tab bar),
+    /// the keypad and the calendar is at least 48 px tall (calendar days at least
+    /// 44 px), at 360 and 430 px wide; revision 9 has no separate home screen.
     #[test]
     fn at53_tap_targets() {
         for width in [360.0, 430.0] {
@@ -2734,9 +2850,6 @@ mod tests {
             )
             .unwrap();
             let mut h = Phone::new(app, width, 844.0);
-            h.run_steps(2);
-            check_targets(&h, "home", width);
-            h.get_by_label("Enter expense").click();
             h.run_steps(3);
             h.view().with_app(|a| {
                 if let Some(f) = a.form.as_mut() {
@@ -2778,116 +2891,341 @@ mod tests {
         }
     }
 
-    /// Test 54: the form's bottom bar shows Send and Save for later; Back with
-    /// changes asks "Discard this expense?"; Back with no changes returns Home.
+    /// Test 54 as revision 9 changes it: the action row (Send, wide, and Save for
+    /// later) sits directly above the tab bar; the tabs have no back arrow (Cancel
+    /// was the back arrow, which now only an opened item has, test 64); Save for
+    /// later saves a draft.
     #[test]
-    fn at54_bottom_bar_and_discard() {
+    fn at54_action_row_above_the_tab_bar() {
         let mut h = form_app();
         let send = h.get_by_label("Send").rect();
         let later = h.get_by_label("Save for later").rect();
-        assert!(
-            send.bottom() > 844.0 - 80.0,
-            "fixed to the bottom: {send:?}"
-        );
+        let tab = h.get_by_label("Expense, selected").rect();
         assert!((send.top() - later.top()).abs() < 1.0, "side by side");
         assert!(send.width() > later.width(), "Send takes the width");
         assert!(
-            h.query_by_label("Cancel").is_none(),
-            "Cancel is the back arrow"
+            send.bottom() <= tab.top(),
+            "above the tabs: {send:?} {tab:?}"
         );
-        // No changes: Back returns Home.
-        h.get_by_label("Back").click();
+        assert!(
+            tab.top() - send.bottom() < 24.0,
+            "directly above: {send:?} {tab:?}"
+        );
+        assert!(h.query_by_label("Cancel").is_none());
+        assert!(h.query_by_label("Back").is_none());
+        h.get_by_label("Save for later").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Take photo").is_some(), "home");
-        // Changes: Back asks.
-        h.get_by_label("Enter expense").click();
+        h.view().with_app(|a| {
+            assert_eq!(a.outbox.items.len(), 1);
+            assert_eq!(a.outbox.items[0].state, State::Draft);
+        });
+    }
+
+    /// The window's background colour and the top bar's and tab bar's (the
+    /// surface), as drawn: light theme.
+    const PAGE: u32 = 0xf4_f2_ef;
+    const SURFACE: u32 = 0xfd_fc_fa;
+
+    fn rgb(px: &mk_views::testing::Pixels, x: f32, y: f32) -> u32 {
+        px.at(x, y)
+    }
+
+    /// Test 60: at 390×844 and 412×915 the top bar spans the full window width and
+    /// the tab bar touches the bottom edge (no gap right or below), read from the
+    /// drawn pixels; turning to 844×390 and back lays out again with no gap.
+    #[test]
+    fn at60_the_app_fills_the_window() {
+        let check = |h: &Phone, w: f32, ht: f32| {
+            let px = h.pixels();
+            assert_eq!(
+                (px.width, px.height),
+                (w as u32, ht as u32),
+                "the drawing is the window's size"
+            );
+            // The top bar (surface colour) reaches the right edge; the tab bar the
+            // bottom edge and both corners.
+            for (x, y, what) in [
+                (2.0, 28.0, "top bar, left"),
+                (w - 2.0, 28.0, "top bar, right edge"),
+                (2.0, ht - 2.0, "tab bar, bottom left"),
+                (w - 2.0, ht - 2.0, "tab bar, bottom right corner"),
+                (w / 2.0, ht - 1.0, "tab bar, bottom edge"),
+            ] {
+                assert_eq!(
+                    rgb(&px, x, y),
+                    SURFACE,
+                    "{what} at {w}×{ht}: {:06x}",
+                    rgb(&px, x, y)
+                );
+            }
+            // The page (not the surface) shows between the bars at the right edge.
+            assert_eq!(
+                rgb(&px, w - 2.0, 72.0),
+                PAGE,
+                "page at the right at {w}×{ht}: {:06x}",
+                rgb(&px, w - 2.0, 72.0)
+            );
+            let tab = h.get_by_label("Expense, selected").rect();
+            assert!(
+                tab.bottom() > ht - 12.0,
+                "tabs at the bottom: {tab:?} in {ht}"
+            );
+            // The tabs fill the centred column (at most 480 px).
+            let sent = h.get_by_label("Sent").rect();
+            let column = w.min(480.0);
+            assert!(
+                (tab.left() - (w - column) / 2.0).abs() < 1.0
+                    && (sent.right() - (w + column) / 2.0).abs() < 1.0,
+                "tabs span the column: {tab:?} {sent:?} in {w}"
+            );
+        };
+        for (w, ht) in [(390.0, 844.0), (412.0, 915.0)] {
+            let mut h = Phone::rendered(paired_app(true), w, ht);
+            h.view().window().set_theme_choice(1);
+            h.run_steps(3);
+            check(&h, w, ht);
+            h.set_size(ht, w);
+            h.run_steps(2);
+            check(&h, ht, w);
+            h.set_size(w, ht);
+            h.run_steps(2);
+            check(&h, w, ht);
+        }
+    }
+
+    /// Test 62: the paired app opens on the Expense tab with today's date; the tab
+    /// bar has Expense (selected), Outbox (with its count) and Sent; there are no
+    /// tiles.
+    #[test]
+    fn at62_opens_on_the_expense_tab() {
+        let mut app = paired_app(false);
+        app.screen = Screen::Outbox;
+        let mut f = app.new_form();
+        f.merchant = "Cafe".into();
+        app.form = Some(f);
+        app.save_form(false);
+        app.screen = Screen::Loading;
+        app.go_tab(Screen::Expense);
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Date, Fri, Oct 23, 2026").is_some(),
+            "today"
+        );
+        assert!(h.query_by_label("Amount, 0.00").is_some());
+        let tabs: Vec<_> = h
+            .nodes()
+            .into_iter()
+            .filter(|n| n.aid().starts_with("tab|"))
+            .collect();
+        let names: Vec<&str> = tabs.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(names, ["Expense, selected", "Outbox, 1 waiting", "Sent"]);
+        assert!(tabs[0].selected() && !tabs[1].selected() && !tabs[2].selected());
+        // Three equal tabs, at least 48 px tall, in one row.
+        for t in &tabs {
+            assert!(t.rect().height() >= 48.0, "{t:?}");
+            assert!(
+                (t.rect().width() - tabs[0].rect().width()).abs() < 1.0,
+                "{t:?}"
+            );
+            assert!((t.rect().top() - tabs[0].rect().top()).abs() < 1.0, "{t:?}");
+        }
+        for gone in ["Take photo", "Choose photos", "Enter expense"] {
+            assert!(h.query_by_label(gone).is_none(), "{gone}");
+        }
+        assert!(
+            !h.nodes().iter().any(|n| n.aid().starts_with("tile|")),
+            "no tiles"
+        );
+        // The other tabs: their titles, the right tab selected, no action row.
+        h.get_by_label("Outbox, 1 waiting").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Outbox, 1 waiting, selected").is_some());
+        assert_eq!(h.query_all_by_label("Edit").count(), 1, "the outbox list");
+        assert!(h.query_by_label("Send").is_none() && h.query_by_label("Back").is_none());
+        h.get_by_label("Sent").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Sent, selected").is_some());
+        assert!(h.query_by_label("Nothing sent yet.").is_some());
+        assert!(h.query_by_label("Save for later").is_none());
+    }
+
+    /// Test 63: an unfinished expense survives switching tabs; Send resets the
+    /// form, says "Sent" for about 3 seconds and the Outbox count changes; Clear
+    /// asks and resets.
+    #[test]
+    fn at63_tabs_keep_the_expense_send_and_clear() {
+        let mut h = Phone::new(paired_app(false), 390.0, 844.0);
         h.run_steps(3);
         h.get_by_label("Amount, 0.00").click();
         h.run_steps(3);
-        tap(&mut h, "4 Done");
+        tap(&mut h, "1 2 Done");
+        h.get_by_label("Merchant").set_text("Corner Grocery");
+        h.run_steps(2);
+        h.get_by_label("Outbox").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Discard this expense?").is_none(),
+            "nothing asked"
+        );
+        h.get_by_label("Expense").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Amount, 12.00").is_some(),
+            "the amount is kept"
+        );
+        h.view()
+            .with_app(|a| assert_eq!(a.form.as_ref().unwrap().merchant, "Corner Grocery"));
+        // Send: queued (offline), a new expense, "Sent", the count.
+        h.get_by_label("Send").click();
+        h.run_steps(1);
+        assert!(h.query_by_label("Amount, 0.00").is_some(), "a new expense");
+        assert_eq!(date_of(&h), "2026-10-23");
+        let notice = |h: &Phone, word: &str| {
+            h.query_all_by_label(word)
+                .any(|n| n.aid().starts_with("label|"))
+        };
+        assert!(notice(&h, "Sent"), "the confirmation");
+        let tab = h.get_by_label("Outbox, 1 waiting").rect();
+        let send = h.get_by_label("Send").rect();
+        let shown = h
+            .query_all_by_label("Sent")
+            .find(|n| n.aid().starts_with("label|"))
+            .unwrap()
+            .rect();
+        assert!(shown.bottom() <= send.top() && send.bottom() <= tab.top());
+        h.view().with_app(|a| a.p.now += 3_500);
+        h.run_steps(1);
+        assert!(!notice(&h, "Sent"), "gone after about 3 seconds");
+        // Save for later: "Saved for later", the count again.
+        h.get_by_label("Save for later").click();
+        h.run_steps(1);
+        assert!(notice(&h, "Saved for later"));
+        assert!(h.query_by_label("Outbox, 2 waiting").is_some());
+        // Clear: only when the form has something in it; asks; resets.
+        h.get_by_label("Menu").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Clear").is_none(), "nothing to clear");
+        assert!(h.query_by_label("Refresh").is_some(), "the menu is open");
+        h.get_by_label("Refresh").click();
+        h.run_steps(1);
+        h.get_by_label("Merchant").set_text("Hardware");
+        h.run_steps(2);
+        h.get_by_label("Menu").click();
+        h.run_steps(2);
+        h.get_by_label("Clear").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Clear this expense?").is_some());
+        h.get_by_label("Keep").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Clear this expense?").is_none());
+        h.view()
+            .with_app(|a| assert_eq!(a.form.as_ref().unwrap().merchant, "Hardware"));
+        h.get_by_label("Menu").click();
+        h.run_steps(2);
+        h.get_by_label("Clear").click();
+        h.run_steps(2);
+        let clear = h
+            .query_all_by_label("Clear")
+            .find(|n| n.aid().starts_with("button|"))
+            .unwrap();
+        clear.click();
+        h.run_steps(2);
+        h.view().with_app(|a| {
+            assert_eq!(a.form.as_ref().unwrap().merchant, "");
+            assert_eq!(a.outbox.items.len(), 2, "nothing saved by Clear");
+        });
+    }
+
+    /// Test 64: an outbox item opened from the Outbox tab shows the back arrow;
+    /// back with changes asks to discard; back without changes returns to the
+    /// Outbox tab. The Expense tab's own unfinished expense is kept meanwhile.
+    #[test]
+    fn at64_opened_item_back_and_discard() {
+        let mut app = paired_app(false);
+        let mut f = app.new_form();
+        f.merchant = "Cafe".into();
+        f.amount = "3.00".into();
+        f.date = "2026-10-20".into();
+        app.form = Some(f);
+        app.save_form(false);
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        h.get_by_label("Merchant").set_text("Unfinished");
+        h.run_steps(2);
+        h.get_by_label("Outbox, 1 waiting").click();
+        h.run_steps(3);
+        h.get_by_label("Edit").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Back").is_some(), "the back arrow");
+        assert!(
+            h.query_by_label("Date, Tue, Oct 20, 2026").is_some(),
+            "its own date"
+        );
+        assert!(
+            !h.nodes().iter().any(|n| n.aid().starts_with("tab|")),
+            "an opened item has no tab bar"
+        );
+        // No changes: back to the Outbox tab.
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Outbox, 1 waiting, selected").is_some());
+        // Changes: Back asks.
+        h.get_by_label("Edit").click();
+        h.run_steps(3);
+        h.get_by_label("Amount, 3.00").click();
+        h.run_steps(3);
+        tap(&mut h, "Clear 4 Done");
         h.get_by_label("Back").click();
         h.run_steps(3);
         assert!(h.query_by_label("Discard this expense?").is_some());
         h.get_by_label("Keep editing").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Discard this expense?").is_none());
         assert_eq!(amount_of(&h), "4.00", "still editing");
         h.get_by_label("Back").click();
         h.run_steps(3);
         h.get_by_label("Discard").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Take photo").is_some(), "home");
+        assert!(h.query_by_label("Outbox, 1 waiting, selected").is_some());
+        h.view()
+            .with_app(|a| assert_eq!(a.outbox.items[0].fields.amount.as_deref(), Some("3.00")));
+        // The Expense tab still holds its own expense.
+        h.get_by_label("Expense").click();
+        h.run_steps(3);
         h.view().with_app(|a| {
-            assert!(a.form.is_none());
-            assert!(a.outbox.items.is_empty(), "nothing saved");
+            assert_eq!(a.form.as_ref().unwrap().merchant, "Unfinished");
         });
-        // Save for later from the bar saves a draft.
-        h.get_by_label("Enter expense").click();
-        h.run_steps(3);
-        h.get_by_label("Save for later").click();
-        h.run_steps(3);
-        h.view().with_app(|a| assert_eq!(a.outbox.items.len(), 1));
     }
 
-    /// mobile-capture.md revision 5, test 42: five tiles in a grid with their labels;
-    /// test 43: the Outbox tile names the count and opens the outbox list.
+    /// Test 66, the app's half: the install offer arriving (the page's
+    /// notification) shows **Install app** with no other input — on the Expense
+    /// tab and, for a first visit, on the Pair screen.
     #[test]
-    fn at42_43_home_tiles_and_the_outbox_list() {
-        let mut app = paired_app(false);
-        let mut f = app.new_form();
-        f.merchant = "Cafe".into();
-        f.amount = "3.00".into();
-        app.form = Some(f);
-        app.save_form(false);
-        assert_eq!(app.outbox.items.len(), 1);
-        let mut h = Phone::new(app, 400.0, 800.0);
+    fn at66_install_offer_shows_at_once() {
+        let mut h = Phone::new(paired_app(true), 390.0, 844.0);
         h.run_steps(3);
-        let names = [
-            "Take photo",
-            "Choose photos",
-            "Enter expense",
-            "Outbox, 1 waiting",
-            "Sent",
-        ];
-        let rects: Vec<mk_views::testing::Rect> =
-            names.iter().map(|n| h.get_by_label(n).rect()).collect();
-        // A grid of two columns on a phone: rows of two, tiles 120–160 px square.
-        for r in &rects {
-            assert!((120.0..=161.0).contains(&r.width()), "{r:?}");
-            assert!((r.width() - r.height()).abs() < 1.0, "{r:?}");
-        }
-        assert!((rects[0].top() - rects[1].top()).abs() < 1.0, "same row");
-        assert!(rects[1].left() > rects[0].right());
-        assert!(rects[2].top() > rects[0].bottom(), "next row");
-        assert!((rects[2].left() - rects[0].left()).abs() < 1.0);
-        assert!((rects[3].top() - rects[2].top()).abs() < 1.0);
-        assert!(rects[4].top() > rects[2].bottom());
-        // The lists are not on the home screen.
-        assert_eq!(h.query_all_by_label("Edit").count(), 0);
-        assert!(h.query_by_label("Nothing sent yet.").is_none());
-        h.get_by_label("Outbox, 1 waiting").click();
-        h.run_steps(3);
-        assert_eq!(h.query_all_by_label("Edit").count(), 1, "the outbox list");
-        assert!(h.query_by_label("Take photo").is_none());
-        h.get_by_label("Back").click();
-        h.run_steps(3);
-        h.get_by_label("Sent").click();
-        h.run_steps(3);
-        assert!(h.query_by_label("Nothing sent yet.").is_some());
-        h.get_by_label("Back").click();
-        h.run_steps(3);
-        assert!(h.query_by_label("Take photo").is_some());
-        // Wider screens: three per row.
-        let wide = Phone::new(paired_app(false), 640.0, 800.0);
-        let r: Vec<mk_views::testing::Rect> = ["Take photo", "Choose photos", "Enter expense"]
-            .iter()
-            .map(|n| wide.get_by_label(n).rect())
-            .collect();
+        assert!(h.query_by_label("Install app").is_none());
+        // The browser's offer arrives; the page calls the app's listener
+        // (`PhoneView::refresh`, as web::connect registers it).
+        h.view().app_mut().p.install.can_prompt = true;
+        h.view().refresh();
+        assert!(h.query_by_label("Install app").is_some(), "shown at once");
+        // A first visit: not paired yet.
+        let mut first = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            ..Fake::default()
+        });
+        first.tick();
+        let h = Phone::new(first, 390.0, 844.0);
+        assert!(h.query_by_label("Install app").is_none());
+        h.view().app_mut().p.install.can_prompt = true;
+        h.view().refresh();
         assert!(
-            (r[0].top() - r[2].top()).abs() < 1.0,
-            "three in a row: {r:?}"
+            h.query_by_label("Install app").is_some(),
+            "on the Pair screen"
         );
-        assert!((120.0..=161.0).contains(&r[0].width()));
+        assert!(h.query_by_label("Pair").is_some());
     }
 
     #[test]

@@ -78,5 +78,11 @@ fn at31_manifest_and_page_links() {
     ] {
         assert!(html.contains(needle), "{needle}");
     }
-    assert!(read("web/start.js").contains(r#"navigator.serviceWorker.register("/sw.js""#));
+    // Registered from the page script at once (revision 9: not after `load`).
+    assert!(read("web/shell.js").contains(r#"register("/sw.js", { scope: "/" })"#));
+    assert!(read("web/start.js").contains(r#"import { setup } from "./shell.js";"#));
+    assert!(
+        read("web/sw.js").contains(r#""/shell.js","#),
+        "shell.js is cached"
+    );
 }

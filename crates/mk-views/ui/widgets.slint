@@ -1066,3 +1066,86 @@ export component ThumbView inherits Rectangle {
         }
     }
 }
+
+// A tab of the phone's bottom tab bar (mobile-capture.md revision 9): a 24 px
+// painted icon over a 12 px label, the accent colour when selected and the muted
+// colour otherwise, a count badge on the icon. The whole tab is the tap target.
+export component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> name;
+    in property <string> aid;
+    in property <bool> selected;
+    in property <int> count;
+    callback clicked();
+    min-height: 48px;
+    min-width: 64px;
+    horizontal-stretch: 1;
+    background: ta.pressed ? Theme.pressed : transparent;
+    animate background { duration: Theme.quick; }
+    property <color> ink: selected ? Theme.accent : Theme.text-secondary;
+    accessible-role: tab;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { clicked(); }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                Icon { name: icon; tint: ink; width: 24px; height: 24px; }
+                if count > 0: Rectangle {
+                    x: 14px;
+                    y: -5px;
+                    width: max(18px, badge.preferred-width + 8px);
+                    height: 18px;
+                    border-radius: 9px;
+                    background: #c02626;
+                    badge := Text {
+                        text: count;
+                        color: #ffffff;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: ink;
+            font-size: 12px;
+            font-weight: selected ? 600 : 400;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+    fs := FocusScope {
+        // Keys only: a tap is the touch area's (a scope that took the press for
+        // focus would swallow the first tap).
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: 2px; y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

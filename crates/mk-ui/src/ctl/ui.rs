@@ -93,6 +93,9 @@ pub enum Kind {
     /// there is none); a click carries the value "remove" for the ×, `desc` names
     /// the × for screen readers.
     Thumb = 39,
+    /// A tab of the phone's bottom tab bar (mobile-capture.md revision 9): `icon`
+    /// over `text`; `checked` the current tab; a count badge from `number`.
+    BottomTab = 40,
 }
 
 /// Text colour / emphasis.
@@ -484,6 +487,9 @@ pub struct Page {
     pub board_edit: bool,
     /// A bar fixed to the bottom of the screen (the phone form's Send and Save).
     pub footer: Vec<Section>,
+    /// The phone's tab bar, under the footer at the very bottom (its
+    /// [`Kind::BottomTab`] items).
+    pub tabs: Vec<Item>,
 }
 
 /// A dashboard block: a cell on the grid (columns of [`BOARD_COLUMNS`], rows of
@@ -648,6 +654,8 @@ pub struct Ui {
     select_want: Option<(String, i32)>,
     /// Items go to the page's toolbar (inside `toolbar`).
     in_toolbar: bool,
+    /// Items go to the page's tab bar (inside `tab_bar`).
+    in_tabs: bool,
     /// The serial a focus or select request made while building gets.
     pub(crate) focus_serial: i32,
 }
@@ -706,6 +714,7 @@ impl Ui {
             select_want: None,
             focus_serial: 1,
             in_toolbar: false,
+            in_tabs: false,
         }
     }
 
@@ -801,6 +810,15 @@ impl Ui {
         self.in_toolbar = true;
         let r = f(self);
         self.in_toolbar = saved;
+        r
+    }
+
+    /// Items added in `f` go to the page's bottom tab bar (the phone).
+    pub fn tab_bar<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let saved = self.in_tabs;
+        self.in_tabs = true;
+        let r = f(self);
+        self.in_tabs = saved;
         r
     }
 
@@ -1565,6 +1583,10 @@ impl Ui {
         {
             item.select = *serial;
         }
+        if self.in_tabs {
+            self.page.tabs.push(item);
+            return resp;
+        }
         if self.in_toolbar {
             self.toolbar_items().push(item);
             return resp;
@@ -1836,6 +1858,9 @@ impl Ui {
     }
 
     fn last_item(&mut self) -> Option<&mut Item> {
+        if self.in_tabs {
+            return self.page.tabs.last_mut();
+        }
         if self.in_toolbar {
             return self.toolbar_items().last_mut();
         }

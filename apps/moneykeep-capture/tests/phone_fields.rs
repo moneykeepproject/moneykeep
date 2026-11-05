@@ -135,8 +135,7 @@ fn check_form(theme: i32, word: &str) {
     });
     let mut h = Phone::rendered(app, 390.0, 844.0);
     h.view().window().set_theme_choice(theme);
-    h.run_steps(3);
-    h.get_by_label("Enter expense").click();
+    // The paired app opens on the Expense tab (revision 9).
     h.run_steps(3);
     h.get_by_label("Merchant").set_text("Corner Hardware");
     h.get_by_label("Purpose (optional)")

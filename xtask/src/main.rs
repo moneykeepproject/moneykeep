@@ -318,24 +318,28 @@ fn update_guidance(service_path: Option<&str>, target: &std::path::Path) -> Stri
     }
 }
 
-/// mobile-capture.md AT32: the phone app's service worker, tested with Node when
-/// available.
+/// mobile-capture.md AT32 and revision 9 (tests 61, 66): the phone app's service
+/// worker and page script, tested with Node when available.
 fn service_worker_test() -> Result<(), String> {
     if !tool_runs("node", "--version") {
         println!(
-            "==> service worker test: SKIPPED (Node.js is not installed; apps/moneykeep-capture/web/sw.js is untested here)"
+            "==> phone page scripts test: SKIPPED (Node.js is not installed; apps/moneykeep-capture/web/sw.js and shell.js are untested here)"
         );
         return Ok(());
     }
-    println!("==> service worker test");
+    println!("==> phone page scripts test (service worker, shell)");
     let status = Command::new("node")
-        .args(["--test", "apps/moneykeep-capture/tests-js/sw.test.mjs"])
+        .args([
+            "--test",
+            "apps/moneykeep-capture/tests-js/sw.test.mjs",
+            "apps/moneykeep-capture/tests-js/shell.test.mjs",
+        ])
         .status()
-        .map_err(|e| format!("service worker test: failed to start node: {e}"))?;
+        .map_err(|e| format!("phone page scripts test: failed to start node: {e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err("service worker test failed".into())
+        Err("phone page scripts test failed".into())
     }
 }
 

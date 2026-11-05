@@ -6,11 +6,12 @@
 // cached page only when the network fails; other shell files refresh the cache
 // from ok answers. On activation every other cache is deleted, including the
 // caches of the app from before the rename (branding.md step 7).
-const VERSION = "moneykeep-capture-v3";
+const VERSION = "moneykeep-capture-v4";
 const SHELL = [
   "/",
   "/index.html",
   "/start.js",
+  "/shell.js",
   "/moneykeep-capture.js",
   "/moneykeep-capture_bg.wasm",
   "/manifest.webmanifest",

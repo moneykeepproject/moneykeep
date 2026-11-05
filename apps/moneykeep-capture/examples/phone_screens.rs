@@ -1,6 +1,6 @@
-//! Renders the phone app's home screen, expense form, amount keypad, calendar and
-//! Pair screen in light and dark into PNG files for review (ui-slint.md revision 2,
-//! Tests). Run under a display (or Xvfb)
+//! Renders the phone app's Expense, Outbox and Sent tabs, the amount keypad, the
+//! calendar and the Pair screen in light and dark into PNG files for review
+//! (ui-slint.md revision 2, Tests; mobile-capture.md revisions 7–9). Run under a display (or Xvfb)
 //! with `SLINT_BACKEND=winit-software cargo run -p moneykeep-capture --example
 //! phone_screens -- <dir>`. A paired phone with a few published lists; no network.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::indexing_slicing)]
@@ -118,20 +118,23 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "screens".into()));
     std::fs::create_dir_all(&out).unwrap();
     let mut views = Vec::new();
-    // mobile-capture.md revision 7, test 55: Home, the form, the keypad open and
-    // the calendar open, at 390 × 844, light and dark.
+    // mobile-capture.md revision 9, test 65: the Expense, Outbox and Sent tabs and
+    // the keypad open, at 390 × 844, light and dark (revision 7's form and
+    // calendar shots are taken on the Expense tab too).
     for (theme, word) in [(1, "light"), (2, "dark")] {
-        for shot in ["home", "form", "keypad", "calendar"] {
+        for shot in ["expense", "outbox", "sent", "keypad", "calendar"] {
             let v = PhoneView::new(app()).unwrap();
             v.window().set_theme_choice(theme);
             v.window()
                 .window()
                 .set_size(slint::LogicalSize::new(390.0, 844.0));
-            if shot != "home" {
-                v.act("tile:Enter expense", 0, "");
-                v.act("Merchant", 1, "Corner Grocery");
-            }
+            v.act("Merchant", 1, "Corner Grocery");
             match shot {
+                "outbox" => {
+                    v.act("Save for later", 0, "");
+                    v.act("tab:Outbox", 0, "");
+                }
+                "sent" => v.act("tab:Sent", 0, ""),
                 "keypad" => {
                     v.act("amount", 0, "");
                     for k in [
@@ -153,7 +156,12 @@ fn main() {
                 _ => {}
             }
             v.show().unwrap();
-            views.push((v, out.join(format!("phone7-{shot}-{word}.png"))));
+            let prefix = if shot == "calendar" {
+                "phone7"
+            } else {
+                "phone9"
+            };
+            views.push((v, out.join(format!("{prefix}-{shot}-{word}.png"))));
         }
     }
     // Revision 8, test 59: the Pair screen with both fields filled and no field
@@ -175,7 +183,6 @@ fn main() {
         v.window()
             .window()
             .set_size(slint::LogicalSize::new(390.0, 844.0));
-        v.act("tile:Enter expense", 0, "");
         v.act("Merchant", 1, "Corner Hardware");
         v.act("Purpose (optional)", 1, "Shelf brackets");
         v.show().unwrap();

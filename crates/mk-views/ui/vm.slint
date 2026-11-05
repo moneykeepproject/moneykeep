@@ -183,6 +183,8 @@ export struct PageVm {
     board-rows: int,
     // The bar fixed to the bottom of the phone's screen.
     footer: [SectionVm],
+    // The phone's tab bar, at the very bottom (mobile-capture.md revision 9).
+    tabs: [ItemVm],
 }
 
 // Item kinds (mk-ui `Kind`).
@@ -227,6 +229,7 @@ export global K {
     out property <int> amount-card: 37;
     out property <int> field-button: 38;
     out property <int> thumb: 39;
+    out property <int> bottom-tab: 40;
 }
 
 // Events sent back (mk-ui `Ev`).

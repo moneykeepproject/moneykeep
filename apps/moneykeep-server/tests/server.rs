@@ -1057,7 +1057,7 @@ fn at26_fragment_never_logged() {
 fn web_files() -> PhoneApp {
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/web");
     let mut files = vec![("/index.html".to_owned(), b"<!DOCTYPE html>".to_vec())];
-    for name in ["manifest.webmanifest", "sw.js", "start.js"] {
+    for name in ["manifest.webmanifest", "sw.js", "start.js", "shell.js"] {
         files.push((format!("/{name}"), std::fs::read(web.join(name)).unwrap()));
     }
     for name in [
@@ -1097,6 +1097,14 @@ fn at31_at35_installable_app_is_served() {
             .starts_with("text/javascript")
     );
     assert!(String::from_utf8_lossy(&body).contains("/api/"));
+    // The page script start.js imports (mobile-capture.md revision 9).
+    let (s, hs, _) = get_full(&t.base(), "/shell.js", &[]);
+    assert_eq!(s, 200);
+    assert!(
+        header_of(&hs, "Content-Type")
+            .unwrap()
+            .starts_with("text/javascript")
+    );
     for (name, side) in [
         ("icon-192.png", 192),
         ("icon-512.png", 512),

@@ -150,7 +150,7 @@ test("AT45: a page load while the network fails answers with the cached page", a
   const res = await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" });
   assert.equal(res.body, "cached /index.html");
   // With only "/" cached, that is used.
-  sw.cached.get("moneykeep-capture-v3").delete("/index.html");
+  sw.cached.get("moneykeep-capture-v4").delete("/index.html");
   const res2 = await fetchEvent(sw, `${ORIGIN}/index.html`, { mode: "navigate" });
   assert.equal(res2.body, "cached /");
 });
@@ -163,7 +163,7 @@ test("AT46: a shell file is network-first and refreshes the cache", async () => 
   const res = await fetchEvent(sw, wasm);
   assert.equal(res.body, "new /moneykeep-capture_bg.wasm");
   assert.deepEqual(sw.fetched, [wasm]);
-  const entries = sw.cached.get("moneykeep-capture-v3");
+  const entries = sw.cached.get("moneykeep-capture-v4");
   assert.equal(entries.get("/moneykeep-capture_bg.wasm").body, "new /moneykeep-capture_bg.wasm");
   // The network fails: the cached copy (the updated one).
   net = offline;
@@ -186,12 +186,12 @@ test("AT46: a shell file is network-first and refreshes the cache", async () => 
   assert.equal(await fetchEvent(sw, `${ORIGIN}/start.js`), redirect);
 });
 
-test("AT47: install uses moneykeep-capture-v3; activate deletes the old caches", async () => {
+test("AT47: install uses moneykeep-capture-v4; activate deletes the old caches", async () => {
   const sw = load();
-  sw.cached.set("moneykeep-capture-v2", new Map([["/", response("old")]]));
+  sw.cached.set("moneykeep-capture-v3", new Map([["/", response("old")]]));
   sw.cached.set("mc-capture-v1", new Map([["/old.js", response("old")]]));
   await install(sw);
-  assert.ok(sw.cached.has("moneykeep-capture-v3"));
+  assert.ok(sw.cached.has("moneykeep-capture-v4"));
   await activate(sw);
-  assert.deepEqual([...sw.cached.keys()], ["moneykeep-capture-v3"]);
+  assert.deepEqual([...sw.cached.keys()], ["moneykeep-capture-v4"]);
 });

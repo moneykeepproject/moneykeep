@@ -8,11 +8,19 @@
 // 480 px wide with 16 px side margins, and a bar fixed to the bottom (the page's
 // footer sections) above the system's safe area. Touch sizes throughout
 // (`Theme.touch`: 48 px tap targets, 52 px fields, 16 px text).
+//
+// Revision 9: the window fills the browser's whole visible area at any size (no
+// minimum size of its own: on the web a window's minimum becomes the canvas's CSS
+// minimum and would push the page past the screen). The tab bar sits at the very
+// bottom, under the footer; the top bar's background reaches under the status bar
+// inset and the tab bar's (or the footer's) under the bottom inset, their content
+// inside the safe area. The web page passes the insets in `inset-top` and
+// `inset-bottom` (Slint's web backend reports none).
 
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { PageVm, DialogVm, E, Act, Keys } from "vm.slint";
-import { Overlay, MenuOverlay, TipBubble } from "widgets.slint";
+import { Overlay, MenuOverlay, TipBubble, TabButton } from "widgets.slint";
 import { Sections, DialogView, SheetView } from "blocks.slint";
 import { ItemView } from "item.slint";
 
@@ -20,8 +28,6 @@ export component PhoneWindow inherits Window {
     title: "MoneyKeep capture";
     preferred-width: 390px;
     preferred-height: 780px;
-    min-width: 280px;
-    min-height: 400px;
     background: Theme.page;
     default-font-size: Theme.body-size;
     in property <PageVm> page;
@@ -40,7 +46,11 @@ export component PhoneWindow inherits Window {
         keys.focus();
     }
     changed focus-root => { keys.focus(); }
-    property <length> safe-bottom: root.safe-area-insets.bottom;
+    // The safe-area insets the web page reads from CSS `env(safe-area-inset-*)`.
+    in property <length> inset-top: 0px;
+    in property <length> inset-bottom: 0px;
+    property <length> safe-top: max(root.safe-area-insets.top, inset-top);
+    property <length> safe-bottom: max(root.safe-area-insets.bottom, inset-bottom);
 
     keys := FocusScope {
         // A click on empty space gives the window its keys back.
@@ -55,14 +65,14 @@ export component PhoneWindow inherits Window {
         }
         VerticalLayout {
             if page.toolbar.length > 0: bar := Rectangle {
-                height: 56px;
+                height: 56px + safe-top;
                 background: Theme.surface;
                 accessible-role: none;
                 // The column's width, centred (placed, so the window's own size
                 // never depends on it).
                 HorizontalLayout {
                     x: max(0px, (bar.width - 480px) / 2);
-                    y: 0;
+                    y: safe-top;
                     width: min(480px, bar.width);
                     height: 56px;
                     padding-left: Theme.s2;
@@ -105,10 +115,37 @@ export component PhoneWindow inherits Window {
                     padding-left: Theme.s4;
                     padding-right: Theme.s4;
                     padding-top: Theme.s3;
-                    padding-bottom: Theme.s3 + safe-bottom;
+                    padding-bottom: Theme.s3 + (page.tabs.length > 0 ? 0px : safe-bottom);
                     Sections {
                         spacing: Theme.s2;
                         sections: page.footer;
+                    }
+                }
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            // The tab bar: 56 px plus the bottom inset, full width, a hairline on
+            // top, its tabs in the centred column.
+            if page.tabs.length > 0: tabbar := Rectangle {
+                height: 56px + safe-bottom;
+                background: Theme.surface;
+                accessible-role: none;
+                HorizontalLayout {
+                    x: max(0px, (tabbar.width - 480px) / 2);
+                    y: 0;
+                    width: min(480px, tabbar.width);
+                    height: 56px;
+                    for t in page.tabs: TabButton {
+                        text: t.text;
+                        icon: t.icon;
+                        name: t.label;
+                        aid: "tab|" + t.id;
+                        selected: t.checked;
+                        count: t.number;
+                        clicked => { Act.act(t.id, E.click, ""); }
                     }
                 }
                 Rectangle {

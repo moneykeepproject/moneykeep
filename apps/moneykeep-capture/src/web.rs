@@ -19,6 +19,8 @@ use crate::photo;
 use crate::ui::{PickedPhoto, Platform, Request, Response};
 
 const DB_NAME: &str = "moneykeep-capture";
+/// The page's object for the app (web/shell.js): the install offer and the hooks.
+const CAPTURE: &str = "mkCapture";
 const STORE: &str = "kv";
 /// The `localStorage` marker that the phone was paired here before.
 const PAIRED_KEY: &str = "mk-paired";
@@ -549,8 +551,8 @@ impl Platform for WebPlatform {
         let Some(window) = web_sys::window() else {
             return crate::ui::Install::default();
         };
-        // start.js keeps the browser's install offer in `window.mcCapture`.
-        let state = js_sys::Reflect::get(&window, &JsValue::from_str("mcCapture")).ok();
+        // shell.js keeps the browser's install offer in `window.mkCapture`.
+        let state = js_sys::Reflect::get(&window, &JsValue::from_str(CAPTURE)).ok();
         let flag = |name: &str| {
             state
                 .as_ref()
@@ -570,7 +572,7 @@ impl Platform for WebPlatform {
         let Some(window) = web_sys::window() else {
             return;
         };
-        let install = js_sys::Reflect::get(&window, &JsValue::from_str("mcCapture"))
+        let install = js_sys::Reflect::get(&window, &JsValue::from_str(CAPTURE))
             .and_then(|s| js_sys::Reflect::get(&s, &JsValue::from_str("install")));
         if let Ok(f) = install.and_then(|f| f.dyn_into::<js_sys::Function>()) {
             let _ = f.call0(&JsValue::NULL);
@@ -712,6 +714,78 @@ impl Platform for WebPlatform {
     }
 }
 
+/// Call `window.mkCapture[method](f)` (web/shell.js), if the page has it.
+fn hook(method: &str, f: &JsValue) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(state) = js_sys::Reflect::get(&window, &JsValue::from_str(CAPTURE)) else {
+        return;
+    };
+    if let Ok(g) = js_sys::Reflect::get(&state, &JsValue::from_str(method))
+        .and_then(|g| g.dyn_into::<js_sys::Function>())
+    {
+        let _ = g.call1(&state, f);
+    }
+}
+
+/// A CSS length from the page (a finite, non-negative number of pixels).
+fn css_px(v: f64) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        // CSS sizes of a phone's viewport fit an f32 exactly enough.
+        v as f32
+    } else {
+        0.0
+    }
+}
+
+/// Connect the window to the page (mobile-capture.md revision 9), before it is
+/// shown:
+///
+/// - **Size.** The window gets the viewport's size now, so Slint never sizes the
+///   canvas to the window's preferred size when it shows (it does that for a window
+///   without a size of its own, writing it into the canvas's inline style — the
+///   cause of the app stopping short of the right and bottom edges); after that it
+///   follows the canvas's CSS size and the safe-area insets whenever the page
+///   reports a change (`mkCapture.onResize`: a `ResizeObserver` on the canvas and
+///   the viewport's resize events). The drawing buffer follows the device pixel
+///   ratio through the web backend's own observer of the canvas's device-pixel
+///   size.
+/// - **Install offer.** `mkCapture.listen` redraws when the browser's install
+///   offer arrives or goes, so **Install app** shows at once.
+pub fn connect<A: mk_views::phone::PageApp + 'static>(view: &mk_views::phone::PhoneView<A>) {
+    use mk_views::slint::ComponentHandle;
+    if let Some(w) = web_sys::window() {
+        let num = |v: Result<JsValue, JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let (width, height) = (css_px(num(w.inner_width())), css_px(num(w.inner_height())));
+        if width > 0.0 && height > 0.0 {
+            view.window()
+                .window()
+                .set_size(mk_views::slint::LogicalSize::new(width, height));
+        }
+    }
+    let resized = view.clone();
+    let on_resize = Closure::<dyn FnMut(f64, f64, f64, f64)>::new(
+        move |width: f64, height: f64, top: f64, bottom: f64| {
+            let (width, height) = (css_px(width), css_px(height));
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            let win = resized.window();
+            win.set_inset_top(css_px(top));
+            win.set_inset_bottom(css_px(bottom));
+            win.window()
+                .set_size(mk_views::slint::LogicalSize::new(width, height));
+        },
+    );
+    hook("onResize", on_resize.as_ref());
+    on_resize.forget();
+    let redraw = view.clone();
+    let on_change = Closure::<dyn FnMut()>::new(move || redraw.refresh());
+    hook("listen", on_change.as_ref());
+    on_change.forget();
+}
+
 /// Start the app on the page's `<canvas id="canvas">` (once per page).
 #[cfg(target_arch = "wasm32")]
 pub fn start() {
@@ -731,5 +805,6 @@ pub fn start() {
     let Ok(view) = mk_views::phone::PhoneView::new(app) else {
         return;
     };
+    connect(&view);
     let _ = view.run(100);
 }

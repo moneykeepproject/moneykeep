@@ -1307,6 +1307,10 @@ impl Node<'_> {
     pub fn label(&self) -> Option<String> {
         Some(self.label.clone()).filter(|l| !l.is_empty())
     }
+    /// The kind of element, from its accessibility id (`legend`, `chartbox` …).
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
     /// The controller's id of the item.
     pub fn item_id(&self) -> &str {
         &self.item

@@ -18,6 +18,23 @@ use crate::fmt;
 pub(crate) const HEIGHT: i32 = 190;
 const LEFT: f64 = 76.0;
 const BOTTOM: f64 = 36.0;
+/// Space above the plot.
+const TOP: f64 = 10.0;
+/// The smallest plot: about two text lines (dashboards.md revision 4).
+const MIN_PLOT: f64 = 32.0;
+/// The legend as the views lay it out (`ChartView`): lines of [`LEGEND_LINE`] px
+/// [`LEGEND_ROW_GAP`] apart under the drawing ([`CHART_GAP`] above them), entries
+/// [`ENTRY_GAP`] apart, each a swatch and its gap ([`SWATCH`]) before the text.
+pub(crate) const LEGEND_LINE: i32 = 16;
+const LEGEND_ROW_GAP: i32 = 4;
+const CHART_GAP: i32 = 8;
+const ENTRY_GAP: f64 = 12.0;
+const SWATCH: f64 = 14.0;
+/// Horizontal bars: the tallest and shortest slot per bar (a slot holds a bar and
+/// its gap; the shortest still fits a caption line).
+const BAR_SLOT: f64 = 24.0;
+const MIN_BAR_SLOT: f64 = 16.0;
+const MAX_BAR_SLOT: f64 = 36.0;
 /// Series indices the views map to theme colours.
 const ACCENT: i32 = 0;
 const GRID: i32 = -2;
@@ -82,7 +99,7 @@ impl Plot {
     fn new(w: f64, h: f64) -> Self {
         Self {
             left: LEFT,
-            top: 10.0,
+            top: TOP,
             right: w - 8.0,
             bottom: h - BOTTOM,
         }
@@ -173,6 +190,102 @@ fn text_w(t: &str) -> f64 {
     t.chars().count() as f64 * CHAR_W
 }
 
+/// How tall a chart is told to be: its drawing alone (the reports screen, where the
+/// card grows with the legend) or the whole chart with its legend (a dashboard
+/// block, where the drawing takes what the legend leaves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    Drawing(i32),
+    Total(i32),
+}
+
+impl Fit {
+    /// The drawing's height once `legend` pixels are taken, at least `min`.
+    fn drawing(self, legend: i32, min: f64) -> f64 {
+        let h = match self {
+            Fit::Drawing(h) => h,
+            Fit::Total(t) => t.saturating_sub(legend),
+        };
+        f64::from(h).max(min)
+    }
+}
+
+/// The smallest drawing of an axis chart: the plot about two text lines tall above
+/// the period labels.
+fn min_axis_drawing() -> f64 {
+    TOP + MIN_PLOT + BOTTOM
+}
+
+/// Lay the legend out in lines that fit `width` (dashboards.md revision 4): entries
+/// flow left to right and wrap, never split; an entry wider than a line is
+/// shortened with "…" and keeps its full text as the tooltip.
+pub(crate) fn wrap_legend(entries: &[LegendEntry], width: i32) -> Vec<LegendEntry> {
+    let width = f64::from(width.max(1));
+    let mut out = Vec::with_capacity(entries.len());
+    let (mut row, mut used) = (0, 0.0f64);
+    for e in entries {
+        let mut e = e.clone();
+        let full = SWATCH + text_w(&e.text);
+        let w = if full > width {
+            let keep = ((width - SWATCH) / CHAR_W).floor().max(2.0) as usize;
+            e.tip = e.text.clone();
+            e.text = format!(
+                "{}…",
+                e.text
+                    .chars()
+                    .take(keep.saturating_sub(1))
+                    .collect::<String>()
+            );
+            SWATCH + text_w(&e.text)
+        } else {
+            full
+        };
+        if used > 0.0 && used + ENTRY_GAP + w > width {
+            row += 1;
+            used = 0.0;
+        }
+        used += if used > 0.0 { ENTRY_GAP } else { 0.0 } + w;
+        e.row = row;
+        out.push(e);
+    }
+    out
+}
+
+/// The height a laid-out legend takes under the drawing (with the gap above it).
+pub(crate) fn legend_height(legend: &[LegendEntry]) -> i32 {
+    match legend.iter().map(|e| e.row).max() {
+        None => 0,
+        Some(last) => {
+            let lines = last + 1;
+            CHART_GAP + lines * LEGEND_LINE + (lines - 1) * LEGEND_ROW_GAP
+        }
+    }
+}
+
+/// The legend of a series chart from its series names.
+fn legend_of(names: &[(&str, i32)]) -> Vec<LegendEntry> {
+    names
+        .iter()
+        .map(|(n, s)| LegendEntry {
+            series: *s,
+            text: (*n).to_owned(),
+            ..LegendEntry::default()
+        })
+        .collect()
+}
+
+/// The smallest whole height (drawing and legend) of a chart `width` pixels wide:
+/// horizontal bars need a caption line per bar, axis charts a plot about two text
+/// lines tall above their period labels; `legend` names the legend entries.
+pub(crate) fn min_height(bars: usize, legend: &[&str], width: i32) -> i32 {
+    if bars > 0 {
+        return (MIN_BAR_SLOT * bars as f64 + 8.0).ceil() as i32;
+    }
+    let names: Vec<(&str, i32)> = legend.iter().map(|n| (*n, MUTED)).collect();
+    let l = legend_height(&wrap_legend(&legend_of(&names), width));
+    min_axis_drawing().ceil() as i32 + l
+}
+
 /// Period labels under the plot: the table's short labels, the year under the first
 /// labelled point and each new year's first month, never overlapping, the last
 /// point always labelled.
@@ -242,11 +355,32 @@ fn x_labels(g: &Geo, plot: Plot, labels: &[String], centers: &[f64], c: &mut Cha
 
 /// Horizontal bars, largest first (the caller passes them in order).
 pub(crate) fn hbars(ui: &mut Ui, width: i32, items: &[(String, Decimal)], desc: &str) {
+    hbars_sized(ui, width, Fit::Drawing(0), items, desc);
+}
+
+/// [`hbars`] fitted to a height: a dashboard block shares its height out between
+/// the bars (a caption line each at least), the reports screen gives each bar a
+/// standard slot.
+pub(crate) fn hbars_sized(
+    ui: &mut Ui,
+    width: i32,
+    fit: Fit,
+    items: &[(String, Decimal)],
+    desc: &str,
+) {
     if items.is_empty() {
         return;
     }
-    let bar_h = 18.0;
-    let h = (bar_h + 6.0) * items.len() as f64 + 8.0;
+    let n = items.len() as f64;
+    let slot = match fit {
+        Fit::Total(t) => ((f64::from(t) - 8.0) / n).clamp(MIN_BAR_SLOT, MAX_BAR_SLOT),
+        Fit::Drawing(_) => BAR_SLOT,
+    };
+    let bar_h = (slot - 6.0).max(10.0);
+    let h = match fit {
+        Fit::Total(t) => f64::from(t).max(slot * n + 8.0),
+        Fit::Drawing(_) => slot * n + 8.0,
+    };
     let w = f64::from(width.max(240));
     let g = Geo { w, h };
     let label_w = (w * 0.3).clamp(90.0, 200.0);
@@ -261,7 +395,7 @@ pub(crate) fn hbars(ui: &mut Ui, width: i32, items: &[(String, Decimal)], desc: 
     };
     let (mut main, mut other) = (String::new(), String::new());
     for (i, (label, v)) in items.iter().enumerate() {
-        let top = 4.0 + i as f64 * (bar_h + 6.0);
+        let top = 4.0 + i as f64 * slot + (slot - bar_h) / 2.0;
         let x0 = label_w;
         let bw = ((w - label_w - 80.0).max(10.0) * (to_f(*v).max(0.0) / max)).max(1.0);
         let path = g.rect(x0, top, x0 + bw, top + bar_h);
@@ -317,14 +451,15 @@ pub(crate) fn paired(
     series: [(&str, &[Decimal]); 3],
     desc: &str,
 ) {
-    paired_sized(ui, width, HEIGHT, labels, series, desc);
+    paired_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc);
 }
 
-/// [`paired`] at a given height (a dashboard block sizes it to itself).
+/// [`paired`] fitted to a height (a dashboard block gives its whole height; the
+/// drawing takes what the legend leaves).
 pub(crate) fn paired_sized(
     ui: &mut Ui,
     width: i32,
-    height: i32,
+    fit: Fit,
     labels: &[String],
     series: [(&str, &[Decimal]); 3],
     desc: &str,
@@ -332,9 +467,17 @@ pub(crate) fn paired_sized(
     if labels.is_empty() {
         return;
     }
+    let legend = wrap_legend(
+        &legend_of(&[
+            (series[0].0, ACCENT),
+            (series[1].0, MUTED),
+            (series[2].0, TEXT),
+        ]),
+        width,
+    );
     let (w, h) = (
         f64::from(width.max(240)),
-        f64::from(height).max(BOTTOM + 40.0),
+        fit.drawing(legend_height(&legend), min_axis_drawing()),
     );
     let g = Geo { w, h };
     let plot = Plot::new(w, h);
@@ -395,23 +538,7 @@ pub(crate) fn paired_sized(
         ..ChartPath::default()
     });
     x_labels(&g, plot, labels, &centers, &mut c);
-    c.legend = vec![
-        LegendEntry {
-            series: ACCENT,
-            text: series[0].0.to_owned(),
-            ..LegendEntry::default()
-        },
-        LegendEntry {
-            series: MUTED,
-            text: series[1].0.to_owned(),
-            ..LegendEntry::default()
-        },
-        LegendEntry {
-            series: TEXT,
-            text: series[2].0.to_owned(),
-            ..LegendEntry::default()
-        },
-    ];
+    c.legend = legend;
     ui.chart(desc, c);
 }
 
@@ -424,14 +551,15 @@ pub(crate) fn lines(
     series: &[(&str, Vec<Decimal>)],
     desc: &str,
 ) {
-    lines_sized(ui, width, HEIGHT, labels, series, desc);
+    lines_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc);
 }
 
-/// [`lines`] at a given height (a dashboard block sizes it to itself).
+/// [`lines`] fitted to a height (a dashboard block gives its whole height; the
+/// drawing takes what the legend leaves).
 pub(crate) fn lines_sized(
     ui: &mut Ui,
     width: i32,
-    height: i32,
+    fit: Fit,
     labels: &[String],
     series: &[(&str, Vec<Decimal>)],
     desc: &str,
@@ -439,9 +567,19 @@ pub(crate) fn lines_sized(
     if labels.is_empty() {
         return;
     }
+    let legend = if series.len() > 1 {
+        let names: Vec<(&str, i32)> = series
+            .iter()
+            .enumerate()
+            .map(|(k, (n, _))| (*n, if k == 0 { ACCENT } else { MUTED }))
+            .collect();
+        wrap_legend(&legend_of(&names), width)
+    } else {
+        Vec::new()
+    };
     let (w, h) = (
         f64::from(width.max(240)),
-        f64::from(height).max(BOTTOM + 40.0),
+        fit.drawing(legend_height(&legend), min_axis_drawing()),
     );
     let g = Geo { w, h };
     let plot = Plot::new(w, h);
@@ -491,17 +629,7 @@ pub(crate) fn lines_sized(
     }
     let centers: Vec<f64> = (0..labels.len()).map(x).collect();
     x_labels(&g, plot, labels, &centers, &mut c);
-    if series.len() > 1 {
-        c.legend = series
-            .iter()
-            .enumerate()
-            .map(|(k, (name, _))| LegendEntry {
-                series: if k == 0 { ACCENT } else { MUTED },
-                text: (*name).to_owned(),
-                ..LegendEntry::default()
-            })
-            .collect();
-    }
+    c.legend = legend;
     ui.chart(desc, c);
 }
 
@@ -535,4 +663,87 @@ pub(crate) fn sparkline(ui: &mut Ui, width: i32, height: i32, values: &[Decimal]
     };
     ui.next().width(width);
     ui.chart(desc, c);
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn entries(names: &[&str]) -> Vec<LegendEntry> {
+        names
+            .iter()
+            .map(|n| LegendEntry {
+                text: (*n).to_owned(),
+                ..LegendEntry::default()
+            })
+            .collect()
+    }
+
+    /// The width an entry line takes, as `wrap_legend` estimates it.
+    fn line_width(line: &[&LegendEntry]) -> f64 {
+        line.iter().map(|e| SWATCH + text_w(&e.text)).sum::<f64>()
+            + ENTRY_GAP * line.len().saturating_sub(1) as f64
+    }
+
+    #[test]
+    fn legend_wraps_to_the_width_in_order_and_never_splits_an_entry() {
+        let names = [
+            "Groceries",
+            "Utilities",
+            "Insurance",
+            "Dining out",
+            "Clothing",
+            "Gifts",
+        ];
+        let wide = wrap_legend(&entries(&names), 900);
+        assert!(wide.iter().all(|e| e.row == 0));
+        assert_eq!(legend_height(&wide), CHART_GAP + LEGEND_LINE);
+        let narrow = wrap_legend(&entries(&names), 220);
+        let lines = narrow.iter().map(|e| e.row).max().unwrap() + 1;
+        assert!(lines >= 3, "{narrow:?}");
+        // Reading order kept, rows only grow.
+        assert!(narrow.windows(2).all(|w| w[0].row <= w[1].row));
+        assert_eq!(
+            narrow.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            names
+        );
+        for r in 0..lines {
+            let line: Vec<&LegendEntry> = narrow.iter().filter(|e| e.row == r).collect();
+            assert!(!line.is_empty());
+            assert!(line_width(&line) <= 220.0, "{line:?}");
+        }
+        assert_eq!(
+            legend_height(&narrow),
+            CHART_GAP + lines * LEGEND_LINE + (lines - 1) * LEGEND_ROW_GAP
+        );
+    }
+
+    #[test]
+    fn an_entry_wider_than_the_line_is_shortened_with_its_full_text_as_tip() {
+        let long = "Expenses:Household:Repairs and maintenance";
+        let out = wrap_legend(&entries(&["Net", long]), 160);
+        assert_eq!(out[0].tip, "");
+        assert!(out[1].text.ends_with('…'), "{:?}", out[1]);
+        assert_eq!(out[1].tip, long);
+        assert!(SWATCH + text_w(&out[1].text) <= 160.0);
+        assert_eq!(out[1].row, 1);
+    }
+
+    #[test]
+    fn the_drawing_takes_what_the_legend_leaves() {
+        let legend = wrap_legend(&entries(&["Income", "Expenses", "Net"]), 400);
+        let l = legend_height(&legend);
+        assert_eq!(Fit::Total(250).drawing(l, 10.0), f64::from(250 - l));
+        assert_eq!(Fit::Drawing(190).drawing(l, 10.0), 190.0);
+        // Never below the smallest readable drawing.
+        assert_eq!(Fit::Total(40).drawing(l, 78.0), 78.0);
+        // A taller total gives a taller drawing.
+        assert!(Fit::Total(354).drawing(l, 78.0) > Fit::Total(250).drawing(l, 78.0));
+        // The minimum height leaves the plot about two text lines.
+        let min = min_height(0, &["Income", "Expenses", "Net"], 400);
+        assert!(f64::from(min - l) - TOP - BOTTOM >= MIN_PLOT);
+        assert!(min_height(0, &["Income", "Expenses", "Net"], 120) > min);
+        assert!(min_height(11, &[], 400) >= 11 * 16);
+    }
 }

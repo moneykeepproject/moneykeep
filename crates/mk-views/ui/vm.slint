@@ -1,7 +1,11 @@
 // View-model structures, filled from mk-ui's controller (crates/mk-ui/src/ctl/ui.rs
 // describes each field). Numbers for kinds, tones and alignments are shared with it.
 
-export struct LegendVm { color: color, series: int, text: string }
+// A legend entry; `tip` holds the full text when `text` was shortened to fit.
+export struct LegendVm { color: color, series: int, text: string, tip: string }
+
+// One line of a chart's legend (the controller wraps the entries to the width).
+export struct LegendRowVm { entries: [LegendVm] }
 
 export struct ChartPathVm {
     commands: string,
@@ -19,7 +23,7 @@ export struct ChartLabelVm { text: string, x: float, y: float, align: int }
 export struct ChartVm {
     paths: [ChartPathVm],
     labels: [ChartLabelVm],
-    legend: [LegendVm],
+    legend: [LegendRowVm],
     height: length,
     // An accessible note (the axis ticks).
     note: string,

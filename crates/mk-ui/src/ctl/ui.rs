@@ -126,9 +126,10 @@ impl std::fmt::Debug for Picture {
 pub struct Chart {
     pub paths: Vec<ChartPath>,
     pub labels: Vec<ChartLabel>,
-    /// The drawing's height in pixels (its width follows the card).
+    /// The drawing's height in pixels (its width follows the card); the legend's
+    /// lines come under it.
     pub height: i32,
-    /// Legend entries.
+    /// Legend entries, laid out in lines (`row`).
     pub legend: Vec<LegendEntry>,
     /// An accessible note read with the chart (the axis ticks).
     pub note: String,
@@ -141,6 +142,10 @@ pub struct LegendEntry {
     pub series: i32,
     pub color: u32,
     pub text: String,
+    /// The legend line it sits on (0 first), as laid out for the chart's width.
+    pub row: i32,
+    /// The full text when `text` was shortened to fit, else empty.
+    pub tip: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

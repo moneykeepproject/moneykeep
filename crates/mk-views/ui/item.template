@@ -486,15 +486,20 @@ component Light inherits Rectangle {
 }
 
 // A chart: paths in a 1000 × 1000 box stretched over the item, labels and legend.
+// The controller sizes the drawing (`chart.height`) to what the legend leaves and
+// wraps the legend into lines for the width (dashboards.md revision 4), so the
+// legend's lines have a fixed height here.
 export component ChartView inherits VerticalLayout {
     in property <ChartVm> chart;
     in property <string> name;
     spacing: Theme.s2;
-    accessible-role: image;
-    accessible-label: name;
+    // The drawing is the image a screen reader announces, with the chart's
+    // description.
     box := Rectangle {
-        min-height: chart.height > 0 ? chart.height : 180px;
+        height: chart.height > 0 ? chart.height : 180px;
         min-width: 160px;
+        accessible-role: image;
+        accessible-label: name;
         for p in chart.paths: Path {
             width: 100%;
             height: 100%;
@@ -522,32 +527,57 @@ export component ChartView inherits VerticalLayout {
             accessible-label: l.text;
             accessible-id: "chartlabel|";
         }
+        // The axis ticks for screen readers (not part of the layout, so it takes
+        // no room from the legend).
+        if chart.note != "": Text {
+            x: 0;
+            y: 0;
+            width: 1px;
+            height: 1px;
+            text: "";
+            accessible-role: text;
+            accessible-label: chart.note;
+        }
     }
-    if chart.note != "": Text {
-        height: 1px;
-        text: "";
-        accessible-role: text;
-        accessible-label: chart.note;
-    }
-    if chart.legend.length > 0: HorizontalLayout {
-        spacing: Theme.s3;
-        alignment: start;
-        for entry in chart.legend: HorizontalLayout {
-            spacing: Theme.s1;
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 2px;
-                background: entry.series != -1 ? Theme.series(entry.series) : entry.color;
-            }
-            Text {
-                text: entry.text;
-                color: Theme.text-secondary;
-                font-size: Theme.caption-size;
-                vertical-alignment: center;
-                // The chart's description already names the series.
-                accessible-role: none;
+    if chart.legend.length > 0: VerticalLayout {
+        spacing: 4px;
+        for line in chart.legend: HorizontalLayout {
+            height: 16px;
+            spacing: Theme.s3;
+            alignment: start;
+            for entry in line.entries: Rectangle {
+                min-width: 0px;
+                preferred-width: entry-lay.preferred-width;
+                max-width: entry-lay.preferred-width;
+                accessible-role: text;
+                accessible-label: "Legend: " + (entry.tip != "" ? entry.tip : entry.text);
+                accessible-id: "legend|";
+                entry-lay := HorizontalLayout {
+                    spacing: Theme.s1;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 2px;
+                        background: entry.series != -1 ? Theme.series(entry.series) : entry.color;
+                    }
+                    Text {
+                        min-width: 0px;
+                        text: entry.text;
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        vertical-alignment: center;
+                        // An estimate too small for the font still never spills.
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+                // A shortened entry shows its full text as a tooltip.
+                TipArea {
+                    tip: entry.tip;
+                    anchor-x: parent.absolute-position.x;
+                    anchor-y: parent.absolute-position.y + parent.height + 4px;
+                }
             }
         }
     }

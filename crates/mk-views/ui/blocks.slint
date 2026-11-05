@@ -593,6 +593,9 @@ component BlockView inherits Rectangle {
     width: max(40px, block.w * colw + (block.w - 1) * gap + dw);
     height: max(40px, block.h * rowh + (block.h - 1) * gap + dh);
     z: moving || sizing ? 10 : 0;
+    // Its bounds, for tests (the title bar names it for screen readers).
+    accessible-role: none;
+    accessible-id: "boardblock|";
     card := Card {
         drop-shadow-blur: moving || sizing ? 12px : 2px;
         border-color: focused ? Theme.focus : Theme.border;

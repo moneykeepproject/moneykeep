@@ -214,6 +214,55 @@ fn preset_app(theme: mk_ui::Theme, chart: &str, tag: &str) -> App {
     app
 }
 
+/// Home's standard layout plus an income-vs-expenses chart and a spending chart
+/// with several categories (dashboards.md revision 4).
+fn dashboard_charts(a: &mut App) {
+    for name in ["Dining", "Fuel", "Insurance", "Phone", "Clothing", "Gifts"] {
+        let _ = a.test_invoke(
+            "account.create",
+            json!({"name": name, "type": "expense", "parent": "Expenses"}),
+        );
+    }
+    for (date, cat, amount) in [
+        ("2026-08-14", "Dining", "64.00"),
+        ("2026-09-02", "Fuel", "48.10"),
+        ("2026-09-20", "Insurance", "120.00"),
+        ("2026-10-05", "Phone", "55.00"),
+        ("2026-10-11", "Clothing", "79.99"),
+        ("2026-10-24", "Gifts", "35.00"),
+        ("2026-10-26", "Dining", "42.50"),
+    ] {
+        let _ = a.test_invoke(
+            "txn.create",
+            json!({"date": date, "payee": "Shop", "splits": [
+                {"account": format!("Expenses:{cat}"), "value": amount},
+                {"account": "Assets:Checking", "value": format!("-{amount}")}]}),
+        );
+    }
+    let home = a
+        .test_invoke("dashboard.list", json!({}))
+        .ok()
+        .and_then(|v| {
+            v.as_array().and_then(|l| {
+                l.iter()
+                    .find(|d| d.get("name").and_then(Value::as_str) == Some("Home"))
+                    .and_then(|d| d.get("id").and_then(Value::as_str).map(str::to_owned))
+            })
+        })
+        .unwrap_or_default();
+    for (chart, period) in [
+        ("income_expense", "last_12_months"),
+        ("spending", "this_year"),
+    ] {
+        let _ = a.test_invoke(
+            "dashboard.add_block",
+            json!({"dashboard": home, "type": "chart",
+                "settings": {"chart": chart, "period": period}}),
+        );
+    }
+    a.open_view_spec("dashboard:Home");
+}
+
 fn theme_of(a: &App) -> mk_ui::Theme {
     a.config.theme
 }
@@ -224,6 +273,7 @@ fn shots() -> Vec<Shot> {
     vec![
         ("start", Box::new(|a: &mut App| a.close_book())),
         ("main", Box::new(|_a: &mut App| {})),
+        ("dashboard-charts", Box::new(dashboard_charts)),
         (
             "settings-display",
             Box::new(|a: &mut App| {
@@ -410,7 +460,7 @@ fn main() {
         views.window().window().set_size(slint::LogicalSize::new(
             1280.0,
             // Long dialogs are also rendered whole, for review.
-            if name.ends_with("-accounts") || name == "add-chart" {
+            if name.ends_with("-accounts") || name == "add-chart" || name.starts_with("dashboard") {
                 1800.0
             } else {
                 820.0

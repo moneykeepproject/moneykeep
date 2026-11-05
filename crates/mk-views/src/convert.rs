@@ -81,13 +81,24 @@ fn chart(c: &Chart) -> sl::ChartVm {
             align: l.align as i32,
         })
         .collect();
-    let legend: Vec<sl::LegendVm> = c
-        .legend
-        .iter()
-        .map(|l| sl::LegendVm {
-            color: rgb(l.color),
-            series: l.series,
-            text: s(&l.text),
+    // The legend's lines, as the controller laid them out for the chart's width.
+    let lines = c.legend.iter().map(|l| l.row + 1).max().unwrap_or(0);
+    let legend: Vec<sl::LegendRowVm> = (0..lines)
+        .map(|r| {
+            let entries: Vec<sl::LegendVm> = c
+                .legend
+                .iter()
+                .filter(|l| l.row == r)
+                .map(|l| sl::LegendVm {
+                    color: rgb(l.color),
+                    series: l.series,
+                    text: s(&l.text),
+                    tip: s(&l.tip),
+                })
+                .collect();
+            sl::LegendRowVm {
+                entries: ModelRc::new(VecModel::from(entries)),
+            }
         })
         .collect();
     sl::ChartVm {

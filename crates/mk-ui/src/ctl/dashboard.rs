@@ -25,6 +25,9 @@ type ListRow = (String, Vec<(String, bool, Tone)>);
 
 const MIN_COLUMN: i32 = 60;
 const GAP: i32 = 8;
+/// A block's title bar (30) and padding around and under it (`BlockView`), plus a
+/// little room so the body never needs to scroll.
+const BODY_CHROME: i32 = 30 + 24;
 
 /// One edit-layout session: the layout being edited.
 #[derive(Debug, Clone)]
@@ -584,6 +587,44 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
             "This dashboard has no blocks yet. Add one with + Add block in the dashboard menu.",
         );
     }
+    // A Chart block smaller than its legend and a readable drawing need grows to
+    // its minimum, moving the blocks below it down (dashboards.md revision 4).
+    let dash_id = d.str("id").to_owned();
+    let mut grown = false;
+    for i in 0..shown.len() {
+        let Some((bid, c)) = shown.get(i).cloned() else {
+            continue;
+        };
+        let Some(b) = d
+            .list("blocks")
+            .iter()
+            .find(|x| x.str("id") == bid)
+            .cloned()
+        else {
+            continue;
+        };
+        let cols = if narrow { BOARD_COLUMNS } else { to_i(c.w) };
+        let body_w = cols * colw + (cols - 1) * GAP - 24;
+        let data = block_data(app, &dash_id, &bid);
+        if let Some(need) = chart_rows(&b, &data, body_w)
+            && c.h < need
+        {
+            let all: Vec<Cell> = shown.iter().map(|x| x.1).collect();
+            let target = Cell::new(c.x, c.y, c.w, need);
+            for (slot, n) in shown.iter_mut().zip(grid::drop_at(&all, i, target)) {
+                slot.1 = n;
+            }
+            grown = true;
+        }
+    }
+    // While editing, the grown size is the layout Done saves.
+    if grown
+        && edit
+        && moving.is_none()
+        && let Some(e) = app.dash.edit.as_mut()
+    {
+        e.cells.clone_from(&shown);
+    }
     // Outside Edit layout, list blocks stop at their content (in whole grid rows)
     // and the board closes up, so the gaps stay even; the saved layout is unchanged.
     if !edit {
@@ -642,7 +683,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         let title = b.str("display_title").to_owned();
         let data = block_data(app, &dash, &bid);
         let link = !edit && opens_something(&b, &data);
-        let body_h = cell.3 * BOARD_ROW + (cell.3 - 1) * GAP - 30 - 24;
+        let body_h = body_height(cell.3);
         let body_w = cell.2 * colw + (cell.2 - 1) * GAP - 24;
         let mut menu_pick = None;
         let (resp, ()) = ui.block(&bid, &title, cell, |ui| {
@@ -675,6 +716,32 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
             block_menu(app, d, &b, &entry);
         }
     }
+}
+
+/// A block's body height in pixels for `rows` grid rows (the title bar and the
+/// padding taken).
+fn body_height(rows: i32) -> i32 {
+    rows * BOARD_ROW + (rows - 1) * GAP - BODY_CHROME
+}
+
+/// Grid rows a Chart block needs at `body_w` pixels wide: its drawing at least
+/// about two text lines tall after the legend's lines, every bar a caption line
+/// (dashboards.md revision 4); `None` for other blocks.
+fn chart_rows(b: &Value, data: &Value, body_w: i32) -> Option<u32> {
+    if b.str("type") != "chart" || data.str("status") != "ok" {
+        return None;
+    }
+    let names: Vec<&str> = data.list("series").iter().map(|s| s.str("name")).collect();
+    let need = match data.str("chart") {
+        "hbars" => charts::min_height(data.list("items").len().max(1), &[], body_w),
+        "paired" => charts::min_height(0, &names, body_w),
+        _ if names.len() > 1 => charts::min_height(0, &names, body_w),
+        _ => charts::min_height(0, &[], body_w),
+    };
+    let rows = (1..=i32::try_from(grid::MAX_H).unwrap_or(12))
+        .find(|r| body_height(*r) >= need)
+        .unwrap_or(12);
+    u32::try_from(rows).ok()
 }
 
 /// Grid rows a list block needs for its content (title bar, padding and one line
@@ -1124,7 +1191,7 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
             .collect();
         if dates.len() == values.len() {
             // Below the three text lines (about 80 px).
-            let h = (height - 84).clamp(96, 240);
+            let h = charts::Fit::Total((height - 84).clamp(96, 240));
             charts::lines_sized(ui, width, h, &dates, &[("Net worth", values)], &desc);
         } else {
             charts::sparkline(ui, width, 48, &values, &desc);
@@ -1132,8 +1199,10 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
     }
 }
 
+/// A Chart block's chart: the whole body height is the chart's, legend included
+/// (dashboards.md revision 4: the drawing takes what the legend leaves).
 fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
-    let h = (height - 24).max(80);
+    let h = charts::Fit::Total(height);
     let strs = |v: &Value| -> Vec<Decimal> {
         v.as_array()
             .map(|a| a.iter().map(|x| dec(x.as_str().unwrap_or("0"))).collect())
@@ -1171,7 +1240,7 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            charts::hbars(ui, width, &items, &desc);
+            charts::hbars_sized(ui, width, h, &items, &desc);
         }
         "paired" => {
             let get = |k: usize| {

@@ -613,3 +613,57 @@ and Sent lists open from their tiles (instead of being always shown below).
 Tests 42–43: the home screen shows five tiles in a grid with the labels and icons;
 tapping Outbox shows the outbox list; the Outbox tile's accessible name includes the
 count.
+
+## Revision 6 (2026-11-05) — Sign in reaches Cloudflare; the phone gets updates (owner report)
+
+Owner report: on the phone, pairing shows "Sign in to Cloudflare again"; pressing
+**Sign in** shows no Cloudflare sign-in, only the Pair screen again. Another browser
+tab behaves the same.
+
+Cause: the revision 3 service worker serves the app shell **cache-first**. **Sign in**
+reloads the page, the reload is answered from the cache, and the request never reaches
+Cloudflare Access, so Access cannot show its sign-in. The same rule means a phone keeps
+the cached app until the cache name changes, so updates (including the Slint phone app)
+may never reach it.
+
+Sources: W3C Service Workers (`FetchEvent.respondWith`, `Request.mode` "navigate",
+opaque-redirect responses to navigations); Fetch Standard (redirect mode "manual",
+`Response.type` "opaqueredirect"); Cloudflare Access (unauthenticated requests get a
+redirect to the team domain's sign-in, which returns to the original URL).
+
+### Service worker
+
+- **Page loads** (requests with `mode` "navigate" for a shell path) go to the
+  **network first**, and the network's answer is used as it is, **including a redirect**
+  (an opaque redirect is passed to `respondWith` so the browser follows it to Access's
+  sign-in). Only when the network fails (offline, a thrown fetch) is the cached
+  `/index.html` (or `/`) used, so the app still opens offline.
+- **Other shell files** (the JS glue, the wasm module, start.js, manifest, icons):
+  network first; a response that is `ok` (status 200, not opaque) replaces the cached
+  copy; a failed fetch, a redirect or any other status falls back to the cached copy
+  (and to the network's answer when nothing is cached).
+- `/api/` and non-GET requests: unchanged (network, never cached).
+- The cache name changes to `moneykeep-capture-v3` so phones holding the old cache drop
+  it on activation. A new `sw.js` still calls `skipWaiting()` and `clients.claim()`.
+
+### Sign in button
+
+- **Sign in** navigates to `/` (`location.assign`, replacing the reload), so after
+  Access's sign-in the user lands on the app's start page, where the pairing (kept,
+  revision 3) is read again. The banner text stays "Sign in to Cloudflare again".
+- If the app is running installed (standalone) on iPhone/iPad, the navigation stays in
+  the installed app's window (same origin); nothing else changes.
+
+### Acceptance tests (Node test of sw.js with the fake globals, plus the app's unit test)
+
+44. A navigation to `/` while online uses the network's answer; when the network answers
+    with an opaque redirect, that redirect is what `respondWith` receives (not the
+    cached page).
+45. A navigation to `/` while the network fails answers with the cached shell page.
+46. A shell file (the wasm module) is fetched from the network and the cache is updated
+    with an `ok` answer; when the network fails, or answers with a redirect, the cached
+    copy is used.
+47. Install uses cache name `moneykeep-capture-v3`; activation deletes
+    `moneykeep-capture-v2`.
+48. Pressing **Sign in** calls the platform's navigate-to-start (fake platform records
+    it) and keeps the token. AT33 stays as it is otherwise.

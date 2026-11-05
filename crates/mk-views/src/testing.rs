@@ -82,7 +82,7 @@ fn role_of_tag(tag: &str) -> Role {
         "menuitem" => Role::MenuItem,
         "menucheck" => Role::MenuItemCheckBox,
         "option" | "suggestion" => Role::ListBoxOption,
-        "link" => Role::Link,
+        "link" | "chartpiece" => Role::Link,
         "label" | "chartlabel" => Role::Label,
         "heading" => Role::Heading,
         "image" | "aboutslint" => Role::Image,
@@ -555,6 +555,11 @@ impl Harness {
             .nodes()
             .into_iter()
             .filter_map(|n| {
+                // A chart's bar or point is a link that draws no text (its name
+                // is its label and value).
+                if n.tag == "chartpiece" {
+                    return None;
+                }
                 // Icon buttons and rail tabs draw a picture, not text.
                 if matches!(
                     n.tag.as_str(),

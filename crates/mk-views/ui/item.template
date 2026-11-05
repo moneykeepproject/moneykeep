@@ -619,7 +619,7 @@ export component ChartView inherits Rectangle {
                 height: box.height * (p.hy1 - p.hy0) / 1000;
                 accessible-role: button;
                 accessible-label: p.name;
-                accessible-id: "link|" + id + "/piece:" + i;
+                accessible-id: "chartpiece|" + id + "/piece:" + i;
                 accessible-action-default => { Act.act(id, E.click, "p:" + i); }
                 TouchArea {
                     width: 100%;

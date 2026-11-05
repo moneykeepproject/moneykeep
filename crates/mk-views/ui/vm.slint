@@ -156,7 +156,8 @@ export struct SectionVm {
     header: bool,
 }
 
-export struct DialogVm { id: string, title: string, sections: [SectionVm], width: length, close-label: string, icon: string, compact: bool }
+// `sheet`: 0 a dialog, 1 a bottom sheet, 2 a full-screen viewer (the phone).
+export struct DialogVm { id: string, title: string, sections: [SectionVm], width: length, close-label: string, icon: string, compact: bool, sheet: int }
 
 // A dashboard block on the board grid.
 export struct BlockVm {
@@ -180,6 +181,8 @@ export struct PageVm {
     board: [BlockVm],
     board-edit: bool,
     board-rows: int,
+    // The bar fixed to the bottom of the phone's screen.
+    footer: [SectionVm],
 }
 
 // Item kinds (mk-ui `Kind`).
@@ -219,6 +222,11 @@ export global K {
     out property <int> menu-check: 32;
     out property <int> group: 33;
     out property <int> action-tile: 34;
+    out property <int> key: 35;
+    out property <int> day: 36;
+    out property <int> amount-card: 37;
+    out property <int> field-button: 38;
+    out property <int> thumb: 39;
 }
 
 // Events sent back (mk-ui `Ev`).

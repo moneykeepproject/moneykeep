@@ -76,6 +76,23 @@ pub enum Kind {
     /// A square action tile (the phone's home screen): `icon` over `text` on
     /// `color`, a count badge from `number`.
     ActionTile = 34,
+    /// A keypad key (the phone's amount keypad, mobile-capture.md revision 7):
+    /// `text` or `icon` on it; `value` is its style: empty the normal key, "op"
+    /// accent-tinted, "primary", "quiet".
+    Key = 35,
+    /// A calendar day: `text` the day number, `checked` selected, `value` "today"
+    /// rings it, tone Secondary mutes it (another month), disabled when out of range.
+    Day = 36,
+    /// The phone's Amount card, one button: `text` the amount, `value` the
+    /// currency symbol, `placeholder` the caption; tone Secondary while unset.
+    AmountCard = 37,
+    /// A button drawn like a field (the phone's Date): `text`, `icon` at the end,
+    /// `placeholder` the caption.
+    FieldButton = 38,
+    /// A receipt thumbnail with a remove (×) button: `picture` (or `text` when
+    /// there is none); a click carries the value "remove" for the ×, `desc` names
+    /// the × for screen readers.
+    Thumb = 39,
 }
 
 /// Text colour / emphasis.
@@ -371,6 +388,10 @@ pub enum SectionKind {
     Collapsing = 4,
     /// A notice band (messages).
     Banner = 5,
+    /// A grid of equal columns (`columns.len()` of them), rows `row_height` tall;
+    /// an item spans `maximum` columns (0 counts as 1) from column `minimum`,
+    /// both set by [`Ui::grid`] (the phone's keypad and calendar).
+    Grid = 6,
 }
 
 /// A table column.
@@ -439,6 +460,9 @@ pub struct Dialog {
     /// A compact dialog whose body sits centred in the card (the password
     /// prompt, app-desktop.md revision 32).
     pub compact: bool,
+    /// 0 a dialog; 1 a bottom sheet over a dimmed screen (a tap on the dimmed
+    /// part closes it); 2 a full-screen viewer (any tap closes it). The phone.
+    pub sheet: i32,
 }
 
 /// A page: a heading, optional side list, sections and dialogs.
@@ -458,6 +482,8 @@ pub struct Page {
     pub board: Vec<Block>,
     /// The board is being edited (blocks drag and resize).
     pub board_edit: bool,
+    /// A bar fixed to the bottom of the screen (the phone form's Send and Save).
+    pub footer: Vec<Section>,
 }
 
 /// A dashboard block: a cell on the grid (columns of [`BOARD_COLUMNS`], rows of
@@ -596,6 +622,7 @@ enum Target {
     Side,
     Dialog(usize),
     Block(usize),
+    Footer,
 }
 
 /// Builds a page and answers the pending action.
@@ -731,6 +758,7 @@ impl Ui {
                 Some(b) => &mut b.sections,
                 None => &mut self.page.sections,
             },
+            Target::Footer => &mut self.page.footer,
         }
     }
 
@@ -1144,6 +1172,72 @@ impl Ui {
         self.end_row();
         self.target = t;
         self.section = s;
+        r
+    }
+
+    /// A bottom sheet over the page (the phone's keypad and calendar): like
+    /// [`Ui::dialog`]; its close action (a tap on the dimmed part) is
+    /// [`Ui::dialog_closed`] with the same key. `full` makes it a full-screen
+    /// viewer that any tap closes.
+    pub fn sheet<R>(
+        &mut self,
+        key: &str,
+        title: &str,
+        full: bool,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        self.dialog(key, title, 480, |ui| {
+            if let Target::Dialog(i) = ui.target
+                && let Some(d) = ui.page.dialogs.get_mut(i)
+            {
+                d.sheet = if full { 2 } else { 1 };
+            }
+            f(ui)
+        })
+    }
+
+    /// Sections added in `f` go to the bar fixed at the bottom of the screen.
+    pub fn footer<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        self.end_row();
+        let (t, s) = (self.target, self.section);
+        self.target = Target::Footer;
+        self.section = None;
+        let r = f(self);
+        self.end_row();
+        self.target = t;
+        self.section = s;
+        r
+    }
+
+    /// A grid of `cols` equal columns, rows `row_height` pixels tall: each row
+    /// added in `f` with [`Ui::row`] fills the columns left to right, an item
+    /// spanning as many columns as its `maximum` says (set it with
+    /// [`Ui::last`]; 0 counts as 1).
+    pub fn grid<R>(
+        &mut self,
+        title: &str,
+        cols: usize,
+        row_height: i32,
+        f: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        self.begin_section(SectionKind::Grid, title);
+        if let Some(s) = self.section_mut() {
+            s.columns = vec![Column::default(); cols];
+            s.row_height = row_height;
+        }
+        let r = f(self);
+        self.end_row();
+        if let Some(s) = self.section_mut() {
+            for row in &mut s.rows {
+                let mut col = 0;
+                for it in &mut row.items {
+                    it.maximum = it.maximum.max(1);
+                    it.minimum = col;
+                    col += it.maximum;
+                }
+            }
+        }
+        self.end_section();
         r
     }
 
@@ -2104,6 +2198,42 @@ mod tests {
         let mut ui = Ui::new(Some(Action::new("Go", Ev::Click, "")));
         ui.enabled(false);
         assert!(!ui.button("Go").clicked());
+    }
+
+    /// The phone's grid, bottom bar and sheets (mobile-capture.md revision 7).
+    #[test]
+    fn grid_footer_and_sheet() {
+        let mut ui = Ui::new(None);
+        ui.sheet("keypad", "", false, |ui| {
+            ui.grid("Keys", 4, 56, |ui| {
+                ui.row(|ui| {
+                    ui.button("Clear");
+                    ui.button("=");
+                    ui.button("Done");
+                    if let Some(it) = ui.last() {
+                        it.maximum = 2;
+                    }
+                });
+            });
+        });
+        ui.footer(|ui| {
+            ui.primary("Send");
+        });
+        let page = ui.finish();
+        assert_eq!(page.dialogs[0].sheet, 1);
+        let grid = &page.dialogs[0].sections[0];
+        assert_eq!(grid.kind, SectionKind::Grid);
+        assert_eq!((grid.columns.len(), grid.row_height), (4, 56));
+        let cols: Vec<(i32, i32)> = grid.rows[0]
+            .items
+            .iter()
+            .map(|i| (i.minimum, i.maximum))
+            .collect();
+        assert_eq!(cols, vec![(0, 1), (1, 1), (2, 2)]);
+        assert_eq!(page.footer[0].rows[0].items[0].text, "Send");
+        assert!(page.sections.is_empty(), "nothing on the page itself");
+        let mut ui = Ui::new(Some(Action::new("dialog:keypad", Ev::Click, "")));
+        assert!(ui.dialog_closed("keypad"));
     }
 
     #[test]

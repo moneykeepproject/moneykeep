@@ -1,13 +1,20 @@
 // The phone capture app's window (ui-slint.md revision 2, mobile-capture.md): one
-// page at a time in a phone-width column, its dialogs, the menu overlay and
-// tooltips. The pages are built by the phone app with mk-ui's page builder, the
-// same components as the desktop draw them.
+// page at a time, its dialogs and bottom sheets, the menu overlay and tooltips.
+// The pages are built by the phone app with mk-ui's page builder, the same
+// components as the desktop draw them.
+//
+// The frame (mobile-capture.md revision 7): a top bar that stays put (the page's
+// toolbar items: back arrow, title, status light, menu), one column at most
+// 480 px wide with 16 px side margins, and a bar fixed to the bottom (the page's
+// footer sections) above the system's safe area. Touch sizes throughout
+// (`Theme.touch`: 48 px tap targets, 52 px fields, 16 px text).
 
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { PageVm, DialogVm, E, Act, Keys } from "vm.slint";
 import { Overlay, MenuOverlay, TipBubble } from "widgets.slint";
-import { Sections, DialogView } from "blocks.slint";
+import { Sections, DialogView, SheetView } from "blocks.slint";
+import { ItemView } from "item.slint";
 
 export component PhoneWindow inherits Window {
     title: "MoneyKeep capture";
@@ -28,10 +35,12 @@ export component PhoneWindow inherits Window {
         Palette.color-scheme = theme-choice == 1 ? ColorScheme.light : theme-choice == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
     init => {
+        Theme.touch = true;
         apply-theme();
         keys.focus();
     }
     changed focus-root => { keys.focus(); }
+    property <length> safe-bottom: root.safe-area-insets.bottom;
 
     keys := FocusScope {
         // A click on empty space gives the window its keys back.
@@ -44,24 +53,85 @@ export component PhoneWindow inherits Window {
             if Act.key("\n" + Keys.name(e)) { return accept; }
             reject
         }
-        sv := ScrollView {
-            content-width: sv.visible-width;
-            content-height: max(col.preferred-height, sv.visible-height);
-            col := VerticalLayout {
-                width: sv.visible-width;
-                padding: Theme.s3;
-                spacing: Theme.s3;
-                alignment: start;
-                Sections {
+        VerticalLayout {
+            if page.toolbar.length > 0: bar := Rectangle {
+                height: 56px;
+                background: Theme.surface;
+                accessible-role: none;
+                // The column's width, centred (placed, so the window's own size
+                // never depends on it).
+                HorizontalLayout {
+                    x: max(0px, (bar.width - 480px) / 2);
+                    y: 0;
+                    width: min(480px, bar.width);
+                    height: 56px;
+                    padding-left: Theme.s2;
+                    padding-right: Theme.s2;
+                    spacing: Theme.s1;
+                    for it in page.toolbar: ItemView { item: it; in-row: true; }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            sv := ScrollView {
+                vertical-stretch: 1;
+                content-width: sv.visible-width;
+                content-height: max(col.preferred-height, sv.visible-height);
+                // The column: at most 480 px, centred, 16 px side margins.
+                col := VerticalLayout {
+                    width: sv.visible-width;
+                    padding-left: max(0px, (sv.visible-width - 480px) / 2) + Theme.s4;
+                    padding-right: max(0px, (sv.visible-width - 480px) / 2) + Theme.s4;
+                    padding-top: Theme.s4;
+                    padding-bottom: Theme.s4;
                     spacing: Theme.s3;
-                    sections: page.sections;
+                    alignment: start;
+                    Sections {
+                        spacing: Theme.s3;
+                        sections: page.sections;
+                    }
+                }
+            }
+            if page.footer.length > 0: foot := Rectangle {
+                background: Theme.surface;
+                height: fl.min-height;
+                fl := VerticalLayout {
+                    x: max(0px, (foot.width - 480px) / 2);
+                    y: 0;
+                    width: min(480px, foot.width);
+                    padding-left: Theme.s4;
+                    padding-right: Theme.s4;
+                    padding-top: Theme.s3;
+                    padding-bottom: Theme.s3 + safe-bottom;
+                    Sections {
+                        spacing: Theme.s2;
+                        sections: page.footer;
+                    }
+                }
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.border;
                 }
             }
         }
-        for d in dialogs: DialogView {
+        for d in dialogs: Rectangle {
             width: root.width;
             height: root.height;
-            dialog: d;
+            if d.sheet == 0: DialogView {
+                width: root.width;
+                height: root.height;
+                dialog: d;
+            }
+            if d.sheet != 0: SheetView {
+                width: root.width;
+                height: root.height;
+                dialog: d;
+                safe-bottom: safe-bottom;
+            }
         }
         MenuOverlay {
             width: root.width;

@@ -91,7 +91,7 @@ export component IconButton inherits Rectangle {
     in property <bool> checked: false;
     in property <bool> checkable: false;
     in property <string> aid;
-    in property <length> size: 32px;
+    in property <length> size: Theme.touch ? 48px : 32px;
     callback clicked();
     width: size;
     height: size;
@@ -625,7 +625,7 @@ export component MenuOverlay inherits Rectangle {
                 padding: Theme.s1;
                 if Overlay.search-label != "": SearchBox { }
                 for opt[i] in Overlay.options: Rectangle {
-                    height: max(32px, label.preferred-height + 12px);
+                    height: max(Theme.touch ? 48px : 32px, label.preferred-height + 12px);
                     border-radius: Theme.radius-small;
                     background: ta.has-hover || (i == Overlay.current && Overlay.kind == 2) ? Theme.hover : (i == Overlay.current && Overlay.kind == 1 && !Overlay.checks) ? Theme.accent-soft : transparent;
                     accessible-role: list-item;
@@ -697,3 +697,299 @@ export component TipBubble inherits Rectangle {
     }
 }
 
+
+// ----- the phone's touch controls (mobile-capture.md revision 7) -----------------
+
+// A keypad key in one of the app's button styles: 0 the normal key (the
+// calculator's key face), 1 accent-tinted (operators), 2 primary, 3 quiet.
+export component KeyButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> name;
+    in property <string> aid;
+    in property <int> style;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-height: 56px;
+    preferred-height: 56px;
+    min-width: 48px;
+    border-radius: Theme.radius-small * 2;
+    property <color> face: style == 2 ? Theme.accent : style == 1 ? Theme.accent-soft : style == 3 ? transparent : Theme.surface-alt;
+    background: ta.pressed ? (style == 2 ? Theme.accent.darker(0.25) : style == 1 ? Theme.accent-soft.darker(0.15) : Theme.pressed)
+        : ta.has-hover ? (style == 2 ? Theme.accent.darker(0.12) : style == 1 ? Theme.accent-soft.darker(0.07) : Theme.hover) : face;
+    border-width: style == 0 ? 1px : 0px;
+    border-color: Theme.border;
+    animate background { duration: Theme.quick; }
+    property <color> ink: style == 2 ? Theme.on-accent : style == 1 ? Theme.accent : Theme.text;
+    accessible-role: button;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    opacity: enabled ? 1 : 0.5;
+    if icon != "": Icon {
+        name: icon;
+        tint: ink;
+        width: 22px;
+        height: 22px;
+    }
+    if icon == "": Text {
+        text: root.text;
+        font-size: style == 2 || style == 3 ? 17px : 22px;
+        font-weight: style == 2 ? 600 : 400;
+        font-family: Theme.number-font;
+        color: ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A calendar day: filled with the accent when selected, ringed when today, muted
+// for the next and previous months, dimmed when out of range.
+export component DayButton inherits Rectangle {
+    in property <string> text;
+    in property <string> name;
+    in property <string> aid;
+    in property <bool> selected;
+    in property <bool> today;
+    in property <bool> muted;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: 44px;
+    min-height: 44px;
+    preferred-height: 48px;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-enabled: enabled;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { if enabled { clicked(); } }
+    property <length> d: min(self.width, self.height) - 4px;
+    Rectangle {
+        width: d;
+        height: d;
+        border-radius: d / 2;
+        background: selected ? Theme.accent : ta.pressed && enabled ? Theme.pressed : ta.has-hover && enabled ? Theme.hover : transparent;
+        border-width: today && !selected ? 2px : 0px;
+        border-color: Theme.accent;
+        animate background { duration: Theme.quick; }
+    }
+    Text {
+        text: root.text;
+        font-size: 16px;
+        font-weight: selected || today ? 600 : 400;
+        color: selected ? Theme.on-accent : muted || !enabled ? Theme.text-secondary : Theme.text;
+        opacity: enabled ? 1 : 0.45;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The phone's Amount card, one button: a caption over a large amount with the
+// currency symbol muted before it.
+export component AmountCard inherits Rectangle {
+    in property <string> caption;
+    in property <string> symbol;
+    in property <string> amount;
+    in property <bool> unset;
+    in property <string> name;
+    in property <string> aid;
+    callback clicked();
+    min-height: lay.min-height;
+    border-radius: Theme.radius;
+    background: ta.pressed ? Theme.pressed : Theme.surface;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.focus : Theme.border;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: Theme.shadow;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-action-default => { clicked(); }
+    lay := VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s1;
+        Text {
+            text: caption;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            accessible-role: none;
+        }
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            Text {
+                text: symbol;
+                color: Theme.text-secondary;
+                font-size: 24px;
+                font-family: Theme.number-font;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            Text {
+                text: amount;
+                color: unset ? Theme.text-secondary : Theme.text;
+                font-size: 32px;
+                font-weight: 600;
+                font-family: Theme.number-font;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+    fs := FocusScope {
+        // Keys only: a click is the touch area's (revision 32).
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A button drawn like a field (the phone's Date), an icon at its end.
+export component FieldButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> name;
+    in property <string> aid;
+    callback clicked();
+    min-height: Theme.field-height;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.focus : Theme.border;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-id: aid;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: max(16px, Theme.body-size);
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        if icon != "": Icon {
+            name: icon;
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            tint: Theme.text-secondary;
+        }
+    }
+    fs := FocusScope {
+        // Keys only: a click is the touch area's (revision 32).
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A receipt thumbnail (64 px) that opens the photo, with a remove (×) button at
+// its top right whose tap area is 48 × 48.
+export component ThumbView inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> text;
+    in property <string> name;
+    in property <string> remove-name;
+    in property <string> aid;
+    callback open();
+    callback remove();
+    width: 64px + 24px;
+    height: 64px + 24px;
+    thumb := Rectangle {
+        x: 0;
+        y: 24px;
+        width: 64px;
+        height: 64px;
+        border-radius: Theme.radius-small * 2;
+        background: Theme.surface-alt;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+        accessible-role: button;
+        accessible-label: name;
+        accessible-id: "thumb|" + aid;
+        accessible-action-default => { open(); }
+        if has-picture: Image {
+            width: 100%;
+            height: 100%;
+            source: picture;
+            image-fit: cover;
+            accessible-role: none;
+        }
+        if !has-picture: Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { open(); }
+        }
+    }
+    x-btn := Rectangle {
+        x: 64px - 24px;
+        y: 0;
+        width: 48px;
+        height: 48px;
+        accessible-role: button;
+        accessible-label: remove-name;
+        accessible-id: "button|" + aid + "/remove";
+        accessible-action-default => { remove(); }
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: 13px;
+            background: xta.pressed ? Theme.text-secondary : Theme.text;
+            Icon {
+                name: "close";
+                width: 14px;
+                height: 14px;
+                tint: Theme.surface;
+            }
+        }
+        xta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { remove(); }
+        }
+    }
+}

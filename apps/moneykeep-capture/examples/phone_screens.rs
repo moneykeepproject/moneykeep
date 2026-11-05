@@ -1,5 +1,5 @@
-//! Renders the phone app's home screen and expense form in light and dark into PNG
-//! files for review (ui-slint.md revision 2, Tests). Run under a display (or Xvfb)
+//! Renders the phone app's home screen, expense form, amount keypad and calendar in
+//! light and dark into PNG files for review (ui-slint.md revision 2, Tests). Run under a display (or Xvfb)
 //! with `SLINT_BACKEND=winit-software cargo run -p moneykeep-capture --example
 //! phone_screens -- <dir>`. A paired phone with a few published lists; no network.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::indexing_slicing)]
@@ -107,23 +107,45 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "screens".into()));
     std::fs::create_dir_all(&out).unwrap();
     let mut views = Vec::new();
+    // mobile-capture.md revision 7, test 55: Home, the form, the keypad open and
+    // the calendar open, at 390 × 844, light and dark.
     for (theme, word) in [(1, "light"), (2, "dark")] {
-        for shot in ["phone-home", "phone-form", "phone-about"] {
+        for shot in ["home", "form", "keypad", "calendar"] {
             let v = PhoneView::new(app()).unwrap();
             v.window().set_theme_choice(theme);
             v.window()
                 .window()
-                .set_size(slint::LogicalSize::new(390.0, 800.0));
+                .set_size(slint::LogicalSize::new(390.0, 844.0));
+            if shot != "home" {
+                v.act("tile:Enter expense", 0, "");
+                v.act("Merchant", 1, "Corner Grocery");
+            }
             match shot {
-                "phone-form" => v.act("tile:Enter expense", 0, ""),
-                "phone-about" => v.act("Menu", 5, "1"),
+                "keypad" => {
+                    v.act("amount", 0, "");
+                    for k in [
+                        "1",
+                        "2",
+                        "Decimal point",
+                        "5",
+                        "0",
+                        "Plus",
+                        "4",
+                        "Decimal point",
+                        "2",
+                        "5",
+                    ] {
+                        v.act(&format!("dialog:keypad/{k}"), 0, "");
+                    }
+                }
+                "calendar" => v.act("date", 0, ""),
                 _ => {}
             }
             v.show().unwrap();
-            views.push((v, out.join(format!("{shot}-{word}.png"))));
+            views.push((v, out.join(format!("phone7-{shot}-{word}.png"))));
         }
     }
-    slint::Timer::single_shot(std::time::Duration::from_millis(600), move || {
+    slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {
             match v.window().window().take_snapshot() {
                 Ok(buf) => {

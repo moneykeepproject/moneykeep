@@ -43,6 +43,9 @@ struct Shared<A: PageApp> {
     caches: RefCell<Caches>,
     refreshing: Cell<bool>,
     dirty: Cell<bool>,
+    /// The bottom sheets shown (their ids), to give the window its keys back
+    /// when one opens.
+    sheets: RefCell<Vec<String>>,
 }
 
 /// The phone window with its app.
@@ -75,6 +78,7 @@ impl<A: PageApp + 'static> PhoneView<A> {
             caches: RefCell::new(Caches::default()),
             refreshing: Cell::new(false),
             dirty: Cell::new(false),
+            sheets: RefCell::new(Vec::new()),
         });
         let weak: Weak<Shared<A>> = Rc::downgrade(&shared);
         let act = shared.window.global::<sl::Act>();
@@ -179,6 +183,20 @@ impl<A: PageApp + 'static> PhoneView<A> {
         }
         w.set_dialogs(c.dialogs.sync(&page.dialogs, &mut c.images));
         c.images.sweep();
+        // A sheet that opens takes the keys from a field that had them (typing on
+        // a computer goes to the keypad, and a phone's keyboard closes).
+        let sheets: Vec<String> = page
+            .dialogs
+            .iter()
+            .filter(|d| d.sheet != 0)
+            .map(|d| d.id.clone())
+            .collect();
+        if let Ok(mut old) = self.shared.sheets.try_borrow_mut() {
+            if sheets.iter().any(|id| !old.contains(id)) {
+                w.set_focus_root(w.get_focus_root().wrapping_add(1));
+            }
+            *old = sheets;
+        }
     }
 
     /// Show the window.

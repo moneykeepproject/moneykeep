@@ -31,15 +31,20 @@ export global Theme {
     out property <length> s4: 16px;
     out property <length> s5: 24px;
     out property <length> s6: 32px;
-    out property <length> radius: 8px;
+    // A touch screen (the phone window, mobile-capture.md revision 7): tap
+    // targets at least 48 px tall, fields 52 px with 16 px text (so the browser
+    // never zooms in), 16 px card corners.
+    in property <bool> touch: false;
+    out property <length> radius: touch ? 16px : 8px;
     out property <length> radius-small: 4px;
-    out property <length> control-height: 32px;
+    out property <length> control-height: touch ? 48px : 32px;
+    out property <length> field-height: touch ? 52px : 32px;
 
     // Type scale.
     out property <length> title-size: 24px;
     out property <length> subtitle-size: 17px;
-    out property <length> body-size: 14px;
-    out property <length> caption-size: 12px;
+    out property <length> body-size: touch ? 16px : 14px;
+    out property <length> caption-size: touch ? 14px : 12px;
 
     // Colours.
     out property <color> accent: dark ? #4FB3AE : #0F5E5C;

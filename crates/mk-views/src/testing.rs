@@ -1572,6 +1572,28 @@ impl PhoneNode {
     pub fn rect(&self) -> Rect {
         self.rect
     }
+    /// Its accessibility id ("<role>|<item id>").
+    pub fn aid(&self) -> String {
+        self.el
+            .accessible_id()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+    /// Its accessible value (a light's state).
+    pub fn value(&self) -> String {
+        self.el
+            .accessible_value()
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+    /// Whether it is enabled.
+    pub fn enabled(&self) -> bool {
+        self.el.accessible_enabled().unwrap_or(true)
+    }
+    /// Whether it is selected (a calendar day).
+    pub fn selected(&self) -> bool {
+        self.el.accessible_item_selected().unwrap_or(false)
+    }
     /// Tap it: its default action, or a press at its centre for a plain text.
     pub fn click(&self) {
         if self.el.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text) {
@@ -1628,6 +1650,40 @@ impl<A: crate::phone::PageApp + 'static> PhoneHarness<A> {
         for _ in 0..n {
             self.step();
         }
+    }
+
+    /// Resize the window.
+    pub fn set_size(&mut self, width: f32, height: f32) {
+        self.view
+            .window()
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        self.run_steps(2);
+    }
+
+    /// Tap at a point of the window (a finger on the dimmed part of a sheet).
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        let p = LogicalPosition::new(x, y);
+        let win = self.view.window().window();
+        win.dispatch_event(WindowEvent::PointerMoved { position: p });
+        win.dispatch_event(WindowEvent::PointerPressed {
+            position: p,
+            button: PointerEventButton::Left,
+        });
+        win.dispatch_event(WindowEvent::PointerReleased {
+            position: p,
+            button: PointerEventButton::Left,
+        });
+        self.run_steps(2);
+    }
+
+    /// Press a key while no field has focus (a computer's keyboard).
+    pub fn type_key(&mut self, text: &str) {
+        let win = self.view.window().window();
+        let t: slint::SharedString = text.into();
+        win.dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: t });
+        self.run_steps(1);
     }
 
     /// Every named, visible element.

@@ -633,6 +633,7 @@ impl Dialogs {
                 close_label: s(&m.close_label),
                 icon: s(&m.icon),
                 compact: m.compact,
+                sheet: m.sheet,
             };
             match self.prev.get(i) {
                 Some(p) if *p == meta => {}
@@ -728,6 +729,7 @@ pub(crate) struct PageCache {
     toolbar: Items,
     side: Sections,
     main: Sections,
+    footer: Sections,
     board: Board,
     prev: Option<(String, i32, bool, bool, i32)>,
     /// A different screen starts with fresh models.
@@ -751,6 +753,7 @@ impl PageCache {
         let toolbar = self.toolbar.sync(&page.toolbar, images);
         let side = self.side.sync(&page.side, images);
         let sections = self.main.sync(&page.sections, images);
+        let footer = self.footer.sync(&page.footer, images);
         let board = self.board.sync(&page.board, images);
         let rows = page.board.iter().map(|b| b.y + b.h).max().unwrap_or(0);
         let meta = (
@@ -774,6 +777,7 @@ impl PageCache {
             board,
             board_edit: page.board_edit,
             board_rows: rows,
+            footer,
         })
     }
 }

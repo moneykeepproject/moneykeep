@@ -11,8 +11,10 @@ use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
     SubmissionStatus, Tags, msg,
 };
-use mk_ui::ctl::ui::{Item as UiItem, Kind, Picture, Tone, Ui};
+use mk_ui::ctl::ui::{Align, Item as UiItem, Kind, Picture, Tone, Ui};
 
+use crate::calendar;
+use crate::keypad;
 use crate::outbox::{Action, Item, Outbox, Outcome, Photo, State, Storage};
 
 /// A request to the page's own origin (`/api/v1/...`).
@@ -150,6 +152,23 @@ struct Form {
     fund: String,
     photos: Vec<Photo>,
     error: Option<String>,
+    /// What the form held when it opened (fields, photo count): leaving with
+    /// anything else asks first (revision 7).
+    baseline: Option<(ExpenseFields, usize)>,
+}
+
+/// A bottom sheet over the form (mobile-capture.md revision 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sheet {
+    /// The amount keypad: the expression typed, and Done's refusal.
+    Keypad {
+        expr: String,
+        error: Option<&'static str>,
+    },
+    /// The calendar on a month.
+    Calendar { month: calendar::Month },
+    /// A receipt photo full screen.
+    Photo(usize),
 }
 
 /// The phone app.
@@ -178,6 +197,9 @@ pub struct CaptureApp<P: Platform> {
     pair_reason: Option<&'static str>,
     hint_dismissed: bool,
     about: bool,
+    sheet: Option<Sheet>,
+    /// "Discard this expense?" is asked.
+    discard: bool,
 }
 
 impl<P: Platform> std::fmt::Debug for CaptureApp<P> {
@@ -268,6 +290,8 @@ impl<P: Platform> CaptureApp<P> {
             pair_reason: None,
             hint_dismissed: false,
             about: false,
+            sheet: None,
+            discard: false,
         }
     }
 
@@ -587,6 +611,43 @@ impl<P: Platform> CaptureApp<P> {
         });
     }
 
+    /// Show `f` on the form screen; leaving it with changes asks first.
+    fn open_form(&mut self, mut f: Form) {
+        f.baseline = Some((Self::fields_of(&f), f.photos.len()));
+        self.form = Some(f);
+        self.sheet = None;
+        self.discard = false;
+        self.screen = Screen::Form;
+    }
+
+    /// Whether the form differs from what it held when it opened.
+    fn form_changed(f: &Form) -> bool {
+        f.baseline.as_ref() != Some(&(Self::fields_of(f), f.photos.len()))
+    }
+
+    /// The top bar's back arrow (or leaving the form otherwise): asks first when
+    /// the form has changes.
+    fn back(&mut self) {
+        match self.screen {
+            Screen::Form => {
+                if self.form.as_ref().is_some_and(Self::form_changed) {
+                    self.discard = true;
+                } else {
+                    self.close_form();
+                }
+            }
+            Screen::Outbox | Screen::Sent => self.screen = Screen::Home,
+            _ => {}
+        }
+    }
+
+    fn close_form(&mut self) {
+        self.form = None;
+        self.sheet = None;
+        self.discard = false;
+        self.screen = Screen::Home;
+    }
+
     fn new_form(&mut self) -> Form {
         Form {
             client_id: crate::outbox::uuid_from(self.p.random16()),
@@ -612,6 +673,7 @@ impl<P: Platform> CaptureApp<P> {
             fund: s(&f.tags.fund),
             photos: i.photos.clone(),
             error: None,
+            baseline: None,
         }
     }
 
@@ -645,6 +707,7 @@ impl<P: Platform> CaptureApp<P> {
                 })
                 .collect(),
             error: None,
+            baseline: None,
         }
     }
 
@@ -705,6 +768,8 @@ impl<P: Platform> CaptureApp<P> {
         };
         let store = self.p.storage();
         self.outbox.put(item, store);
+        self.sheet = None;
+        self.discard = false;
         self.screen = Screen::Home;
     }
 
@@ -739,6 +804,7 @@ impl<P: Platform> CaptureApp<P> {
     /// Build the current screen with mk-ui's page builder (drawn by mk-views'
     /// `PhoneWindow`).
     pub fn view(&mut self, ui: &mut Ui) {
+        self.top_bar(ui);
         if let Some((err, m)) = self.banner.clone() {
             ui.banner(if err { Tone::Error } else { Tone::Normal }, |ui| {
                 ui.row(|ui| {
@@ -772,6 +838,120 @@ impl<P: Platform> CaptureApp<P> {
             Screen::Sent => self.sent_screen(ui),
         }
         self.about_dialog(ui);
+        self.discard_dialog(ui);
+    }
+
+    /// The status light: offline, waiting to send, or connected.
+    fn status(&self) -> (&'static str, &'static str) {
+        if !self.p.online() {
+            ("red", "Status: offline")
+        } else if self.signin
+            || self.outbox.unpaired
+            || self.outbox.items.iter().any(|i| i.state != State::Draft)
+        {
+            ("yellow", "Status: waiting")
+        } else {
+            ("green", "Status: connected")
+        }
+    }
+
+    /// The top bar (revision 7): the back arrow on screens other than Home, the
+    /// screen title, the status light and the menu.
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let title = match self.screen {
+            Screen::Form if self.form.as_ref().is_some_and(|f| f.server_id.is_some()) => {
+                "Change expense"
+            }
+            Screen::Form => "Expense",
+            Screen::Outbox => "Outbox",
+            Screen::Sent => "Sent",
+            _ => "MoneyKeep capture",
+        };
+        let back = matches!(self.screen, Screen::Form | Screen::Outbox | Screen::Sent);
+        let paired = self.token.is_some() && self.screen != Screen::Pair;
+        let (state, name) = self.status();
+        let mut go_back = false;
+        let mut chosen = None;
+        ui.toolbar(|ui| {
+            if back {
+                ui.tip("Back");
+                go_back = ui.icon_button("back", "Back", false).clicked();
+            } else {
+                // The title lines up with the content's 16 px margin.
+                ui.next().width(8);
+                ui.label("");
+            }
+            ui.next().grow();
+            ui.heading(title);
+            if self.screen != Screen::Loading {
+                ui.tip(name);
+                ui.item(
+                    UiItem {
+                        kind: Kind::Light,
+                        value: state.to_owned(),
+                        label: name.to_owned(),
+                        width: 16,
+                        ..UiItem::default()
+                    },
+                    false,
+                );
+            }
+            if paired {
+                // A 48 px tap target.
+                ui.icon("list").named("Menu").tip("Menu").width(48);
+                let entries = [
+                    "Refresh".to_owned(),
+                    "About this phone".to_owned(),
+                    "Sign out".to_owned(),
+                ];
+                chosen = ui.menu("", &entries).chosen;
+            }
+        });
+        if go_back {
+            self.back();
+        }
+        match chosen {
+            Some(0) => {
+                self.outbox.retry_now();
+                self.refresh();
+            }
+            Some(1) => self.about = true,
+            Some(2) => {
+                self.p.storage().delete(TOKEN_KEY);
+                self.token = None;
+                self.pair_reason = None;
+                self.form = None;
+                self.sheet = None;
+                self.screen = Screen::Pair;
+            }
+            _ => {}
+        }
+    }
+
+    /// "Discard this expense?" when leaving a changed form.
+    fn discard_dialog(&mut self, ui: &mut Ui) {
+        if !self.discard {
+            return;
+        }
+        let mut keep = ui.dialog_closed("discard");
+        let mut discard = false;
+        ui.dialog("discard", "Discard this expense?", 360, |ui| {
+            ui.close_label("Keep editing");
+            ui.label("What you entered is not saved.");
+            ui.actions(|ui| {
+                if ui.button("Discard").clicked() {
+                    discard = true;
+                }
+                if ui.primary("Keep editing").clicked() {
+                    keep = true;
+                }
+            });
+        });
+        if discard {
+            self.close_form();
+        } else if keep {
+            self.discard = false;
+        }
     }
 
     /// A field with its caption above it, full width.
@@ -787,7 +967,6 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn pair_screen(&mut self, ui: &mut Ui) {
-        ui.big_heading("MoneyKeep capture");
         if let Some(reason) = self.pair_reason {
             ui.bold();
             ui.label(reason);
@@ -881,33 +1060,7 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn home(&mut self, ui: &mut Ui) {
-        // The menu button first, at the left of the title (revision 4).
-        let mut chosen = None;
-        ui.row(|ui| {
-            // A 44 px tap target.
-            ui.icon("list").named("Menu").tip("Menu").width(44);
-            let entries = [
-                "Refresh".to_owned(),
-                "About this phone".to_owned(),
-                "Sign out".to_owned(),
-            ];
-            chosen = ui.menu("", &entries).chosen;
-            ui.big_heading("MoneyKeep capture");
-        });
-        match chosen {
-            Some(0) => {
-                self.outbox.retry_now();
-                self.refresh();
-            }
-            Some(1) => self.about = true,
-            Some(2) => {
-                self.p.storage().delete(TOKEN_KEY);
-                self.token = None;
-                self.pair_reason = None;
-                self.screen = Screen::Pair;
-            }
-            _ => {}
-        }
+        // The title and the menu are in the top bar (revision 7).
         self.install_hint(ui);
         if !self.lists.book_name.is_empty() {
             ui.secondary(self.lists.book_name.clone());
@@ -959,20 +1112,17 @@ impl<P: Platform> CaptureApp<P> {
         match tapped {
             Some(0) => {
                 let f = self.new_form();
-                self.form = Some(f);
-                self.screen = Screen::Form;
+                self.open_form(f);
                 self.p.pick_photos(true);
             }
             Some(1) => {
                 let f = self.new_form();
-                self.form = Some(f);
-                self.screen = Screen::Form;
+                self.open_form(f);
                 self.p.pick_photos(false);
             }
             Some(2) => {
                 let f = self.new_form();
-                self.form = Some(f);
-                self.screen = Screen::Form;
+                self.open_form(f);
             }
             Some(3) => self.screen = Screen::Outbox,
             Some(4) => self.screen = Screen::Sent,
@@ -1012,19 +1162,7 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
-    /// A list screen's title row: Back (to the tiles) and the heading.
-    fn list_header(&mut self, ui: &mut Ui, title: &str) {
-        ui.row(|ui| {
-            ui.tip("Back");
-            if ui.icon_button("back", "Back", false).clicked() {
-                self.screen = Screen::Home;
-            }
-            ui.big_heading(title);
-        });
-    }
-
     fn outbox_screen(&mut self, ui: &mut Ui) {
-        self.list_header(ui, "Outbox");
         if self.outbox.items.is_empty() {
             ui.secondary("Nothing waiting to send.");
         }
@@ -1065,8 +1203,7 @@ impl<P: Platform> CaptureApp<P> {
             });
         }
         if let Some(f) = edit {
-            self.form = Some(f);
-            self.screen = Screen::Form;
+            self.open_form(f);
         }
         if let Some(c) = delete {
             let store = self.p.storage();
@@ -1075,7 +1212,6 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn sent_screen(&mut self, ui: &mut Ui) {
-        self.list_header(ui, "Sent");
         let waiting = self.server.waiting.clone();
         let collected = self.server.collected.clone();
         if waiting.is_empty() && collected.is_empty() {
@@ -1119,8 +1255,7 @@ impl<P: Platform> CaptureApp<P> {
         }
         if let Some(s) = edit_sub {
             let f = self.form_from_submission(&s);
-            self.form = Some(f);
-            self.screen = Screen::Form;
+            self.open_form(f);
         }
         if let Some(id) = del_sub {
             self.api(
@@ -1133,59 +1268,63 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
+    /// The expense form (revision 7): the Amount card, Date, Merchant, the pickers,
+    /// Purpose, the receipt photos; Send and Save for later in the bottom bar.
     fn form_screen(&mut self, ui: &mut Ui) {
         let Some(mut f) = self.form.take() else {
             self.screen = Screen::Home;
             return;
         };
-        ui.big_heading(if f.server_id.is_some() {
-            "Change expense"
+        let lists = self.lists.clone();
+        let today = api::parse_date(&self.p.today()).unwrap_or(0);
+        // 1. The Amount card: one button that opens the keypad.
+        let set = !f.amount.trim().is_empty();
+        let shown = if set {
+            f.amount.clone()
         } else {
-            "Expense"
-        });
-        // Photo strip.
-        let mut remove: Option<usize> = None;
-        let photos = f.photos.clone();
-        let mut pick_camera = None;
-        ui.card("Photos", |ui| {
-            ui.wrap(|ui| {
-                for (n, p) in photos.iter().enumerate() {
-                    let key = format!("{}:{n}", f.client_id);
-                    match self.thumb(&key, p) {
-                        Some(t) => {
-                            ui.picture(&format!("Photo {}", n + 1), t, 96);
-                        }
-                        None => ui.label(format!("Photo {}", n + 1)),
-                    }
-                    ui.named(format!("Remove photo {}", n + 1));
-                    if ui.button("Remove").clicked() {
-                        remove = Some(n);
-                    }
-                }
-            });
-            if f.photos.len() < MAX_PHOTOS {
-                ui.row(|ui| {
-                    if ui.button("Add photo").clicked() {
-                        pick_camera = Some(true);
-                    }
-                    if ui.button("Choose").clicked() {
-                        pick_camera = Some(false);
-                    }
+            "0.00".to_owned()
+        };
+        let amount = UiItem {
+            kind: Kind::AmountCard,
+            text: shown.clone(),
+            value: currency_symbol(&lists.base_currency).to_owned(),
+            placeholder: "Amount".to_owned(),
+            label: format!("Amount, {shown}"),
+            tone: if set { Tone::Normal } else { Tone::Secondary },
+            grow: true,
+            ..UiItem::default()
+        };
+        ui.group(|ui| {
+            ui.next().id("amount");
+            if ui.item(amount, true).clicked() {
+                self.sheet = Some(Sheet::Keypad {
+                    expr: keypad::start(&f.amount),
+                    error: None,
                 });
             }
         });
-        if let Some(camera) = pick_camera {
-            self.p.pick_photos(camera);
-        }
-        if let Some(n) = remove
-            && n < f.photos.len()
-        {
-            f.photos.remove(n);
-            self.thumbs.retain(|k, _| !k.starts_with(&f.client_id));
-        }
-        let lists = self.lists.clone();
         ui.card("", |ui| {
-            Self::field(ui, "Date", "Date", "YYYY-MM-DD", &mut f.date);
+            // 2. Date: a field-styled button that opens the calendar.
+            let day = api::parse_date(&f.date);
+            let date_text = day.map_or_else(|| f.date.clone(), calendar::long_form);
+            ui.caption("Date");
+            ui.row(|ui| {
+                ui.next().id("date");
+                let b = UiItem {
+                    kind: Kind::FieldButton,
+                    text: date_text.clone(),
+                    label: format!("Date, {date_text}"),
+                    icon: "sym-calendar".to_owned(),
+                    grow: true,
+                    ..UiItem::default()
+                };
+                if ui.item(b, true).clicked() {
+                    self.sheet = Some(Sheet::Calendar {
+                        month: calendar::month_of(day.unwrap_or(today)),
+                    });
+                }
+            });
+            // 3. Merchant with the recent merchants as suggestions.
             Self::field(ui, "Merchant", "Merchant", "", &mut f.merchant);
             f.merchant = f.merchant.chars().take(api::MAX_MERCHANT).collect();
             let typed = f.merchant.trim().to_lowercase();
@@ -1207,14 +1346,9 @@ impl<P: Platform> CaptureApp<P> {
                     });
                 }
             }
-            Self::field(ui, "Amount", "Amount", "0.00", &mut f.amount);
+            // 4. Category and Paid with, then Purpose.
             pick(ui, "Category", &mut f.category, &lists.categories);
             pick(ui, "Paid with", &mut f.paid_with, &lists.paid_with);
-            ui.caption("Purpose (optional)");
-            ui.row(|ui| {
-                ui.next().grow();
-                ui.multiline("Purpose (optional)", &mut f.purpose);
-            });
             if !lists.tags.class.is_empty() {
                 pick(ui, "Class", &mut f.class, &lists.tags.class);
             }
@@ -1224,32 +1358,434 @@ impl<P: Platform> CaptureApp<P> {
             if !lists.tags.fund.is_empty() {
                 pick(ui, "Fund", &mut f.fund, &lists.tags.fund);
             }
-            if let Some(e) = &f.error {
-                ui.error_text(e.clone());
+            ui.caption("Purpose (optional)");
+            ui.row(|ui| {
+                ui.next().grow();
+                ui.multiline("Purpose (optional)", &mut f.purpose);
+            });
+        });
+        // 5. Receipt photos: Camera and Gallery, then the thumbnails.
+        let mut remove: Option<usize> = None;
+        let mut open_photo: Option<usize> = None;
+        let mut pick_camera = None;
+        let photos = f.photos.clone();
+        ui.card("Receipt photos", |ui| {
+            if f.photos.len() < MAX_PHOTOS {
+                ui.row(|ui| {
+                    ui.next().grow().icon("sym-camera");
+                    if ui.button("Camera").clicked() {
+                        pick_camera = Some(true);
+                    }
+                    ui.next().grow().icon("gallery");
+                    if ui.button("Gallery").clicked() {
+                        pick_camera = Some(false);
+                    }
+                });
+            }
+            if !photos.is_empty() {
+                ui.grid("", 3, 88, |ui| {
+                    for chunk in photos.chunks(3).enumerate() {
+                        let (row, list) = chunk;
+                        ui.row(|ui| {
+                            for (k, p) in list.iter().enumerate() {
+                                let n = row * 3 + k;
+                                let key = format!("{}:{n}", f.client_id);
+                                let thumb = UiItem {
+                                    kind: Kind::Thumb,
+                                    text: format!("Photo {}", n + 1),
+                                    label: format!("Photo {}", n + 1),
+                                    desc: format!("Remove photo {}", n + 1),
+                                    picture: self.thumb(&key, p),
+                                    ..UiItem::default()
+                                };
+                                let r = ui.item(thumb, true);
+                                if r.clicked() {
+                                    if r.value == "remove" {
+                                        remove = Some(n);
+                                    } else {
+                                        open_photo = Some(n);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
             }
         });
+        if let Some(e) = &f.error {
+            ui.error_text(e.clone());
+        }
+        if let Some(camera) = pick_camera {
+            self.p.pick_photos(camera);
+        }
+        if let Some(n) = remove
+            && n < f.photos.len()
+        {
+            f.photos.remove(n);
+            self.thumbs.retain(|k, _| !k.starts_with(&f.client_id));
+        }
+        if let Some(n) = open_photo {
+            self.sheet = Some(Sheet::Photo(n));
+        }
+        // The bottom bar: Send (full width) and Save for later.
         let mut action = 0;
-        ui.row(|ui| {
-            if ui.primary("Send").clicked() {
-                action = 1;
-            }
-            if ui.button("Save for later").clicked() {
-                action = 2;
-            }
-            if ui.button("Cancel").clicked() {
-                action = 3;
-            }
+        ui.footer(|ui| {
+            ui.row(|ui| {
+                ui.next().grow();
+                if ui.primary("Send").clicked() {
+                    action = 1;
+                }
+                if ui.button("Save for later").clicked() {
+                    action = 2;
+                }
+            });
         });
+        self.sheets(ui, &mut f, today);
         self.form = Some(f);
         match action {
             1 => self.save_form(true),
             2 => self.save_form(false),
-            3 => {
-                self.form = None;
-                self.screen = Screen::Home;
-            }
             _ => {}
         }
+    }
+
+    /// The open sheet over the form: the keypad, the calendar or a photo.
+    fn sheets(&mut self, ui: &mut Ui, f: &mut Form, today: i64) {
+        match self.sheet.clone() {
+            Some(Sheet::Keypad { expr, error }) => self.keypad_sheet(ui, f, expr, error),
+            Some(Sheet::Calendar { month }) => self.calendar_sheet(ui, f, month, today),
+            Some(Sheet::Photo(n)) => {
+                let closed = ui.dialog_closed("photo");
+                let pic = f
+                    .photos
+                    .get(n)
+                    .cloned()
+                    .and_then(|p| self.thumb(&format!("{}:{n}", f.client_id), &p));
+                ui.sheet("photo", "", true, |ui| {
+                    ui.close_label("Close photo");
+                    ui.row(|ui| {
+                        ui.spacer();
+                        match pic {
+                            Some(p) => {
+                                ui.picture(&format!("Photo {}", n + 1), p, 340);
+                            }
+                            None => ui.label(format!("Photo {}", n + 1)),
+                        }
+                        ui.spacer();
+                    });
+                });
+                if closed || n >= f.photos.len() {
+                    self.sheet = None;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The amount keypad (revision 7).
+    fn keypad_sheet(
+        &mut self,
+        ui: &mut Ui,
+        f: &mut Form,
+        mut expr: String,
+        mut error: Option<&'static str>,
+    ) {
+        let closed = ui.dialog_closed("keypad");
+        let mut done = false;
+        let mut pressed: Option<keypad::Key> = None;
+        let mut added: Option<i64> = None;
+        ui.sheet("keypad", "", false, |ui| {
+            ui.close_label("Close keypad");
+            ui.row(|ui| {
+                ui.next().grow().align(Align::Right);
+                ui.big_heading(keypad::show(&expr));
+            });
+            ui.row(|ui| {
+                ui.next().grow().align(Align::Right);
+                ui.secondary(keypad::result_line(&expr));
+            });
+            if let Some(e) = error {
+                ui.row(|ui| {
+                    ui.next().grow().align(Align::Right);
+                    ui.error_text(e);
+                });
+            }
+            ui.grid("", 4, 48, |ui| {
+                ui.row(|ui| {
+                    for n in [5, 10, 20, 50] {
+                        if key(ui, &format!("+{n}"), &format!("Add {n}"), "", "") {
+                            added = Some(n);
+                        }
+                    }
+                });
+            });
+            ui.grid("", 4, 56, |ui| {
+                use keypad::Key as K;
+                let rows: [[KeySpec; 4]; 4] = [
+                    [
+                        ("7", "7", "", "", K::Digit(7)),
+                        ("8", "8", "", "", K::Digit(8)),
+                        ("9", "9", "", "", K::Digit(9)),
+                        ("", "Divide", "divide", "op", K::Op('/')),
+                    ],
+                    [
+                        ("4", "4", "", "", K::Digit(4)),
+                        ("5", "5", "", "", K::Digit(5)),
+                        ("6", "6", "", "", K::Digit(6)),
+                        ("", "Multiply", "multiply", "op", K::Op('*')),
+                    ],
+                    [
+                        ("1", "1", "", "", K::Digit(1)),
+                        ("2", "2", "", "", K::Digit(2)),
+                        ("3", "3", "", "", K::Digit(3)),
+                        ("", "Minus", "minus", "op", K::Op('-')),
+                    ],
+                    [
+                        (".", "Decimal point", "", "", K::Point),
+                        ("0", "0", "", "", K::Digit(0)),
+                        ("", "Delete", "backspace", "", K::Backspace),
+                        ("", "Plus", "plus", "op", K::Op('+')),
+                    ],
+                ];
+                for r in rows {
+                    ui.row(|ui| {
+                        for (face, name, icon, style, k) in r {
+                            if key(ui, face, name, icon, style) {
+                                pressed = Some(k);
+                            }
+                        }
+                    });
+                }
+                ui.row(|ui| {
+                    if key(ui, "Clear", "Clear", "", "quiet") {
+                        pressed = Some(K::Clear);
+                    }
+                    if key(ui, "=", "Equals", "", "op") {
+                        pressed = Some(K::Equals);
+                    }
+                    if key(ui, "Done", "Done", "", "primary") {
+                        done = true;
+                    }
+                    if let Some(it) = ui.last() {
+                        it.maximum = 2;
+                    }
+                });
+            });
+        });
+        if let Some(k) = pressed {
+            expr = keypad::press(&expr, k);
+            error = None;
+        }
+        if let Some(n) = added {
+            expr = keypad::add(&expr, n);
+            error = None;
+        }
+        if closed {
+            // Closed without Done: the amount stays as it was.
+            self.sheet = None;
+        } else if done {
+            self.keypad_done(f, &expr);
+        } else {
+            self.sheet = Some(Sheet::Keypad { expr, error });
+        }
+    }
+
+    /// Done: the amount, or the refusal shown in the sheet (which stays open).
+    fn keypad_done(&mut self, f: &mut Form, expr: &str) {
+        match keypad::done(expr) {
+            Ok(v) => {
+                f.amount = v;
+                self.sheet = None;
+            }
+            Err(e) => {
+                self.sheet = Some(Sheet::Keypad {
+                    expr: expr.to_owned(),
+                    error: Some(e),
+                });
+            }
+        }
+    }
+
+    /// The calendar (revision 7).
+    fn calendar_sheet(
+        &mut self,
+        ui: &mut Ui,
+        f: &mut Form,
+        mut month: calendar::Month,
+        today: i64,
+    ) {
+        let closed = ui.dialog_closed("calendar");
+        let selected = api::parse_date(&f.date);
+        let mut picked: Option<i64> = None;
+        let mut step = 0;
+        ui.sheet("calendar", "", false, |ui| {
+            ui.close_label("Close calendar");
+            ui.row(|ui| {
+                ui.enabled(calendar::month_in_range(
+                    calendar::step_month(month, -1),
+                    today,
+                ));
+                ui.tip("Previous month");
+                if ui.icon_button("back", "Previous month", false).clicked() {
+                    step = -1;
+                }
+                ui.next().grow().align(Align::Center);
+                ui.heading(calendar::month_title(month));
+                ui.enabled(calendar::month_in_range(
+                    calendar::step_month(month, 1),
+                    today,
+                ));
+                ui.tip("Next month");
+                if ui.icon_button("forward", "Next month", false).clicked() {
+                    step = 1;
+                }
+            });
+            ui.grid("", 7, 24, |ui| {
+                ui.row(|ui| {
+                    for wd in calendar::WEEKDAYS {
+                        ui.next().align(Align::Center).named(wd);
+                        ui.caption(wd.get(..3).unwrap_or(wd));
+                    }
+                });
+            });
+            ui.grid("", 7, 48, |ui| {
+                for week in calendar::month_grid(month) {
+                    ui.row(|ui| {
+                        for c in week {
+                            let mut name = calendar::full_name(c.days);
+                            if c.days == today {
+                                name.push_str(", today");
+                            }
+                            if Some(c.days) == selected {
+                                name.push_str(", selected");
+                            }
+                            ui.next().id(format!("day:{}", api::format_date(c.days)));
+                            let d = UiItem {
+                                kind: Kind::Day,
+                                text: c.day.to_string(),
+                                label: name,
+                                checked: Some(c.days) == selected,
+                                value: if c.days == today {
+                                    "today".to_owned()
+                                } else {
+                                    String::new()
+                                },
+                                tone: if c.in_month {
+                                    Tone::Normal
+                                } else {
+                                    Tone::Secondary
+                                },
+                                enabled: calendar::in_range(c.days, today),
+                                ..UiItem::default()
+                            };
+                            if ui.item(d, true).clicked() {
+                                picked = Some(c.days);
+                            }
+                        }
+                    });
+                }
+            });
+            ui.actions(|ui| {
+                if ui.button("Today").clicked() {
+                    picked = Some(today);
+                }
+            });
+        });
+        if let Some(d) = picked {
+            f.date = api::format_date(d);
+            self.sheet = None;
+        } else if closed {
+            self.sheet = None;
+        } else {
+            if step != 0 {
+                month = calendar::step_month(month, step);
+            }
+            self.sheet = Some(Sheet::Calendar { month });
+        }
+    }
+
+    /// A key typed on a computer's keyboard while nothing else took it.
+    fn key_typed(&mut self, name: &str) -> bool {
+        if self.discard {
+            if name == "escape" {
+                self.discard = false;
+                return true;
+            }
+            return false;
+        }
+        match self.sheet.clone() {
+            Some(Sheet::Keypad { expr, .. }) => {
+                if name == "escape" {
+                    self.sheet = None;
+                    return true;
+                }
+                if name == "enter" {
+                    if let Some(mut f) = self.form.take() {
+                        self.keypad_done(&mut f, &expr);
+                        self.form = Some(f);
+                    }
+                    return true;
+                }
+                match keypad::from_key_name(name) {
+                    Some(k) => {
+                        self.sheet = Some(Sheet::Keypad {
+                            expr: keypad::press(&expr, k),
+                            error: None,
+                        });
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Some(_) if name == "escape" => {
+                self.sheet = None;
+                true
+            }
+            _ if name == "escape" && self.about => {
+                self.about = false;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A keypad key: face, accessible name, icon, style and what it does.
+type KeySpec = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    keypad::Key,
+);
+
+/// A keypad key (`face` drawn, or `icon`; `name` its accessible name); whether
+/// it was tapped.
+fn key(ui: &mut Ui, face: &str, name: &str, icon: &str, style: &str) -> bool {
+    ui.item(
+        UiItem {
+            kind: Kind::Key,
+            text: face.to_owned(),
+            label: name.to_owned(),
+            icon: icon.to_owned(),
+            value: style.to_owned(),
+            ..UiItem::default()
+        },
+        true,
+    )
+    .clicked()
+}
+
+/// The currency symbol shown before the amount.
+fn currency_symbol(code: &str) -> &str {
+    match code {
+        "" | "USD" | "CAD" | "AUD" | "NZD" | "MXN" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" | "CNY" => "¥",
+        "INR" => "₹",
+        "KRW" => "₩",
+        other => other,
     }
 }
 
@@ -1260,6 +1796,9 @@ impl<P: Platform + 'static> mk_views::phone::PageApp for CaptureApp<P> {
     fn tick(&mut self) -> bool {
         CaptureApp::tick(self);
         true
+    }
+    fn key(&mut self, name: &str) -> bool {
+        self.key_typed(name)
     }
     fn screen_key(&self) -> String {
         format!("{:?}", self.screen)
@@ -1790,11 +2329,12 @@ mod tests {
 
     type Phone = mk_views::testing::PhoneHarness<CaptureApp<Fake>>;
 
-    /// mobile-capture.md AT40: the title bar's first widget is the menu button
-    /// ("Menu"), left of the title; its menu opens below it, left-aligned. Driven
-    /// in the real phone window (`PhoneWindow`) on Slint's testing backend.
+    /// mobile-capture.md AT40, as revision 7 changes it: the menu button ("Menu")
+    /// is in the top bar, after the title and the status light (revision 4 had it
+    /// first); a 48 px tap target; its menu opens below it, inside the window.
+    /// Driven in the real phone window (`PhoneWindow`) on Slint's testing backend.
     #[test]
-    fn at40_menu_button_first_at_the_left() {
+    fn at40_menu_button_in_the_top_bar() {
         let mut h = Phone::new(paired_app(true), 400.0, 800.0);
         h.run_steps(3);
         let menu = h.get_by_label("Menu").rect();
@@ -1803,33 +2343,395 @@ mod tests {
             .map(|n| n.rect())
             .next()
             .unwrap();
+        let light = h.get_by_label("Status: connected").rect();
         assert!(
-            menu.max.x <= title.min.x,
-            "menu {menu:?} left of title {title:?}"
+            title.max.x <= light.min.x,
+            "title {title:?} before the light"
         );
-        assert!(
-            (menu.center().y - title.center().y).abs() < 20.0,
-            "same row"
-        );
-        assert!(menu.width() >= 44.0 && menu.height() >= 44.0, "{menu:?}");
-        // Nothing sits left of the menu button in the title row.
-        let left_of_menu = h
-            .query_all_by_label_contains("")
-            .filter(|n| {
-                n.rect().max.x <= menu.min.x && (n.rect().center().y - menu.center().y).abs() < 20.0
-            })
-            .count();
-        assert_eq!(left_of_menu, 0);
+        assert!(light.max.x <= menu.min.x, "light {light:?} before the menu");
+        for r in [title, light] {
+            assert!((menu.center().y - r.center().y).abs() < 20.0, "same row");
+        }
+        assert!(menu.width() >= 48.0 && menu.height() >= 48.0, "{menu:?}");
+        assert!(menu.max.y <= 56.0, "in the top bar");
+        // Home has no back arrow.
+        assert!(h.query_by_label("Back").is_none());
         h.get_by_label("Menu").click();
         h.run_steps(3);
         let sign_out = h.get_by_label("Sign out").rect();
         assert!(sign_out.min.y >= menu.max.y - 1.0, "below the button");
-        assert!((sign_out.min.x - menu.min.x).abs() < 16.0, "left-aligned");
+        assert!(sign_out.max.x <= 400.0, "inside the window");
+        assert!(sign_out.height() >= 48.0, "{sign_out:?}");
         // About: the phone's storage and the toolkit's notice (AboutSlint).
         h.get_by_label("About this phone").click();
         h.run_steps(3);
         assert!(h.query_by_label(msg::STORAGE_KEPT).is_some());
         assert!(h.query_by_label("About Slint").is_some());
+    }
+
+    /// The paired app with the form open on a new expense.
+    fn form_app() -> Phone {
+        let mut h = Phone::new(paired_app(true), 390.0, 844.0);
+        h.run_steps(2);
+        h.get_by_label("Enter expense").click();
+        h.run_steps(3);
+        h
+    }
+
+    fn date_of(h: &Phone) -> String {
+        h.view()
+            .with_app(|a| a.form.as_ref().map(|f| f.date.clone()).unwrap_or_default())
+    }
+
+    fn amount_of(h: &Phone) -> String {
+        h.view().with_app(|a| {
+            a.form
+                .as_ref()
+                .map(|f| f.amount.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// mobile-capture.md revision 7, test 49: a new expense's date is today; the
+    /// calendar opens on today's month; a day sets the date and closes; Today
+    /// selects today; previous and next change the month; days beyond 400 days are
+    /// disabled. Day names are accessible names.
+    #[test]
+    fn at49_calendar() {
+        let mut h = form_app();
+        assert_eq!(date_of(&h), "2026-10-23");
+        assert!(h.query_by_label("Date, Fri, Oct 23, 2026").is_some());
+        h.get_by_label("Date, Fri, Oct 23, 2026").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("October 2026").is_some(), "today's month");
+        let today = h.get_by_label("Friday, October 23, 2026, today, selected");
+        assert!(today.selected());
+        assert!(h.query_by_label("Sunday").is_some(), "weekday row");
+        // Sunday first: the 1st of October 2026 is a Thursday, in the 5th column.
+        let sun = h.get_by_label("Sunday, September 27, 2026").rect();
+        let thu = h.get_by_label("Thursday, October 1, 2026").rect();
+        assert!((sun.top() - thu.top()).abs() < 1.0 && thu.left() > sun.left());
+        // A day sets the date and closes.
+        h.get_by_label("Tuesday, October 6, 2026").click();
+        h.run_steps(3);
+        assert_eq!(date_of(&h), "2026-10-06");
+        assert!(h.query_by_label("October 2026").is_none(), "closed");
+        // Previous and next change the month; Today selects today.
+        h.get_by_label("Date, Tue, Oct 6, 2026").click();
+        h.run_steps(3);
+        h.get_by_label("Next month").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("November 2026").is_some());
+        h.get_by_label("Previous month").click();
+        h.get_by_label("Previous month").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("September 2026").is_some());
+        h.get_by_label("Today").click();
+        h.run_steps(3);
+        assert_eq!(date_of(&h), "2026-10-23");
+        // 400 days: 2027-11-27 is the last day that may be chosen.
+        h.get_by_label("Date, Fri, Oct 23, 2026").click();
+        h.run_steps(2);
+        for _ in 0..13 {
+            h.get_by_label("Next month").click();
+            h.run_steps(1);
+        }
+        assert!(h.query_by_label("November 2027").is_some());
+        assert!(h.get_by_label("Saturday, November 27, 2027").enabled());
+        assert!(!h.get_by_label("Sunday, November 28, 2027").enabled());
+        h.get_by_label("Sunday, November 28, 2027").click();
+        h.run_steps(2);
+        assert_eq!(date_of(&h), "2026-10-23", "a disabled day does nothing");
+        assert!(!h.get_by_label("Next month").enabled(), "no month beyond");
+    }
+
+    /// Test 50: editing a waiting expense keeps its stored date.
+    #[test]
+    fn at50_editing_keeps_the_date() {
+        let mut app = paired_app(false);
+        let mut f = app.new_form();
+        f.date = "2026-09-14".into();
+        f.merchant = "Cafe".into();
+        app.form = Some(f);
+        app.save_form(false);
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(2);
+        h.get_by_label("Outbox, 1 waiting").click();
+        h.run_steps(2);
+        h.get_by_label("Edit").click();
+        h.run_steps(3);
+        assert_eq!(date_of(&h), "2026-09-14");
+        assert!(h.query_by_label("Date, Mon, Sep 14, 2026").is_some());
+        h.get_by_label("Date, Mon, Sep 14, 2026").click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("September 2026").is_some(),
+            "its own month"
+        );
+    }
+
+    fn tap(h: &mut Phone, keys: &str) {
+        for k in keys.split_whitespace() {
+            let name = match k {
+                "." => "Decimal point",
+                "+" => "Plus",
+                "−" => "Minus",
+                "×" => "Multiply",
+                "÷" => "Divide",
+                "⌫" => "Delete",
+                "=" => "Equals",
+                k => k,
+            };
+            h.get_by_label(name).click();
+            h.run_steps(1);
+        }
+    }
+
+    /// Test 51: the keypad: 12.50 + 4.25 Done sets 16.75; 10 ÷ 3 Done sets 3.33;
+    /// 2 + 3 × 4 = shows 14; a third decimal digit is ignored; ⌫ and Clear work;
+    /// +20 adds 20. Keys from a computer's keyboard work too.
+    #[test]
+    fn at51_amount_keypad() {
+        let mut h = form_app();
+        let card = h.get_by_label("Amount, 0.00");
+        assert!(card.rect().height() >= 48.0);
+        card.click();
+        h.run_steps(3);
+        tap(&mut h, "1 2 . 5 0 + 4 . 2 5");
+        assert!(h.query_by_label("12.50 + 4.25").is_some(), "the expression");
+        assert!(h.query_by_label("= 16.75").is_some(), "its result");
+        tap(&mut h, "Done");
+        h.run_steps(2);
+        assert_eq!(amount_of(&h), "16.75");
+        assert!(h.query_by_label("Done").is_none(), "closed");
+        assert!(h.query_by_label("Amount, 16.75").is_some());
+        // Reopened, it starts from the amount; Clear sets 0.
+        h.get_by_label("Amount, 16.75").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("16.75").is_some());
+        tap(&mut h, "Clear 1 0 ÷ 3 Done");
+        assert_eq!(amount_of(&h), "3.33");
+        h.get_by_label("Amount, 3.33").click();
+        h.run_steps(3);
+        tap(&mut h, "Clear 2 + 3 × 4 =");
+        assert!(h.query_by_label("14").is_some(), "= shows 14");
+        tap(&mut h, ". 5 6 7");
+        assert!(
+            h.query_by_label("14.56").is_some(),
+            "a third decimal is ignored"
+        );
+        tap(&mut h, "⌫ ⌫");
+        assert!(h.query_by_label("14.").is_some());
+        tap(&mut h, "Clear");
+        assert!(h.query_by_label("= 0.00").is_some());
+        h.get_by_label("Add 20").click();
+        h.run_steps(1);
+        assert!(h.query_by_label("20").is_some(), "+20 adds 20");
+        h.get_by_label("Add 5").click();
+        h.run_steps(1);
+        tap(&mut h, "Done");
+        assert_eq!(amount_of(&h), "25.00");
+        // A computer's keyboard: digits, operators, Backspace, Enter (= Done).
+        h.get_by_label("Amount, 25.00").click();
+        h.run_steps(3);
+        tap(&mut h, "Clear");
+        for t in ["7", "*", "3", "+", "1", "x"] {
+            h.type_key(t);
+        }
+        assert!(h.query_by_label("7 × 3 + 1").is_some(), "typed keys");
+        h.type_key("\u{8}");
+        assert!(h.query_by_label("7 × 3 +").is_some(), "Backspace");
+        h.type_key("2");
+        h.type_key("\n");
+        h.run_steps(2);
+        assert_eq!(amount_of(&h), "23.00", "Enter is Done");
+    }
+
+    /// Test 52: Done with 0, a negative result or a division by zero says "Amount
+    /// must be more than 0" and keeps the sheet open; the dimmed area and Escape
+    /// close it with the old amount.
+    #[test]
+    fn at52_keypad_refusals_and_closing() {
+        let mut h = form_app();
+        h.get_by_label("Amount, 0.00").click();
+        h.run_steps(3);
+        for keys in ["Done", "Clear 2 − 5 Done", "Clear 5 ÷ 0 Done"] {
+            tap(&mut h, keys);
+            assert!(
+                h.query_by_label(keypad::MORE_THAN_ZERO).is_some(),
+                "{keys}: refused"
+            );
+            assert!(h.query_by_label("Done").is_some(), "{keys}: still open");
+            assert_eq!(amount_of(&h), "");
+        }
+        tap(&mut h, "Clear 9 Done");
+        assert_eq!(amount_of(&h), "9.00");
+        // The dimmed area closes the sheet, keeping the old amount.
+        h.get_by_label("Amount, 9.00").click();
+        h.run_steps(3);
+        tap(&mut h, "Clear 4 4");
+        h.click_at(195.0, 60.0);
+        h.run_steps(2);
+        assert!(h.query_by_label("Done").is_none(), "closed");
+        assert_eq!(amount_of(&h), "9.00");
+        // Escape too.
+        h.get_by_label("Amount, 9.00").click();
+        h.run_steps(3);
+        tap(&mut h, "Clear 1");
+        h.type_key("\u{1b}");
+        h.run_steps(2);
+        assert!(h.query_by_label("Done").is_none(), "closed");
+        assert_eq!(amount_of(&h), "9.00");
+    }
+
+    /// Every tap target on screen (buttons, keys, days, fields, pickers, tiles).
+    fn targets(h: &Phone) -> Vec<mk_views::testing::PhoneNode> {
+        h.nodes()
+            .into_iter()
+            .filter(|n| {
+                let aid = n.aid();
+                [
+                    "button|",
+                    "iconbutton|",
+                    "tile|",
+                    "combo|",
+                    "input|",
+                    "menu|",
+                    "key|",
+                    "day|",
+                    "thumb|",
+                    "multiline|",
+                ]
+                .iter()
+                .any(|p| aid.starts_with(p))
+            })
+            .collect()
+    }
+
+    fn check_targets(h: &Phone, what: &str, width: f32) -> usize {
+        let t = targets(h);
+        assert!(!t.is_empty(), "{what}");
+        for n in &t {
+            // 44 / 48 px, less half a pixel of rounding.
+            let least = if n.aid().starts_with("day|") {
+                43.5
+            } else {
+                47.5
+            };
+            assert!(
+                n.rect().height() >= least,
+                "{what} at {width}: {n:?} ({}) is {} tall",
+                n.aid(),
+                n.rect().height()
+            );
+        }
+        t.len()
+    }
+
+    /// Test 53: every tap target on Home, the form, the keypad and the calendar is
+    /// at least 48 px tall (calendar days at least 44 px), at 360 and 430 px wide.
+    #[test]
+    fn at53_tap_targets() {
+        for width in [360.0, 430.0] {
+            let mut app = paired_app(true);
+            app.lists = serde_json::from_str(
+                r#"{"categories":["Expenses:Office"],"paid_with":["Visa"],"merchants":["Office Depot"]}"#,
+            )
+            .unwrap();
+            let mut h = Phone::new(app, width, 844.0);
+            h.run_steps(2);
+            check_targets(&h, "home", width);
+            h.get_by_label("Enter expense").click();
+            h.run_steps(3);
+            h.view().with_app(|a| {
+                if let Some(f) = a.form.as_mut() {
+                    f.photos.push(Photo {
+                        jpeg: vec![1],
+                        width: 2,
+                        height: 2,
+                        thumb: vec![200; 16],
+                        thumb_w: 2,
+                        thumb_h: 2,
+                        receipt_id: None,
+                    });
+                }
+            });
+            h.run_steps(2);
+            let n = check_targets(&h, "form", width);
+            assert!(n >= 10, "the form's targets: {n}");
+            // Nothing is wider than the screen.
+            for t in targets(&h) {
+                assert!(t.rect().right() <= width + 0.5, "{t:?}");
+            }
+            h.get_by_label("Amount, 0.00").click();
+            h.run_steps(3);
+            let keys = check_targets(&h, "keypad", width);
+            assert!(keys >= 24, "the keypad's keys: {keys}");
+            let done = h.get_by_label("Done").rect();
+            let eq = h.get_by_label("Equals").rect();
+            assert!(done.width() > eq.width() * 1.8, "Done spans two columns");
+            assert!(eq.height() >= 56.0, "keys at least 56 px: {eq:?}");
+            h.type_key("\u{1b}");
+            h.run_steps(2);
+            h.get_by_label("Date, Fri, Oct 23, 2026").click();
+            h.run_steps(3);
+            check_targets(&h, "calendar", width);
+            let day = h
+                .get_by_label("Friday, October 23, 2026, today, selected")
+                .rect();
+            assert!(day.width() >= 44.0 && day.height() >= 44.0, "{day:?}");
+        }
+    }
+
+    /// Test 54: the form's bottom bar shows Send and Save for later; Back with
+    /// changes asks "Discard this expense?"; Back with no changes returns Home.
+    #[test]
+    fn at54_bottom_bar_and_discard() {
+        let mut h = form_app();
+        let send = h.get_by_label("Send").rect();
+        let later = h.get_by_label("Save for later").rect();
+        assert!(
+            send.bottom() > 844.0 - 80.0,
+            "fixed to the bottom: {send:?}"
+        );
+        assert!((send.top() - later.top()).abs() < 1.0, "side by side");
+        assert!(send.width() > later.width(), "Send takes the width");
+        assert!(
+            h.query_by_label("Cancel").is_none(),
+            "Cancel is the back arrow"
+        );
+        // No changes: Back returns Home.
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Take photo").is_some(), "home");
+        // Changes: Back asks.
+        h.get_by_label("Enter expense").click();
+        h.run_steps(3);
+        h.get_by_label("Amount, 0.00").click();
+        h.run_steps(3);
+        tap(&mut h, "4 Done");
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Discard this expense?").is_some());
+        h.get_by_label("Keep editing").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Discard this expense?").is_none());
+        assert_eq!(amount_of(&h), "4.00", "still editing");
+        h.get_by_label("Back").click();
+        h.run_steps(3);
+        h.get_by_label("Discard").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Take photo").is_some(), "home");
+        h.view().with_app(|a| {
+            assert!(a.form.is_none());
+            assert!(a.outbox.items.is_empty(), "nothing saved");
+        });
+        // Save for later from the bar saves a draft.
+        h.get_by_label("Enter expense").click();
+        h.run_steps(3);
+        h.get_by_label("Save for later").click();
+        h.run_steps(3);
+        h.view().with_app(|a| assert_eq!(a.outbox.items.len(), 1));
     }
 
     /// mobile-capture.md revision 5, test 42: five tiles in a grid with their labels;

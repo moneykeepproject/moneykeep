@@ -517,12 +517,12 @@ export component SectionView inherits VerticalLayout {
             }
         }
     }
-    // Square action tiles (the phone): 2 per row on phones, 3 from 480 px, each
-    // 120–160 px.
+    // Square action tiles (the phone): 2 per row on phones, 3 on wider screens
+    // (from 440 px: the phone's 480 px column less its margins), each 120–160 px.
     property <bool> square: section.kind == 3 && section.rows.length > 0 && section.rows[0].items.length > 0 && section.rows[0].items[0].kind == K.action-tile;
     if section.kind == 3 && square: Rectangle {
         property <length> gap: 12px;
-        property <int> cols: self.width >= 480px ? 3 : 2;
+        property <int> cols: self.width >= 440px ? 3 : 2;
         property <length> side: max(120px, min(160px, (self.width - gap * (cols - 1)) / cols));
         property <int> count: section.rows[0].items.length;
         min-width: 2 * 120px + gap;
@@ -535,6 +535,29 @@ export component SectionView inherits VerticalLayout {
             width: side;
             height: side;
             item: t;
+        }
+    }
+    // A grid of equal columns (the phone's keypad and calendar): each item at its
+    // column (`minimum`), spanning `maximum` columns, rows `row-height` tall.
+    if section.kind == 6: Rectangle {
+        property <length> gap: Theme.s2;
+        property <int> cols: max(1, section.columns.length);
+        property <length> rh: section.row-height > 0 ? section.row-height : 48px;
+        property <length> cw: (self.width - gap * (cols - 1)) / cols;
+        min-width: cols * 40px + (cols - 1) * gap;
+        min-height: section.rows.length * (rh + gap) - (section.rows.length > 0 ? gap : 0px);
+        for r[ri] in section.rows: Rectangle {
+            x: 0;
+            y: ri * (rh + gap);
+            width: parent.width;
+            height: rh;
+            for it in r.items: ItemView {
+                x: it.minimum * (cw + gap);
+                y: 0;
+                width: it.maximum * cw + (it.maximum - 1) * gap;
+                height: rh;
+                item: it;
+            }
         }
     }
     if section.kind == 3 && !square: Rectangle {
@@ -935,7 +958,7 @@ export component DialogView inherits Rectangle {
                     name: dialog.close-label;
                     tip: dialog.close-label;
                     aid: "button|" + dialog.id;
-                    size: 28px;
+                    size: Theme.touch ? 48px : 28px;
                     clicked => { Act.act(dialog.id, E.click, ""); }
                 }
             }
@@ -965,6 +988,84 @@ export component DialogView inherits Rectangle {
                         aid: dialog.id;
                     }
                 }
+            }
+        }
+    }
+}
+
+// A bottom sheet over a dimmed screen (the phone's keypad and calendar,
+// mobile-capture.md revision 7): it slides up from the bottom; a tap on the dimmed
+// part closes it. `sheet` 2: a full-screen viewer that any tap closes.
+export component SheetView inherits Rectangle {
+    in property <DialogVm> dialog;
+    // Room the system keeps at the bottom (the home indicator).
+    in property <length> safe-bottom;
+    property <bool> full: dialog.sheet == 2;
+    property <bool> shown: false;
+    init => { shown = true; }
+    background: full ? #000000e6 : Theme.scrim;
+    // The dimmed part: a button that closes the sheet.
+    scrim := Rectangle {
+        accessible-role: button;
+        accessible-label: dialog.close-label;
+        accessible-id: "scrim|" + dialog.id;
+        accessible-action-default => { Act.act(dialog.id, E.click, ""); }
+        TouchArea { clicked => { Act.act(dialog.id, E.click, ""); } }
+    }
+    if full: Rectangle {
+        accessible-role: groupbox;
+        accessible-id: "dialog|" + dialog.id;
+        VerticalLayout {
+            padding: Theme.s4;
+            alignment: center;
+            Sections { sections: dialog.sections; }
+        }
+        // Any tap closes the viewer.
+        TouchArea { clicked => { Act.act(dialog.id, E.click, ""); } }
+    }
+    if !full: panel := Rectangle {
+        width: min(root.width, 480px);
+        x: (root.width - self.width) / 2;
+        height: min(sl.preferred-height, root.height - 48px);
+        y: shown ? root.height - self.height : root.height;
+        animate y { duration: Theme.normal; easing: ease-out; }
+        background: Theme.surface;
+        border-top-left-radius: 16px;
+        border-top-right-radius: 16px;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: groupbox;
+        accessible-id: "dialog|" + dialog.id;
+        // Taps on the sheet stay on the sheet.
+        TouchArea { }
+        sl := VerticalLayout {
+            padding-left: Theme.s4;
+            padding-right: Theme.s4;
+            padding-top: Theme.s2;
+            padding-bottom: Theme.s4 + safe-bottom;
+            spacing: Theme.s3;
+            // The grab handle.
+            Rectangle {
+                height: 4px;
+                Rectangle {
+                    width: 36px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.border;
+                }
+            }
+            if dialog.title != "": Text {
+                text: dialog.title;
+                font-size: Theme.subtitle-size;
+                font-weight: 600;
+                color: Theme.text;
+                accessible-role: text;
+                accessible-label: dialog.title;
+                accessible-id: "heading|" + dialog.id;
+            }
+            Sections {
+                spacing: Theme.s3;
+                sections: dialog.sections;
             }
         }
     }

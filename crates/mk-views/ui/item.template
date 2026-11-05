@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark } from "widgets.slint";
+import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, CheckMark, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
 // @leaf-import
 
 // Hover text: show the description of whatever the pointer rests on.
@@ -41,6 +41,8 @@ component Field inherits VerticalLayout {
         min-width: Theme.narrow ? min(item.width > 0 ? item.width : 160px, 72px) : item.width > 0 ? item.width : 160px;
         preferred-width: item.width > 0 ? item.width : 160px;
         horizontal-stretch: item.grow ? 1 : Theme.narrow ? 1 : 0;
+        // Taller on a touch screen (mobile-capture.md revision 7).
+        min-height: max(Theme.field-height, 32px);
         text: item.value;
         placeholder-text: item.placeholder;
         enabled: item.enabled;
@@ -275,7 +277,7 @@ component DropDown inherits Rectangle {
     min-width: item.width > 0 ? item.width : item.grow ? 96px : 160px;
     preferred-width: max(item.width > 0 ? item.width : 160px, lay.preferred-width);
     horizontal-stretch: item.grow ? 1 : 0;
-    min-height: Theme.control-height;
+    min-height: Theme.field-height;
     border-radius: Theme.radius-small;
     border-width: 1px;
     border-color: fs.has-focus ? Theme.focus : Theme.border;
@@ -454,12 +456,24 @@ component Light inherits Rectangle {
     background: fill;
     border-width: item.value == "green" || item.value == "yellow" || item.value == "red" ? (ta.has-hover ? 2px : 0px) : max(2px, self.width * 0.08);
     border-color: item.value == "green" || item.value == "yellow" || item.value == "red" ? Theme.text : Theme.text-secondary;
-    accessible-role: button;
-    accessible-label: item.label;
-    accessible-id: "light|" + item.id;
-    accessible-description: item.desc;
-    accessible-value: item.value;
-    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    accessible-role: none;
+    // A light that opens something is a button; one that only shows (the phone's
+    // top bar) an image.
+    if item.id != "": Rectangle {
+        accessible-role: button;
+        accessible-label: item.label;
+        accessible-id: "light|" + item.id;
+        accessible-description: item.desc;
+        accessible-value: item.value;
+        accessible-action-default => { Act.act(item.id, E.click, ""); }
+    }
+    if item.id == "": Rectangle {
+        accessible-role: image;
+        accessible-label: item.label;
+        accessible-id: "light|";
+        accessible-description: item.desc;
+        accessible-value: item.value;
+    }
     if item.value == "yellow" || item.value == "red": Text {
         text: item.value == "yellow" ? "!" : "×";
         color: item.value == "yellow" ? #000000 : (Theme.dark ? #000000 : #ffffff);
@@ -470,8 +484,8 @@ component Light inherits Rectangle {
         accessible-role: none;
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { Act.act(item.id, E.click, ""); }
+        mouse-cursor: item.id != "" ? pointer : default;
+        clicked => { if item.id != "" { Act.act(item.id, E.click, ""); } }
         changed has-hover => {
             if item.desc == "" { return; }
             if self.has-hover {
@@ -1047,8 +1061,9 @@ export component ItemView inherits VerticalLayout {
         min-width: max(item.width, fb.min-width);
         preferred-width: max(item.width, fb.preferred-width);
         // `number`: a taller button (dashboard shortcuts), in pixels.
-        min-height: max(fb.min-height, item.number * 1px);
-        preferred-height: max(fb.preferred-height, item.number * 1px);
+        // On a touch screen at least the 48 px tap target.
+        min-height: max(fb.min-height, item.number * 1px, Theme.touch ? Theme.control-height : 0px);
+        preferred-height: max(fb.preferred-height, item.number * 1px, Theme.touch ? Theme.control-height : 0px);
         horizontal-stretch: item.grow ? 1 : 0;
         tip: item.desc;
         anchor-x: self.absolute-position.x;
@@ -1281,6 +1296,52 @@ export component ItemView inherits VerticalLayout {
     if item.kind == K.chart: ChartView { chart: item.chart; name: name; id: item.id; }
     if item.kind == K.tile: Tile { item: item; }
     if item.kind == K.light: Light { item: item; }
+    // The phone's touch controls (mobile-capture.md revision 7).
+    if item.kind == K.key: KeyButton {
+        text: item.text;
+        icon: item.icon;
+        name: name;
+        aid: "key|" + item.id;
+        style: item.value == "op" ? 1 : item.value == "primary" ? 2 : item.value == "quiet" ? 3 : 0;
+        enabled: item.enabled;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.day: DayButton {
+        text: item.text;
+        name: name;
+        aid: "day|" + item.id;
+        selected: item.checked;
+        today: item.value == "today";
+        muted: item.tone == 1;
+        enabled: item.enabled;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.amount-card: AmountCard {
+        caption: item.placeholder;
+        symbol: item.value;
+        amount: item.text;
+        unset: item.tone == 1;
+        name: name;
+        aid: "button|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.field-button: FieldButton {
+        text: item.text;
+        icon: item.icon;
+        name: name;
+        aid: "button|" + item.id;
+        clicked => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.thumb: ThumbView {
+        picture: item.picture;
+        has-picture: item.has-picture;
+        text: item.text;
+        name: name;
+        remove-name: item.desc;
+        aid: item.id;
+        open => { Act.act(item.id, E.click, ""); }
+        remove => { Act.act(item.id, E.click, "remove"); }
+    }
     if item.kind == K.slider: HorizontalLayout {
         property <int> model-focus: item.focus;
         changed model-focus => { if model-focus > 0 { sl.focus(); } }

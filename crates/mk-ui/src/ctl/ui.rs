@@ -133,6 +133,53 @@ pub struct Chart {
     pub legend: Vec<LegendEntry>,
     /// An accessible note read with the chart (the axis ticks).
     pub note: String,
+    /// The pieces a click opens (dashboards.md revision 5), in reading order; empty
+    /// when the chart's data opens nothing.
+    pub pieces: Vec<ChartPiece>,
+    /// A click on a legend entry or the empty chart area opens something too.
+    pub open_more: bool,
+}
+
+/// A clickable piece of a chart: a bar or a point.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChartPiece {
+    /// Where the pointer hits it, in the drawing's 0–1000 box (at least 24 × 24
+    /// pixels, so small points are easy to hit).
+    pub hit: (i32, i32, i32, i32),
+    /// What lights up under the pointer or keyboard, in the same box: the bar, or a
+    /// ring around the point.
+    pub mark: (i32, i32, i32, i32),
+    pub ring: bool,
+    /// Its label and value ("Groceries — 412.50, Oct 2026"): the accessible name
+    /// and the tooltip.
+    pub name: String,
+}
+
+/// What a click on a chart hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartHit {
+    /// A piece (its index in [`Chart::pieces`]).
+    Piece(usize),
+    /// A legend entry (its index in [`Chart::legend`]).
+    Legend(usize),
+    /// The empty chart area.
+    Background,
+}
+
+impl ChartHit {
+    /// From the value a chart's click sends ("p:2", "l:0" or empty).
+    pub fn from_value(v: &str) -> Option<ChartHit> {
+        if v.is_empty() {
+            return Some(ChartHit::Background);
+        }
+        let (k, n) = v.split_once(':')?;
+        let n: usize = n.parse().ok()?;
+        match k {
+            "p" => Some(ChartHit::Piece(n)),
+            "l" => Some(ChartHit::Legend(n)),
+            _ => None,
+        }
+    }
 }
 
 /// A legend entry: a series colour (or a colour of its own) and its text.
@@ -1913,8 +1960,14 @@ impl Ui {
         )
     }
     /// A chart.
-    pub fn chart(&mut self, name: &str, chart: Chart) {
-        self.push(
+    /// A chart; with pieces (or `open_more`) it can be clicked and reached with
+    /// the keyboard, and the answer says what was hit.
+    pub fn chart(&mut self, name: &str, chart: Chart) -> Option<ChartHit> {
+        let live = !chart.pieces.is_empty() || chart.open_more;
+        if live {
+            self.next.id = Some("chart".into());
+        }
+        let resp = self.push(
             Item {
                 kind: Kind::Chart,
                 label: name.to_owned(),
@@ -1922,8 +1975,13 @@ impl Ui {
                 grow: true,
                 ..Item::default()
             },
-            false,
+            live,
         );
+        if resp.clicked {
+            ChartHit::from_value(&resp.value)
+        } else {
+            None
+        }
     }
     /// A slider over whole numbers.
     pub fn slider(&mut self, label: &str, value: &mut i32, min: i32, max: i32) -> Resp {

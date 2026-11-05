@@ -1,8 +1,19 @@
 // View-model structures, filled from mk-ui's controller (crates/mk-ui/src/ctl/ui.rs
 // describes each field). Numbers for kinds, tones and alignments are shared with it.
 
-// A legend entry; `tip` holds the full text when `text` was shortened to fit.
-export struct LegendVm { color: color, series: int, text: string, tip: string }
+// A legend entry; `tip` holds the full text when `text` was shortened to fit,
+// `index` counts the entries across lines and `name` is its accessible name when
+// it opens its series.
+export struct LegendVm { color: color, series: int, text: string, tip: string, index: int, name: string }
+
+// A clickable piece of a chart in the drawing's 0–1000 box: where it is hit
+// (`h…`), what lights up (`m…`, a ring for a point) and its name and value.
+export struct ChartPieceVm {
+    hx0: float, hy0: float, hx1: float, hy1: float,
+    mx0: float, my0: float, mx1: float, my1: float,
+    ring: bool,
+    name: string,
+}
 
 // One line of a chart's legend (the controller wraps the entries to the width).
 export struct LegendRowVm { entries: [LegendVm] }
@@ -27,6 +38,10 @@ export struct ChartVm {
     height: length,
     // An accessible note (the axis ticks).
     note: string,
+    pieces: [ChartPieceVm],
+    // The legend and the empty area open something too.
+    open-more: bool,
+    legend-count: int,
 }
 
 // An item inside a table cell's group (the same fields as ItemVm).

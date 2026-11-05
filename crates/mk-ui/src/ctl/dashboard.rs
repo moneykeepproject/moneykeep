@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::charts;
 use super::form::set;
-use super::ui::{BOARD_COLUMNS, BOARD_ROW, Column, Tone, Ui, col, col_num};
+use super::ui::{BOARD_COLUMNS, BOARD_ROW, ChartHit, Column, Tone, Ui, col, col_num};
 use super::util::{Json, array};
 use super::{App, AppEvent};
 use crate::View;
@@ -933,7 +933,7 @@ fn body(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height:
         "scheduled" => scheduled_rows(app, ui, data),
         "balances" => balances(app, ui, data),
         "net_worth" => net_worth(ui, data, width, height),
-        "chart" => chart(ui, data, width, height),
+        "chart" => chart(app, ui, b, data, width, height),
         "report_summary" => summary(ui, data),
         "shortcuts" => shortcuts(app, ui, data),
         "attention" => attention(app, ui, data),
@@ -1192,7 +1192,15 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
         if dates.len() == values.len() {
             // Below the three text lines (about 80 px).
             let h = charts::Fit::Total((height - 84).clamp(96, 240));
-            charts::lines_sized(ui, width, h, &dates, &[("Net worth", values)], &desc);
+            charts::lines_sized(
+                ui,
+                width,
+                h,
+                &dates,
+                &[("Net worth", values)],
+                &desc,
+                &charts::Opens::default(),
+            );
         } else {
             charts::sparkline(ui, width, 48, &values, &desc);
         }
@@ -1201,8 +1209,15 @@ fn net_worth(ui: &mut Ui, data: &Value, width: i32, height: i32) {
 
 /// A Chart block's chart: the whole body height is the chart's, legend included
 /// (dashboards.md revision 4: the drawing takes what the legend leaves).
-fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
+fn chart(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height: i32) {
     let h = charts::Fit::Total(height);
+    // In Edit layout nothing in a block opens (dashboards.md revision 5).
+    let live = app.dash.edit.is_none();
+    let opens = charts::Opens {
+        pieces: live,
+        more: live,
+        period: period_caption(data.str("from"), data.str("to")),
+    };
     let strs = |v: &Value| -> Vec<Decimal> {
         v.as_array()
             .map(|a| a.iter().map(|x| dec(x.as_str().unwrap_or("0"))).collect())
@@ -1240,7 +1255,20 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            charts::hbars_sized(ui, width, h, &items, &desc);
+            if let Some(hit) = charts::hbars_sized(ui, width, h, &items, &desc, &opens) {
+                let piece = match hit {
+                    ChartHit::Piece(i) => items.get(i).map(|x| x.0.clone()),
+                    _ => None,
+                };
+                match piece {
+                    // A category's register for the block's period; "Other" (the
+                    // grouped rest) opens the report.
+                    Some(cat) if cat != "Other" => {
+                        open_register(app, &cat, data.str("from"), data.str("to"));
+                    }
+                    _ => open_block(app, b, data),
+                }
+            }
         }
         "paired" => {
             let get = |k: usize| {
@@ -1255,7 +1283,7 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .map(|s| s.str("name").to_owned())
                     .unwrap_or_default()
             };
-            let (a, b, c) = (get(0), get(1), get(2));
+            let (a, bb, c) = (get(0), get(1), get(2));
             let (na, nb, nc) = (name(0), name(1), name(2));
             let desc = format!(
                 "Chart: {}",
@@ -1265,19 +1293,23 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .map(|(i, l)| format!(
                         "{l} {na} {} {nb} {}",
                         fmt::group(&a.get(i).copied().unwrap_or_default().to_string()),
-                        fmt::group(&b.get(i).copied().unwrap_or_default().to_string())
+                        fmt::group(&bb.get(i).copied().unwrap_or_default().to_string())
                     ))
                     .collect::<Vec<_>>()
                     .join("; ")
             );
-            charts::paired_sized(
+            let hit = charts::paired_sized(
                 ui,
                 width,
                 h,
                 &labels,
-                [(&na, &a), (&nb, &b), (&nc, &c)],
+                [(&na, &a), (&nb, &bb), (&nc, &c)],
                 &desc,
+                &opens,
             );
+            if let Some(hit) = hit {
+                paired_click(app, b, data, &labels, hit);
+            }
         }
         _ => {
             let lines: Vec<(String, Vec<Decimal>)> = series
@@ -1297,8 +1329,129 @@ fn chart(ui: &mut Ui, data: &Value, width: i32, height: i32) {
                     .collect::<Vec<_>>()
                     .join("; ")
             );
-            charts::lines_sized(ui, width, h, &labels, &refs, &desc);
+            if let Some(hit) = charts::lines_sized(ui, width, h, &labels, &refs, &desc, &opens) {
+                lines_click(app, b, data, hit);
+            }
         }
+    }
+}
+
+/// A period in words for tooltips: a whole month as "Oct 2026", else its dates.
+pub(crate) fn period_caption(from: &str, to: &str) -> String {
+    if from.is_empty() || to.is_empty() {
+        return String::new();
+    }
+    let month = from.get(..7);
+    let whole = from.ends_with("-01")
+        && month == to.get(..7)
+        && to
+            .parse::<mk_core::Date>()
+            .ok()
+            .and_then(mk_core::Date::next_day)
+            .is_some_and(|n| n.day() == 1);
+    match month {
+        Some(m) if whole => charts::period_name(m),
+        _ => format!("{} – {}", fmt::date(from), fmt::date(to)),
+    }
+}
+
+/// A category's (or account's) register showing `from`–`to` (ISO dates; either
+/// may be empty).
+pub(crate) fn open_register(app: &mut App, account: &str, from: &str, to: &str) {
+    let show = |d: &str| {
+        if d.is_empty() {
+            String::new()
+        } else {
+            fmt::date(d)
+        }
+    };
+    app.register.from = show(from);
+    app.register.to = show(to);
+    app.register.range_for = Some(account.to_owned());
+    app.navigate(View::Register {
+        account: account.to_owned(),
+    });
+}
+
+/// A period's dates from the block data's `periods`.
+fn span(data: &Value, i: usize) -> Option<(String, String)> {
+    data.list("periods")
+        .get(i)
+        .map(|p| (p.str("from").to_owned(), p.str("to").to_owned()))
+}
+
+/// Paired bars: income vs expenses (a month's bar opens Income & expenses for that
+/// month) and budget vs actual (a category's bar opens its register for the
+/// month; the budget bar opens the Budget screen).
+fn paired_click(app: &mut App, b: &Value, data: &Value, labels: &[String], hit: ChartHit) {
+    let ChartHit::Piece(p) = hit else {
+        // The legend's Budget opens the Budget screen; the rest the report.
+        if hit == ChartHit::Legend(0) && b.at("settings").str("chart") == "budget" {
+            app.navigate(View::Budget);
+        } else {
+            open_block(app, b, data);
+        }
+        return;
+    };
+    let (i, k) = (p / 2, p % 2);
+    if b.at("settings").str("chart") == "budget" {
+        if k == 0 {
+            app.navigate(View::Budget);
+        } else if let Some(cat) = labels.get(i) {
+            let from = format!("{}-01", data.str("month"));
+            open_register(app, cat, &from, "");
+        }
+        return;
+    }
+    match span(data, i) {
+        Some((from, to)) => super::reports::open(app, "income_expense", "custom", &from, &to),
+        None => open_block(app, b, data),
+    }
+}
+
+/// Lines: net worth (a month opens the Net worth report as of its end), an
+/// account's balance (its register at the last transaction on or before the date)
+/// and portfolio value (Holdings as of the date).
+fn lines_click(app: &mut App, b: &Value, data: &Value, hit: ChartHit) {
+    let ChartHit::Piece(i) = hit else {
+        open_block(app, b, data);
+        return;
+    };
+    match b.at("settings").str("chart") {
+        "net_worth" => match span(data, i) {
+            Some((_, to)) => {
+                super::reports::open(app, "net_worth", "custom", data.str("from"), &to);
+            }
+            None => open_block(app, b, data),
+        },
+        "account_balance" => {
+            let account = data.at("open").str("register").to_owned();
+            let Some((_, to)) = span(data, i) else {
+                return open_block(app, b, data);
+            };
+            let last = app
+                .read(
+                    "account.register",
+                    json!({"account": account, "to": to, "order": "desc", "limit": 1, "offset": 0}),
+                )
+                .and_then(|r| r.list("rows").first().map(|x| x.str("txn").to_owned()))
+                .filter(|t| !t.is_empty());
+            app.register.from.clear();
+            app.register.to.clear();
+            app.register.range_for = None;
+            app.register.pending_select = last;
+            app.navigate(View::Register { account });
+        }
+        "portfolio" => {
+            let date = data
+                .list("labels")
+                .get(i)
+                .and_then(|l| l.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            super::reports::open(app, "holdings", "custom", "", &date);
+        }
+        _ => open_block(app, b, data),
     }
 }
 

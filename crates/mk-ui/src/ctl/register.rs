@@ -34,6 +34,9 @@ pub(crate) struct RegisterState {
     pub filter: String,
     pub from: String,
     pub to: String,
+    /// The account `from`–`to` were set for by a chart's piece (dashboards.md
+    /// revision 5): another register opens without that range.
+    pub range_for: Option<String>,
     desc: bool,
     /// First row the window shows (as the view reported it).
     first_visible: usize,
@@ -443,6 +446,16 @@ pub(crate) fn date_field(ui: &mut Ui, name: &str, text: &mut String) -> super::u
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
+    if app
+        .register
+        .range_for
+        .as_ref()
+        .is_some_and(|a| a != account)
+    {
+        app.register.range_for = None;
+        app.register.from.clear();
+        app.register.to.clear();
+    }
     sync(app, account);
     if app.register.header.is_null() {
         ui.label("This account cannot be shown.");

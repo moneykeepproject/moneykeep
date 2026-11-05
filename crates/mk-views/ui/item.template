@@ -488,95 +488,232 @@ component Light inherits Rectangle {
 // A chart: paths in a 1000 × 1000 box stretched over the item, labels and legend.
 // The controller sizes the drawing (`chart.height`) to what the legend leaves and
 // wraps the legend into lines for the width (dashboards.md revision 4), so the
-// legend's lines have a fixed height here.
-export component ChartView inherits VerticalLayout {
+// legend's lines have a fixed height here. Its pieces (bars and points) open what
+// they stand for (revision 5): the pointer becomes a hand over them, the piece
+// lights up and a tooltip names it; Tab reaches the chart, the arrow keys move
+// between the pieces and then the legend, Enter or Space opens.
+export component ChartView inherits Rectangle {
     in property <ChartVm> chart;
     in property <string> name;
-    spacing: Theme.s2;
-    // The drawing is the image a screen reader announces, with the chart's
-    // description.
-    box := Rectangle {
-        height: chart.height > 0 ? chart.height : 180px;
-        min-width: 160px;
-        accessible-role: image;
-        accessible-label: name;
-        for p in chart.paths: Path {
-            width: 100%;
-            height: 100%;
-            viewbox-x: 0;
-            viewbox-y: 0;
-            viewbox-width: 1000;
-            viewbox-height: 1000;
-            // Stretch the 0–1000 box to the chart (the controller laid it out
-            // for this aspect).
-            fit: fill;
-            commands: p.commands;
-            fill: p.series-fill ? Theme.series(p.series) : p.fill;
-            stroke: p.series-stroke ? Theme.series(p.series) : p.stroke;
-            stroke-width: p.stroke-width * 1px;
-            accessible-role: none;
+    in property <string> id;
+    // The piece under the pointer, and the one the keyboard is on (the pieces
+    // first, then the legend's entries).
+    property <int> hover: -1;
+    property <int> cur: -1;
+    property <int> count: chart.pieces.length + (chart.open-more ? chart.legend-count : 0);
+    property <bool> keys: fs.has-focus;
+    min-width: lay.min-width;
+    min-height: lay.min-height;
+    preferred-width: lay.preferred-width;
+    preferred-height: lay.preferred-height;
+    function hit(i: int) -> string {
+        return i < chart.pieces.length ? "p:" + i : "l:" + (i - chart.pieces.length);
+    }
+    fs := FocusScope {
+        // Keys only: a click is the pieces' (a scope that took the press for
+        // focus would swallow the first click; app-desktop revision 32).
+        focus-on-click: false;
+        enabled: count > 0;
+        key-pressed(e) => {
+            if e.text == Key.RightArrow || e.text == Key.DownArrow {
+                cur = Math.min(count - 1, cur + 1);
+                return accept;
+            }
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
+                cur = Math.max(0, cur - 1);
+                return accept;
+            }
+            if (e.text == Key.Return || e.text == " ") && cur >= 0 {
+                Act.act(id, E.click, hit(cur));
+                return accept;
+            }
+            reject
         }
-        for l in chart.labels: Text {
-            // Kept inside the chart (the controller's text widths are estimates).
-            x: max(0px, min(box.width - self.preferred-width, l.align == 2 ? box.width * l.x / 1000 - self.preferred-width : l.align == 1 ? box.width * l.x / 1000 - self.preferred-width / 2 : box.width * l.x / 1000));
-            y: box.height * l.y / 1000 - self.preferred-height / 2;
-            text: l.text;
-            color: Theme.text-secondary;
-            font-size: Theme.caption-size;
-            accessible-role: text;
-            accessible-label: l.text;
-            accessible-id: "chartlabel|";
-        }
-        // The axis ticks for screen readers (not part of the layout, so it takes
-        // no room from the legend).
-        if chart.note != "": Text {
-            x: 0;
-            y: 0;
-            width: 1px;
-            height: 1px;
-            text: "";
-            accessible-role: text;
-            accessible-label: chart.note;
+        changed has-focus => {
+            if self.has-focus && cur < 0 { cur = 0; }
+            if self.has-focus && cur >= count { cur = count - 1; }
+            Act.act(id, self.has-focus ? E.focus : E.blur, "");
         }
     }
-    if chart.legend.length > 0: VerticalLayout {
-        spacing: 4px;
-        for line in chart.legend: HorizontalLayout {
-            height: 16px;
-            spacing: Theme.s3;
-            alignment: start;
-            for entry in line.entries: Rectangle {
-                min-width: 0px;
-                preferred-width: entry-lay.preferred-width;
-                max-width: entry-lay.preferred-width;
+    // The keyboard's focus ring.
+    if keys: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: Theme.radius-small;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+    lay := VerticalLayout {
+        spacing: Theme.s2;
+        // The drawing is the image a screen reader announces, with the chart's
+        // description.
+        box := Rectangle {
+            height: chart.height > 0 ? chart.height : 180px;
+            min-width: 160px;
+            accessible-role: image;
+            accessible-label: name;
+            // The empty chart area opens the chart's report.
+            if chart.open-more: TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { Act.act(id, E.click, ""); }
+            }
+            for p in chart.paths: Path {
+                width: 100%;
+                height: 100%;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                // Stretch the 0–1000 box to the chart (the controller laid it out
+                // for this aspect).
+                fit: fill;
+                commands: p.commands;
+                fill: p.series-fill ? Theme.series(p.series) : p.fill;
+                stroke: p.series-stroke ? Theme.series(p.series) : p.stroke;
+                stroke-width: p.stroke-width * 1px;
+                accessible-role: none;
+            }
+            for l in chart.labels: Text {
+                // Kept inside the chart (the controller's text widths are estimates).
+                x: max(0px, min(box.width - self.preferred-width, l.align == 2 ? box.width * l.x / 1000 - self.preferred-width : l.align == 1 ? box.width * l.x / 1000 - self.preferred-width / 2 : box.width * l.x / 1000));
+                y: box.height * l.y / 1000 - self.preferred-height / 2;
+                text: l.text;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
                 accessible-role: text;
-                accessible-label: "Legend: " + (entry.tip != "" ? entry.tip : entry.text);
-                accessible-id: "legend|";
-                entry-lay := HorizontalLayout {
-                    spacing: Theme.s1;
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 2px;
-                        background: entry.series != -1 ? Theme.series(entry.series) : entry.color;
-                    }
-                    Text {
-                        min-width: 0px;
-                        text: entry.text;
-                        color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
-                        vertical-alignment: center;
-                        // An estimate too small for the font still never spills.
-                        overflow: elide;
-                        accessible-role: none;
+                accessible-label: l.text;
+                accessible-id: "chartlabel|";
+            }
+            // The axis ticks for screen readers (not part of the layout, so it
+            // takes no room from the legend).
+            if chart.note != "": Text {
+                x: 0;
+                y: 0;
+                width: 1px;
+                height: 1px;
+                text: "";
+                accessible-role: text;
+                accessible-label: chart.note;
+            }
+            // The piece under the pointer or the keyboard: a bar a little lighter,
+            // a point ringed.
+            for p[i] in chart.pieces: Rectangle {
+                visible: hover == i || (keys && cur == i);
+                x: box.width * p.mx0 / 1000;
+                y: box.height * p.my0 / 1000;
+                width: box.width * (p.mx1 - p.mx0) / 1000;
+                height: box.height * (p.my1 - p.my0) / 1000;
+                background: p.ring ? transparent : #ffffff59;
+                border-radius: p.ring ? self.width / 2 : 0px;
+                border-width: p.ring || (keys && cur == i) ? 2px : 0px;
+                border-color: p.ring ? Theme.text : Theme.focus;
+            }
+            for p[i] in chart.pieces: Rectangle {
+                x: box.width * p.hx0 / 1000;
+                y: box.height * p.hy0 / 1000;
+                width: box.width * (p.hx1 - p.hx0) / 1000;
+                height: box.height * (p.hy1 - p.hy0) / 1000;
+                accessible-role: button;
+                accessible-label: p.name;
+                accessible-id: "link|" + id + "/piece:" + i;
+                accessible-action-default => { Act.act(id, E.click, "p:" + i); }
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { Act.act(id, E.click, "p:" + i); }
+                    changed has-hover => {
+                        if self.has-hover {
+                            hover = i;
+                            Act.tip = p.name;
+                            Act.tip-x = self.absolute-position.x + self.mouse-x + 12px;
+                            Act.tip-y = self.absolute-position.y + self.mouse-y + 16px;
+                        } else {
+                            if hover == i { hover = -1; }
+                            if Act.tip == p.name { Act.tip = ""; }
+                        }
                     }
                 }
-                // A shortened entry shows its full text as a tooltip.
-                TipArea {
-                    tip: entry.tip;
-                    anchor-x: parent.absolute-position.x;
-                    anchor-y: parent.absolute-position.y + parent.height + 4px;
+            }
+        }
+        if chart.legend.length > 0: VerticalLayout {
+            spacing: 4px;
+            for line in chart.legend: HorizontalLayout {
+                height: 16px;
+                spacing: Theme.s3;
+                alignment: start;
+                for entry in line.entries: Rectangle {
+                    min-width: 0px;
+                    preferred-width: entry-lay.preferred-width;
+                    max-width: entry-lay.preferred-width;
+                    border-radius: 2px;
+                    border-width: keys && cur == chart.pieces.length + entry.index ? 2px : 0px;
+                    border-color: Theme.focus;
+                    entry-lay := HorizontalLayout {
+                        spacing: Theme.s1;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 2px;
+                            background: entry.series != -1 ? Theme.series(entry.series) : entry.color;
+                        }
+                        Text {
+                            min-width: 0px;
+                            text: entry.text;
+                            color: Theme.text-secondary;
+                            font-size: Theme.caption-size;
+                            vertical-alignment: center;
+                            // An estimate too small for the font still never spills.
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                    // A plain legend entry (a shortened one shows its full text as
+                    // a tooltip) …
+                    if !chart.open-more: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        accessible-role: text;
+                        accessible-label: "Legend: " + (entry.tip != "" ? entry.tip : entry.text);
+                        accessible-id: "legend|";
+                        TipArea {
+                            width: 100%;
+                            height: 100%;
+                            tip: entry.tip;
+                            anchor-x: parent.absolute-position.x;
+                            anchor-y: parent.absolute-position.y + parent.height + 4px;
+                        }
+                    }
+                    // … or one that opens its series.
+                    if chart.open-more: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        accessible-role: button;
+                        accessible-label: entry.name;
+                        accessible-id: "link|" + id + "/legend:" + entry.index;
+                        accessible-action-default => { Act.act(id, E.click, "l:" + entry.index); }
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { Act.act(id, E.click, "l:" + entry.index); }
+                            changed has-hover => {
+                                if entry.tip == "" { return; }
+                                if self.has-hover {
+                                    Act.tip = entry.tip;
+                                    Act.tip-x = self.absolute-position.x;
+                                    Act.tip-y = self.absolute-position.y + self.height + 4px;
+                                } else if Act.tip == entry.tip {
+                                    Act.tip = "";
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1141,7 +1278,7 @@ export component ItemView inherits VerticalLayout {
         }
         TouchArea { clicked => { Act.act(item.id, E.click, ""); } }
     }
-    if item.kind == K.chart: ChartView { chart: item.chart; name: name; }
+    if item.kind == K.chart: ChartView { chart: item.chart; name: name; id: item.id; }
     if item.kind == K.tile: Tile { item: item; }
     if item.kind == K.light: Light { item: item; }
     if item.kind == K.slider: HorizontalLayout {

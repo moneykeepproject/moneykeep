@@ -12,7 +12,7 @@ use mk_core::Decimal;
 
 pub(crate) use crate::base::period::ticks;
 
-use super::ui::{Align, Chart, ChartLabel, ChartPath, LegendEntry, Ui};
+use super::ui::{Align, Chart, ChartHit, ChartLabel, ChartPath, ChartPiece, LegendEntry, Ui};
 use crate::fmt;
 
 pub(crate) const HEIGHT: i32 = 190;
@@ -210,6 +210,71 @@ impl Fit {
     }
 }
 
+/// What a click on a chart opens (dashboards.md revision 5): its pieces (bars and
+/// points), and its legend and empty area too; `period` names the chart's period
+/// in the tooltips of charts whose pieces are not periods.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Opens {
+    pub pieces: bool,
+    pub more: bool,
+    pub period: String,
+}
+
+/// The smallest hit area of a piece, in pixels (WCAG 2.5.8).
+const MIN_HIT: f64 = 24.0;
+
+/// A piece's box in pixels grown to at least [`MIN_HIT`] each way about its centre
+/// and kept inside the drawing, as 0–1000 box coordinates.
+fn hit_box(g: &Geo, x0: f64, y0: f64, x1: f64, y1: f64) -> (i32, i32, i32, i32) {
+    let grow = |a: f64, b: f64, max: f64| {
+        let (a, b) = (a.min(b), a.max(b));
+        let pad = ((MIN_HIT - (b - a)) / 2.0).max(0.0);
+        let (mut a, mut b) = (a - pad, b + pad);
+        if a < 0.0 {
+            b -= a;
+            a = 0.0;
+        }
+        if b > max {
+            a -= b - max;
+            b = max;
+        }
+        (a.max(0.0), b.min(max))
+    };
+    let (x0, x1) = grow(x0, x1, g.w);
+    let (y0, y1) = grow(y0, y1, g.h);
+    (g.x(x0), g.y(y0), g.x(x1), g.y(y1))
+}
+
+fn box_of(g: &Geo, x0: f64, y0: f64, x1: f64, y1: f64) -> (i32, i32, i32, i32) {
+    (
+        g.x(x0.min(x1)),
+        g.y(y0.min(y1)),
+        g.x(x0.max(x1)),
+        g.y(y0.max(y1)),
+    )
+}
+
+/// A period label as words ("2026-10" → "Oct 2026").
+pub(crate) fn period_name(label: &str) -> String {
+    match crate::base::period::short_label(label) {
+        (Some(y), short) if !short.contains(&y) => format!("{short} {y}"),
+        (_, short) => short,
+    }
+}
+
+fn amount(v: Decimal) -> String {
+    fmt::group(&v.to_string())
+}
+
+/// Hand the chart to the view, clickable as `opens` says.
+fn show(ui: &mut Ui, desc: &str, mut c: Chart, opens: &Opens) -> Option<ChartHit> {
+    if !opens.pieces {
+        c.pieces.clear();
+    }
+    c.open_more = opens.more;
+    ui.chart(desc, c)
+}
+
 /// The smallest drawing of an axis chart: the plot about two text lines tall above
 /// the period labels.
 fn min_axis_drawing() -> f64 {
@@ -354,8 +419,14 @@ fn x_labels(g: &Geo, plot: Plot, labels: &[String], centers: &[f64], c: &mut Cha
 }
 
 /// Horizontal bars, largest first (the caller passes them in order).
-pub(crate) fn hbars(ui: &mut Ui, width: i32, items: &[(String, Decimal)], desc: &str) {
-    hbars_sized(ui, width, Fit::Drawing(0), items, desc);
+pub(crate) fn hbars(
+    ui: &mut Ui,
+    width: i32,
+    items: &[(String, Decimal)],
+    desc: &str,
+    opens: &Opens,
+) -> Option<ChartHit> {
+    hbars_sized(ui, width, Fit::Drawing(0), items, desc, opens)
 }
 
 /// [`hbars`] fitted to a height: a dashboard block shares its height out between
@@ -367,9 +438,10 @@ pub(crate) fn hbars_sized(
     fit: Fit,
     items: &[(String, Decimal)],
     desc: &str,
-) {
+    opens: &Opens,
+) -> Option<ChartHit> {
     if items.is_empty() {
-        return;
+        return None;
     }
     let n = items.len() as f64;
     let slot = match fit {
@@ -399,6 +471,24 @@ pub(crate) fn hbars_sized(
         let x0 = label_w;
         let bw = ((w - label_w - 80.0).max(10.0) * (to_f(*v).max(0.0) / max)).max(1.0);
         let path = g.rect(x0, top, x0 + bw, top + bar_h);
+        // The whole line is the bar's hit area (its label too).
+        let slot_top = 4.0 + i as f64 * slot;
+        c.pieces.push(ChartPiece {
+            hit: hit_box(
+                &g,
+                0.0,
+                slot_top,
+                (x0 + bw + 6.0).max(x0 + MIN_HIT),
+                slot_top + slot,
+            ),
+            mark: box_of(&g, x0, top, x0 + bw, top + bar_h),
+            ring: false,
+            name: if opens.period.is_empty() {
+                format!("{label} — {}", amount(*v))
+            } else {
+                format!("{label} — {}, {}", amount(*v), opens.period)
+            },
+        });
         if label == "Other" {
             other.push_str(&path);
         } else {
@@ -439,7 +529,7 @@ pub(crate) fn hbars_sized(
             });
         }
     }
-    ui.chart(desc, c);
+    show(ui, desc, c, opens)
 }
 
 /// Paired bars per period (first series in the accent colour, second in grey) and
@@ -450,8 +540,9 @@ pub(crate) fn paired(
     labels: &[String],
     series: [(&str, &[Decimal]); 3],
     desc: &str,
-) {
-    paired_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc);
+    opens: &Opens,
+) -> Option<ChartHit> {
+    paired_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc, opens)
 }
 
 /// [`paired`] fitted to a height (a dashboard block gives its whole height; the
@@ -463,9 +554,10 @@ pub(crate) fn paired_sized(
     labels: &[String],
     series: [(&str, &[Decimal]); 3],
     desc: &str,
-) {
+    opens: &Opens,
+) -> Option<ChartHit> {
     if labels.is_empty() {
-        return;
+        return None;
     }
     let legend = wrap_legend(
         &legend_of(&[
@@ -501,13 +593,27 @@ pub(crate) fn paired_sized(
     for i in 0..labels.len() {
         let cx = plot.left + slot * (i as f64 + 0.5);
         centers.push(cx);
-        for (k, (_, values)) in series.iter().take(2).enumerate() {
-            let v = values.get(i).map_or(0.0, |d| to_f(*d));
+        for (k, (name, values)) in series.iter().take(2).enumerate() {
+            let d = values.get(i).copied().unwrap_or_default();
+            let v = to_f(d);
             let x = cx + if k == 0 { -bar_w - 1.0 } else { 1.0 };
             let (y0, y1) = (axis.y(0.0), axis.y(v));
             if let Some(b) = bars.get_mut(k) {
                 b.push_str(&g.rect(x, y0.min(y1), x + bar_w, y0.max(y1)));
             }
+            // Each bar's half of its period's slot, from the bar's end to the axis.
+            let (hx0, hx1) = if k == 0 {
+                (cx - slot / 2.0, cx)
+            } else {
+                (cx, cx + slot / 2.0)
+            };
+            let label = labels.get(i).map(String::as_str).unwrap_or_default();
+            c.pieces.push(ChartPiece {
+                hit: hit_box(&g, hx0, y0.min(y1) - 4.0, hx1, y0.max(y1) + 4.0),
+                mark: box_of(&g, x, y0, x + bar_w, y1),
+                ring: false,
+                name: format!("{name} — {}, {}", amount(d), period_name(label)),
+            });
         }
         let v = series[2].1.get(i).map_or(0.0, |d| to_f(*d));
         let y = axis.y(v);
@@ -539,7 +645,7 @@ pub(crate) fn paired_sized(
     });
     x_labels(&g, plot, labels, &centers, &mut c);
     c.legend = legend;
-    ui.chart(desc, c);
+    show(ui, desc, c, opens)
 }
 
 /// Lines per period end; the first series strong in the accent colour, the others
@@ -550,8 +656,9 @@ pub(crate) fn lines(
     labels: &[String],
     series: &[(&str, Vec<Decimal>)],
     desc: &str,
-) {
-    lines_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc);
+    opens: &Opens,
+) -> Option<ChartHit> {
+    lines_sized(ui, width, Fit::Drawing(HEIGHT), labels, series, desc, opens)
 }
 
 /// [`lines`] fitted to a height (a dashboard block gives its whole height; the
@@ -563,9 +670,10 @@ pub(crate) fn lines_sized(
     labels: &[String],
     series: &[(&str, Vec<Decimal>)],
     desc: &str,
-) {
+    opens: &Opens,
+) -> Option<ChartHit> {
     if labels.is_empty() {
-        return;
+        return None;
     }
     let legend = if series.len() > 1 {
         let names: Vec<(&str, i32)> = series
@@ -627,10 +735,36 @@ pub(crate) fn lines_sized(
             ..ChartPath::default()
         });
     }
+    // A point per period: a band the plot's height around it (so every series'
+    // point there is hit), the first series' point ringed.
+    let half = if labels.len() > 1 {
+        plot.width() / (n - 1.0) / 2.0
+    } else {
+        plot.width() / 2.0
+    };
+    for (i, label) in labels.iter().enumerate() {
+        let px = x(i);
+        let first = series
+            .first()
+            .and_then(|s| s.1.get(i))
+            .copied()
+            .unwrap_or_default();
+        let py = axis.y(to_f(first));
+        let values: Vec<String> = series
+            .iter()
+            .filter_map(|(n, v)| v.get(i).map(|d| format!("{n} — {}", amount(*d))))
+            .collect();
+        c.pieces.push(ChartPiece {
+            hit: hit_box(&g, px - half, plot.top, px + half, plot.bottom),
+            mark: box_of(&g, px - 7.0, py - 7.0, px + 7.0, py + 7.0),
+            ring: true,
+            name: format!("{}, {}", values.join("; "), period_name(label)),
+        });
+    }
     let centers: Vec<f64> = (0..labels.len()).map(x).collect();
     x_labels(&g, plot, labels, &centers, &mut c);
     c.legend = legend;
-    ui.chart(desc, c);
+    show(ui, desc, c, opens)
 }
 
 /// A small line without axes (a block's twelve-month trend).

@@ -88,17 +88,39 @@ fn chart(c: &Chart) -> sl::ChartVm {
             let entries: Vec<sl::LegendVm> = c
                 .legend
                 .iter()
-                .filter(|l| l.row == r)
-                .map(|l| sl::LegendVm {
+                .enumerate()
+                .filter(|(_, l)| l.row == r)
+                .map(|(i, l)| sl::LegendVm {
                     color: rgb(l.color),
                     series: l.series,
                     text: s(&l.text),
                     tip: s(&l.tip),
+                    index: i32::try_from(i).unwrap_or(0),
+                    name: s(&format!(
+                        "{} (legend)",
+                        if l.tip.is_empty() { &l.text } else { &l.tip }
+                    )),
                 })
                 .collect();
             sl::LegendRowVm {
                 entries: ModelRc::new(VecModel::from(entries)),
             }
+        })
+        .collect();
+    let pieces: Vec<sl::ChartPieceVm> = c
+        .pieces
+        .iter()
+        .map(|p| sl::ChartPieceVm {
+            hx0: px(p.hit.0),
+            hy0: px(p.hit.1),
+            hx1: px(p.hit.2),
+            hy1: px(p.hit.3),
+            mx0: px(p.mark.0),
+            my0: px(p.mark.1),
+            mx1: px(p.mark.2),
+            my1: px(p.mark.3),
+            ring: p.ring,
+            name: s(&p.name),
         })
         .collect();
     sl::ChartVm {
@@ -107,6 +129,9 @@ fn chart(c: &Chart) -> sl::ChartVm {
         legend: ModelRc::new(VecModel::from(legend)),
         height: px(c.height),
         note: s(&c.note),
+        pieces: ModelRc::new(VecModel::from(pieces)),
+        open_more: c.open_more,
+        legend_count: i32::try_from(c.legend.len()).unwrap_or(0),
     }
 }
 

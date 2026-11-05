@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::charts;
 use super::form::set;
 use super::period_table::{self, Kind, Row};
-use super::ui::{Column, Ui, col, col_num};
+use super::ui::{ChartHit, Column, Ui, col, col_num};
 use super::util::Json;
 use super::{App, AppEvent};
 use crate::View;
@@ -354,12 +354,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.scope(format!("report:{report}"), |ui| match report {
         "spending" => spending(app, ui, width, &d),
         "income_expense" => income_expense(app, ui, width, &d),
-        "net_worth" => net_worth(ui, width, &d),
+        "net_worth" => net_worth(app, ui, width, &d),
         "cash_flow" => cash_flow(ui, &d),
         "holdings" => holdings(ui, &d),
         "realized_gains" => realized_gains(ui, &d),
         "investment_income" => investment_income(ui, &d),
-        "performance" => performance(ui, width, &d),
+        "performance" => performance(app, ui, width, &d),
         "balance_sheet" => balance_sheet(ui, &d),
         "ar_aging" => aging(ui, &d, "Customer", "customers", "customer_name", true),
         "ap_aging" => aging(ui, &d, "Vendor", "vendors", "vendor_name", false),
@@ -720,7 +720,19 @@ fn spending(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    ui.card("", |ui| charts::hbars(ui, width, &items, &desc));
+    // A category's bar opens its register for the report's period (dashboards.md
+    // revision 5); "Other" stands for the rest, already listed here.
+    let opens = charts::Opens {
+        pieces: true,
+        more: false,
+        period: super::dashboard::period_caption(d.str("from"), d.str("to")),
+    };
+    if let Some(ChartHit::Piece(i)) =
+        ui.card("", |ui| charts::hbars(ui, width, &items, &desc, &opens))
+        && let Some((cat, _)) = items.get(i).filter(|x| x.0 != "Other")
+    {
+        super::dashboard::open_register(app, cat, d.str("from"), d.str("to"));
+    }
     let cols = vec![
         Column {
             title: "Category".into(),
@@ -792,15 +804,27 @@ fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
             .collect::<Vec<_>>()
             .join("; ")
     );
-    ui.card("", |ui| {
+    // A month's bar opens this report for that month (dashboards.md revision 5).
+    let opens = charts::Opens {
+        pieces: true,
+        ..charts::Opens::default()
+    };
+    let hit = ui.card("", |ui| {
         charts::paired(
             ui,
             width,
             &labels,
             [("Income", &inc), ("Expenses", &exp), ("Net", &net)],
             &desc,
+            &opens,
         )
     });
+    if let Some(ChartHit::Piece(p)) = hit
+        && let Some(period) = d.list("periods").get(p / 2)
+    {
+        let (from, to) = (period.str("from").to_owned(), period.str("to").to_owned());
+        open(app, "income_expense", "custom", &from, &to);
+    }
     let mut rows: Vec<Row> = Vec::new();
     let mut ids: Vec<Option<String>> = Vec::new();
     for (key, title) in [("income", "Income"), ("expenses", "Expenses")] {
@@ -855,7 +879,7 @@ fn income_expense(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
     excluded(ui, d);
 }
 
-fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
+fn net_worth(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
     let labels: Vec<String> = d
         .list("periods")
         .iter()
@@ -879,7 +903,12 @@ fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    ui.card("", |ui| {
+    // A month opens this report as of its end (dashboards.md revision 5).
+    let opens = charts::Opens {
+        pieces: true,
+        ..charts::Opens::default()
+    };
+    let hit = ui.card("", |ui| {
         charts::lines(
             ui,
             width,
@@ -890,8 +919,15 @@ fn net_worth(ui: &mut Ui, width: i32, d: &Value) {
                 ("Liabilities", liabilities),
             ],
             &desc,
-        );
+            &opens,
+        )
     });
+    if let Some(ChartHit::Piece(i)) = hit
+        && let Some(period) = d.list("periods").get(i)
+    {
+        let (from, to) = (d.str("from").to_owned(), period.str("to").to_owned());
+        open(app, "net_worth", "custom", &from, &to);
+    }
     let mut rows: Vec<Row> = Vec::new();
     for (key, title) in [("assets", "Assets"), ("liabilities", "Liabilities")] {
         rows.push(Row {
@@ -1388,7 +1424,7 @@ fn measure(m: &Value) -> Cell {
     }
 }
 
-fn performance(ui: &mut Ui, width: i32, d: &Value) {
+fn performance(app: &mut App, ui: &mut Ui, width: i32, d: &Value) {
     let series = d.list("series");
     let labels: Vec<String> = series
         .first()
@@ -1424,7 +1460,20 @@ fn performance(ui: &mut Ui, width: i32, d: &Value) {
             .join("; ")
     );
     if !labels.is_empty() {
-        ui.card("", |ui| charts::lines(ui, width, &labels, &lines, &desc));
+        // A point opens Holdings as of its date (dashboards.md revision 5).
+        let opens = charts::Opens {
+            pieces: true,
+            ..charts::Opens::default()
+        };
+        if let Some(ChartHit::Piece(i)) = ui.card("", |ui| {
+            charts::lines(ui, width, &labels, &lines, &desc, &opens)
+        }) && let Some(date) = series
+            .first()
+            .and_then(|s| s.list("points").get(i))
+            .map(|p| p.str("date").to_owned())
+        {
+            open(app, "holdings", "custom", "", &date);
+        }
     }
     let mut rows = Vec::new();
     for r in d.list("rows") {

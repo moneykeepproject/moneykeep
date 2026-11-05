@@ -214,3 +214,28 @@ Tests 16–19: the header has only the name and the ⋯ button (rightmost); Edit
 Add block are reachable in the menu and Done appears while editing; a button with the
 default icon for its target and a chosen icon; Small/Medium/Large render at their
 heights with Large placing the icon above the label.
+
+## Revision 4 (2026-11-04) — chart legends always visible (owner report)
+
+Owner report: on dashboards the legend under a chart is cut off at the bottom, and
+making the block taller does not bring it back.
+
+- **A chart fits its block.** The legend and any axis labels are laid out first; the
+  drawing area gets the remaining height and width. Making a block taller or wider
+  makes the drawing bigger; the legend never moves outside the block.
+- **Legend wraps.** Entries flow left to right and wrap onto as many lines as the
+  block width needs, with even gaps; an entry is never split, and a single entry
+  wider than the block is shortened with "…" and shows its full text as a tooltip.
+- **Minimum size.** A Chart block's minimum height is the height that leaves the
+  drawing area at least about two text lines tall after the legend at the block's
+  width. If a saved layout is smaller (or the block is made narrower so the legend
+  needs more lines), the block grows to its minimum, moving blocks below it down as
+  any resize does.
+- The same rules apply to charts on the Reports screen and in the narrow (single
+  column) layout.
+
+Test 20: a Chart block with at least five legend entries (income vs expenses, or
+spending by category) at its minimum size, at a medium size and at the narrow layout
+shows every legend entry fully inside the block's bounds (no clipping) and a drawing
+area at least two text lines tall; making the block one row taller makes the drawing
+area taller and keeps the legend inside.

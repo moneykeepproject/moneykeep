@@ -846,3 +846,357 @@ success criterion 1.4.3 (contrast at least 4.5:1).
     field fill measures at least 4.5:1 (read from the drawn colours), and the fill
     differs from the card. Screenshots `phone8-pair-{light,dark}.png` at 390×844 with
     both fields filled and unfocused.
+
+## Revision 9 (2026-11-05) — full-screen app, one Expense screen, bottom tabs (owner request)
+
+Owner report and request, from screenshots on an Android phone (Chrome, installed app):
+
+- The app does not fill the screen: the drawn area stops short of the right and
+  bottom edges, so the top bar and tiles look pushed left with an empty strip right
+  and below.
+- After tapping into the Expense screen a dark line is drawn around the whole app
+  (the browser's focus outline on the canvas).
+- Merge the home tiles and the Expense screen; put navigation smaller and at the
+  bottom. Agreed design below (the owner approved it as described).
+
+Sources: Web App Manifest / `beforeinstallprompt` (WICG Manifest Incubations);
+CSS Values and Units Level 4 (dynamic viewport units `dvh`/`dvw`); CSS
+Basic UI (`outline`); CSS Environment Variables (`env(safe-area-inset-*)`); HTML
+`meta name="viewport"` (`viewport-fit=cover`); `ResizeObserver` and `visualViewport`
+(W3C/WICG drafts); Slint 1.18 documentation for the web backend (canvas element and
+window size).
+
+### Full-screen drawing area
+
+- The page and the canvas fill the visible viewport exactly, in both directions, at
+  load and whenever it changes: rotation, the browser's address bar showing or
+  hiding, the installed app's window, and the on-screen keyboard. Use dynamic
+  viewport units (with `100%`/`innerHeight` fallback) and resize the Slint window to
+  the canvas's CSS size whenever it changes (`ResizeObserver` on the canvas, plus
+  `visualViewport` resize). The drawing is sharp at the device pixel ratio.
+- No page scrollbars, no rubber-band scroll of the page itself (`overscroll-behavior:
+  none`), no margins; the body background matches the app's window background for
+  the theme so no other colour shows while resizing.
+- The canvas never shows a focus outline or tap highlight (`outline: none`,
+  `-webkit-tap-highlight-color: transparent`); keyboard focus is shown by the app's
+  own focus rings.
+- Safe areas: the top bar's background extends under the status bar inset and the
+  tab bar's under the bottom inset; their content stays inside the safe area.
+- The content column stays centred (at most 480 px, per revision 7) on wide screens;
+  the top bar and tab bar backgrounds span the full width with their content in the
+  same centred column.
+
+### One Expense screen with bottom tabs
+
+- The app opens on the **Expense** tab: a new expense form (revision 7 layout) with
+  today's date. There is no separate home screen; the revision 5 tiles are removed
+  (**Take photo**, **Choose photos** and **Enter expense** are covered by the form's
+  Camera and Gallery buttons and the form itself).
+- A **tab bar** is fixed at the bottom, 56 px tall plus the safe-area inset, full
+  width, top border hairline: three equal tabs **Expense** (receipt-with-pencil
+  icon), **Outbox** (tray with up arrow; a count badge when items wait) and **Sent**
+  (check in a circle). Each tab: a 24 px painted icon over a 12 px label; the
+  selected tab uses the accent colour, the others the muted colour. Tap target is
+  the whole tab (at least 48 px tall). Accessible names are the labels, with the
+  count for Outbox and "selected" for the current tab.
+- On the Expense tab the **Send** (primary, wide) and **Save for later** row sits
+  directly above the tab bar, fixed (revision 7's bottom bar, now above the tabs).
+  Outbox and Sent show no action row.
+- The top bar shows the current tab's title (**Expense**, **Outbox**, **Sent**), the
+  status light and the menu. No back arrow on the three tabs. A screen opened from a
+  list (an outbox item opened for editing, a sent item's details) shows the back
+  arrow and returns to its tab; editing an outbox item uses the same form with its
+  own date.
+- Switching tabs keeps an unfinished new expense as it is (amount, date, fields,
+  photos) for this session; it is not discarded and no discard question is asked.
+  The revision 7 "Discard this expense?" question remains only for the back arrow
+  from an opened outbox item with unsaved changes. A **Clear** item in the menu (on
+  the Expense tab, when the form has anything in it) asks "Clear this expense?"
+  (Clear / Keep) and starts a fresh one.
+- After **Send** or **Save for later** succeeds, the form resets to a new expense
+  with today's date, a short confirmation ("Sent" / "Saved for later") shows for
+  about 3 seconds above the action row, and the Outbox badge updates.
+- Pairing, the "sign in"/server messages and the iOS install note keep their own
+  screens before pairing; the tab bar appears only once paired.
+
+
+### Install app button appears on the first visit
+
+Owner report: **Install app** did not show until the page was opened a second time.
+Cause: `start.js` stores the browser's `beforeinstallprompt` offer in
+`window.mcCapture`, but the app only reads it when it draws, and nothing makes it
+draw when the offer arrives (on a first visit the browser fires it seconds later,
+after the service worker is active).
+
+- When `beforeinstallprompt` or `appinstalled` fires, `start.js` tells the app (a
+  callback the app registers, or a `mkcapture-install` event the app listens for) and
+  the app redraws, so **Install app** appears or disappears within a second without
+  any tap.
+- The service worker is registered as soon as `start.js` runs (not after `load`), so
+  the browser can make its offer sooner on the first visit.
+- `window.mcCapture` is renamed `window.mkCapture` (branding) with no other change.
+
+### Tests
+
+60. The phone window at 390×844 and at 412×915: the top bar spans the full window
+    width and the tab bar touches the bottom edge (no gap right or below); resizing
+    the window to 844×390 and back relayouts with no gap.
+61. The page: `index.html` styles give the canvas no outline and no tap highlight,
+    use dynamic viewport height, and the start script resizes the window when the
+    canvas size changes (a JS test with Node 22 in `tests-js/` on the resize helper).
+62. Opening the paired app shows the Expense tab with today's date; the tab bar has
+    Expense (selected), Outbox (with count) and Sent; no tiles exist.
+63. Fill amount and merchant, switch to Outbox and back: the values are still there;
+    Send resets the form, shows "Sent" and the badge count changes accordingly; Clear
+    asks and resets.
+64. An outbox item opened from the Outbox tab shows the back arrow; back with changes
+    asks to discard; back without changes returns to the Outbox tab.
+65. Screenshots at 390×844, light and dark: `phone9-expense`, `phone9-outbox`,
+    `phone9-sent`, `phone9-keypad`.
+
+66. Install offer: a JS test (Node 22, `tests-js/`) that a `beforeinstallprompt`
+    arriving after start calls the app's registered callback once and stores the
+    event; in the phone harness, setting the install state and firing the
+    notification shows **Install app** without other input.
+
+Tests 42–43 (tiles) are replaced by 62; AT40 keeps checking the top bar's menu.
+
+## Revision 10 (2026-11-05) — Wi-Fi capture (the normal setup); Cloudflare moves to Advanced (owner decision)
+
+Owner decision, after discussion: phone capture's normal setup works on the home (or
+office) Wi-Fi only, with no Cloudflare account. Cloudflare remains as the advanced
+setup (it also works on the home Wi-Fi, and away from it). One capture server serves
+both; one phone app serves both. The owner confirmed: a one-time certificate install
+on each phone is acceptable; the computer has a fixed address; pairing uses the QR
+code **and** a Capture PIN; user help is long and thorough.
+
+Sources: W3C Secure Contexts (service workers, installation and persistent storage
+need a secure origin); HTML Standard (origin = scheme, host, port; storage is per
+origin); RFC 5280 (X.509 certificates; basicConstraints, keyUsage, nameConstraints,
+subjectAltName with dNSName and iPAddress); CA/Browser Forum Baseline Requirements
+(the 398-day limit applies to publicly trusted certificates, not to roots a user
+installs); Android documentation "Install & remove certificates" (Settings > Security
+> Encryption & credentials > Install a certificate > CA certificate); Apple Platform
+Deployment "Trust manually installed certificate profiles in iOS and iPadOS"
+(Settings > General > VPN & Device Management, then Settings > General > About >
+Certificate Trust Settings); Apple Configuration Profile Reference
+(`com.apple.security.root` payload); Microsoft documentation for Windows Defender
+Firewall rules (`New-NetFirewallRule`, profiles Domain/Private/Public) and network
+location profiles; RFC 8375 (`home.arpa`); RFC 9106 (Argon2id).
+
+### Why HTTPS on the Wi-Fi, and why a fixed address
+
+- Browsers let a web page install as an app, keep a copy to open offline and keep its
+  storage only on a **secure** address (HTTPS). Over plain `http://<ip>` the page
+  would load at home but could not be installed and would not open away from the
+  Wi-Fi, so expenses could not be entered and kept until home. So the Wi-Fi server
+  speaks HTTPS with a certificate from a small certificate authority (CA) that
+  MoneyKeep makes on the computer and that each phone trusts once.
+- A phone keeps the app, its pairing and its unsent expenses **per address**. A new
+  address is a different app to the phone; what was stored under the old one stays
+  there. Hence the computer needs a fixed address (a DHCP reservation or a static
+  address, optionally with a local name), and setup says so plainly.
+
+### Modes and the one server
+
+- **Wi-Fi** (Settings > Phone capture): the server listens with HTTPS on the
+  computer's chosen local address, port **14443** by default (changeable, 1024–65535),
+  plus a plain-HTTP helper port, **14080** by default, that serves only the
+  certificate-install page and the CA certificate (both public) and redirects every
+  other path to the HTTPS address.
+- **Cloudflare** (Settings > Advanced > Phone capture over Cloudflare): unchanged from
+  revisions 2–8 (loopback listener behind the tunnel and Access).
+- Both may be on at once, each with its own listener. The Access check applies only
+  to the loopback/Cloudflare listener; on the Wi-Fi listener the device token is the
+  check (and the PIN at pairing). The desktop's own connection is unchanged.
+- The devices list shows each phone's way in ("Wi-Fi" or "Cloudflare") with its name,
+  pairing date and last contact; removing works the same for both.
+- A phone uses one way in: the Wi-Fi address and the Cloudflare address are two
+  separate apps to the phone. The help says to pick Cloudflare for a phone that must
+  send from away from home.
+
+### The certificate authority and server certificate
+
+- Made by setup on the computer: a CA with an ECDSA P-256 key, valid 10 years, named
+  "MoneyKeep Capture CA (<computer name>)", with **name constraints** limiting it to
+  the chosen address (the IP address and, when given, the local name), so the phone's
+  trust cannot be used for any other site. Key usage: certificate signing only.
+- The server certificate: P-256, valid 825 days, subjectAltName = the IP address and
+  the local name if any; renewed automatically 30 days before it ends (the server
+  picks the new one up without dropping paired phones; nothing changes on the phone).
+- The CA key is never stored in plain text: it is kept in the operating system's
+  credential store (as the inbox key is), with the same fallback the inbox key uses
+  (`--key-file`, the existing protected file). The server's certificate key is kept
+  like the inbox key. Neither is ever sent to the phone or written to logs.
+- Setup shows the CA's **fingerprint** (SHA-256, shown as 8 groups of 4 hex digits)
+  so the owner can compare it with the one the phone shows before trusting it (the
+  download page is plain HTTP).
+- **Change address** (setup, later): makes a new server certificate (and a new CA when
+  the constraints must change), with a clear warning first: "Phones paired to the old
+  address must send everything in their Outbox first. After the change they must
+  install the new certificate and pair again; anything still on them for the old
+  address stays there." It lists the phones that have not been in contact for over a
+  day.
+
+### Desktop: Wi-Fi setup (a guided dialog, like the Cloudflare one)
+
+1. **Address.** Lists the computer's local IPv4 addresses (with adapter names); the
+   owner picks one (or types it) and may add a local name (e.g.
+   `moneykeep.home.arpa`). Explains why it must be fixed, with a **How do I make it
+   fixed?** link to the help section. Checks the address is on this computer and the
+   ports are free.
+2. **Capture PIN.** 6–12 digits, entered twice; stored only as an Argon2id hash (as
+   book passwords are derived); **Change PIN** later. Not the book password, and the
+   dialog says why ("the phone never needs the key to your book").
+3. **Firewall.** On Windows, adds an inbound rule for the two ports, **Private and
+   Domain profiles only**, named "MoneyKeep capture (Wi-Fi)", through the existing
+   elevated service path; warns when the chosen adapter's network is set to
+   **Public** and explains how to change it (Settings > Network & internet > the
+   network > Private). macOS/Linux: explains the equivalent.
+4. **Start.** Installs/updates the server with the Wi-Fi listener and checks it
+   answers on the chosen address.
+5. **Certificate on the phone.** QR code 1 opens `http://<address>:14080/` on the
+   phone: a page with the CA's fingerprint, a **Download certificate** button
+   (Android: `.crt`; iPhone/iPad: a `.mobileconfig` profile with the root payload)
+   and step-by-step instructions for the phone it detects (both shown, the detected
+   one first). The desktop shows the same steps beside the QR code.
+6. **Pair.** QR code 2 opens `https://<address>:14443/#pair=<code>` (the existing
+   pairing fragment). The app asks for the **Capture PIN** and a name for the phone,
+   then pairs and syncs; the dialog shows "Paired: <name>" when done. Then it tells
+   the owner to install the app to the home screen (Android: **Install app**;
+   iPhone: Share > Add to Home Screen, then pair inside the installed app — the
+   iPhone app has its own storage).
+   - The code expires after 10 minutes, as today. A wrong PIN counts toward the
+     existing failure limit; 5 wrong PINs for one code end that code.
+
+The dialog can be closed and resumed, has **Details** (what was made, ports, rule
+name, certificate dates, fingerprint) and **Remove Wi-Fi capture** (stops the
+listener, removes the firewall rule and the certificates; paired Wi-Fi phones are
+removed too, after a warning).
+
+### Phone app
+
+- Pairing screen: when opened with a pairing code from the Wi-Fi address it asks for
+  the **Capture PIN** (digits keypad, masked, a show/hide eye) and **Name for this
+  phone**. Wrong PIN: "That PIN is not right. Check it in MoneyKeep on your
+  computer." A PIN is also required for Cloudflare pairing when a PIN is set.
+- **Sending when back on the Wi-Fi.** Expenses stay in the Outbox while the server
+  cannot be reached. The app tries to send when it opens, when the phone reports it is
+  online, when the app comes back to the screen, and every 60 seconds while it is
+  open. The status light is yellow with "Waiting — not connected to your computer"
+  while items wait and the server cannot be reached; the Outbox says "Will send when
+  you are on the same Wi-Fi as your computer" for a Wi-Fi phone.
+- Web browsers do not let a closed web app send in the background reliably, so the
+  help says: open the app once you are home and it sends by itself.
+
+### Help (long and thorough; in `docs/deploy/phone-capture.md` and in the dialog's Help)
+
+The help is written for someone who has never set up a network device. It is
+organised as numbered steps with short paragraphs, and covers at least:
+
+1. **What you need**: the computer with MoneyKeep running and on the same Wi-Fi or
+   wired network as the phone; a phone with Chrome (Android) or Safari
+   (iPhone/iPad); a few minutes; for an iPhone, a passcode on the phone (iOS requires
+   it to trust a certificate).
+2. **Give the computer a fixed address** — why (a phone stores the app per address),
+   and how:
+   - **Home router**: find the router's admin page (usually printed on the router),
+     find "DHCP reservation", "Address reservation", "Static lease" or "Fixed IP",
+     and reserve the computer's current address for its network adapter (MAC
+     address). Restart the computer and check the address in MoneyKeep.
+   - **OPNsense/pfSense-style firewalls**: Services > DHCPv4 > the LAN interface >
+     static mapping; optionally a host override in the DNS resolver for a name such as
+     `moneykeep.home.arpa`.
+   - **Corporate or office network**: do not change network settings yourself. Ask
+     your network or IT team for a **fixed IP address via a DHCP reservation** for
+     this computer (give them its MAC address, shown in Details), and ask whether
+     phones on the Wi-Fi may reach this computer on the two ports (many office and
+     guest Wi-Fi networks block devices from reaching each other — "client
+     isolation"). If they cannot allow it, use Cloudflare (Advanced) instead.
+   - **Static address set on the computer itself**: only when you know your network's
+     free range; a reservation is better.
+   - Laptops: the reservation is per adapter; Wi-Fi and Ethernet are different
+     adapters with different addresses — pick the one you use.
+3. **Run Wi-Fi setup in MoneyKeep** — each dialog step explained, with what to do if
+   a check fails.
+4. **Install the certificate on the phone** — why it is safe (only valid for this one
+   address; compare the fingerprint), then:
+   - **Android** (wording varies by maker and version): scan QR code 1, tap
+     **Download certificate**; open Settings > Security (or Security & privacy) >
+     More security settings > Encryption & credentials > **Install a certificate** >
+     **CA certificate** > Install anyway > choose the downloaded file. The phone may
+     ask for its screen lock. Check under **Trusted credentials > User** that
+     "MoneyKeep Capture CA" is listed.
+   - **iPhone/iPad**: scan QR code 1 in the Camera app, open it in **Safari**, tap
+     **Download certificate** > Allow; open Settings > **Profile Downloaded** (or
+     General > VPN & Device Management) > Install, enter the passcode; then Settings >
+     General > About > **Certificate Trust Settings** and turn on full trust for
+     "MoneyKeep Capture CA".
+   - Compare the fingerprint the phone shows with the one in MoneyKeep.
+5. **Pair the phone** — scan QR code 2, enter the PIN and a name, then install the app
+   to the home screen; on iPhone pair inside the installed app.
+6. **Everyday use** — entering expenses at home or away; when they are sent; the
+   status light; MoneyKeep must be running (or the capture service installed) to
+   receive.
+7. **If the computer's address changes** — send the Outbox first, then Change address,
+   reinstall the certificate, pair again; how to remove the old app from the phone.
+8. **Removing** — remove the phone in MoneyKeep; remove the app from the phone;
+   remove the certificate (Android: Trusted credentials > User > remove; iPhone:
+   VPN & Device Management > the profile > Remove).
+9. **Troubleshooting** — "This site can't be reached" (same network? computer awake
+   and MoneyKeep/the service running? firewall rule present? network profile Public?
+   phone VPN, "Private DNS" or ad-blocker apps; guest Wi-Fi isolation; mobile data on
+   instead of Wi-Fi); "Your connection is not private" (certificate not installed or
+   not trusted, wrong address, phone date wrong); "That PIN is not right"; the app
+   will not install; expenses stay in the Outbox; Install app button missing.
+10. **Security notes** — what the PIN and the device key protect; that the CA is
+    limited to this address; that anyone on the network still needs a code from the
+    computer plus the PIN to pair; removing a lost phone.
+11. **When to use Cloudflare instead** (Advanced) — sending from away from home,
+    networks that block device-to-device traffic.
+
+### Edge cases
+
+- The chosen address disappears (adapter off, different network): the status light
+  goes yellow on the desktop with "Wi-Fi capture: this computer no longer has
+  <address>"; the server keeps running on the loopback listener for Cloudflare.
+- Port in use: setup names the port and suggests the next free one.
+- Phone date far wrong: the help covers it; the server's certificate starts one day
+  before issue to tolerate small clock differences.
+- No PIN set (a Cloudflare setup from before this revision): pairing over Cloudflare
+  works without a PIN until one is set; the Wi-Fi setup always sets one.
+
+### Tests
+
+67. CA and server certificate: the CA has basicConstraints CA, keyCertSign only,
+    nameConstraints matching the address (IP and name); the server certificate
+    verifies against it for the address, is refused for any other name/IP; renewal
+    within 30 days of the end makes a new certificate with the same CA.
+68. Keys: the CA and server keys are stored through the credential-store path (fake
+    in tests) and never appear in config files, logs or API answers.
+69. Server: the Wi-Fi listener serves the app and API over TLS and does not ask for
+    an Access token; the helper port serves only `/`, `/ca.crt` and
+    `/moneykeep-ca.mobileconfig` and redirects everything else to HTTPS; the loopback
+    listener still requires Access.
+70. Pairing with a PIN: right PIN pairs; wrong PIN refused with `pin_wrong` and counts
+    toward the limit; 5 wrong PINs end the code; the PIN is stored only as an
+    Argon2id hash.
+71. Desktop setup: address list, PIN twice and length rules, firewall rule request
+    (Private and Domain only) through the fake host, Public-profile warning, QR 1 and
+    QR 2 addresses, resume after closing, Remove Wi-Fi capture removes what was made.
+72. Change address: warning text, new certificate with the new address, phones not
+    seen for a day listed.
+73. Phone: PIN screen (masked, show/hide, digits), wrong-PIN message; outbox retries
+    on open, on online, on visibility and every 60 s; the waiting status text for a
+    Wi-Fi phone.
+74. Settings: Phone capture opens Wi-Fi setup; Cloudflare setup is under Settings >
+    Advanced; both can be on; the devices list shows each phone's way in.
+75. Help: `docs/deploy/phone-capture.md` has the sections above (a doc test checks
+    the headings, including the corporate-network paragraph), and the dialog's Help
+    opens it.
+76. Screenshots: the desktop Wi-Fi setup at steps 1, 5 and 6; the phone certificate
+    page (Android and iPhone wording) and the PIN screen at 390×844, light and dark.
+
+Crates: certificate generation may use a certificate-generation crate under an
+already-allowed licence (MIT/Apache-2.0/ISC); TLS uses the `rustls` and `ring`
+already in the server. No new licence and no deny exception without asking the owner.

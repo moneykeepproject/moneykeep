@@ -667,3 +667,98 @@ redirect to the team domain's sign-in, which returns to the original URL).
     `moneykeep-capture-v2`.
 48. Pressing **Sign in** calls the platform's navigate-to-start (fake platform records
     it) and keeps the token. AT33 stays as it is otherwise.
+
+## Revision 7 (2026-11-05) — phone-friendly expense screen, calendar and amount keypad (owner request)
+
+Owner request: make the phone app more mobile friendly, like a sample page the owner
+showed (the page is a layout reference only: it is not committed and nothing is copied
+from it). Add a date picker that still defaults to today, and a calculator-like pop-up
+of buttons for the amount, with buttons that match the rest of the app.
+
+Everything is drawn by the Slint phone views in the app's own theme (light and dark,
+following the system). Nothing is loaded from other hosts, and the CSP is unchanged.
+
+### Whole phone app
+
+- **Top bar** that stays at the top while scrolling. Left to right: a back arrow on
+  screens other than Home, the screen title, the status light (connected / waiting /
+  offline, as today), and the menu.
+- Content is one column, at most 480 px wide and centred, with 16 px side margins.
+  Cards have 16 px rounded corners and 16 px padding, and are 12 px apart.
+- **Tap targets are at least 48 px tall.** Fields are 52 px tall, and their text is at
+  least 16 px so the browser never zooms in. Captions sit above their fields in a
+  smaller muted style.
+- **Bottom action bar** on the expense form, fixed to the bottom of the screen above
+  the system's safe area: **Send** (primary, full width) with **Save for later** (secondary) next to
+  it. Cancel becomes the top bar's back arrow, and leaving a form with changes asks
+  "Discard this expense?" (Discard / Keep editing).
+- Home keeps its revision 5 tiles inside the new frame.
+
+### Expense form (order and look)
+
+1. **Amount card:** a large amount display (32 px, tabular digits, currency symbol
+   muted before it) that shows "0.00" in the muted colour until set. The whole card is
+   one button, "Amount, <value>"; tapping it opens the **amount keypad**. The amount is
+   not a text field on the phone, so the system keyboard never opens for it.
+2. **Date:** a field-styled button showing the date in the phone's long form (for
+   example "Thu, Nov 5, 2026") with a calendar icon; tapping it opens the
+   **calendar**.
+3. **Merchant** (text field with the recent-merchant suggestions as chips, as today).
+4. **Category** and **Paid with** pickers, then **Purpose** (optional).
+5. **Receipt photos:** **Camera** and **Gallery** buttons side by side (same actions as
+   Add photo / Choose today) and a row of 64 px thumbnails, each with a remove (×)
+   button. Tapping a thumbnail shows it full screen; tap anywhere to close.
+
+### Amount keypad (bottom sheet)
+
+- Slides up from the bottom over a dimmed screen; tapping the dimmed part or Back closes
+  it with the value kept as it was when opened.
+- Shows the expression and its result at the top (for example "12.50 + 4.25" with
+  "= 16.75" below).
+- **Quick-add row:** +5, +10, +20, +50 (adds to the current value).
+- **Keys** in a 4-column grid, each at least 56 px tall:
+  `7 8 9 ÷` / `4 5 6 ×` / `1 2 3 −` / `. 0 ⌫ +`, and a last row **Clear** | **=** |
+  **Done**, where Done spans the last two columns.
+- Calculator rules: left to right with × and ÷ before + and −; at most 2 decimals typed
+  per number; a second "." in one number is ignored; ⌫ removes the last character;
+  Clear sets 0; = replaces the expression with its result. **Done** works out the
+  expression, rounds to 2 decimals (half away from zero) and puts it in the Amount.
+  A result of 0 or less, or a division by zero, shows "Amount must be more than 0"
+  in the sheet and does not close it.
+- Buttons use the app's own button styles: digits and "." in the normal button style,
+  operators in the accent-tinted style, Done in the primary style, Clear in the quiet
+  style. Pressed keys darken like other buttons.
+- On a computer browser, typing digits, ".", + − * /, Backspace, Enter (= Done) and
+  Escape (close) works while the sheet is open.
+
+### Calendar (bottom sheet)
+
+- A new expense's date is **today** (the phone's local date) every time the form opens;
+  a saved or sent expense keeps its date.
+- The sheet shows the month and year with previous/next month buttons, a weekday row
+  (Sunday first), and a grid of days at least 44 × 44 px. Today has a ring, the
+  selected day is filled with the accent colour, and days of the next and previous
+  months are muted.
+- Tapping a day selects it and closes the sheet. A **Today** button jumps back to and
+  selects today. Days more than 400 days before or after today (the API's limit) are
+  shown disabled.
+- Each day has an accessible name such as "Thursday, November 5, 2026", with
+  "selected" or "today" added.
+
+### Acceptance tests
+
+49. A new expense form's date is today; tapping Date opens the calendar on today's
+    month; tapping a day sets that date and closes; Today selects today; previous and
+    next change the month; days beyond 400 days are disabled.
+50. Editing a waiting expense keeps its stored date.
+51. Tapping the Amount card opens the keypad; "1 2 . 5 0 + 4 . 2 5 Done" sets 16.75;
+    "1 0 ÷ 3 Done" sets 3.33; "2 + 3 × 4 =" shows 14; a third decimal digit is
+    ignored; ⌫ and Clear work; +20 adds 20.
+52. Done with 0, a negative result or a division by zero shows "Amount must be more than
+    0" and keeps the sheet open; closing with the dimmed area keeps the old amount.
+53. All tap targets on Home, the form, the keypad and the calendar are at least 48 px
+    tall (calendar days at least 44 px), checked at 360 px and 430 px wide.
+54. The form's bottom bar shows Send and Save for later. Back with changes asks
+    "Discard this expense?"; Back with no changes returns Home.
+55. Screenshots at 390 × 844, light and dark: Home, the form, the keypad open and the
+    calendar open.

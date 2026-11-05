@@ -181,6 +181,43 @@ fn demo_app(dir: &std::path::Path, theme: mk_ui::Theme, n: usize) -> App {
     app
 }
 
+/// A book created the way the Create a new book dialog does it, from `chart` (the
+/// preset's name in the list).
+fn preset_app(theme: mk_ui::Theme, chart: &str, tag: &str) -> App {
+    let dir =
+        std::env::temp_dir().join(format!("mk-screens-{}-{tag}-{theme:?}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Household.moneykeep");
+    let cfg = UserConfig {
+        theme,
+        date_format: "MM-DD-YYYY".into(),
+        ..UserConfig::default()
+    };
+    let mut app = App::new(
+        Box::new(Local {
+            session: None,
+            name: None,
+        }),
+        cfg,
+    );
+    app.act("Create a New Book", mk_ui::ctl::Ev::Click, "");
+    app.act(
+        &format!("dialog:create-book/Chart {chart}"),
+        mk_ui::ctl::Ev::Click,
+        "",
+    );
+    app.act("dialog:create-book/Create book…", mk_ui::ctl::Ev::Click, "");
+    let _ = app.take_events();
+    app.create_book(path.to_str().unwrap(), "Household", "USD");
+    app.set_today("2026-11-02");
+    app
+}
+
+fn theme_of(a: &App) -> mk_ui::Theme {
+    a.config.theme
+}
+
 type Shot = (&'static str, Box<dyn Fn(&mut App)>);
 
 fn shots() -> Vec<Shot> {
@@ -250,6 +287,88 @@ fn shots() -> Vec<Shot> {
             "about",
             Box::new(|a: &mut App| a.act("top/About MoneyKeep", mk_ui::ctl::Ev::Click, "")),
         ),
+        // chart-presets.md (app-desktop.md revision 34).
+        (
+            "create-preset",
+            Box::new(|a: &mut App| {
+                a.close_book();
+                a.act("Create a New Book", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "create-preset-accounts",
+            Box::new(|a: &mut App| {
+                a.close_book();
+                a.act("Create a New Book", mk_ui::ctl::Ev::Click, "");
+                a.act(
+                    "dialog:create-book/Chart Small Business",
+                    mk_ui::ctl::Ev::Click,
+                    "",
+                );
+                a.act(
+                    "dialog:create-book/Show accounts of Small Business",
+                    mk_ui::ctl::Ev::Click,
+                    "",
+                );
+            }),
+        ),
+        (
+            "add-chart",
+            Box::new(|a: &mut App| {
+                *a = preset_app(theme_of(a), "Personal & Household", "add");
+                a.navigate(mk_ui::View::Accounts);
+                a.act("Add accounts from a chart…", mk_ui::ctl::Ev::Click, "");
+                a.act(
+                    "dialog:add-chart/Chart Personal — Form 1040",
+                    mk_ui::ctl::Ev::Click,
+                    "",
+                );
+            }),
+        ),
+        (
+            "tax-summary",
+            Box::new(|a: &mut App| {
+                *a = preset_app(theme_of(a), "Personal — Form 1040", "tax");
+                for (date, debit, credit, amount) in [
+                    ("2025-01-31", "Checking", "4010", "3000.00"),
+                    ("2025-02-28", "Checking", "4010", "2000.00"),
+                    ("2025-03-15", "Checking", "4700", "18.42"),
+                    ("2025-04-01", "6320", "Checking", "1200.00"),
+                    ("2025-05-01", "6825", "Checking", "400.00"),
+                    ("2025-06-01", "8999", "Checking", "50.00"),
+                ] {
+                    let _ = a.test_invoke(
+                        "txn.create",
+                        json!({"date": date, "splits": [
+                            {"account": debit, "value": amount},
+                            {"account": credit, "value": format!("-{amount}")}]}),
+                    );
+                }
+                a.navigate(mk_ui::View::Reports);
+                a.act("Tax summary", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "account-dialog",
+            Box::new(|a: &mut App| {
+                *a = preset_app(theme_of(a), "Personal & Household", "dlg");
+                let _ = a.test_invoke(
+                    "account.update",
+                    json!({"account": "6010", "tax_line": "Sch E L3"}),
+                );
+                a.navigate(mk_ui::View::Accounts);
+                let ob = a
+                    .test_invoke("account.get", json!({"account": "3900"}))
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_default();
+                a.act(
+                    &format!("account-row:{ob}/actions:{ob}"),
+                    mk_ui::ctl::Ev::Select,
+                    "1",
+                );
+            }),
+        ),
     ]
 }
 
@@ -288,10 +407,15 @@ fn main() {
         let mut app = demo_app(&dir_path, theme, i);
         (shots()[i].1)(&mut app);
         let views = Views::new(app).unwrap();
-        views
-            .window()
-            .window()
-            .set_size(slint::LogicalSize::new(1280.0, 820.0));
+        views.window().window().set_size(slint::LogicalSize::new(
+            1280.0,
+            // Long dialogs are also rendered whole, for review.
+            if name.ends_with("-accounts") || name == "add-chart" {
+                1800.0
+            } else {
+                820.0
+            },
+        ));
         views.show().unwrap();
         *current.borrow_mut() = Some(views);
         let cur = current.clone();

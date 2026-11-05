@@ -241,7 +241,10 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
         ui.group(|ui| {
             text_row(ui, "Account name", &mut d.name, "");
             text_row(ui, "Account number", &mut d.code, "e.g. 6010");
-            text_row(ui, "Description", &mut d.description, "");
+            ui.form("Description", |ui| {
+                ui.next().grow();
+                ui.multiline("Description", &mut d.description);
+            });
             if !d.placeholder {
                 tax_line_row(ui, &mut d.tax_line);
             }
@@ -368,12 +371,13 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
             let code = a.str("code");
             if !code.is_empty() {
                 ui.named(format!("Account number of {full}: {code}"));
-                ui.tone(Tone::Secondary).mono();
+                ui.tone(Tone::Secondary).mono().width(44);
                 ui.label(code);
             }
             if a.at("placeholder").as_bool() == Some(true) {
                 ui.bold();
             }
+            ui.grow();
             ui.label(a.str("name"));
             if let Some((_, _, label, last)) = feed {
                 let when = if last.is_empty() {
@@ -395,7 +399,6 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
             }
             let tax = a.str("tax_line");
             if !tax.is_empty() {
-                ui.spacer();
                 ui.named(format!("Tax line of {full}: {tax}"))
                     .tip(TAX_LINE_TIP);
                 ui.secondary(tax);

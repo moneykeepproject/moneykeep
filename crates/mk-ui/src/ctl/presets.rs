@@ -96,6 +96,8 @@ pub(crate) fn picker(ui: &mut Ui, presets: &[Value], p: &mut Picker) -> bool {
                 changed = true;
             }
         }
+        // The list scrolls, so the selected chart's panel stays in view below it.
+        ui.visible_rows(5);
     });
     let Some(sel) = presets.iter().find(|x| x.str("id") == p.selected) else {
         return changed;
@@ -275,7 +277,7 @@ fn preview_table(ui: &mut Ui, pv: &Value, unticked: &mut Vec<String>) {
         },
         Column {
             title: "Tax line or reason".into(),
-            weight: 1,
+            weight: 2,
             ..Column::default()
         },
     ];

@@ -1958,10 +1958,10 @@ fn tax_summary(ui: &mut Ui, d: &Value) {
         ui.row(|ui| {
             let code = r.str("code");
             if !code.is_empty() {
-                ui.tone(super::ui::Tone::Secondary).mono();
+                ui.tone(super::ui::Tone::Secondary).mono().width(44);
                 ui.label(code);
             }
-            ui.tip(full);
+            ui.tip(full).grow();
             ui.label(full);
         });
     };

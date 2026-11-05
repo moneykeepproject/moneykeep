@@ -1,6 +1,8 @@
 //! dashboards.md revision 4 (Test 20): chart legends always visible — the legend
 //! and the bars' labels stay inside the block at its minimum, a medium and the
-//! narrow size; a taller block gives a taller drawing.
+//! narrow size; a taller block gives a taller drawing. Revision 5 (Tests 21–24):
+//! a chart's bars, points and legend open what they stand for, with the pointer
+//! and the keyboard; nothing opens in Edit layout.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -9,7 +11,8 @@
 )]
 
 use crate::common::*;
-use mk_views::testing::{Rect, vec2};
+use mk_ui::View;
+use mk_views::testing::{Key, Rect, Role, vec2};
 use serde_json::{Value, json};
 
 type H = mk_views::testing::Harness;
@@ -141,8 +144,11 @@ fn drawn(h: &H, title: &str) -> Drawn {
                     .collect::<Vec<_>>()
             )
         });
+    // A legend entry: plain, or a link when it opens its series (revision 5).
     let legend = h
-        .query_all_by(|n| n.tag() == "legend")
+        .query_all_by(|n| {
+            n.tag() == "legend" || (n.tag() == "link" && n.item_id().contains("/legend:"))
+        })
         .map(|n| n.rect())
         .filter(|r| block.contains(r.min))
         .collect();
@@ -275,4 +281,243 @@ fn dashboards_at20_legend_wraps_in_a_narrow_block() {
             assert!(w[1].left() >= w[0].right() + 8.0, "{l:?}");
         }
     }
+}
+
+/// The links of a chart's pieces whose names contain `part`.
+fn pieces<'h>(h: &'h H, part: &str) -> Vec<mk_views::testing::Node<'h>> {
+    h.query_all_by(|n| {
+        n.role() == Role::Link
+            && n.item_id().contains("/piece:")
+            && n.label().is_some_and(|l| l.contains(part))
+    })
+    .collect()
+}
+
+fn piece_at(h: &H, part: &str) -> Rect {
+    let found = pieces(h, part);
+    assert_eq!(found.len(), 1, "one piece named {part:?}: {found:?}");
+    found[0].rect()
+}
+
+fn spending_board(h: &mut H) -> String {
+    let dash = dashboard(h, "Charts");
+    let sp = add_chart(h, &dash, "Where it went", "spending", "this_year");
+    place(h, &dash, &[(&sp, 0, 0, 6, 4)]);
+    show(h, "Charts");
+    dash
+}
+
+/// Test 21: a click on a category's bar opens its register for the block's period;
+/// the pointer shows a tooltip with the label and value first; Back returns.
+#[test]
+fn dashboards_at21_category_bar_opens_its_register_for_the_period() {
+    let (mut h, _b) = chart_book();
+    spending_board(&mut h);
+    let bar = piece_at(&h, "Expenses:Dining —");
+    h.hover_at(bar.center());
+    h.run();
+    assert_eq!(
+        h.tooltip().as_deref(),
+        Some("Expenses:Dining — 64.00, 2026-01-01 – 2026-12-31")
+    );
+    h.click_at(bar.center());
+    h.run();
+    assert_eq!(
+        h.state().view(),
+        &View::Register {
+            account: "Expenses:Dining".into()
+        }
+    );
+    assert_eq!(value(&h, "From date"), "2026-01-01");
+    assert_eq!(value(&h, "To date"), "2026-12-31");
+    // Back returns to the dashboard.
+    click(&mut h, "Back");
+    assert!(
+        matches!(h.state().view(), View::Dashboard { .. }),
+        "{:?}",
+        h.state().view()
+    );
+    // The empty chart area still opens the report.
+    let groceries = piece_at(&h, "Expenses:Groceries —");
+    let drawing = h
+        .query_all_by(|n| n.role() == Role::Image)
+        .map(|n| n.rect())
+        .find(|r| r.contains(groceries.center()))
+        .unwrap();
+    h.click_at(mk_views::testing::pos2(
+        drawing.right() - 4.0,
+        drawing.bottom() - 4.0,
+    ));
+    h.run();
+    assert_eq!(h.state().view(), &View::Reports);
+}
+
+/// Test 22: a click on a month's income bar opens Income & expenses for that month.
+#[test]
+fn dashboards_at22_month_bar_opens_income_and_expenses_for_the_month() {
+    let (mut h, _b) = chart_book();
+    let dash = dashboard(&mut h, "Charts");
+    let ie = add_chart(
+        &mut h,
+        &dash,
+        "Money in and out",
+        "income_expense",
+        "last_12_months",
+    );
+    place(&mut h, &dash, &[(&ie, 0, 0, 8, 4)]);
+    show(&mut h, "Charts");
+    let bar = piece_at(&h, "Income — 3,350.00, Aug 2026");
+    // At least 24 × 24 points to hit.
+    assert!(bar.width() >= 23.5 && bar.height() >= 23.5, "{bar:?}");
+    h.click_at(bar.center());
+    h.run();
+    assert_eq!(h.state().view(), &View::Reports);
+    assert_eq!(
+        h.get_by_role_and_label(Role::Tab, "Income & expenses")
+            .accesskit_node()
+            .toggled(),
+        Some(mk_views::testing::Toggled::True)
+    );
+    assert_eq!(value(&h, "From date"), "2026-08-01");
+    assert_eq!(value(&h, "To date"), "2026-08-31");
+    // The legend's Income opens the report for the block's period.
+    show(&mut h, "Charts");
+    let legend = h
+        .query_all_by(|n| n.role() == Role::Link && n.item_id().contains("/legend:"))
+        .map(|n| (n.label().unwrap_or_default(), n.rect()))
+        .collect::<Vec<_>>();
+    assert_eq!(legend.len(), 3, "{legend:?}");
+    assert_eq!(legend[0].0, "Income (legend)");
+    h.click_at(legend[0].1.center());
+    h.run();
+    assert_eq!(h.state().view(), &View::Reports);
+    // The block's own period (a preset: no custom dates).
+    assert!(!has(&h, "From date"));
+}
+
+/// Test 23: Tab reaches the chart, Right twice, Enter opens the third piece; every
+/// piece is a link named with its value.
+#[test]
+fn dashboards_at23_keyboard_reaches_and_opens_pieces() {
+    let (mut h, _b) = chart_book();
+    spending_board(&mut h);
+    let names: Vec<String> = pieces(&h, " — ")
+        .iter()
+        .map(|n| n.label().unwrap())
+        .collect();
+    assert_eq!(names.len(), 7, "{names:?}");
+    for n in &names {
+        assert!(
+            n.starts_with("Expenses:")
+                && n.contains(" — ")
+                && n.chars().any(|c| c.is_ascii_digit()),
+            "{n}"
+        );
+    }
+    let mut tabs = 0;
+    while !h
+        .state()
+        .focused_item()
+        .is_some_and(|f| f.ends_with("/chart"))
+    {
+        key(&mut h, Key::Tab);
+        tabs += 1;
+        assert!(tabs < 80, "Tab never reached the chart");
+    }
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::Enter);
+    // The third piece in reading order (largest first).
+    let third = names[2].split(" — ").next().unwrap().to_owned();
+    assert_eq!(third, "Expenses:Utilities", "{names:?}");
+    assert_eq!(h.state().view(), &View::Register { account: third });
+}
+
+/// Test 24: in Edit layout a click on a bar opens nothing.
+#[test]
+fn dashboards_at24_edit_layout_clicks_open_nothing() {
+    let (mut h, _b) = chart_book();
+    spending_board(&mut h);
+    let bar = piece_at(&h, "Expenses:Groceries —");
+    click(&mut h, "Dashboard menu");
+    click(&mut h, "Edit layout");
+    assert!(
+        pieces(&h, " — ").is_empty(),
+        "no clickable pieces while editing"
+    );
+    h.click_at(bar.center());
+    h.run();
+    assert!(
+        matches!(h.state().view(), View::Dashboard { .. }),
+        "{:?}",
+        h.state().view()
+    );
+    assert!(has(&h, "Done"));
+}
+
+/// The range a chart's bar asked for belongs to that register only.
+#[test]
+fn dashboards_r5_chart_range_does_not_follow_to_other_registers() {
+    let (mut h, _b) = chart_book();
+    spending_board(&mut h);
+    h.click_at(piece_at(&h, "Expenses:Dining —").center());
+    h.run();
+    assert_eq!(value(&h, "From date"), "2026-01-01");
+    open_register(&mut h, "Assets:Checking");
+    assert_eq!(value(&h, "From date"), "");
+    assert_eq!(value(&h, "To date"), "");
+}
+
+/// Reports-screen charts follow the same table: a category's bar opens its
+/// register for the report's period.
+#[test]
+fn dashboards_r5_reports_screen_spending_bar_opens_the_register() {
+    let (mut h, _b) = chart_book();
+    h.state_mut().navigate(View::Reports);
+    h.run();
+    click(&mut h, "Spending");
+    let bar = pieces(&h, "Expenses:Phone —");
+    assert_eq!(bar.len(), 1);
+    let at = bar[0].rect().center();
+    h.click_at(at);
+    h.run();
+    assert_eq!(
+        h.state().view(),
+        &View::Register {
+            account: "Expenses:Phone".into()
+        }
+    );
+    assert_eq!(value(&h, "From date"), "2026-10-01");
+}
+
+/// A line chart's point has a hit area of at least 24 × 24 points and opens the
+/// Net worth report as of that month's end.
+#[test]
+fn dashboards_r5_net_worth_point_opens_the_report_as_of_month_end() {
+    let (mut h, _b) = chart_book();
+    let dash = dashboard(&mut h, "Charts");
+    let nw = add_chart(&mut h, &dash, "Worth", "net_worth", "last_12_months");
+    place(&mut h, &dash, &[(&nw, 0, 0, 6, 4)]);
+    show(&mut h, "Charts");
+    let points = pieces(&h, ", ");
+    assert_eq!(points.len(), 12, "{points:?}");
+    for p in &points {
+        assert!(
+            p.rect().width() >= 23.5 && p.rect().height() >= 23.5,
+            "{p:?}"
+        );
+    }
+    let aug = piece_at(&h, "Aug 2026");
+    h.hover_at(aug.center());
+    h.run();
+    assert!(
+        h.tooltip()
+            .is_some_and(|t| t.starts_with("Net worth — ") && t.ends_with(", Aug 2026")),
+        "{:?}",
+        h.tooltip()
+    );
+    h.click_at(aug.center());
+    h.run();
+    assert_eq!(h.state().view(), &View::Reports);
+    assert_eq!(value(&h, "To date"), "2026-08-31");
 }

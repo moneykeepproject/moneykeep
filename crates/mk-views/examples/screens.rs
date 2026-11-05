@@ -274,6 +274,8 @@ fn shots() -> Vec<Shot> {
         ("start", Box::new(|a: &mut App| a.close_book())),
         ("main", Box::new(|_a: &mut App| {})),
         ("dashboard-charts", Box::new(dashboard_charts)),
+        // The same with the pointer over a bar (dashboards.md revision 5).
+        ("chart-hover", Box::new(dashboard_charts)),
         (
             "settings-display",
             Box::new(|a: &mut App| {
@@ -460,7 +462,11 @@ fn main() {
         views.window().window().set_size(slint::LogicalSize::new(
             1280.0,
             // Long dialogs are also rendered whole, for review.
-            if name.ends_with("-accounts") || name == "add-chart" || name.starts_with("dashboard") {
+            if name.ends_with("-accounts")
+                || name == "add-chart"
+                || name.starts_with("dashboard")
+                || name == "chart-hover"
+            {
                 1800.0
             } else {
                 820.0
@@ -481,6 +487,14 @@ fn main() {
                 t += 0.1;
                 if let Some(v) = cur.borrow().as_ref() {
                     v.tick(t);
+                    // Over the spending chart's Utilities bar.
+                    if name == "chart-hover" && (0.55..0.65).contains(&t) {
+                        v.window().window().dispatch_event(
+                            slint::platform::WindowEvent::PointerMoved {
+                                position: slint::LogicalPosition::new(300.0, 1162.0),
+                            },
+                        );
+                    }
                 }
                 if t > 1.2 {
                     tm.stop();

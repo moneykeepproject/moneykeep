@@ -1,9 +1,12 @@
-// MoneyKeep capture service worker (mobile-capture.md revision 3; W3C Service
-// Workers). Caches the app shell so the app opens offline and its outbox keeps
-// working; never caches the API: /api/ requests always go to the network. On
-// activation every other cache is deleted, including the caches of the app from
-// before the rename (branding.md step 7).
-const VERSION = "moneykeep-capture-v2";
+// MoneyKeep capture service worker (mobile-capture.md revisions 3 and 6; W3C
+// Service Workers). Caches the app shell so the app opens offline and its outbox
+// keeps working; never caches the API: /api/ requests always go to the network.
+// The shell is network-first (revision 6): page loads use the network's answer as
+// it is, a redirect to Cloudflare Access's sign-in included, and fall back to the
+// cached page only when the network fails; other shell files refresh the cache
+// from ok answers. On activation every other cache is deleted, including the
+// caches of the app from before the rename (branding.md step 7).
+const VERSION = "moneykeep-capture-v3";
 const SHELL = [
   "/",
   "/index.html",
@@ -46,6 +49,48 @@ self.addEventListener("fetch", (event) => {
   if (!SHELL.includes(path)) {
     return;
   }
-  // The shell: cache first, the network when it is missing.
-  event.respondWith(caches.match(request).then((hit) => hit || fetch(request)));
+  if (request.mode === "navigate") {
+    event.respondWith(page(request));
+  } else {
+    event.respondWith(shellFile(request));
+  }
 });
+
+// A page load: the network's answer as it is (an opaque redirect too, so the
+// browser follows it to Access's sign-in); the cached page only when the network
+// fails.
+function page(request) {
+  return fetch(request).catch((err) =>
+    caches
+      .match("/index.html")
+      .then((hit) => hit || caches.match("/"))
+      .then((hit) => {
+        if (hit) return hit;
+        throw err;
+      }),
+  );
+}
+
+// Another shell file: network first; an ok answer (status 200, not opaque)
+// replaces the cached copy; a failed fetch, a redirect or any other status uses the
+// cached copy, or the network's answer when nothing is cached.
+function shellFile(request) {
+  return fetch(request).then(
+    (res) => {
+      if (res.ok && res.status === 200 && res.type !== "opaque" && res.type !== "opaqueredirect") {
+        const copy = res.clone();
+        return caches
+          .open(VERSION)
+          .then((cache) => cache.put(request, copy))
+          .catch(() => {})
+          .then(() => res);
+      }
+      return caches.match(request).then((hit) => hit || res);
+    },
+    (err) =>
+      caches.match(request).then((hit) => {
+        if (hit) return hit;
+        throw err;
+      }),
+  );
+}

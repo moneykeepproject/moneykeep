@@ -89,8 +89,9 @@ pub trait Platform {
         false
     }
     fn set_paired_before(&mut self) {}
-    /// Reload the page (so Cloudflare Access shows its sign-in).
-    fn reload(&mut self) {}
+    /// Go to the app's start page (`/`) through the network, so Cloudflare Access
+    /// can redirect to its sign-in (mobile-capture.md revision 6).
+    fn go_to_start(&mut self) {}
 }
 
 /// What the browser says about installing the app.
@@ -757,7 +758,7 @@ impl<P: Platform> CaptureApp<P> {
                     ui.bold();
                     ui.label(msg::SIGN_IN_AGAIN);
                     if ui.button("Sign in").clicked() {
-                        self.p.reload();
+                        self.p.go_to_start();
                     }
                 });
             });
@@ -1352,7 +1353,7 @@ mod tests {
         persist_asked: usize,
         marker: bool,
         install: Install,
-        reloads: usize,
+        starts: usize,
         sent: Vec<(u64, Request)>,
         answers: Vec<(u64, Response)>,
         next: u64,
@@ -1424,8 +1425,8 @@ mod tests {
         fn set_paired_before(&mut self) {
             self.marker = true;
         }
-        fn reload(&mut self) {
-            self.reloads += 1;
+        fn go_to_start(&mut self) {
+            self.starts += 1;
         }
     }
 
@@ -1640,9 +1641,6 @@ mod tests {
                 app.lists.book_name.is_empty(),
                 "the HTML is not taken as lists"
             );
-            // Sign in reloads the page; the pairing stays.
-            app.p.reload();
-            assert_eq!(app.p.reloads, 1);
         }
         // The outbox treats the sign-in page as "try again", never as unpaired.
         let r = Response {
@@ -1685,6 +1683,28 @@ mod tests {
         again.tick();
         assert_eq!(again.screen, Screen::Pair);
         assert_eq!(again.pair_reason, Some(msg::WAS_DISCONNECTED));
+    }
+
+    /// mobile-capture.md revision 6, test 48: pressing **Sign in** (in the real phone
+    /// window) goes to the start page through the platform, not a reload, and keeps
+    /// the token.
+    #[test]
+    fn at48_sign_in_goes_to_start_and_keeps_the_token() {
+        let mut app = paired_app(true);
+        let id = lists_request(&app);
+        reply(&mut app, id, 302, "");
+        app.tick();
+        assert!(app.signin);
+        assert_eq!(app.p.starts, 0);
+        let mut h = Phone::new(app, 400.0, 800.0);
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::SIGN_IN_AGAIN).is_some());
+        h.get_by_label("Sign in").click();
+        h.run_steps(3);
+        h.view().with_app(|app| {
+            assert_eq!(app.p.starts, 1, "navigate to start called once");
+            assert!(app.token.is_some(), "token kept");
+        });
     }
 
     fn pair_reply(app: &mut CaptureApp<Fake>) {

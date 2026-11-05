@@ -255,7 +255,11 @@ outbox keeps what you enter until there is a connection) and keeps its pairing.
   shows "Storage: kept" or "Storage: may be cleared by the browser".
 - The pairing ends only when you choose **Sign out** or when the phone is revoked in
   MoneyKeep. When Cloudflare's sign-in has expired, the app shows **Sign in to
-  Cloudflare again** with a **Sign in** button; the pairing stays.
+  Cloudflare again** with a **Sign in** button: it opens the app's start page, which
+  Cloudflare sends to its sign-in and then back to the app; the pairing stays.
+- The app's own files are fetched from the network first and kept for offline use,
+  so a new version reaches the phone the next time it opens online; offline it opens
+  from the kept copy.
 
 On iPhone, set Settings > Camera > Formats to **Most Compatible** so photos are saved
 as JPEG.
@@ -290,7 +294,8 @@ be lost; the phone keeps whatever it had not sent.
 
 ## Troubleshooting
 
-- Phone says "Not signed in": the Access session ended; reload the page to sign in.
+- Phone says "Not signed in" or "Sign in to Cloudflare again": the Access session
+  ended; tap **Sign in** (or open the app's address again) to sign in.
 - Phone says "This phone was disconnected — pair again to send": it was revoked;
   pair it again (its unsent items are kept).
 - Upload refused with "Storage full": open MoneyKeep to collect, or raise

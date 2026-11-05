@@ -593,9 +593,11 @@ impl Platform for WebPlatform {
         }
     }
 
-    fn reload(&mut self) {
+    /// mobile-capture.md revision 6: navigate to `/` (not a reload) so the page load
+    /// reaches the network and Cloudflare Access can show its sign-in.
+    fn go_to_start(&mut self) {
         if let Some(w) = web_sys::window() {
-            let _ = w.location().reload();
+            let _ = w.location().assign("/");
         }
     }
 

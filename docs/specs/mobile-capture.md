@@ -762,3 +762,87 @@ following the system). Nothing is loaded from other hosts, and the CSP is unchan
     "Discard this expense?"; Back with no changes returns Home.
 55. Screenshots at 390 × 844, light and dark: Home, the form, the keypad open and the
     calendar open.
+
+## Revision 8 (2026-11-05) — refused Cloudflare tokens are explained; readable pairing fields (owner report)
+
+Owner report: pairing still says "Sign in to Cloudflare again"; **Sign in** reloads
+the Pair screen and nothing else, though Cloudflare is signed in in another tab. The
+text typed in **Pairing code** and **Name for this phone** cannot be seen until the
+field is entered.
+
+Cause (from the owner's `server.log`): after the rename moved the address to
+`moneykeepcapture.<domain>`, the phone's requests arrived first **without** a
+Cloudflare Access token, then with a token whose **audience** (the Access
+application's AUD tag) differs from `access_aud` in `server.toml`. The server answers
+both with 401 `not_signed_in`. The phone treats that answer like Access's sign-in
+redirect, so it shows **Sign in**; signing in cannot help because Cloudflare already
+has a session — the server's settings are what is wrong. The server logs the audience
+case only as "access token audience mismatch" and the missing-token case not at all.
+
+Sources: Cloudflare Access application token documentation (the
+`Cf-Access-Jwt-Assertion` header; the `aud` claim is the application's AUD tag);
+Cloudflare API reference for Access applications (`GET
+/accounts/{account}/access/apps/{app}` answers with `domain` and `aud`); WCAG 2.2
+success criterion 1.4.3 (contrast at least 4.5:1).
+
+### Server
+
+- A refused token gets a distinct answer: 401 with code `access_refused` when a token
+  was sent and failed the check, and 401 `access_missing` when no token was sent and
+  the route needs one. `not_signed_in` is no longer sent by the server. Message for
+  both: "The capture server did not accept this Cloudflare sign-in. On the computer,
+  open phone capture setup and press Check."
+- The log says what to fix, never token contents:
+  - audience: `access token audience mismatch: expected <configured AUD>, got <AUD(s)
+    in the token>` (AUD tags are identifiers, not secrets);
+  - missing: `request without a Cloudflare Access token on <path template> — is this
+    address behind Access?`;
+  - each other `JwtError` as today.
+- `GET /api/v1/desktop/status` gains `access_problem`: the latest refusal's log text
+  and its time (Unix seconds), or null; it clears after a request passes the Access
+  check.
+
+### Phone
+
+- Only a redirect or an HTML page (Access's own sign-in) counts as "sign in again" and
+  shows **Sign in**. A 401 with `access_refused` or `access_missing` (or a legacy
+  `not_signed_in`) shows the server's message on the Pair screen (and in the outbox
+  status) with **no Sign in button**, and keeps any stored pairing.
+- The outbox's leftover "Not signed in — reload the page to sign in again" wording is
+  replaced by the same message.
+
+### Desktop
+
+- Phone capture setup's status shows `access_problem` when present, in words: "Phone
+  requests are being refused by the capture server: <reason>." with a **Check** button.
+- **Check** (also run when setup is reopened on a complete setup) reads the Access
+  application setup made (`GET …/access/apps/{id}`); when its `aud` differs from the
+  recorded one, it records the new value, rewrites `access_aud` in `server.toml` and
+  restarts the server (the existing update path); when its `domain` differs from the
+  setup's address, it sets the domain to the address (`PUT …/access/apps/{id}`, the
+  other fields unchanged). Each change is listed in Details. When the application no
+  longer exists, Check says so and offers to create it again (the existing step).
+
+### Pairing fields (all phone text fields)
+
+- Typed text is readable whether or not the field has focus, in light and dark: the
+  field fill is its own colour, distinct from the card (light: a slightly darker grey
+  than the card; dark: a slightly lighter grey than the card), and the text is the
+  theme's main text colour, with contrast at least 4.5:1 against the fill. Placeholder
+  text uses the muted colour (at least 4.5:1 too). Focus adds the accent border only;
+  it does not change the text colour.
+
+### Tests
+
+56. Server: a token with a different audience gets 401 `access_refused` and the log
+    line names both AUDs; no token gets 401 `access_missing` and a log line;
+    `desktop/status` reports the latest problem and clears it after a good request.
+57. Phone: `access_refused` while pairing shows the message, no **Sign in** button, and
+    does not set the sign-in state; a 302 still shows **Sign in** (AT48 unchanged).
+58. Desktop: Check with a changed `aud` rewrites `server.toml`, records it and restarts
+    the server; a changed domain sends the `PUT`; a missing application is reported.
+59. Phone fields, in the real phone window in light and dark: with text in **Pairing
+    code** and **Name for this phone** and focus elsewhere, the text colour against the
+    field fill measures at least 4.5:1 (read from the drawn colours), and the fill
+    differs from the card. Screenshots `phone8-pair-{light,dark}.png` at 390×844 with
+    both fields filled and unfocused.

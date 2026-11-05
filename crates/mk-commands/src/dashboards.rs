@@ -1657,6 +1657,17 @@ fn open_of(report: &str, st: &Value) -> Value {
     }
 }
 
+/// Each period's dates (`from`, `to`) of a report with periods: what a click on
+/// that period's bar or point opens (dashboards.md revision 5).
+fn spans(r: &Value) -> Value {
+    Value::Array(
+        arr(r.get("periods").unwrap_or(&Value::Null))
+            .iter()
+            .map(|p| json!({"from": p.get("from"), "to": p.get("to")}))
+            .collect(),
+    )
+}
+
 fn strings(v: &Value) -> Vec<String> {
     arr(v)
         .iter()
@@ -1703,7 +1714,7 @@ fn chart(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
                 .iter()
                 .map(|p| p.get("label").cloned().unwrap_or(Value::Null))
                 .collect();
-            json!({"chart": "paired", "labels": labels, "series": [
+            json!({"chart": "paired", "labels": labels, "periods": spans(&r), "series": [
                 {"name": "Income", "values": strings(r.get("income").and_then(|x| x.get("totals")).unwrap_or(&null))},
                 {"name": "Expenses", "values": strings(r.get("expenses").and_then(|x| x.get("totals")).unwrap_or(&null))},
                 {"name": "Net", "values": strings(r.get("net").and_then(|x| x.get("amounts")).unwrap_or(&null))},
@@ -1717,7 +1728,7 @@ fn chart(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
                 .iter()
                 .map(|p| p.get("label").cloned().unwrap_or(Value::Null))
                 .collect();
-            json!({"chart": "lines", "labels": labels, "series": [
+            json!({"chart": "lines", "labels": labels, "periods": spans(&r), "series": [
                 {"name": "Net worth", "values": strings(r.get("net_worth").unwrap_or(&null))},
                 {"name": "Assets", "values": strings(r.get("assets").and_then(|x| x.get("totals")).unwrap_or(&null))},
                 {"name": "Liabilities", "values": strings(r.get("liabilities").and_then(|x| x.get("totals")).unwrap_or(&null))},
@@ -1746,7 +1757,7 @@ fn chart(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
                     s(&acc, "commodity"),
                 ));
             }
-            json!({"chart": "lines", "labels": labels, "series": [
+            json!({"chart": "lines", "labels": labels, "periods": spans(&r), "series": [
                 {"name": s(&acc, "full_name"), "values": values}],
                 "from": r.get("from"), "to": r.get("to"),
                 "open": {"register": acc.get("id")}})
@@ -1777,7 +1788,8 @@ fn chart(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {
             let col = |k: &str| -> Vec<String> {
                 rows.iter().take(8).map(|x| s(x, k).to_owned()).collect()
             };
-            json!({"chart": "paired", "labels": labels, "series": [
+            json!({"chart": "paired", "labels": labels,
+                "month": format!("{:04}-{:02}", today.year(), today.month()), "series": [
                 {"name": "Budget", "values": col("budget")},
                 {"name": "Actual", "values": col("actual")},
                 {"name": "Remaining", "values": col("remaining")},

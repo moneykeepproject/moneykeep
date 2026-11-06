@@ -1249,3 +1249,11 @@ Tests:
   position).
 - Test 80: the Mileage form's Round trip switch, on, draws its track in the accent
   colour (read from the drawn pixels); off, in the border colour.
+
+**Correction to revision 12 (help text).** A phone keeps the app, its pairing and its
+Outbox per address, so removing the name with **Change address…** makes the phone see a
+new app. The help and the Change address dialog agree on this: "Before you change it,
+send everything in the phone's Outbox. Afterwards install the new certificate, open the
+new address on the phone, install the app again and pair it." The help no longer says the
+pairing is kept. The phone at the old address shows nothing new; the old home-screen icon
+can be removed.

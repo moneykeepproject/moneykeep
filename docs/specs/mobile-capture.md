@@ -1238,3 +1238,14 @@ Tests:
 78. A name that does not resolve to the address shows the warning and needs Use it
     anyway.
 79. Settings → Phone capture: the Wi-Fi heading comes before the Cloudflare heading.
+
+## Revision 13 (2026-11-06) — switches in the app's colour (owner request)
+
+- Switches on the phone (Round trip, Reimbursable, Enter odometer readings, and any
+  other) draw their "on" track in the app's accent colour (the teal of the tabs, the
+  calendar's selected day and the primary button), not the default blue. The "off" track
+  uses the muted border colour; the knob is white in both. Contrast of the on track
+  against the page is at least 3:1, and the state is also clear without colour (knob
+  position).
+- Test 80: the Mileage form's Round trip switch, on, draws its track in the accent
+  colour (read from the drawn pixels); off, in the border colour.

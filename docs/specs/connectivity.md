@@ -283,3 +283,39 @@ Acceptance tests:
     defaults Kind to Credit card and creates a liability/credit-card account.
 19. After a sync stages rows for account A, Settings → Connections and A's register
     both offer Review, which opens the batch.
+
+## Revision 5 (2026-11-06) — provider notices can be dismissed; SimpleFIN 90-day cap (owner report)
+
+Owner report: Home → Attention showed "SimpleFIN: Requested date range exceeds limit of
+90 days and was capped." with no way to close it.
+
+1. **No over-long requests.** SimpleFIN returns at most 90 days of transactions per
+   request. A SimpleFIN fetch never asks for a start date more than 90 days before
+   today: an earlier start (first sync history, a link's `sync_from`, an explicit
+   `from`) is clamped to today − 90 days, and the sync result says once "SimpleFIN
+   gives at most 90 days of history; older transactions can be imported from a file."
+   Other providers keep their own limits.
+2. **Informational notices don't flag the connection.** An `errlist` entry whose message
+   says a request was capped or adjusted (code `gen.*` with "capped"/"limit" in the text,
+   or any entry the provider marks informational) is shown in that sync's result only;
+   it does not set the connection to "Needs attention" and does not appear under
+   Attention. Real failures (authentication, connection errors, `con.*`/`act.*`) keep
+   today's behaviour.
+3. **Dismiss.** Every Attention item of kind `connection` (a connection or link message)
+   has a **Dismiss** action (`connect.dismiss {connection, link?, message}`). The
+   dismissed message is stored on the connection (or link); that item no longer appears
+   until a later sync produces a different message for it, or the same failure occurs
+   again after a successful sync in between. Dismissing does not change the connection's
+   status shown in Settings → Connections, except that a "Needs attention" status that
+   came only from the dismissed message returns to Active. Dismiss is undoable and
+   audited. Items that are work to do (batches to review, holdings that differ) are not
+   dismissible: they leave when the work is done.
+
+Acceptance tests:
+20. A SimpleFIN link with `sync_from` 200 days ago fetches with start-date today − 90.
+21. A fetch whose errlist holds only "Requested date range exceeds limit of 90 days and
+    was capped." leaves the connection Active and adds no Attention item; the sync result
+    shows the note.
+22. A connection message ("Authentication failed") dismissed from Attention disappears;
+    the next sync with the same failure and no success in between keeps it hidden; a
+    sync that succeeds and then a sync that fails again shows it again. Undo restores it.

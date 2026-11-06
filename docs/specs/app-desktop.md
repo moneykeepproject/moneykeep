@@ -2234,3 +2234,25 @@ Tests:
 - With 8 s chosen, the message is shown at 7 s and gone at 8 s; hovering at 7 s keeps
   it past 8 s and it closes 8 s after the pointer leaves.
 - Off: the message is shown after 60 s.
+
+## Revision 38 — dismissing Attention notices; one way to pair (2026-11-06, owner request)
+
+- **Attention block.** An item the command marks dismissible (connectivity.md revision 5)
+  shows a small **×** button at its right end (tooltip and accessible name "Dismiss");
+  pressing it runs `connect.dismiss`, removes the line at once and shows "Notice
+  dismissed." with **Undo**. Clicking the text still opens the item as today. Lines that
+  are not dismissible have no ×. The same × appears on these items in Settings →
+  Connections.
+- Home's standard blocks keep Attention (already the case); Reset Home layout restores it.
+- **Pairing.** Settings → Phone capture → Paired phones no longer shows the old
+  **Pair a phone…** button that shows only a typed code. It is replaced by **Pair a
+  phone…** opening the QR pairing flow of the active setup (Wi-Fi when Wi-Fi capture is
+  set up, else Cloudflare); the typed code remains inside that flow under "Can't scan?".
+  The Cloudflare section's "Pair a phone with a QR code…" button is the same flow and
+  is removed as a duplicate.
+
+Tests:
+- Home with a dismissible connection notice: × removes it, Undo brings it back; a
+  "SimpleFIN: 3 new transactions to review" line has no ×.
+- Settings → Phone capture with Wi-Fi set up: there is exactly one "Pair a phone…"
+  button and it opens the QR flow showing the QR code and the code under "Can't scan?".

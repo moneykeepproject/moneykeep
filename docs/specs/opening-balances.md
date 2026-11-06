@@ -3,7 +3,7 @@
 - **Area / module:** ledger setup (core; investment part needs the investments module)
 - **Spec writer:** spec-writer session (Claude), with the owner
 - **Date:** 2026-11-06
-- **Status:** draft — for owner review
+- **Status:** reviewed — approved by the owner 2026-11-06
 
 ## Sources
 

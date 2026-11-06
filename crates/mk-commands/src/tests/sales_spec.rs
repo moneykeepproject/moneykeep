@@ -471,6 +471,33 @@ fn at9_discount_line() {
 }
 
 #[test]
+fn at9b_fixed_discount_times_quantity() {
+    // business-sales.md revision 2: a fixed discount is quantity × rate.
+    let mut b = book();
+    b.account(json!({"name": "Discounts Given", "type": "income"}));
+    b.run(
+        "item.create",
+        json!({"name": "Discount", "kind": "discount", "price": "40", "income_account": "Discounts Given"}),
+    );
+    let p = b.run(
+        "invoice.preview",
+        json!({"customer": "Acme LLC", "date": "2026-09-01", "lines": [
+            {"item": "Consulting", "quantity": "3", "rate": "80"},
+            {"item": "Discount", "quantity": "3"},
+            {"item": "Consulting", "quantity": "4", "rate": "50"},
+            {"item": "Discount", "quantity": "4", "rate": "15"},
+            {"item": "Discount"},
+        ]}),
+    );
+    let t = &p["totals"];
+    assert_eq!(t["lines"][1]["amount"], "-120.00");
+    assert_eq!(t["lines"][1]["quantity"], "3");
+    assert_eq!(t["lines"][3]["amount"], "-60.00");
+    assert_eq!(t["lines"][4]["amount"], "-40.00", "no quantity: 1");
+    assert_eq!(t["subtotal"], "220.00");
+}
+
+#[test]
 fn at10_tax_exempt() {
     let mut b = book();
     b.run(

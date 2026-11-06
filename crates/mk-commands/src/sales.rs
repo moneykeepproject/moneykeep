@@ -1806,7 +1806,11 @@ pub(crate) fn compute(
                         .checked_div(Decimal::ONE_HUNDRED)
                         .unwrap_or_default(),
                 ),
-                (None, false) => -round2(rate.unwrap_or_default()),
+                // A fixed discount is per unit: quantity (default 1) × rate.
+                (None, false) => -round2(mul(
+                    l.quantity.unwrap_or(Decimal::ONE),
+                    rate.unwrap_or_default(),
+                )?),
             };
             // The discount's taxable share, in proportion to the lines it follows.
             let share = if group.0.is_zero() {
@@ -1828,7 +1832,11 @@ pub(crate) fn compute(
                 item_name: item.as_ref().map(|i| i.name.clone()),
                 account: Some(account),
                 description: desc,
-                quantity: None,
+                quantity: if percent {
+                    None
+                } else {
+                    Some(l.quantity.unwrap_or(Decimal::ONE))
+                },
                 rate,
                 amount,
                 taxable: !share.is_zero(),

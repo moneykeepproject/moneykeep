@@ -289,6 +289,21 @@ Customer "Acme LLC", Net 30, tax County.
 15. Number sequences: two invoices take INV-1001 and INV-1002; typing INV-1002 again
     is rejected.
 
+## Revision 2 (2026-11-05) — fixed discounts are quantity × rate (owner report)
+
+Owner report: an invoice line for a fixed-amount discount item with Qty 3 and Rate
+40 gave −40.00; the owner expects −120.00, as for any other line.
+
+- A **fixed-amount** discount line's amount is −round(quantity × rate, 2), with
+  quantity defaulting to 1 (so a line without a quantity gives −rate as before) and
+  the rate defaulting to the item's price. A typed amount still wins (−|amount|).
+  The line keeps its quantity.
+- A **percentage** discount ignores quantity (percent of the lines since the
+  previous subtotal, unchanged) and stores none.
+- Test 9b: Consulting 3 × 80, Discount ×3 at 40, Consulting 4 × 50, Discount 4 × 15,
+  and a Discount line without quantity give −120.00, −60.00 and −40.00; subtotal
+  220.00.
+
 ## Clean-room check
 
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project

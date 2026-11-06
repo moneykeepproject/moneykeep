@@ -673,9 +673,7 @@ fn pair(app: &mut App, ui: &mut Ui) {
                     ui.error_text("The QR code could not be made; type the code below instead.")
                 }
             }
-            ui.named(format!("Pairing code {code}"));
-            ui.mono();
-            ui.big_heading(super::capture::spaced(&code));
+            super::capture::cant_scan(ui, &code);
             let left = crate::layout::remaining_secs(app.now, until);
             if left > 0 {
                 ui.label(format!("Expires in {}:{:02}", left / 60, left % 60));
@@ -796,6 +794,11 @@ pub(crate) fn qr_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
 }
 
 /// The QR code of `text` as a picture: 5 pixels a module, a four-module quiet zone.
+/// The (cached) QR code picture of `text`, for other pairing dialogs.
+pub(crate) fn qr_for(app: &mut App, text: &str) -> Option<Rc<Picture>> {
+    qr_picture(app, text)
+}
+
 fn qr_picture(app: &mut App, text: &str) -> Option<Rc<Picture>> {
     if let Some((t, pic)) = &app.capture.setup.qr
         && t == text

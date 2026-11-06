@@ -212,6 +212,10 @@ pub(crate) struct ConnDoc {
     /// OFX Direct Connect: the institution profile and its state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ofx: Option<crate::ofx_conn::OfxSettings>,
+    /// The Attention message the user dismissed (connectivity.md revision 5); cleared
+    /// by a later successful sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<String>,
 }
 
 /// What OFX and SnapTrade say about a remote account (connectivity-brokerage.md).
@@ -291,6 +295,10 @@ pub(crate) struct LinkDoc {
     /// OFX and SnapTrade details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteInfo>,
+    /// The dismissed `attention` message (connectivity.md revision 5); cleared when a
+    /// sync finds the account without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<String>,
 }
 
 fn yes() -> bool {
@@ -334,7 +342,29 @@ pub(crate) fn find_conn(ctx: &Ctx<'_>, r: &str) -> CommandResult<ConnDoc> {
 }
 
 pub(crate) fn save_conn(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<()> {
+    if c.dismissed.is_some() && c.last_error.is_none() && c.status == "active" {
+        // connectivity.md revision 5: a successful sync in between means the same
+        // failure later is shown again.
+        let mut c = c.clone();
+        c.dismissed = None;
+        return ctx.save_doc(DocTable::Connection, &c.id, Some(&to_doc(&c.id, None, &c)?));
+    }
     ctx.save_doc(DocTable::Connection, &c.id, Some(&to_doc(&c.id, None, c)?))
+}
+
+/// SimpleFIN gives at most this many days of transactions per request.
+pub(crate) const SIMPLEFIN_MAX_DAYS: i32 = 90;
+
+/// The sync result's note when a SimpleFIN start date was clamped.
+pub(crate) const SIMPLEFIN_CAP_NOTE: &str =
+    "SimpleFIN gives at most 90 days of history; older transactions can be imported from a file.";
+
+/// An `errlist` entry that only says a request was capped or adjusted
+/// (connectivity.md revision 5): shown in the sync result, never flags the connection.
+pub(crate) fn informational(code: &str, msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    code.starts_with("gen.")
+        && (m.contains("capped") || m.contains("limit") || m.contains("adjusted"))
 }
 
 pub(crate) fn links_of(ctx: &Ctx<'_>, conn: &str) -> CommandResult<Vec<LinkDoc>> {
@@ -371,6 +401,7 @@ pub(crate) fn new_link(conn: &ConnDoc, id: &str, remote: &str, account_key: &str
         active: true,
         account_key: account_key.to_owned(),
         remote: None,
+        dismissed: None,
     }
 }
 
@@ -406,6 +437,7 @@ pub(crate) fn blank_conn(
         next_retry_at: None,
         processor: None,
         ofx: None,
+        dismissed: None,
     })
 }
 
@@ -554,6 +586,7 @@ fn link_json(chart: &Chart, l: &LinkDoc, org: &str) -> Value {
         "include_pending": l.include_pending, "auto_commit": l.auto_commit,
         "last_seen": l.last_seen, "attention": l.attention, "active": l.active,
         "kind_hint": kind_hint(l, org),
+        "attention_dismissed": l.attention.is_some() && l.dismissed == l.attention,
     })
 }
 
@@ -602,6 +635,8 @@ pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
         "created_at": c.created_at, "last_sync_at": c.last_sync_at,
         "last_error": c.last_error, "connections": c.connections, "errors": c.errors,
         "next_retry_at": c.next_retry_at, "accounts": accounts,
+        "notice_dismissed": c.last_error.is_some()
+            && c.dismissed.as_deref() == Some(conn_notice(c).as_str()),
         "earliest_imported": crate::import::earliest_imported(ctx, &c.id)?,
     }))
 }
@@ -765,6 +800,13 @@ pub(crate) fn register(r: &mut Registry) {
         "Staged feed batches and connections needing attention",
         false,
         attention_cmd,
+    );
+    r.add_in(
+        FEEDS_OR_PROCESSORS,
+        "connect.dismiss",
+        "Dismiss a connection's Attention notice until a different one appears",
+        true,
+        dismiss,
     );
 }
 
@@ -958,11 +1000,13 @@ fn apply_set_meta(
     conn.errors = set
         .errors
         .iter()
+        .filter(|e| !informational(&e.code, &e.msg))
         .map(|e| json!({"code": e.code, "msg": e.msg, "conn_id": e.conn_id, "account_id": e.account_id}))
         .collect();
     let general: Vec<&str> = set
         .errors
         .iter()
+        .filter(|e| !informational(&e.code, &e.msg))
         .filter(|e| e.code.starts_with("gen.") || (e.conn_id.is_none() && e.account_id.is_none()))
         .map(|e| e.msg.as_str())
         .collect();
@@ -1007,6 +1051,7 @@ fn apply_set_meta(
                 active: true,
                 account_key: simplefin::account_key(&conn.id, &a.conn_id, &a.id),
                 remote: None,
+                dismissed: None,
             });
         l.name = a.name.clone();
         l.conn_id = a.conn_id.clone();
@@ -1022,6 +1067,9 @@ fn apply_set_meta(
             l.last_seen = Some(t.to_owned());
         }
         l.attention = (!attention.is_empty()).then(|| attention.join(" "));
+        if l.attention.is_none() {
+            l.dismissed = None;
+        }
         save_link(ctx, &l)?;
     }
     Ok(())
@@ -1213,6 +1261,8 @@ pub(crate) enum NetOp {
 pub(crate) struct SyncPlan {
     conn: String,
     action: PlanAction,
+    /// Notes for the sync result (the SimpleFIN 90-day cap).
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1764,6 +1814,7 @@ impl Registry {
                         next_retry_at: None,
                         processor: None,
                         ofx: None,
+                        dismissed: None,
                     };
                     save_conn(ctx, &doc)?;
                     conn_json(ctx, &doc)
@@ -1903,6 +1954,7 @@ impl Registry {
                         next_retry_at: None,
                         processor: Some(crate::processors::new_settings(ctx, p)?),
                         ofx: None,
+                        dismissed: None,
                     };
                     save_conn(ctx, &doc)?;
                     let mut v = conn_json(ctx, &doc)?;
@@ -2141,9 +2193,13 @@ fn plan_sync(
         {
             continue;
         }
+        let mut notes = Vec::new();
         let action = match plan_one(ctx, c, &conn, now, a.now, extra, a.from)? {
-            Ok(Planned::Http(req)) => {
+            Ok(Planned::Http(req, capped)) => {
                 requests.push(req);
+                if capped {
+                    notes.push(SIMPLEFIN_CAP_NOTE.to_owned());
+                }
                 PlanAction::Fetch(requests.len() - 1)
             }
             Ok(Planned::Proc(job)) => {
@@ -2163,6 +2219,7 @@ fn plan_sync(
         plans.push(SyncPlan {
             conn: conn.id.clone(),
             action,
+            notes,
         });
     }
     Ok(NetJob {
@@ -2181,7 +2238,8 @@ fn plan_sync(
 
 /// The work of one connection's sync.
 enum Planned {
-    Http(HttpRequest),
+    /// The request, and whether its start date was clamped to 90 days.
+    Http(HttpRequest, bool),
     Proc(crate::processors::ProcJob),
     Ofx(Box<crate::ofx_conn::OfxJob>),
     Snap(Box<crate::snap_conn::SnapJob>),
@@ -2285,6 +2343,12 @@ fn plan_one(
     if let Some(f) = from {
         start = f;
     }
+    // connectivity.md revision 5: never ask SimpleFIN for more than 90 days.
+    let earliest = today.add_days(-SIMPLEFIN_MAX_DAYS).unwrap_or(today);
+    let capped = start < earliest;
+    if capped {
+        start = earliest;
+    }
     let mut q = format!(
         "/accounts?version={}&start-date={}",
         conn.version,
@@ -2297,11 +2361,10 @@ fn plan_one(
         q.push_str("&account=");
         q.push_str(&query_escape(&l.remote_account_id));
     }
-    Ok(Ok(Planned::Http(get_req(
-        &access,
-        &q,
-        simplefin::MAX_RESPONSE_BYTES,
-    ))))
+    Ok(Ok(Planned::Http(
+        get_req(&access, &q, simplefin::MAX_RESPONSE_BYTES),
+        capped,
+    )))
 }
 
 /// Apply a sync's answers in one write.
@@ -2335,8 +2398,17 @@ fn apply_sync(
                     .get(*i)
                     .cloned()
                     .unwrap_or_else(|| Err(FetchError::Network("no answer".into())));
-                let v = apply_fetch(ctx, c, &mut conn, now, resp)?;
+                let mut v = apply_fetch(ctx, c, &mut conn, now, resp)?;
                 save_conn(ctx, &conn)?;
+                if !plan.notes.is_empty() {
+                    let mut notes = plan.notes.clone();
+                    if let Some(n) = v.get("notes").and_then(Value::as_array) {
+                        notes.extend(n.iter().filter_map(Value::as_str).map(str::to_owned));
+                    }
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("notes".into(), json!(notes));
+                    }
+                }
                 out.push(v);
             }
             PlanAction::Processor(i) => {
@@ -2427,6 +2499,12 @@ fn apply_fetch(
     conn.failures = 0;
     conn.next_retry_at = None;
     apply_set_meta(ctx, conn, &set, Some(&today.to_string()))?;
+    let notes: Vec<String> = set
+        .errors
+        .iter()
+        .filter(|e| informational(&e.code, &e.msg))
+        .map(|e| e.msg.clone())
+        .collect();
     let mut all_links = links(ctx, &conn.id)?;
     let (statement, auto, staged_links) = build_statement(ctx, c, conn, &set, &all_links)?;
     for l in all_links
@@ -2441,7 +2519,7 @@ fn apply_fetch(
     if statement.row_count() == 0 {
         return Ok(
             json!({"connection": conn.id, "label": conn.label, "status": conn.status,
-            "batch": null, "new": 0, "warnings": statement.warnings}),
+            "batch": null, "new": 0, "warnings": statement.warnings, "notes": notes}),
         );
     }
     let digest: String = Sha256::digest(&resp.body)
@@ -2479,7 +2557,7 @@ fn apply_fetch(
     Ok(json!({
         "connection": conn.id, "label": conn.label, "status": conn.status,
         "batch": batch_id, "counts": counts, "new": new, "committed": committed,
-        "errors": conn.errors,
+        "errors": conn.errors, "notes": notes,
     }))
 }
 
@@ -2913,24 +2991,93 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
                 .as_ref()
                 .is_none_or(|e| e.code != "disconnected")
         {
-            let why = c
-                .last_error
-                .as_ref()
-                .map_or_else(|| status_label(&c.status).to_owned(), |e| e.message.clone());
-            items.push(json!({"kind": "connection", "connection": c.id,
-                "message": format!("{}: {why}", c.label)}));
+            let why = conn_notice(c);
+            if c.dismissed.as_deref() != Some(why.as_str()) {
+                items.push(json!({"kind": "connection", "connection": c.id,
+                    "message": format!("{}: {why}", c.label),
+                    "dismissible": true,
+                    "dismiss": {"connection": c.id, "message": why}}));
+            }
         }
         for l in links(ctx, &c.id)?
             .iter()
             .filter(|l| l.active && l.account.is_some())
         {
-            if let Some(a) = &l.attention {
+            if let Some(a) = &l.attention
+                && l.dismissed.as_deref() != Some(a.as_str())
+            {
                 items.push(json!({"kind": "connection", "connection": c.id,
-                    "message": format!("{} — {}: {a}", c.label, l.name)}));
+                    "link": l.id,
+                    "message": format!("{} — {}: {a}", c.label, l.name),
+                    "dismissible": true,
+                    "dismiss": {"connection": c.id, "link": l.id, "message": a}}));
             }
         }
     }
     Ok(Value::Array(items))
+}
+
+/// The text of a connection's Attention notice (without its label).
+fn conn_notice(c: &ConnDoc) -> String {
+    c.last_error
+        .as_ref()
+        .map_or_else(|| status_label(&c.status).to_owned(), |e| e.message.clone())
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DismissArgs {
+    /// Connection id or label.
+    connection: String,
+    /// The remote account's link id (or remote account id) for an account's notice.
+    #[serde(default)]
+    link: Option<String>,
+    /// The notice's message, as `connect.attention` gives it in `dismiss.message`
+    /// (the full Attention line is accepted too).
+    message: String,
+}
+
+/// Dismiss a connection's or remote account's Attention notice (connectivity.md
+/// revision 5). Undoable and audited like any change.
+fn dismiss(ctx: &Ctx<'_>, a: DismissArgs) -> CommandResult<Value> {
+    let mut conn = find_conn(ctx, &a.connection)?;
+    let msg = a.message.trim();
+    match a.link.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => {
+            let mut l = links(ctx, &conn.id)?
+                .into_iter()
+                .find(|l| l.id == r || l.remote_account_id == r)
+                .ok_or_else(|| CommandError::NotFound(format!("remote account {r:?}")))?;
+            let Some(att) = l.attention.clone() else {
+                return Err(rejected("that account has no notice to dismiss"));
+            };
+            let full = format!("{} — {}: {att}", conn.label, l.name);
+            if msg != att && msg != full {
+                return Err(rejected("that notice is no longer shown"));
+            }
+            l.dismissed = Some(att.clone());
+            save_link(ctx, &l)?;
+            Ok(json!({"connection": conn.id, "link": l.id, "dismissed": att}))
+        }
+        None => {
+            if !matches!(conn.status.as_str(), "needs_attention" | "revoked") {
+                return Err(rejected("the connection has no notice to dismiss"));
+            }
+            let why = conn_notice(&conn);
+            let full = format!("{}: {why}", conn.label);
+            if msg != why && msg != full {
+                return Err(rejected("that notice is no longer shown"));
+            }
+            conn.dismissed = Some(why.clone());
+            // A "Needs attention" status that came only from this message returns to
+            // Active; Revoked stays.
+            if conn.status == "needs_attention" {
+                conn.status = "active".into();
+            }
+            save_conn(ctx, &conn)?;
+            Ok(json!({"connection": conn.id, "dismissed": why, "status": conn.status}))
+        }
+    }
 }
 
 // ----- a scripted provider for tests and reviews ------------------------------------------

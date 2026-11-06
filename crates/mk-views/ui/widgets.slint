@@ -476,6 +476,84 @@ export component CheckMark inherits Rectangle {
     }
 }
 
+// The phone's switch (mobile-capture.md revision 13): the "on" track in the app's
+// accent, the "off" track in the border colour, a white knob in both; the knob's
+// side also tells the state.
+export component TouchSwitch inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <string> aid;
+    in property <string> tip;
+    callback toggled();
+    min-height: max(32px, lay.min-height);
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    accessible-role: switch;
+    accessible-label: name != "" ? name : text;
+    accessible-id: aid;
+    accessible-description: tip;
+    accessible-enabled: enabled;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { if enabled { toggled(); } }
+    fs := FocusScope {
+        // Keys only: a tap is the touch area's.
+        focus-on-click: false;
+        enabled: enabled;
+        key-pressed(e) => {
+            if e.text == " " { toggled(); return accept; }
+            reject
+        }
+    }
+    lay := HorizontalLayout {
+        spacing: Theme.s3;
+        alignment: start;
+        track := Rectangle {
+            width: 52px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: checked ? Theme.accent : Theme.border;
+            opacity: enabled ? 1 : 0.5;
+            animate background { duration: Theme.quick; }
+            knob := Rectangle {
+                width: 24px;
+                height: 24px;
+                y: 4px;
+                x: checked ? parent.width - self.width - 4px : 4px;
+                border-radius: self.height / 2;
+                background: #ffffff;
+                drop-shadow-blur: 2px;
+                drop-shadow-color: #00000040;
+                animate x { duration: Theme.quick; }
+            }
+            if fs.has-focus: Rectangle {
+                x: -3px; y: -3px;
+                width: parent.width + 6px;
+                height: parent.height + 6px;
+                border-radius: self.height / 2;
+                border-width: 2px;
+                border-color: Theme.focus;
+            }
+        }
+        if text != "": Text {
+            text: root.text;
+            color: enabled ? Theme.text : Theme.text-secondary;
+            font-size: Theme.body-size;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.toggled(); }
+    }
+}
+
 // A text link.
 export component LinkText inherits Rectangle {
     in property <string> text;

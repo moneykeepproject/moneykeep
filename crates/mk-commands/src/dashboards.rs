@@ -2140,7 +2140,15 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
                 }
                 _ => json!({"screen": "settings", "section": "Connections"}),
             };
-            items.push(item(msg, target));
+            let mut v = item(msg, target);
+            // connectivity.md revision 5: connection notices carry `connect.dismiss`'s
+            // arguments.
+            if it.get("dismissible") == Some(&json!(true))
+                && let (Some(o), Some(d)) = (v.as_object_mut(), it.get("dismiss"))
+            {
+                o.insert("dismiss".into(), d.clone());
+            }
+            items.push(v);
         }
     }
     Ok(json!({"items": items}))

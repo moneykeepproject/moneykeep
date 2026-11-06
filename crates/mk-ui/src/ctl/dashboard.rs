@@ -1587,15 +1587,37 @@ fn attention(app: &mut App, ui: &mut Ui, data: &Value) {
         ui.error_text(f.clone());
     }
     let mut target = None;
-    for it in &items {
-        ui.row(|ui| {
-            if ui.link(it.str("label")).clicked() {
-                target = Some(it.at("target").clone());
-            }
+    let mut dismiss = None;
+    for (i, it) in items.iter().enumerate() {
+        ui.scope(format!("attention-{i}"), |ui| {
+            ui.row(|ui| {
+                if ui.link(it.str("label")).clicked() {
+                    target = Some(it.at("target").clone());
+                }
+                // app-desktop revision 38: dismissible notices end with ×.
+                if it.at("dismiss").is_object() {
+                    ui.spacer();
+                    ui.tip("Dismiss");
+                    if ui.icon_button("close", "Dismiss", false).clicked() {
+                        dismiss = Some(it.at("dismiss").clone());
+                    }
+                }
+            });
         });
     }
-    if let Some(t) = target {
+    if let Some(d) = dismiss {
+        dismiss_notice(app, d);
+    } else if let Some(t) = target {
         go(app, &t);
+    }
+}
+
+/// Dismiss a provider notice (`connect.dismiss`, connectivity.md revision 5): the
+/// line goes at once and the message offers Undo.
+pub(crate) fn dismiss_notice(app: &mut App, args: Value) {
+    match app.run("connect.dismiss", args) {
+        Ok(_) => app.notify_with("Notice dismissed.", super::MessageAction::Undo),
+        Err(e) => app.notify_error(&e),
     }
 }
 

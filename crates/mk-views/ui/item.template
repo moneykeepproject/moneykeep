@@ -7,7 +7,7 @@ import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
-import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, TouchButton, CheckMark, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
+import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, TouchButton, CheckMark, TouchSwitch, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
 // @leaf-import
 
 // Hover text: show the description of whatever the pointer rests on.
@@ -1324,7 +1324,18 @@ export component ItemView inherits VerticalLayout {
         tip: item.desc;
         toggled => { Act.act(item.id, E.click, ""); }
     }
-    if item.kind == K.switch: Switch {
+    // The phone draws its own switch in the accent colour (mobile-capture.md
+    // revision 13); the desktop keeps Fluent's.
+    if item.kind == K.switch && Theme.touch: TouchSwitch {
+        text: item.text;
+        checked: item.checked;
+        enabled: item.enabled;
+        name: name;
+        aid: "switch|" + item.id;
+        tip: item.desc;
+        toggled => { Act.act(item.id, E.click, ""); }
+    }
+    if item.kind == K.switch && !Theme.touch: Switch {
         property <bool> model-checked: item.checked;
         text: item.text;
         checked: item.checked;

@@ -670,8 +670,31 @@ fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str,
             }
         });
         ui.secondary(format!("Last sync: {}", when(c.str("last_sync_at"))));
-        if let Some(e) = c.at("last_error").as_object() {
-            ui.error_text(e.get("message").and_then(Value::as_str).unwrap_or_default());
+        // app-desktop revision 38: the Attention notice can be dismissed here too; a
+        // dismissed one is not shown again until a different one comes.
+        if let Some(e) = c.at("last_error").as_object()
+            && c.at("notice_dismissed") != &json!(true)
+        {
+            let msg = e
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let dismissible = matches!(c.str("status"), "needs_attention" | "revoked")
+                && e.get("code").and_then(Value::as_str) != Some("disconnected");
+            ui.row(|ui| {
+                ui.error_text(msg.clone());
+                if dismissible {
+                    ui.spacer();
+                    ui.tip("Dismiss");
+                    if ui.icon_button("close", "Dismiss", false).clicked() {
+                        super::dashboard::dismiss_notice(
+                            app,
+                            json!({"connection": id, "message": msg}),
+                        );
+                    }
+                }
+            });
         }
         let notice = c.at("ofx").str("notice").to_owned();
         if !notice.is_empty() {
@@ -697,10 +720,26 @@ fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str,
             } else {
                 format!("{} ({}) {target}", a.str("name"), a.str("currency"))
             };
-            if !a.str("attention").is_empty() {
-                line.push_str(&format!(" — {}", a.str("attention")));
+            let att = a.str("attention").to_owned();
+            if att.is_empty() || a.at("attention_dismissed") == &json!(true) {
+                ui.secondary(line);
+                continue;
             }
-            ui.secondary(line);
+            line.push_str(&format!(" — {att}"));
+            let linked = a.at("active") != &json!(false) && !a.str("account").is_empty();
+            ui.row(|ui| {
+                ui.secondary(line.clone());
+                if linked {
+                    ui.spacer();
+                    ui.tip("Dismiss");
+                    if ui.icon_button("close", "Dismiss", false).clicked() {
+                        super::dashboard::dismiss_notice(
+                            app,
+                            json!({"connection": id, "link": a.str("id"), "message": att}),
+                        );
+                    }
+                }
+            });
         }
         // connectivity.md revision 4: what waits for review, with Review.
         for (i, b) in staged.iter().enumerate() {

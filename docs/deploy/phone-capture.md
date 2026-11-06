@@ -155,8 +155,11 @@ it blank to use the address." and goes on only if you press **Use it anyway**.
 
 To drop a name already in use: Settings > Phone capture > **Change address…**, keep
 the address, clear the name and press Change address. MoneyKeep makes a new
-certificate for the address alone (the phones install the new certificate once;
-their pairing is kept).
+certificate for the address alone. A phone keeps the app, its pairing and its Outbox
+per address, so to the phone this is a new app. Before you change it, send everything
+in the phone's Outbox. Afterwards install the new certificate, open the new address on
+the phone, install the app again and pair it. The app at the old address shows
+nothing new; its home-screen icon can be removed.
 
 ## 3. Run Wi-Fi setup in MoneyKeep
 
@@ -261,7 +264,8 @@ Wording varies a little between phone makers and Android versions.
 ## 5. Pair the phone
 
 1. In MoneyKeep, go to the dialog's **Pair** step (or Settings > Phone capture >
-   **Pair a phone over Wi-Fi…**). It shows **QR code 2**.
+   Paired phones > **Pair a phone…**). It shows **QR code 2**, and under "Can't
+   scan?" the pairing code to type instead.
 2. Scan it with the phone. The capture app opens at `https://<address>:14443/`.
 3. Type the **Capture PIN** (the keypad shows digits; tap the eye to see what you
    typed) and a **name for this phone**, such as "Anna's Pixel". Tap **Pair**.
@@ -273,8 +277,8 @@ Wording varies a little between phone makers and Android versions.
    - **Android (Chrome):** tap **Install app** in the capture app, or Chrome's menu ⋮ >
      **Install app** (or Add to Home screen).
    - **iPhone or iPad (Safari):** tap **Share > Add to Home Screen**, open the new
-     icon, and **pair again inside the installed app** with a new code (Pair a phone
-     over Wi-Fi…). On iPhone the installed app has its own storage, separate from
+     icon, and **pair again inside the installed app** with a new code (Pair a
+     phone…). On iPhone the installed app has its own storage, separate from
      Safari's.
 
 ## 6. Everyday use
@@ -302,13 +306,15 @@ Wording varies a little between phone makers and Android versions.
 If the router gave the computer a new address (no reservation, a new router, a
 move):
 
-1. **First send everything** in each phone's Outbox, if you can (on the old address).
+1. **Before you change it, send everything in the phone's Outbox** (each phone, on the
+   old address), if you can.
 2. In MoneyKeep: Settings > Phone capture > **Change address…**. Read the warning,
    choose the new address and press Change address. MoneyKeep makes a new
    certificate (and a new certificate authority, because it is limited to the
    address), and lists the phones that have not been in contact for over a day.
-3. On each phone: install the new certificate (section 4) and pair again (section 5).
-   The app at the old address is a different app to the phone; anything still in its
+3. **Afterwards install the new certificate, open the new address on the phone,
+   install the app again and pair it** (sections 4 and 5). The app at the old address
+   is a different app to the phone and shows nothing new; anything still in its
    Outbox stays there.
 4. Remove the old app from the phone: Android — long-press its icon > Uninstall (or
    App info > Uninstall); iPhone — long-press > Remove App > Delete. Remove the old
@@ -565,7 +571,9 @@ administrator rights (`pkexec` / an administrator prompt).
 **Later changes.** Settings > Advanced offers **Change address or emails…**,
 **Repair Cloudflare settings** (sets the Access application's 30-day session and its
 policies again — use it once for setups made before this was the default),
-**Pair a phone with a QR code…** and **Remove phone capture over Cloudflare…**. Changes ask for an API
+and **Remove phone capture over Cloudflare…**. To pair another phone use Settings >
+Phone capture > Paired phones > **Pair a phone…** (the QR code, with the code to type
+under "Can't scan?"). Changes ask for an API
 token when none is stored. A different address: remove phone capture, then set it up
 again. **Remove phone capture over Cloudflare** lists what will go, then uninstalls the services and
 deletes, through the API, exactly what setup created (DNS record, the tunnel or only
@@ -660,9 +668,9 @@ a `config.yml`.
 6. **MoneyKeep.** Settings > Advanced > Connection: server address
    `http://127.0.0.1:8787` (or `http://<LAN address>:8787` with "This network is
    trusted"), the desktop token, **Save**, **Test connection**.
-7. **Pair.** **Pair a phone…** shows an 8-character code for 10 minutes; open
-   `https://capture.<your domain>` on the phone, sign in, enter the code and a name,
-   and tap **Pair**.
+7. **Pair.** **Pair a phone…** shows a QR code to scan and, under "Can't scan?", an
+   8-character code for 10 minutes; or open `https://capture.<your domain>` on the
+   phone, sign in, enter the code and a name, and tap **Pair**.
 
 ## Install the app on the phone
 

@@ -517,11 +517,13 @@ fn phones(app: &mut App, ui: &mut Ui, configured: bool) {
     let devices = app.capture.devices.clone().unwrap_or_default();
     let mut revoke = None;
     ui.card("Paired phones", |ui| {
+        // app-desktop revision 38: one Pair a phone… button, opening the QR pairing
+        // flow of the active setup (Wi-Fi when set up, else Cloudflare).
         ui.row(|ui| {
             let pairing = busy(app, Kind::Pair);
             ui.enabled(configured && !pairing);
             if ui.button("Pair a phone…").clicked() {
-                start(app, "capture.pair_code", json!({}), Kind::Pair);
+                pair_a_phone(app);
             }
             if pairing {
                 ui.progress("Pairing", -1);
@@ -719,9 +721,6 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
                     super::capture_setup::open(app, Some(1));
                 }
             }
-            if ui.button("Pair a phone with a QR code…").clicked() {
-                super::capture_setup::open_pairing(app);
-            }
         }
         if setup.at("started").as_bool() == Some(true) && ui.button("Remove phone capture over Cloudflare…").clicked() {
             let list: Vec<String> =
@@ -912,6 +911,30 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     revoke_dialog(app, ui);
 }
 
+/// "Can't scan?" and the pairing code to type (app-desktop revision 38).
+pub(crate) fn cant_scan(ui: &mut Ui, code: &str) {
+    ui.bold();
+    ui.label("Can't scan?");
+    ui.label("Type this code in the phone's capture app instead:");
+    ui.named(format!("Pairing code {code}"));
+    ui.mono();
+    ui.big_heading(spaced(code));
+}
+
+/// Pair a phone…: the Wi-Fi QR flow when Wi-Fi capture is set up, else the
+/// Cloudflare setup's QR step; a server set up by hand gets the same QR code and typed
+/// code in a small dialog.
+pub(crate) fn pair_a_phone(app: &mut App) {
+    let s = settings_json(app);
+    if s.at("wifi").at("installed").as_bool() == Some(true) {
+        super::capture_wifi::open_pairing(app);
+    } else if s.at("setup").at("complete").as_bool() == Some(true) {
+        super::capture_setup::open_pairing(app);
+    } else {
+        start(app, "capture.pair_code", json!({}), Kind::Pair);
+    }
+}
+
 fn pair_dialog(app: &mut App, ui: &mut Ui) {
     let Some(p) = app.capture.pair.take() else {
         return;
@@ -920,14 +943,29 @@ fn pair_dialog(app: &mut App, ui: &mut Ui) {
     let mut close = ui.dialog_closed("capture-pair") || ui.key("escape");
     let mut renew = false;
     ui.dialog("capture-pair", "Pair a phone", 480, |ui| {
-        ui.label("On your phone, open the capture page and enter this code:");
-        if let Some(u) = &p.client_url {
-            ui.bold();
-            ui.label(u.clone());
+        match &p.client_url {
+            Some(u) => {
+                let url = mk_capture_api::pair_url(u, &p.code);
+                ui.label("Scan this with your phone's camera.");
+                match super::capture_setup::qr_for(app, &url) {
+                    Some(pic) => {
+                        let w = i32::try_from(pic.width).unwrap_or(200);
+                        ui.picture(&format!("QR code for {url}"), pic, w);
+                    }
+                    None => {
+                        ui.error_text("The QR code could not be made; type the code below instead.")
+                    }
+                }
+                cant_scan(ui, &p.code);
+                ui.secondary(format!("On the phone, open {u} and enter the code."));
+            }
+            None => {
+                ui.label("On your phone, open the capture page and enter this code:");
+                ui.named(format!("Pairing code {}", p.code));
+                ui.mono();
+                ui.big_heading(spaced(&p.code));
+            }
         }
-        ui.named(format!("Pairing code {}", p.code));
-        ui.mono();
-        ui.big_heading(spaced(&p.code));
         if left > 0 {
             ui.label(format!("Expires in {}:{:02}", left / 60, left % 60));
         } else {

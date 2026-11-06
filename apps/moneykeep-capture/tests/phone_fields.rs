@@ -5,6 +5,7 @@
 //! differs from the card's. The placeholder measures at least 4.5:1 too. The same
 //! holds for the expense form's **Merchant** and **Purpose**, and the bottom bar's
 //! **Save for later** (a plain button) shows its text at 4.5:1 or more.
+//! Revision 13, test 80: the phone's switches are drawn in the accent colour.
 //!
 //! Its own test binary: drawing needs the testing backend with a renderer, set up
 //! once per process (`mk_views::testing::init_rendering`).
@@ -249,5 +250,59 @@ fn at59_phone_fields_are_readable_unfocused() {
                 > 100
         );
         check_form(theme, word);
+    }
+}
+
+/// Theme.border (light, dark).
+fn border(dark: bool) -> u32 {
+    if dark { 0x45_41_3d } else { 0xdc_d7_cf }
+}
+
+const MILEAGE_LISTS: &str = r#"{"base_currency": "USD", "mileage_enabled": true,
+    "reimbursable_enabled": true, "default_purpose": "business",
+    "purpose_kinds": [{"kind": "business", "label": "Business"}],
+    "vehicles": [{"id": "veh-1", "name": "2019 Honda CR-V"}],
+    "saved_trips": [],
+    "mileage_rates": [{"kind": "business", "from": "2026-01-01", "cents": "72.5"}]}"#;
+
+/// mobile-capture.md revision 13, test 80: the Mileage form's Round trip switch, on,
+/// draws its track in the accent colour (read from the drawn pixels) with a white
+/// knob; off, in the border colour; in light and dark.
+#[test]
+fn at80_round_trip_switch_in_the_accent_colour() {
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        let dark = theme == 2;
+        let app = CaptureApp::new(Unpaired {
+            store: Mem::default(),
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("lists".to_owned(), MILEAGE_LISTS.to_owned()),
+                ("page".to_owned(), "mileage".to_owned()),
+                ("mileage_tip_seen".to_owned(), "1".to_owned()),
+            ]),
+        });
+        let mut h = Phone::rendered(app, 390.0, 1400.0);
+        h.view().window().set_theme_choice(theme);
+        h.run_steps(3);
+        let n = h.get_by_label("Round trip");
+        assert!(n.aid().starts_with("switch|"), "{word}: {}", n.aid());
+        let r = n.rect();
+        let y = r.center().y;
+        // Off: the track's free end (right of the knob) is the border colour.
+        let px = h.pixels();
+        assert_eq!(px.at(r.left() + 44.0, y), border(dark), "{word} off track");
+        assert_eq!(px.at(r.left() + 16.0, y), 0xff_ff_ff, "{word} off knob");
+        h.get_by_label("Round trip").click();
+        h.run_steps(6);
+        let px = h.pixels();
+        let on = px.at(r.left() + 10.0, y);
+        assert_eq!(on, accent(dark), "{word} on track");
+        assert_eq!(px.at(r.left() + 36.0, y), 0xff_ff_ff, "{word} on knob");
+        // At least 3:1 against the card it sits on.
+        let card = px.at(r.right() - 4.0, r.top() + 2.0);
+        assert!(
+            contrast(on, card) >= 3.0,
+            "{word}: on track {on:06x} on {card:06x} under 3:1"
+        );
     }
 }

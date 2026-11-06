@@ -34,7 +34,7 @@ pub(crate) const PUBLIC_WARNING: &str = "Windows treats this network as Public, 
 /// Revision 12: the name field's label and the line under it.
 pub(crate) const NAME_LABEL: &str = "Local name (optional — leave blank)";
 pub(crate) const NAME_LINE: &str = "Blank is best: the IP address is used for the certificate and pairing. Use a name only if your router or DNS server answers for it.";
-pub(crate) const CHANGE_WARNING: &str = "Phones paired to the old address must send everything in their Outbox first. After the change they must install the new certificate and pair again; anything still on them for the old address stays there.";
+pub(crate) const CHANGE_WARNING: &str = "Before you change it, send everything in the phone's Outbox. Afterwards install the new certificate, open the new address on the phone, install the app again and pair it.";
 
 pub(crate) const ANDROID_STEPS: [&str; 5] = [
     "Scan QR code 1 with the phone's camera and tap Download certificate (Android).",
@@ -176,6 +176,13 @@ fn entered(app: &mut App, step: usize) {
         5 if app.capture.wifi.pair.is_none() && !busy(app, Kind::WifiPair) => new_code(app),
         _ => {}
     }
+}
+
+/// Open the dialog at "Pair" with a fresh QR code (Settings → Phone capture → Paired
+/// phones → Pair a phone…).
+pub(crate) fn open_pairing(app: &mut App) {
+    app.capture.wifi.pair = None;
+    open(app, Some(5));
 }
 
 fn new_code(app: &mut App) {
@@ -726,9 +733,7 @@ fn pair_step(app: &mut App, ui: &mut Ui, w: &Value) {
         Some(p) => {
             ui.label("Scan QR code 2 with the phone (after its certificate is installed). The app asks for the Capture PIN and a name for the phone.");
             qr_block(app, ui, "QR code 2", &p.pair_url);
-            ui.named(format!("Pairing code {}", p.code));
-            ui.mono();
-            ui.big_heading(super::capture::spaced(&p.code));
+            super::capture::cant_scan(ui, &p.code);
             let left = crate::layout::remaining_secs(app.now, p.until);
             if left > 0 {
                 ui.label(format!("Expires in {}:{:02}", left / 60, left % 60));
@@ -872,8 +877,7 @@ pub(crate) fn settings_card(app: &mut App, ui: &mut Ui) {
                 }
             } else {
                 if ui.primary("Pair a phone over Wi-Fi…").clicked() {
-                    app.capture.wifi.pair = None;
-                    open(app, Some(5));
+                    open_pairing(app);
                 }
                 if ui.button("Certificate QR code…").clicked() {
                     open(app, Some(4));
@@ -989,7 +993,7 @@ fn change_dialog(app: &mut App, ui: &mut Ui) {
             }
             Some(v) => {
                 ui.label(format!(
-                    "Wi-Fi capture now uses {}. Each phone must install the new certificate (QR code 1) and pair again.",
+                    "Wi-Fi capture now uses {}. Each phone must install the new certificate (QR code 1), open the new address, install the app again and pair it.",
                     v.str("host")
                 ));
                 let stale = v.list("stale_phones");
@@ -1141,7 +1145,12 @@ mod tests {
             "Leave the name blank unless your network has its own DNS (an OPNsense or router host override, or your company's DNS). With a fixed IP address no name is needed."
         );
         let flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("makes a new certificate for the address alone (the phones install the new certificate once; their pairing is kept)"));
+        // mobile-capture.md revision 13 correction: the pairing is not kept.
+        assert!(
+            flat.contains(super::CHANGE_WARNING),
+            "the help and the dialog agree"
+        );
+        assert!(!flat.contains("pairing is kept"));
         assert!(flat.contains("Use it anyway"));
     }
 

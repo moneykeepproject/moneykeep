@@ -104,9 +104,17 @@ fn app_desktop_at179_phone_capture_settings() {
     h.get_by_role_and_label(Role::Tab, "Phone capture").click();
     h.run();
 
-    // Pair a phone: the code shows large, with its countdown and the page address.
+    // Pair a phone (app-desktop revision 38): the only pairing button opens the QR
+    // flow; the code shows large under "Can't scan?", with its countdown and the page
+    // address.
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, "Pair a phone…")
+            .count(),
+        1
+    );
     click_s(&mut h, "Pair a phone…");
     wait_for(&mut h, "Pairing code");
+    assert!(shows(&h, "Can't scan?"));
     let label = labels_containing(&h, "")
         .into_iter()
         .find(|l| l.starts_with("Pairing code"))
@@ -118,7 +126,11 @@ fn app_desktop_at179_phone_capture_settings() {
             .all(|b| mk_capture_api::PAIRING_ALPHABET.contains(&b))
     );
     assert!(shows(&h, "Expires in"));
-    assert!(has(&h, "https://capture.example.test"));
+    assert!(shows(&h, "https://capture.example.test"));
+    assert!(shows(
+        &h,
+        &format!("QR code for https://capture.example.test/#pair={code}")
+    ));
     // The phone pairs with the code shown.
     let body = json!({"code": code, "device_name": "Owner's phone"}).to_string();
     let (s, b) = call(

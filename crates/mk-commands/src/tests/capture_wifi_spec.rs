@@ -198,9 +198,11 @@ fn at72_change_address() {
         json!({"address": "192.168.1.31", "name": "moneykeep.home.arpa"}),
     );
     assert_eq!(v["warning"], text::CHANGE_WARNING);
-    assert!(text::CHANGE_WARNING.starts_with(
-        "Phones paired to the old address must send everything in their Outbox first."
-    ));
+    // mobile-capture.md revision 13 correction: the Outbox first, then the app again.
+    assert_eq!(
+        text::CHANGE_WARNING,
+        "Before you change it, send everything in the phone's Outbox. Afterwards install the new certificate, open the new address on the phone, install the app again and pair it."
+    );
     assert_eq!(v["stale_phones"], json!(["Old phone"]));
     assert_eq!(v["ca_created"], true);
     assert_eq!(v["host"], "moneykeep.home.arpa");

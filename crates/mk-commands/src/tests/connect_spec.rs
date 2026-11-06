@@ -943,6 +943,7 @@ fn connectivity_rev4_kind_hint_rules() {
         active: true,
         account_key: String::new(),
         remote: None,
+        dismissed: None,
     };
     use crate::connect::kind_hint;
     assert_eq!(kind_hint(&l("AMEX Gold"), ""), "credit-card");
@@ -993,4 +994,167 @@ fn connectivity_rev4_at19_attention_counts_rows_per_account() {
     };
     assert_eq!(of(&checking), Some(json!(2)));
     assert_eq!(of(&card), Some(json!(1)));
+}
+
+// ----- revision 5: SimpleFIN 90-day cap; informational notices; Dismiss ----------------
+
+#[test]
+fn connectivity_rev5_at20_start_date_clamped_to_90_days() {
+    let (mut f, id) = connected(V2);
+    // 200 days before 2026-10-01.
+    link(
+        &mut f,
+        &id,
+        "a1",
+        "Assets:Checking",
+        json!({"sync_from": "2026-03-15"}),
+    );
+    let out = sync(&mut f, true);
+    let (_, url, _) = f.fake.requests().last().unwrap().clone();
+    // 2026-10-01 − 90 days = 2026-07-03 00:00 UTC.
+    let earliest = OCT1 - 90 * 86_400;
+    assert!(url.contains(&format!("start-date={earliest}")), "{url}");
+    let notes = out["connections"][0]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "said once: {notes:?}");
+    assert!(notes[0].as_str().unwrap().contains("at most 90 days"));
+    // An explicit `from` is clamped too.
+    f.b.run(
+        "connect.sync",
+        json!({"connection": id, "now": true, "from": "2026-01-01"}),
+    );
+    let (_, url, _) = f.fake.requests().last().unwrap().clone();
+    assert!(url.contains(&format!("start-date={earliest}")), "{url}");
+    // Within 90 days: unchanged, no note.
+    let (mut g, gid) = connected(V2);
+    link_all(&mut g, &gid);
+    let out = sync(&mut g, true);
+    assert!(
+        out["connections"][0]["notes"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{out}"
+    );
+}
+
+#[test]
+fn connectivity_rev5_at21_capped_errlist_is_informational() {
+    let body = V2.replace(
+        r#""errlist": []"#,
+        r#""errlist": [{"code": "gen.range", "msg": "Requested date range exceeds limit of 90 days and was capped."}]"#,
+    );
+    let (mut f, id) = connected(&body);
+    link_all(&mut f, &id);
+    let out = sync(&mut f, true);
+    let r = &out["connections"][0];
+    assert_eq!(r["status"], "active", "{r}");
+    assert!(r["notes"].to_string().contains("was capped"), "{r}");
+    let c = f.b.run("connect.get", json!({"connection": id}));
+    assert_eq!(c["status"], "active");
+    assert!(c["last_error"].is_null());
+    let att = f.b.run("connect.attention", json!({}));
+    assert!(
+        !att.as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "connection"),
+        "{att}"
+    );
+    // A real general failure still flags the connection.
+    assert!(!crate::connect::informational(
+        "gen.auth",
+        "Authentication failed"
+    ));
+    assert!(!crate::connect::informational("con.auth", "limit reached"));
+}
+
+#[test]
+fn connectivity_rev5_at22_dismiss_hides_until_a_success_in_between() {
+    let failing = V2.replace(
+        r#""errlist": []"#,
+        r#""errlist": [{"code": "gen.auth", "msg": "Authentication failed"}]"#,
+    );
+    let (mut f, id) = connected(&failing);
+    link_all(&mut f, &id);
+    let conn_items = |f: &mut Feed| -> Vec<Value> {
+        f.b.run("connect.attention", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "connection")
+            .cloned()
+            .collect()
+    };
+    sync(&mut f, true);
+    let items = conn_items(&mut f);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["message"], "My bank: Authentication failed");
+    assert_eq!(items[0]["dismissible"], true);
+    // Batches to review are not dismissible.
+    let att = f.b.run("connect.attention", json!({}));
+    for i in att
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "batch")
+    {
+        assert!(i.get("dismissible").is_none(), "{i}");
+    }
+    let out = f.b.run("connect.dismiss", items[0]["dismiss"].clone());
+    assert_eq!(out["status"], "active");
+    assert!(conn_items(&mut f).is_empty());
+    let c = f.b.run("connect.get", json!({"connection": id}));
+    assert_eq!(
+        c["status"], "active",
+        "needs attention only from this message"
+    );
+    assert_eq!(c["notice_dismissed"], true);
+    // Undo restores it.
+    f.b.run("history.undo", json!({}));
+    assert_eq!(conn_items(&mut f).len(), 1);
+    f.b.run("history.redo", json!({}));
+    assert!(conn_items(&mut f).is_empty());
+    // The same failure again, no success in between: still hidden.
+    set_now(&mut f, OCT1 + 7200);
+    sync(&mut f, true);
+    assert!(conn_items(&mut f).is_empty());
+    // A success, then the failure again: shown.
+    f.fake.set_accounts(V2);
+    set_now(&mut f, OCT1 + 4 * 3600);
+    sync(&mut f, true);
+    assert!(conn_items(&mut f).is_empty());
+    f.fake.set_accounts(&failing);
+    set_now(&mut f, OCT1 + 6 * 3600);
+    sync(&mut f, true);
+    assert_eq!(conn_items(&mut f).len(), 1);
+    // A stale message is refused.
+    let e = f.b.try_run(
+        "connect.dismiss",
+        json!({"connection": id, "message": "Something else"}),
+    );
+    assert!(e.is_err());
+}
+
+#[test]
+fn connectivity_rev5_dismiss_an_account_notice() {
+    let body = V2.replace(
+        r#""errlist": []"#,
+        r#""errlist": [{"code": "con.auth", "msg": "Sign in again", "conn_id": "c1"}]"#,
+    );
+    let (mut f, id) = connected(&body);
+    link_all(&mut f, &id);
+    sync(&mut f, true);
+    let att = f.b.run("connect.attention", json!({}));
+    let items: Vec<&Value> = att
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "connection")
+        .collect();
+    assert!(!items.is_empty());
+    for i in &items {
+        assert!(i["dismiss"]["link"].is_string(), "{i}");
+        f.b.run("connect.dismiss", i["dismiss"].clone());
+    }
+    let att = f.b.run("connect.attention", json!({}));
+    assert!(!att.to_string().contains("Sign in again"), "{att}");
 }

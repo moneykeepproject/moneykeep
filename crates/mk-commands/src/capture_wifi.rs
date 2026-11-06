@@ -29,7 +29,7 @@ const MAX_JSON: usize = 256 * 1024;
 
 pub mod text {
     /// Change address: shown before anything is changed.
-    pub const CHANGE_WARNING: &str = "Phones paired to the old address must send everything in their Outbox first. After the change they must install the new certificate and pair again; anything still on them for the old address stays there.";
+    pub const CHANGE_WARNING: &str = "Before you change it, send everything in the phone's Outbox. Afterwards install the new certificate, open the new address on the phone, install the app again and pair it.";
     pub const PUBLIC_NETWORK: &str = "Windows treats this network as Public, so the firewall rule (Private and Domain networks only) does not let phones in. Change it: Settings > Network & internet > Wi-Fi (or Ethernet) > this network > Network profile type > Private network.";
     pub const NOT_WINDOWS_FIREWALL: &str = "On macOS: System Settings > Network > Firewall — if it is on, allow incoming connections for moneykeep-server. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {HTTPS} and {HTTP} from your home network, e.g. `sudo ufw allow from 192.168.0.0/16 to any port {HTTPS},{HTTP} proto tcp`.";
     pub const WHY_FIXED: &str = "A phone keeps the capture app, its pairing and its unsent expenses for one address. If the computer's address changes, the phone sees a different app and must be set up again. Give the computer a fixed address (a DHCP reservation in your router) before you start.";

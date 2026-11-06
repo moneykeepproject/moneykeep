@@ -540,6 +540,7 @@ pub(crate) fn describe_command(command: &str) -> String {
         "connect.enable" => "connection on",
         "connect.resume" => "connection finished",
         "connect.delete_credential" => "unused credential delete",
+        "connect.dismiss" => "notice dismissal",
         "processor.set" => "processor settings",
         "expense.create" => "new expense",
         "expense.update" => "expense edit",

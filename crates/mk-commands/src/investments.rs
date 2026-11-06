@@ -154,6 +154,7 @@ pub(crate) fn register(r: &mut Registry) {
         false,
         activity,
     );
+    crate::inv_kinds::register(r);
     crate::inv_reports::register(r);
 }
 
@@ -170,7 +171,7 @@ pub(crate) fn coded(code: &'static str, message: impl Into<String>) -> CommandEr
     }
 }
 
-fn lot_error(e: LotError, date: Date) -> CommandError {
+pub(crate) fn lot_error(e: LotError, date: Date) -> CommandError {
     match e {
         LotError::Insufficient { held } => coded(
             "insufficient_shares",
@@ -195,9 +196,10 @@ fn bad_doc(e: impl std::fmt::Display) -> CommandError {
 
 // ----- securities ------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SecurityKind {
+    #[default]
     Stock,
     Etf,
     MutualFund,
@@ -206,6 +208,12 @@ pub(crate) enum SecurityKind {
     /// Certificate of deposit: quantity is the face amount, price per 100 of face.
     Cd,
     Other,
+    /// An option contract (investments-options-bonds-crypto.md): quantity in
+    /// contracts, price per share of the underlying.
+    #[serde(rename = "option")]
+    OptionContract,
+    /// A digital asset: quantity in coins (up to 8 decimals), price per coin.
+    Crypto,
 }
 
 impl SecurityKind {
@@ -213,19 +221,31 @@ impl SecurityKind {
     pub(crate) fn per_hundred(self) -> bool {
         matches!(self, SecurityKind::Bond | SecurityKind::Cd)
     }
+
+    /// The kinds wash-sale flags leave out (investments-options-bonds-crypto.md).
+    pub(crate) fn outside_wash_sales(self) -> bool {
+        matches!(self, SecurityKind::OptionContract | SecurityKind::Crypto)
+    }
 }
 
-/// Market value of `q` units at `price`: round(q × price, 2), or ÷ 100 for kinds
-/// quoted per 100 of face.
+/// Market value of `q` units at `price` for a kind without its own terms:
+/// round(q × price, 2), ÷ 100 for kinds quoted per 100 of face, × 100 (the default
+/// multiplier) for options. [`Security::worth`] uses the security's own terms.
 pub(crate) fn value_of(kind: SecurityKind, q: Decimal, price: Decimal) -> CommandResult<Decimal> {
-    let gross = mul(q, price)?;
-    let gross = if kind.per_hundred() {
-        gross
-            .checked_div(Decimal::ONE_HUNDRED)
-            .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))?
-    } else {
-        gross
+    let (m, d) = match kind {
+        SecurityKind::OptionContract => (Decimal::ONE_HUNDRED, Decimal::ONE),
+        k if k.per_hundred() => (Decimal::ONE, Decimal::ONE_HUNDRED),
+        _ => (Decimal::ONE, Decimal::ONE),
     };
+    scaled(q, price, m, d)
+}
+
+/// round(q × price × m ÷ d, 2).
+pub(crate) fn scaled(q: Decimal, price: Decimal, m: Decimal, d: Decimal) -> CommandResult<Decimal> {
+    let gross = mul(mul(q, price)?, m)?;
+    let gross = gross
+        .checked_div(d)
+        .ok_or_else(|| CommandError::Rejected("arithmetic overflow".into()))?;
     Ok(round2(gross))
 }
 
@@ -276,6 +296,13 @@ pub(crate) struct Security {
     /// Wash group linking substantially identical securities.
     #[serde(default)]
     pub wash_group: Option<String>,
+    /// Kind `option`: the contract's terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<crate::inv_kinds::OptionTerms>,
+    /// Kind `bond` with face, coupon and maturity (bonds without terms keep the
+    /// import rule: quantity is the face amount, price per 100 of face).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<crate::inv_kinds::BondTerms>,
 }
 
 /// A symbol the security had until a change date.
@@ -307,8 +334,31 @@ impl Security {
 }
 
 impl Security {
+    /// (multiplier, divisor) from quantity × price to money: options × their
+    /// multiplier, bonds with terms × face per unit ÷ 100, CDs and bonds without terms
+    /// ÷ 100.
+    pub(crate) fn factor(&self) -> (Decimal, Decimal) {
+        if let Some(o) = &self.option {
+            return (o.multiplier, Decimal::ONE);
+        }
+        if let Some(b) = &self.bond {
+            return (b.face_per_unit, Decimal::ONE_HUNDRED);
+        }
+        match self.kind {
+            SecurityKind::OptionContract => (Decimal::ONE_HUNDRED, Decimal::ONE),
+            k if k.per_hundred() => (Decimal::ONE, Decimal::ONE_HUNDRED),
+            _ => (Decimal::ONE, Decimal::ONE),
+        }
+    }
+
+    /// Market value of `q` units at `price` (rounded to cents).
+    pub(crate) fn worth(&self, q: Decimal, price: Decimal) -> CommandResult<Decimal> {
+        let (m, d) = self.factor();
+        scaled(q, price, m, d)
+    }
+
     /// The method for a sale dated `date`.
-    fn method_on(&self, date: Date) -> BasisMethod {
+    pub(crate) fn method_on(&self, date: Date) -> BasisMethod {
         let mut m = self.basis_method;
         if let Some(first) = self.methods.first() {
             m = first.method;
@@ -335,6 +385,8 @@ impl Security {
             "figi": self.figi,
             "aliases": self.aliases.iter().map(|a| json!({"symbol": a.symbol, "name": a.name, "until": a.until})).collect::<Vec<_>>(),
             "wash_group": self.wash_group,
+            "option": self.option.as_ref().map(crate::inv_kinds::option_json),
+            "bond": self.bond.as_ref().map(crate::inv_kinds::bond_json),
         })
     }
 }
@@ -378,15 +430,46 @@ pub(crate) fn check_symbol(
     raw: &str,
     except: Option<&str>,
 ) -> CommandResult<String> {
+    check_symbol_for(ctx, raw, except, SecurityKind::Stock)
+}
+
+/// The symbol rule of a kind: options use the generated form (spaces allowed, up to
+/// 24 characters), crypto letters and digits up to 12, the others core's rule.
+pub(crate) fn check_symbol_for(
+    ctx: &Ctx<'_>,
+    raw: &str,
+    except: Option<&str>,
+    kind: SecurityKind,
+) -> CommandResult<String> {
     let symbol = raw.trim().to_ascii_uppercase();
-    let ok_len = (1..=12).contains(&symbol.chars().count());
-    let ok_chars = symbol
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    if !ok_len || !ok_chars {
-        return Err(invalid(format!(
-            "symbol {raw:?} must be 1-12 letters, digits, '.' or '-'"
-        )));
+    match kind {
+        SecurityKind::OptionContract => {
+            if !CommodityCode::is_option_form(&symbol) {
+                return Err(invalid(format!(
+                    "option symbol {raw:?} must look like \"AAPL 261218 C200\" (underlying, YYMMDD, C or P and the strike)"
+                )));
+            }
+        }
+        SecurityKind::Crypto => {
+            let ok = (1..=12).contains(&symbol.chars().count())
+                && symbol.chars().all(|c| c.is_ascii_alphanumeric());
+            if !ok {
+                return Err(invalid(format!(
+                    "crypto symbol {raw:?} must be 1-12 letters or digits"
+                )));
+            }
+        }
+        _ => {
+            let ok_len = (1..=12).contains(&symbol.chars().count());
+            let ok_chars = symbol
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+            if !ok_len || !ok_chars {
+                return Err(invalid(format!(
+                    "symbol {raw:?} must be 1-12 letters, digits, '.' or '-'"
+                )));
+            }
+        }
     }
     if is_iso_currency(&symbol) {
         return Err(invalid(format!(
@@ -433,20 +516,61 @@ fn check_cusip(c: Option<String>) -> CommandResult<Option<String>> {
     Ok(c)
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SecurityCreateArgs {
-    symbol: String,
-    name: String,
-    kind: SecurityKind,
+pub(crate) struct SecurityCreateArgs {
+    /// Options: generated from the terms (or the terms are read from it).
+    #[serde(default)]
+    pub symbol: String,
+    /// Options: generated when left out.
+    #[serde(default)]
+    pub name: String,
+    pub kind: SecurityKind,
     /// Pricing currency; the base currency (the default) in this version.
     #[serde(default)]
-    currency: Option<CommodityCode>,
+    pub currency: Option<CommodityCode>,
     /// fifo (default), average (mutual funds and ETFs) or specific.
     #[serde(default)]
-    basis_method: Option<BasisMethod>,
+    pub basis_method: Option<BasisMethod>,
     #[serde(default)]
-    cusip: Option<String>,
+    pub cusip: Option<String>,
+    /// Option: the underlying stock or ETF (symbol or id; created if missing).
+    #[serde(default)]
+    pub underlying: Option<String>,
+    /// Option: `call` or `put`.
+    #[serde(default)]
+    pub right: Option<crate::inv_kinds::Right>,
+    /// Option: the strike price (up to 4 decimals).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub strike: Option<Decimal>,
+    /// Option: the expiration date.
+    #[serde(default)]
+    pub expiration: Option<Date>,
+    /// Option: shares per contract (default 100).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub multiplier: Option<Decimal>,
+    /// Bond: face value of one unit (default 1,000).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub face_per_unit: Option<Decimal>,
+    /// Bond: coupon rate in percent (0 for zero-coupon).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub coupon_rate: Option<Decimal>,
+    /// Bond: coupons per year: 1, 2 (default), 4 or 12.
+    #[serde(default)]
+    pub payments_per_year: Option<u32>,
+    /// Bond: the maturity date (a bond given one gets face, coupon and maturity).
+    #[serde(default)]
+    pub maturity: Option<Date>,
+    /// Bond: the first coupon date (default derived back from maturity).
+    #[serde(default)]
+    pub first_payment: Option<Date>,
+    /// Bond: `taxable` (default), `municipal` or `treasury`.
+    #[serde(default)]
+    pub tax: Option<crate::inv_kinds::BondTax>,
 }
 
 pub(crate) fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
@@ -471,6 +595,7 @@ pub(crate) fn create_security(
             currency: None,
             basis_method: method,
             cusip,
+            ..SecurityCreateArgs::default()
         },
     )?;
     let id = v
@@ -481,8 +606,19 @@ pub(crate) fn create_security(
     find_security(ctx, &id)
 }
 
-fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value> {
-    let symbol = check_symbol(ctx, &a.symbol, None)?;
+/// Create a security from full arguments (options and bonds with their terms).
+pub(crate) fn create_security_with(
+    ctx: &Ctx<'_>,
+    a: SecurityCreateArgs,
+) -> CommandResult<Security> {
+    let v = security_create(ctx, a)?;
+    find_security(ctx, v.get("id").and_then(Value::as_str).unwrap_or_default())
+}
+
+fn security_create(ctx: &Ctx<'_>, mut a: SecurityCreateArgs) -> CommandResult<Value> {
+    // Options and bonds: terms (the option's symbol and name are generated).
+    let (option, bond) = crate::inv_kinds::terms_for_create(ctx, &mut a)?;
+    let symbol = check_symbol_for(ctx, &a.symbol, None, a.kind)?;
     let base = base_currency(ctx)?;
     if symbol == base {
         return Err(invalid("the symbol must differ from the base currency"));
@@ -511,6 +647,8 @@ fn security_create(ctx: &Ctx<'_>, a: SecurityCreateArgs) -> CommandResult<Value>
         created_at: now_rfc3339()?,
         aliases: Vec::new(),
         wash_group: None,
+        option,
+        bond,
     };
     save_security(ctx, &s)?;
     Ok(s.json())
@@ -552,7 +690,7 @@ fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value>
     let old = find_security(ctx, &a.security)?;
     let mut s = old.clone();
     if let Some(sym) = a.symbol {
-        let sym = check_symbol(ctx, &sym, Some(&s.id))?;
+        let sym = check_symbol_for(ctx, &sym, Some(&s.id), s.kind)?;
         if sym != s.symbol && security_used(ctx, &s)? {
             return Err(CommandError::Rejected(
                 "the symbol cannot change after the security has been used".into(),
@@ -564,6 +702,16 @@ fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value>
         s.name = check_name(&n)?;
     }
     if let Some(k) = a.kind {
+        if (k == SecurityKind::OptionContract) != (s.kind == SecurityKind::OptionContract)
+            || (k == SecurityKind::Crypto) != (s.kind == SecurityKind::Crypto)
+        {
+            return Err(invalid(
+                "a security cannot change to or from an option or crypto; create a new one",
+            ));
+        }
+        if k != SecurityKind::Bond {
+            s.bond = None;
+        }
         s.kind = k;
     }
     if let Some(m) = a.basis_method
@@ -948,6 +1096,32 @@ pub(crate) enum Action {
     Spinoff,
     /// A fractional quantity sold for cash, FIFO.
     CashInLieu,
+    // investments-options-bonds-crypto.md
+    /// Buy to open (closes short lots first).
+    OptionBuy,
+    /// Sell to close.
+    OptionSell,
+    /// Sell to open (a short position).
+    OptionWrite,
+    /// Buy to close a short position.
+    OptionCover,
+    OptionExpire,
+    /// A long option exercised: shares of the underlying bought (call) or sold (put).
+    OptionExercise,
+    /// A short option assigned: shares sold (call) or bought (put).
+    OptionAssigned,
+    BondBuy,
+    BondSell,
+    BondInterest,
+    BondRedeem,
+    /// A fee paid in coin: a disposal at market value.
+    CryptoFee,
+    /// One coin for another in the same account.
+    CryptoSwap,
+    /// Staking or other rewards: income and a lot at market value.
+    CryptoReward,
+    /// Lots moved between two investment accounts with their dates and basis.
+    TransferLots,
 }
 
 impl Action {
@@ -966,7 +1140,45 @@ impl Action {
             Action::Merger => "Merger",
             Action::Spinoff => "Spin-off",
             Action::CashInLieu => "Cash in lieu",
+            Action::OptionBuy => "Buy to open",
+            Action::OptionSell => "Sell to close",
+            Action::OptionWrite => "Sell to open",
+            Action::OptionCover => "Buy to close",
+            Action::OptionExpire => "Option expired",
+            Action::OptionExercise => "Option exercised",
+            Action::OptionAssigned => "Option assigned",
+            Action::BondBuy => "Buy bond",
+            Action::BondSell => "Sell bond",
+            Action::BondInterest => "Bond interest",
+            Action::BondRedeem => "Bond redeemed",
+            Action::CryptoFee => "Fee paid in coin",
+            Action::CryptoSwap => "Swap",
+            Action::CryptoReward => "Reward",
+            Action::TransferLots => "Transfer lots",
         }
+    }
+
+    /// The actions of investments-options-bonds-crypto.md (posted and replayed by
+    /// `inv_kinds`).
+    pub(crate) fn is_extra(self) -> bool {
+        matches!(
+            self,
+            Action::OptionBuy
+                | Action::OptionSell
+                | Action::OptionWrite
+                | Action::OptionCover
+                | Action::OptionExpire
+                | Action::OptionExercise
+                | Action::OptionAssigned
+                | Action::BondBuy
+                | Action::BondSell
+                | Action::BondInterest
+                | Action::BondRedeem
+                | Action::CryptoFee
+                | Action::CryptoSwap
+                | Action::CryptoReward
+                | Action::TransferLots
+        )
     }
 }
 
@@ -1055,6 +1267,52 @@ pub(crate) struct ActionArgs {
     pub ratio_old: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo: Option<String>,
+    // investments-options-bonds-crypto.md
+    /// Bonds: units (of the bond's face per unit); the same as `quantity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub units: Option<Decimal>,
+    /// Bond buy (paid) or sale (received): accrued interest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub accrued_interest: Option<Decimal>,
+    /// Crypto swap: the coin given (as `security`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub from_quantity: Option<Decimal>,
+    /// Crypto swap: the coin received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub to_quantity: Option<Decimal>,
+    /// Crypto fee, swap, reward: market value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub value: Option<Decimal>,
+    /// Crypto swap: a fee paid in cash (added to the basis of what was received).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub fee: Option<Decimal>,
+    /// Transfer of lots: a network fee in coin and its market value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub fee_quantity: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub fee_value: Option<Decimal>,
+    /// Transfer of lots: the investment account receiving them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_account: Option<String>,
+    /// Exercise of a put / assignment of a call: lots of the underlying to sell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlying_lots: Option<Vec<LotArg>>,
+    /// Shares in (opening holdings): a written option, recorded as short lots whose
+    /// basis is the premium received.
+    #[serde(default, skip_serializing_if = "mk_core::ledger::is_false")]
+    pub short: bool,
 }
 
 /// The stored metadata of one investment transaction (`inv_txn` document).
@@ -1093,6 +1351,9 @@ pub(crate) struct InvMeta {
     /// Mergers and spin-offs: the terms.
     #[serde(default)]
     pub corp: Option<CorpTerms>,
+    /// Options, bonds and crypto: what their replay needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<crate::inv_kinds::Extra>,
 }
 
 /// The terms of a merger or spin-off.
@@ -1319,7 +1580,7 @@ pub(crate) fn other_account(
 
 // ----- actions: posting ------------------------------------------------------------
 
-fn need<T: Copy>(v: Option<T>, what: &str) -> CommandResult<T> {
+pub(crate) fn need<T: Copy>(v: Option<T>, what: &str) -> CommandResult<T> {
     v.ok_or_else(|| invalid(format!("give {what}")))
 }
 
@@ -1330,14 +1591,14 @@ pub(crate) fn positive(v: Decimal, what: &str) -> CommandResult<Decimal> {
     Ok(v)
 }
 
-fn money_amount(v: Decimal, what: &str) -> CommandResult<Decimal> {
+pub(crate) fn money_amount(v: Decimal, what: &str) -> CommandResult<Decimal> {
     if mk_core::currency::decimal_places(v) > 2 {
         return Err(invalid(format!("{what} has more than 2 decimal places")));
     }
     Ok(v)
 }
 
-fn quantity_arg(v: Option<Decimal>) -> CommandResult<Decimal> {
+pub(crate) fn quantity_arg(v: Option<Decimal>) -> CommandResult<Decimal> {
     let q = positive(need(v, "a quantity")?, "the quantity")?;
     if mk_core::currency::decimal_places(q) > lots::QUANTITY_DP {
         return Err(invalid("a quantity has at most 9 decimal places"));
@@ -1385,16 +1646,16 @@ pub(crate) fn minus(a: Decimal, b: Decimal) -> CommandResult<Decimal> {
 }
 
 /// What a posting needs: the transaction's splits, payee and memo, and the metadata.
-struct Posting {
-    splits: Vec<Split>,
-    payee: Option<String>,
-    memo: Option<String>,
-    meta: InvMeta,
+pub(crate) struct Posting {
+    pub splits: Vec<Split>,
+    pub payee: Option<String>,
+    pub memo: Option<String>,
+    pub meta: InvMeta,
     /// Security accounts whose lots must be replayed.
-    replay: Vec<AccountId>,
+    pub replay: Vec<AccountId>,
 }
 
-fn describe(
+pub(crate) fn describe(
     action: Action,
     symbol: Option<&str>,
     q: Option<Decimal>,
@@ -1425,11 +1686,15 @@ fn build_posting(
     if commission.is_sign_negative() {
         return Err(invalid("the commission cannot be negative"));
     }
-    let sec = match (&a.security, action) {
+    let sec = match (a.security.as_ref().or(a.from.as_ref()), action) {
         (Some(s), _) => Some(find_security(ctx, s)?),
         (None, Action::Interest | Action::Fee) => None,
         (None, _) => return Err(invalid("give the security")),
     };
+    // Options in whole contracts, bonds in whole units, crypto up to 8 decimals.
+    if let (Some(s), Some(q)) = (&sec, a.quantity.or(a.units)) {
+        crate::inv_kinds::check_quantity(s, q)?;
+    }
     let symbol = sec.as_ref().map(|s| s.symbol.clone());
     let mut meta = InvMeta {
         txn: id,
@@ -1453,6 +1718,7 @@ fn build_posting(
         security2: None,
         sec_account2: None,
         corp: None,
+        extra: None,
     };
     let mut splits = Vec::new();
     let mut replay = Vec::new();
@@ -1511,6 +1777,10 @@ fn build_posting(
     }
     let broker = brokerage(&chart, a.account.as_deref())?.id;
     meta.account = Some(broker);
+    if action.is_extra() {
+        let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
+        return crate::inv_kinds::build(ctx, &mut chart, action, a, meta, s, broker, commission);
+    }
     let sec_acc = match &symbol {
         Some(sym) => Some(ensure_sec_account(ctx, &mut chart, broker, sym)?),
         None => None,
@@ -1527,8 +1797,11 @@ fn build_posting(
                 Some(amt) => money_amount(positive(amt, "the amount")?, "the amount")?,
                 None => {
                     let p = positive(need(a.price, "a price")?, "the price")?;
-                    let kind = sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind);
-                    plus(value_of(kind, q, p)?, commission)?
+                    let v = match &sec {
+                        Some(s) => s.worth(q, p)?,
+                        None => value_of(SecurityKind::Stock, q, p)?,
+                    };
+                    plus(v, commission)?
                 }
             };
             meta.quantity = Some(q);
@@ -1542,8 +1815,11 @@ fn build_posting(
                 Some(amt) => money_amount(amt, "the amount")?,
                 None => {
                     let p = positive(need(a.price, "a price")?, "the price")?;
-                    let kind = sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind);
-                    minus(value_of(kind, q, p)?, commission)?
+                    let v = match &sec {
+                        Some(s) => s.worth(q, p)?,
+                        None => value_of(SecurityKind::Stock, q, p)?,
+                    };
+                    minus(v, commission)?
                 }
             };
             let s = sec.as_ref().ok_or_else(|| invalid("give the security"))?;
@@ -1596,11 +1872,10 @@ fn build_posting(
                 let q = quantity_arg(a.quantity)?;
                 let amt = match (a.amount, a.price) {
                     (Some(amt), _) => money_amount(positive(amt, "the amount")?, "the amount")?,
-                    (None, Some(p)) => value_of(
-                        sec.as_ref().map_or(SecurityKind::Stock, |s| s.kind),
-                        q,
-                        positive(p, "the price")?,
-                    )?,
+                    (None, Some(p)) => match &sec {
+                        Some(s) => s.worth(q, positive(p, "the price")?)?,
+                        None => value_of(SecurityKind::Stock, q, positive(p, "the price")?)?,
+                    },
                     (None, None) => return Err(invalid("give the amount or the price")),
                 };
                 if meta.price.is_none() {
@@ -1678,8 +1953,24 @@ fn build_posting(
             meta.quantity = Some(q);
             meta.amount = Some(sum_b);
             meta.other_account = Some(ob);
-            splits.push(split_of(sec_acc_or()?, sum_b, q));
-            splits.push(cash_split(ob, neg(sum_b)));
+            if a.short {
+                // A written option held at the start: short lots, premium as basis.
+                if sec
+                    .as_ref()
+                    .is_none_or(|s| s.kind != SecurityKind::OptionContract)
+                {
+                    return Err(invalid("only options can be held short"));
+                }
+                meta.extra = Some(crate::inv_kinds::Extra {
+                    short: true,
+                    ..Default::default()
+                });
+                splits.push(split_of(sec_acc_or()?, neg(sum_b), neg(q)));
+                splits.push(cash_split(ob, sum_b));
+            } else {
+                splits.push(split_of(sec_acc_or()?, sum_b, q));
+                splits.push(cash_split(ob, neg(sum_b)));
+            }
         }
         Action::SharesOut => {
             let q = quantity_arg(a.quantity)?;
@@ -1714,6 +2005,7 @@ fn build_posting(
                 "mergers and spin-offs are recorded with inv.merger and inv.spinoff",
             ));
         }
+        _ => return Err(invalid("this action is recorded with its own command")),
     }
     let payee = symbol.clone().or_else(|| Some(action.label().to_owned()));
     let memo = a.memo.clone().filter(|m| !m.trim().is_empty()).or_else(|| {
@@ -1898,6 +2190,20 @@ pub(crate) fn respond(ctx: &Ctx<'_>, id: TransactionId) -> CommandResult<Value> 
         let r = replay(ctx, acc, None)?;
         if let Some(d) = r.disposals.iter().find(|d| d.txn == id) {
             o.insert("disposal".into(), disposal_json(ctx, &d.disposal, &chart)?);
+        }
+    }
+    // Options, bonds and crypto: the disposal (in either security account) and the
+    // realised gain.
+    if let (Some(m), Some(o)) = (&meta, out.as_object_mut())
+        && m.action.is_extra()
+    {
+        for acc in m.sec_account.into_iter().chain(m.sec_account2) {
+            let r = replay(ctx, acc, None)?;
+            let found: Vec<&Found> = r.disposals.iter().filter(|d| d.txn == id).collect();
+            if let Some(d) = crate::inv_kinds::merged(&found) {
+                o.insert("disposal".into(), disposal_json(ctx, &d, &chart)?);
+                break;
+            }
         }
     }
     Ok(out)
@@ -2193,10 +2499,21 @@ pub(crate) struct Replay {
     pub corporate: Vec<(TransactionId, CorpFigures)>,
     /// Returns of capital: transaction → basis taken (excess gains are disposals).
     pub roc: Vec<(TransactionId, Decimal)>,
+    /// Short lots of a written option (basis = premium received).
+    pub short: LotState,
+    /// Options, bonds and crypto: the posted figures of this account's split (and the
+    /// realised gain, when the transaction has one) as the replay worked them out.
+    pub fixes: Vec<(TransactionId, crate::inv_kinds::Fix)>,
+    /// Lot portions handed to the transaction's other security account (exercise,
+    /// assignment, transfer of lots).
+    pub handoff: Vec<(TransactionId, Vec<lots::Portion>)>,
 }
 
 /// The investment transactions touching a security account, in register order.
-fn events_of(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<(Transaction, InvMeta)>> {
+pub(crate) fn events_of(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+) -> CommandResult<Vec<(Transaction, InvMeta)>> {
     let chart = Chart::load(ctx)?;
     let acc = chart
         .get(account)
@@ -2228,14 +2545,14 @@ fn events_of(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<(Transactio
     Ok(out)
 }
 
-fn value_in(t: &Transaction, account: AccountId) -> Decimal {
+pub(crate) fn value_in(t: &Transaction, account: AccountId) -> Decimal {
     t.splits
         .iter()
         .filter(|s| s.account == account)
         .fold(Decimal::ZERO, |a, s| a.checked_add(s.value).unwrap_or(a))
 }
 
-fn selections(m: &InvMeta) -> Option<Vec<Selection>> {
+pub(crate) fn selections(m: &InvMeta) -> Option<Vec<Selection>> {
     let lots = m.lots.as_ref()?;
     if lots.is_empty() {
         return None;
@@ -2432,6 +2749,9 @@ pub(crate) fn replay_to(
                     r.corporate.push((t.id, spinoff_figures(&m, &moved)?));
                 }
             }
+            x if x.is_extra() || crate::inv_kinds::is_short_in(&m) => {
+                crate::inv_kinds::replay_event(ctx, &mut r, account, &t, &m)?;
+            }
             _ => {
                 let ev = match m.action {
                     Action::Buy | Action::Reinvest => vec![Event::Acquire {
@@ -2540,7 +2860,7 @@ pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
         ctx.save_txn(Some(old), &new)
     };
     for f in &r.disposals {
-        if matches!(f.action, Action::Merger | Action::ReturnOfCapital) {
+        if matches!(f.action, Action::Merger | Action::ReturnOfCapital) || f.action.is_extra() {
             continue;
         }
         let Some(m) = metas.get(&f.txn) else { continue };
@@ -2656,6 +2976,68 @@ pub(crate) fn sync(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<()> {
         mk_ledger::sort_splits(&mut new.splits);
         rewrite(&old, new)?;
     }
+    // Options, bonds and crypto: this account's split and the realised gain.
+    for (txn, fix) in &r.fixes {
+        let Some(m) = metas.get(txn) else { continue };
+        let Some(old) = ctx.tx.transaction(*txn)? else {
+            continue;
+        };
+        // A hand-over between two security accounts (exercise, assignment, transfer
+        // of lots) changes both sides at once, so the transaction stays balanced.
+        let mut all = vec![(account, fix.clone())];
+        let other = if m.sec_account == Some(account) {
+            m.sec_account2
+        } else {
+            m.sec_account
+        };
+        if crate::inv_kinds::hands_over(m.action)
+            && let Some(o) = other.filter(|o| *o != account)
+        {
+            let ro = replay(ctx, o, None)?;
+            all.extend(
+                ro.fixes
+                    .iter()
+                    .filter(|(id, _)| id == txn)
+                    .map(|(_, f)| (o, f.clone())),
+            );
+        }
+        let mut new = old.clone();
+        for (acc, f) in &all {
+            for sp in new.splits.iter_mut().filter(|sp| sp.account == *acc) {
+                sp.value = canonical_amount(f.value, 2);
+            }
+        }
+        let gain = all.iter().find_map(|(_, f)| f.gain);
+        if let (Some(g), Some(gain)) = (m.other_account, gain) {
+            let v = canonical_amount(neg(gain), 2);
+            if v.is_zero() {
+                if new.splits.len() > 2 {
+                    new.splits.retain(|sp| sp.account != g);
+                } else if let Some(sp) = new.splits.iter_mut().find(|sp| sp.account == g) {
+                    sp.value = v;
+                    sp.quantity = v;
+                }
+            } else {
+                match new.splits.iter_mut().find(|sp| sp.account == g) {
+                    Some(sp) => {
+                        sp.value = v;
+                        sp.quantity = v;
+                    }
+                    None => new.splits.push(cash_split(g, v)),
+                }
+            }
+        }
+        mk_ledger::sort_splits(&mut new.splits);
+        rewrite(&old, new)?;
+    }
+    for (txn, _) in &r.handoff {
+        if let Some(m) = metas.get(txn)
+            && m.sec_account == Some(account)
+            && let Some(n) = m.sec_account2
+        {
+            downstream.push(n);
+        }
+    }
     downstream.sort();
     downstream.dedup();
     for n in downstream {
@@ -2770,6 +3152,8 @@ pub(crate) fn valuations(
     let mut prices: HashMap<String, BTreeMap<Date, Decimal>> = HashMap::new();
     let kinds: HashMap<String, SecurityKind> =
         secs.iter().map(|s| (s.symbol.clone(), s.kind)).collect();
+    let by_symbol: HashMap<String, &Security> =
+        secs.iter().map(|s| (s.symbol.clone(), s)).collect();
     let mut out = HashMap::new();
     for (id, (q, b)) in qty {
         let Some(acc) = chart.get(id) else { continue };
@@ -2787,9 +3171,13 @@ pub(crate) fn valuations(
         };
         let kind = kinds.get(&sym).copied().unwrap_or(SecurityKind::Stock);
         let at_face = price.is_none() && kind == SecurityKind::Cd;
+        let worth = |p: Decimal| match by_symbol.get(&sym) {
+            Some(s) => s.worth(q, p),
+            None => value_of(kind, q, p),
+        };
         let value = match price {
-            Some((_, p)) => value_of(kind, q, p)?,
-            None if at_face => value_of(kind, q, Decimal::ONE_HUNDRED)?,
+            Some((_, p)) => worth(p)?,
+            None if at_face => worth(Decimal::ONE_HUNDRED)?,
             None => b,
         };
         out.insert(

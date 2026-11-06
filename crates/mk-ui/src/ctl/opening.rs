@@ -26,13 +26,16 @@ const NOTHING: &str =
     "Nothing to work back from — your opening balance is simply your balance today.";
 const OTHER_SIDE: &str = "Opening Balances is where the starting money comes from.";
 
-/// The kinds a security not in the book yet can be created as (options, bonds and
-/// crypto go in as Other for now).
-const SEC_KINDS: [(&str, &str); 5] = [
+/// The kinds a security not in the book yet can be created as
+/// (investments-options-bonds-crypto.md: options, bonds and crypto too).
+const SEC_KINDS: [(&str, &str); 8] = [
     ("stock", "Stock"),
     ("etf", "ETF"),
     ("mutual_fund", "Mutual fund"),
     ("money_market", "Money market"),
+    ("option", "Option"),
+    ("bond", "Bond"),
+    ("crypto", "Crypto"),
     ("other", "Other"),
 ];
 
@@ -102,6 +105,9 @@ pub(crate) struct Holding {
     pub acquired: String,
     pub price: String,
     pub kind: usize,
+    /// A new bond: maturity and coupon rate.
+    pub maturity: String,
+    pub coupon: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -856,6 +862,16 @@ fn holding_arg(h: &Holding) -> Option<Value> {
     }
     if let Some(k) = SEC_KINDS.get(h.kind) {
         set(&mut v, "kind", json!(k.0));
+        if k.0 == "bond" && !h.maturity.trim().is_empty() {
+            set(
+                &mut v,
+                "maturity",
+                json!(fmt::date_arg_lenient(&h.maturity)),
+            );
+            if let Some(c) = amount(&h.coupon) {
+                set(&mut v, "coupon_rate", json!(c));
+            }
+        }
     }
     if let Some(p) = amount(&h.price) {
         set(&mut v, "price", json!(p));
@@ -1268,6 +1284,16 @@ fn holdings_step(
                     ui.width(160);
                     ui.combo("Security kind", &mut h.kind, &labels);
                 });
+                if SEC_KINDS.get(h.kind).is_some_and(|k| k.0 == "bond") {
+                    ui.row(|ui| {
+                        ui.secondary("Matures");
+                        ui.width(130);
+                        super::register::date_field(ui, "Bond maturity", &mut h.maturity);
+                        ui.secondary("Coupon %");
+                        ui.width(80);
+                        ui.field("Bond coupon", &mut h.coupon);
+                    });
+                }
             }
             if let Some(problem) = plan.at("problem").as_str() {
                 ui.error_text(problem);
@@ -1316,7 +1342,7 @@ fn holdings_step(
             }
         });
     }
-    ui.secondary("Options, bonds and crypto can be entered with kind Other for now.");
+    ui.secondary("Options: type the symbol like AAPL 261218 C200 and the contracts (a minus sign for contracts you wrote). Bonds: the number of bonds and the price in percent of face. Crypto: up to 8 decimals.");
 }
 
 fn basis_form(ui: &mut Ui, d: &mut InvWizard, p: &Value) {

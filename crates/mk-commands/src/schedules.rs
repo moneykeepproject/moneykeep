@@ -136,6 +136,11 @@ pub(crate) struct Schedule {
     #[serde(default)]
     pub status: Status,
     pub created_at: String,
+    /// An investment action entered instead of a plain transaction
+    /// (investments-options-bonds-crypto.md coupon reminders): `{action, account,
+    /// security}`; the amount comes from the template (or the entered splits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub investment: Option<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +489,35 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         remind_days: a.remind_days,
         status: a.status,
         created_at: now_rfc3339()?,
+        investment: None,
+    };
+    check(ctx, &mut s)?;
+    save(ctx, &s)?;
+    schedule_json(ctx, &Chart::load(ctx)?, &s)
+}
+
+/// Create a schedule (arguments as `schedule.create`) that enters an investment
+/// action (coupon reminders of a bond).
+pub(crate) fn create_investment(
+    ctx: &Ctx<'_>,
+    args: Value,
+    investment: Value,
+) -> CommandResult<Value> {
+    let a: CreateArgs = crate::parse_args(args)?;
+    let mut s = Schedule {
+        id: format!("sch_{}", mk_core::Id::<()>::new()),
+        name: a.name.unwrap_or_default(),
+        template: a.template,
+        recurrence: a.recurrence,
+        start: a.start,
+        end: a.end,
+        weekend: a.weekend,
+        amount_kind: a.amount_kind,
+        auto_enter: a.auto_enter,
+        remind_days: a.remind_days,
+        status: a.status,
+        created_at: now_rfc3339()?,
+        investment: Some(investment),
     };
     check(ctx, &mut s)?;
     save(ctx, &s)?;
@@ -917,17 +951,34 @@ fn enter_one(ctx: &Ctx<'_>, s: &Schedule, a: EnterArgs) -> CommandResult<Value> 
     let nominal = pick(s, &handled, a.date)?;
     let due = due_date(nominal, s.weekend);
     let pick_text = |o: Option<String>, t: &Option<String>| o.or_else(|| t.clone());
-    let t = create_txn(
-        ctx,
-        TxnInput {
-            date: a.entry_date.unwrap_or(due),
-            currency: s.template.currency.clone(),
-            payee: pick_text(a.payee, &s.template.payee),
-            number: pick_text(a.number, &s.template.number),
-            memo: pick_text(a.memo, &s.template.memo),
-            splits: a.splits.unwrap_or_else(|| s.template.splits.clone()),
-        },
-    )?;
+    let t = if let Some(inv) = &s.investment {
+        // The amount: the template's (or the entered splits') positive split.
+        let splits = a.splits.unwrap_or_else(|| s.template.splits.clone());
+        let amount = splits
+            .iter()
+            .map(|x| x.value)
+            .find(|v| v.is_sign_positive() && !v.is_zero())
+            .unwrap_or_default();
+        crate::inv_kinds::enter_scheduled(
+            ctx,
+            inv,
+            a.entry_date.unwrap_or(due),
+            amount,
+            pick_text(a.memo, &s.template.memo),
+        )?
+    } else {
+        create_txn(
+            ctx,
+            TxnInput {
+                date: a.entry_date.unwrap_or(due),
+                currency: s.template.currency.clone(),
+                payee: pick_text(a.payee, &s.template.payee),
+                number: pick_text(a.number, &s.template.number),
+                memo: pick_text(a.memo, &s.template.memo),
+                splits: a.splits.unwrap_or_else(|| s.template.splits.clone()),
+            },
+        )?
+    };
     save_occurrence(
         ctx,
         &Occurrence {
@@ -1180,6 +1231,7 @@ fn preview(_ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         remind_days: 0,
         status: Status::Active,
         created_at: String::new(),
+        investment: None,
     };
     let none = BTreeMap::new();
     let next: Vec<Value> = pending(&s, &none, None)

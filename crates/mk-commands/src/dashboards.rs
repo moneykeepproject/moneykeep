@@ -2058,6 +2058,12 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
             json!({"screen": "opening"}),
         ));
     }
+    // investments-options-bonds-crypto.md: expired options and matured bonds.
+    if crate::investments::is_enabled(ctx)? {
+        for (label, target) in crate::inv_kinds::attention(ctx, today)? {
+            items.push(item(label, target));
+        }
+    }
     // Scheduled transactions: overdue, and due in the next 7 days.
     let up = call(
         ctx,

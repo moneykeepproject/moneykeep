@@ -1481,13 +1481,27 @@ pub(crate) struct HoldingArg {
     /// For a security not in the book yet.
     #[serde(default)]
     pub name: Option<String>,
-    /// For a security not in the book yet: stock, etf, mutual_fund, money_market or
-    /// other (options, bonds and crypto go in as other for now).
+    /// For a security not in the book yet: stock, etf, mutual_fund, money_market,
+    /// option (the symbol gives its terms, e.g. "AAPL 261218 C200"), bond, crypto or
+    /// other.
     #[serde(default)]
     pub kind: Option<SecurityKind>,
-    /// Shares today (on the balance's as-of date), as the broker shows them.
+    /// Shares today (on the balance's as-of date), as the broker shows them: options
+    /// in contracts (negative when written), bonds in units, crypto up to 8 decimals.
     #[schemars(schema_with = "mk_core::schema::decimal_string")]
     pub shares: Decimal,
+    /// A new bond: its maturity date (with it the bond gets face, coupon and
+    /// maturity; units are of `face_per_unit`, prices in percent of face).
+    #[serde(default)]
+    pub maturity: Option<Date>,
+    /// A new bond: the coupon rate in percent.
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub coupon_rate: Option<Decimal>,
+    /// A new bond: the face of one unit (default 1,000).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub face_per_unit: Option<Decimal>,
     /// Absent: not chosen yet.
     #[serde(default)]
     pub basis: Option<BasisArg>,
@@ -1531,6 +1545,8 @@ pub(crate) struct InvArgs {
 /// One holding worked out.
 #[derive(Debug, Clone)]
 struct HoldingPlan {
+    /// A written option (short lots; `on_start` is the number of contracts).
+    short: bool,
     symbol: String,
     name: String,
     security: Option<String>,
@@ -1769,7 +1785,24 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
         let kind = sec.map_or(h.kind.unwrap_or(SecurityKind::Stock), |s| s.kind);
         let sa = sec.and_then(|s| sec_account_of(&chart, b.id, &s.symbol));
         seen.extend(sa);
-        let on_start = shares_on(ctx, sa, h.shares, d, as_of)?;
+        // investments-options-bonds-crypto.md: written options are negative.
+        let signed = shares_on(ctx, sa, h.shares, d, as_of)?;
+        let short = kind == SecurityKind::OptionContract && signed < Decimal::ZERO;
+        let on_start = if short { signed.abs() } else { signed };
+        let worth = |q: Decimal, p: Decimal| -> CommandResult<Decimal> {
+            match sec {
+                Some(s) => s.worth(q, p),
+                None if kind == SecurityKind::Bond && h.maturity.is_some() => {
+                    crate::investments::scaled(
+                        q,
+                        p,
+                        h.face_per_unit.unwrap_or(Decimal::ONE_THOUSAND),
+                        Decimal::ONE_HUNDRED,
+                    )
+                }
+                None => value_of(kind, q, p),
+            }
+        };
         let price_start = match sec {
             Some(s) => latest_price(ctx, &s.id, d)?,
             None => None,
@@ -1781,17 +1814,13 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
         }
         .or(price_start);
         let stale = price_as_of.is_some_and(|(pd, _)| pd.days_until(as_of) > STALE_DAYS);
-        let value = price_as_of
-            .map(|(_, p)| value_of(kind, h.shares, p))
-            .transpose()?;
+        let value = price_as_of.map(|(_, p)| worth(h.shares, p)).transpose()?;
         if let (Some(v), Some(t)) = (value, total) {
             total = Some(plus(t, v)?);
         } else {
             total = None;
         }
-        let market = price_start
-            .map(|(_, p)| value_of(kind, on_start, p))
-            .transpose()?;
+        let market = price_start.map(|(_, p)| worth(on_start, p)).transpose()?;
         let (lots, level, problem) = if on_start <= Decimal::ZERO {
             (
                 None,
@@ -1819,6 +1848,7 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
             .find(|(_, m)| sa.is_some() && m.sec_account == sa)
             .cloned();
         rows.push(HoldingPlan {
+            short,
             name: sec.map_or_else(
                 || h.name.clone().unwrap_or_else(|| symbol.clone()),
                 |s| s.name.clone(),
@@ -1877,7 +1907,7 @@ fn inv_plan_json(ctx: &Ctx<'_>, a: &InvArgs, p: &InvPlan) -> CommandResult<Value
         .map(|h| {
             json!({
                 "symbol": h.symbol, "name": h.name, "security": h.security,
-                "known": h.security.is_some(), "kind": h.kind,
+                "known": h.security.is_some(), "kind": h.kind, "short": h.short,
                 "today": h.today.normalize().to_string(),
                 "on_start": h.on_start.normalize().to_string(),
                 "differs": h.today.normalize() != h.on_start.normalize(),
@@ -2021,14 +2051,30 @@ fn inv_apply_cmd(ctx: &Ctx<'_>, a: InvArgs) -> CommandResult<Value> {
     }
     for h in unknown {
         let symbol = h.symbol.trim().to_uppercase();
-        let name = h.name.clone().unwrap_or_else(|| symbol.clone());
-        crate::investments::create_security(
+        let kind = h.kind.unwrap_or(SecurityKind::Stock);
+        let name = h
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| {
+                if kind == SecurityKind::OptionContract {
+                    String::new()
+                } else {
+                    symbol.clone()
+                }
+            });
+        let bond = kind == SecurityKind::Bond && h.maturity.is_some();
+        crate::investments::create_security_with(
             ctx,
-            &symbol,
-            &name,
-            h.kind.unwrap_or(SecurityKind::Stock),
-            None,
-            None,
+            crate::investments::SecurityCreateArgs {
+                symbol,
+                name,
+                kind,
+                maturity: if bond { h.maturity } else { None },
+                coupon_rate: if bond { h.coupon_rate } else { None },
+                face_per_unit: if bond { h.face_per_unit } else { None },
+                ..Default::default()
+            },
         )?;
     }
     let p = inv_compute(ctx, &a)?;
@@ -2075,6 +2121,7 @@ fn inv_apply_cmd(ctx: &Ctx<'_>, a: InvArgs) -> CommandResult<Value> {
             date: Some(d),
             quantity: Some(h.on_start),
             lots: h.lots.clone(),
+            short: h.short,
             ..ActionArgs::default()
         };
         let out = post_with(
@@ -2209,6 +2256,9 @@ fn set_basis(ctx: &Ctx<'_>, a: SetBasisArgs) -> CommandResult<Value> {
         shares: q,
         basis: Some(a.basis.clone()),
         price: None,
+        maturity: None,
+        coupon_rate: None,
+        face_per_unit: None,
     };
     let (lots, _) = lots_for(&h, q, t.date, None, false, true).map_err(invalid)?;
     let args = ActionArgs {
@@ -2217,6 +2267,7 @@ fn set_basis(ctx: &Ctx<'_>, a: SetBasisArgs) -> CommandResult<Value> {
         date: Some(t.date),
         quantity: Some(q),
         lots,
+        short: crate::inv_kinds::is_short_in(&m),
         ..ActionArgs::default()
     };
     let out = post_with(ctx, Action::SharesIn, args, Some((t, m)), None, true)?;

@@ -203,6 +203,7 @@ fn post_corporate(
         security2: Some(new.id.clone()),
         sec_account2: Some(new_acc),
         corp: Some(terms),
+        extra: None,
     };
     save_meta(ctx, &meta)?;
     sync(ctx, old_acc)?;
@@ -760,6 +761,10 @@ fn acquisitions(
         else {
             continue;
         };
+        // investments-options-bonds-crypto.md: wash sales leave options and crypto out.
+        if sec.kind.outside_wash_sales() {
+            continue;
+        }
         let Some(t) = ctx.tx.transaction(m.txn)? else {
             continue;
         };
@@ -830,6 +835,9 @@ pub(crate) fn wash_sales(ctx: &Ctx<'_>) -> CommandResult<HashMap<(TransactionId,
         let Some(sec) = secs.iter().find(|s| s.symbol == acc.commodity.as_str()) else {
             continue;
         };
+        if sec.kind.outside_wash_sales() {
+            continue;
+        }
         let r = replay(ctx, acc.id, None)?;
         for f in &r.disposals {
             if !matches!(f.action, Action::Sell | Action::CashInLieu | Action::Merger) {
@@ -924,6 +932,13 @@ struct WashCheckArgs {
 fn wash_check(ctx: &Ctx<'_>, a: WashCheckArgs) -> CommandResult<Value> {
     let _ = a.quantity;
     let sec = find_security(ctx, &a.security)?;
+    if sec.kind.outside_wash_sales() {
+        return Ok(
+            json!({"security": sec.id, "symbol": sec.symbol, "recent": [],
+            "applies": false,
+            "warning": "Wash-sale checks do not cover options and crypto."}),
+        );
+    }
     let chart = Chart::load(ctx)?;
     let secs = securities(ctx)?;
     let key = group_key(&sec);
@@ -948,7 +963,10 @@ fn wash_check(ctx: &Ctx<'_>, a: WashCheckArgs) -> CommandResult<Value> {
     if !recent.is_empty() {
         warning.push_str(" Purchases in the last 30 days may already make it one.");
     }
-    Ok(json!({"security": sec.id, "symbol": sec.symbol, "recent": recent, "warning": warning}))
+    Ok(
+        json!({"security": sec.id, "symbol": sec.symbol, "recent": recent, "applies": true,
+        "warning": warning}),
+    )
 }
 
 /// Run an imported corporate action with the terms entered in review.

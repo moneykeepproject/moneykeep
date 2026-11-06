@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use crate::accounts::Chart;
 use crate::investments::{
     Action, INVESTMENTS, InvMeta, Valued, all_metas, latest_price, neg, securities, valuations,
-    value_of,
 };
 use crate::reports::{Dates, Interval, periods, resolve};
 use crate::{CommandError, CommandResult, Ctx, Registry};
@@ -188,7 +187,7 @@ impl Ctx2<'_, '_> {
             return Ok(basis);
         };
         match latest_price(self.ctx, &s.id, date)? {
-            Some((_, p)) => value_of(s.kind, quantity, p),
+            Some((_, p)) => s.worth(quantity, p),
             None => Ok(basis),
         }
     }

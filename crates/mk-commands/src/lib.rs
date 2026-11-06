@@ -23,6 +23,7 @@ mod history;
 mod iif;
 mod import;
 mod inv_import;
+mod inv_kinds;
 mod inv_reports;
 mod investments;
 mod mileage;

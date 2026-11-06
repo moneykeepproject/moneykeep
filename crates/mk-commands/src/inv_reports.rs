@@ -170,34 +170,45 @@ pub(crate) fn holdings_data(
             let (mv, gain, gain_pct) = if v.valued() {
                 add(&mut market, v.value);
                 let g = v.value.checked_sub(v.basis).unwrap_or_default();
-                (Some(v.value), Some(g), pct(g, v.basis))
+                // A written option's basis is the premium received (negative).
+                (Some(v.value), Some(g), pct(g, v.basis.abs()))
             } else {
                 unpriced = true;
                 (None, None, None)
             };
-            priced_rows.push((
-                json!({
-                    "account": k.id,
-                    "security": sec.map(|s| s.id.clone()),
-                    "symbol": k.commodity,
-                    "name": sec.map(|s| s.name.clone()),
-                    "quantity": qty(v.quantity),
-                    "basis": money(v.basis),
-                    "price": match v.price {
-                        Some((_, p)) => Some(price_text(p)),
-                        None if v.at_face => Some(price_text(Decimal::ONE_HUNDRED)),
-                        None => None,
-                    },
-                    "price_date": v.price.map(|(d, _)| d),
-                    "price_note": v.at_face.then_some("at face value"),
-                    "market_value": mv.map_or(json!("unknown"), |m| json!(money(m))),
-                    "gain": gain.map(money),
-                    "gain_percent": gain_pct,
-                    "basis_needed": needed,
-                    "gain_note": needed.then_some("basis not entered"),
-                }),
-                mv,
-            ));
+            let extra = sec.map(|s| {
+                crate::inv_kinds::holding_fields(
+                    s,
+                    v.quantity,
+                    v.basis,
+                    v.price.map(|(_, p)| p),
+                    as_of,
+                )
+            });
+            let mut row = json!({
+                "account": k.id,
+                "security": sec.map(|s| s.id.clone()),
+                "symbol": k.commodity,
+                "name": sec.map(|s| s.name.clone()),
+                "quantity": qty(v.quantity),
+                "basis": money(v.basis),
+                "price": match v.price {
+                    Some((_, p)) => Some(price_text(p)),
+                    None if v.at_face => Some(price_text(Decimal::ONE_HUNDRED)),
+                    None => None,
+                },
+                "price_date": v.price.map(|(d, _)| d),
+                "price_note": v.at_face.then_some("at face value"),
+                "market_value": mv.map_or(json!("unknown"), |m| json!(money(m))),
+                "gain": gain.map(money),
+                "gain_percent": gain_pct,
+                "basis_needed": needed,
+                "gain_note": needed.then_some("basis not entered"),
+            });
+            if let (Some(o), Some(Value::Object(e))) = (row.as_object_mut(), extra) {
+                o.extend(e);
+            }
+            priced_rows.push((row, mv));
         }
         let total_market = market.checked_add(c).unwrap_or(market);
         for (mut row, mv) in priced_rows {
@@ -305,7 +316,7 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
         .map(|l| {
             let per = l.basis.checked_div(l.remaining).map(|x| lots::round(x, 6));
             let unreal = price.map(|(_, p)| {
-                crate::investments::value_of(s.kind, l.remaining, p)
+                s.worth(l.remaining, p)
                     .unwrap_or_default()
                     .checked_sub(l.basis)
                     .unwrap_or_default()
@@ -326,6 +337,8 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
             })
         })
         .collect();
+    let mut rows = rows;
+    rows.extend(crate::inv_kinds::short_lots_json(&r));
     Ok(json!({
         "account": b,
         "security": s.id,
@@ -354,6 +367,10 @@ const NOTE: &str = "MoneyKeep keeps records; it does not give tax advice.";
 fn realizes(f: &crate::investments::Found) -> bool {
     match f.action {
         Action::Sell | Action::CashInLieu | Action::ReturnOfCapital => true,
+        // investments-options-bonds-crypto.md: every disposal these actions record
+        // realises (an exercise's or assignment's option lots and moved lots record
+        // none).
+        a if a.is_extra() => true,
         Action::Merger => f.disposal.portions.iter().any(|p| !p.gain().is_zero()),
         _ => false,
     }
@@ -401,8 +418,13 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
                         }
                         (Action::Merger, _) => Some("Merger".to_owned()),
                         (Action::CashInLieu, _) => Some("Cash in lieu".to_owned()),
+                        (a, _) if a.is_extra() => Some(a.label().to_owned()),
                         _ => None,
                     };
+                    let description = sec.map_or_else(
+                        || format!("{} {}", qty(p.quantity), k.commodity),
+                        |s| crate::inv_kinds::description(s, p.quantity),
+                    );
                     rows.push((
                         f.date,
                         symbol.clone(),
@@ -415,6 +437,7 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
                             "replacements": w.map(|w| w.replacements.clone()),
                             "note": note,
                             "action": f.action,
+                            "description": description,
                             "name": sec.map(|s| s.name.clone()),
                             "quantity": qty(p.quantity),
                             "acquired": if f.disposal.average { json!("Various") } else { json!(p.acquired) },
@@ -549,9 +572,20 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
                 put(key, t.date, amt);
                 put("total", t.date, amt);
             }
-            Action::Interest => {
+            Action::Interest | Action::BondInterest => {
                 put("interest", t.date, amt);
                 put("total", t.date, amt);
+            }
+            // Accrued interest paid offsets the year's interest; received adds to it.
+            Action::BondBuy | Action::BondSell => {
+                let acc = m.extra.as_ref().and_then(|e| e.accrued).unwrap_or_default();
+                let v = if m.action == Action::BondBuy {
+                    -acc
+                } else {
+                    acc
+                };
+                put("interest", t.date, v);
+                put("total", t.date, v);
             }
             Action::Fee => {
                 put("fees", t.date, amt);
@@ -714,6 +748,7 @@ pub(crate) fn export(
                     "Term",
                     "Code",
                     "Adjustment",
+                    "Description",
                 ]
                 .map(str::to_owned),
             );
@@ -732,6 +767,7 @@ pub(crate) fn export(
                         s(at(&r, "term")),
                         s(at(&r, "adjustment_code")),
                         s(at(&r, "adjustment")),
+                        s(at(&r, "description")),
                     ]);
                 }
                 c.row(&[

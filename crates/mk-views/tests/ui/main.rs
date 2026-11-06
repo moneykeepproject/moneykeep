@@ -45,5 +45,6 @@ mod capture_wifi_r12;
 mod common;
 mod dashboards_charts;
 mod opening_balances;
+mod options_bonds_crypto;
 mod table_columns;
 mod ui_slint;

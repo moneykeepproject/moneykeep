@@ -335,6 +335,7 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
     super::capture::dialogs(app, ui);
     super::ai::dialogs(app, ui);
     super::opening::dialogs(app, ui);
+    super::inv_more::dialogs(app, ui);
 }
 
 /// In place of a view that needs an account it does not have.

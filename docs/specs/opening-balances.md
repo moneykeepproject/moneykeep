@@ -139,8 +139,9 @@ basis · 5 Check · Done.
      split-adjusted) by transactions after D. The table shows both "today" and "on
      your start date" when they differ.
    - Scope (owner decision 4): stocks, ETFs, mutual funds, money market and other kinds
-     the book already holds. Options, bonds as bonds, and crypto come with their own
-     feature; until then a row of those can be entered as kind `other`.
+     the book already holds, plus options (held or written), bonds and crypto as defined
+     in `investments-options-bonds-crypto.md` (updated 2026-11-06 when that feature
+     shipped).
 4. **Cost basis.** Per holding, one of three levels — nobody is forced to stop:
    - **Exact lots** — purchase date, shares, cost per lot (rows must add up to the
      shares).

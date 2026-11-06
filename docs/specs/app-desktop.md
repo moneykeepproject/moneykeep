@@ -2203,3 +2203,10 @@ rules of `ui-slint.md` rev 2 apply (8 px grid, cards, icons, one click).
 - Test: in a book with Checking (bank, with transactions), Edit → Account type Credit
   card → Save; the Accounts list shows it under Liabilities and the register shows the
   same transactions with the balance as owed.
+
+## Revision 36 — Mileage screen (2026-11-05, owner request)
+
+Specified in `mileage.md`: the **Mileage** module screen (Trips and Vehicles tabs),
+trip and vehicle dialogs, Settings → Mileage (Rates, Saved trips, defaults), Mileage
+report…, reimbursable trips in Expenses (Record reimbursement…, expense report) and the
+Mileage section of the Tax summary. All layout rules of `ui-slint.md` rev 2 apply.

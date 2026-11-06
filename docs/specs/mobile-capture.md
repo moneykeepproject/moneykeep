@@ -1200,3 +1200,11 @@ organised as numbered steps with short paragraphs, and covers at least:
 Crates: certificate generation may use a certificate-generation crate under an
 already-allowed licence (MIT/Apache-2.0/ISC); TLS uses the `rustls` and `ring`
 already in the server. No new licence and no deny exception without asking the owner.
+
+## Revision 11 (2026-11-05) — mileage on the phone and the server (owner request)
+
+Specified in `mileage.md`, sections "Phone (mobile-capture.md revision 11)" and "Capture
+server and API": tapping the selected Expense tab toggles the page to Mileage (and
+back); trips use the same Outbox and Sent lists; the server accepts, stores and lists
+`trip` submissions over both ways in (Wi-Fi and Cloudflare); the lists endpoint gains
+vehicles, saved trips and rates. Acceptance tests M10–M14 there.

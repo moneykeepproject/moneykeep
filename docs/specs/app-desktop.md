@@ -2190,3 +2190,16 @@ description panel and Show accounts; Accounts shows codes and tax lines, the acc
 dialog gains Account number and Tax line, and a new **Add accounts from a chart…**
 action; Reports gains **Tax summary**. Acceptance tests CP25–CP28 there; all layout
 rules of `ui-slint.md` rev 2 apply (8 px grid, cards, icons, one click).
+
+## Revision 35 — account kind in Edit account (2026-11-05, owner request)
+
+- The Edit account dialog of a money account (ledger-accounts.md revision 3) shows
+  **Account type**: Bank, Cash, Other asset, Credit card, Loan, Other liability, with
+  the current one selected. Choosing one from the other side shows **Group** (accounts
+  of the new type that may hold it, preselected as the command would choose; "Top
+  level" allowed) and a note: "Balances and reports will show this account as a
+  liability (asset). Its transactions do not change." Save runs `account.update`.
+- Other accounts show their type as text, as today.
+- Test: in a book with Checking (bank, with transactions), Edit → Account type Credit
+  card → Save; the Accounts list shows it under Liabilities and the register shows the
+  same transactions with the balance as owed.

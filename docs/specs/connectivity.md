@@ -261,3 +261,25 @@ Acceptance tests:
 18. A connection whose committed rows were dated by `posted`: `connect.sync` with
     `from` = the earliest imported date stages them as date corrections; commit moves
     them; reconciled ones stay duplicates with the note.
+
+## Revision 4 (2026-11-05) — account kind when linking, and finding staged feed batches (owner report)
+
+1. **Kind when creating accounts.** In the link step, each remote account set to
+   "Create a new account" shows a **Kind** choice: Bank, Credit card, Loan, Investment
+   (Investment only for providers that report holdings, as today). The default is the
+   provider's hint when it gives one (OFX account type, SimpleFIN `org`/name containing
+   "card", "visa", "mastercard", "amex", "discover" or "credit" → Credit card; "loan",
+   "mortgage" → Loan), else Bank. The account is created with that type and subtype.
+2. **Finding what waits for review.** Besides Home's Attention block:
+   - Settings → Connections shows on each connection with staged rows "N new
+     transactions to review" with a **Review** button opening that batch.
+   - A register whose account has staged, uncommitted feed rows shows a band above the
+     rows: "N transactions from SimpleFIN wait for review" with **Review**.
+   - The sync result notice ("SimpleFIN: N new transactions to review.") has a
+     **Review** action.
+
+Acceptance tests:
+18. Linking a SimpleFIN account named "Chase Sapphire Visa" with Create a new account
+    defaults Kind to Credit card and creates a liability/credit-card account.
+19. After a sync stages rows for account A, Settings → Connections and A's register
+    both offer Review, which opens the batch.

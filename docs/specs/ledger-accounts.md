@@ -160,3 +160,46 @@ an optional `tax_line` (user-editable) and a program-set `role`; "Default accoun
 still holds for a book created without a preset (AT 8 unchanged). A book created
 from a preset also holds that preset's accounts. See `chart-presets.md` for the
 field rules, the role lookup rule and its acceptance tests (CP1–CP28).
+
+## Revision 3 (2026-11-05) — changing a balance-sheet account's kind (owner request)
+
+Owner report: linking SimpleFIN created every account as Bank (the provider does not
+say which accounts are cards), and nothing could turn one into a credit card.
+
+- `account.update` accepts `type` together with `subtype` for a **money account**:
+  an account whose type is asset with subtype `bank`, `cash` or `other-asset`, or
+  liability with subtype `credit-card`, `loan` or `other-liability`. The new pair must
+  also be one of those six. Within that set the change is allowed **even when the
+  account has splits**: stored amounts are debit-positive whatever the type, so a
+  purchase (a credit to the account) is the same split in a bank account and in a
+  card; only the displayed balance's sign and the side of the balance sheet change.
+  Every other type or subtype change keeps the existing rules (type immutable once
+  used; subtype only while unused).
+- A **placeholder** account, or one with children, cannot change type (its children
+  would have a different type from their parent); it may change subtype within the
+  same type as above.
+- When the type changes, the account's parent must have the new type: the command
+  takes an optional `parent` (an account of the new type, or none for top level). When
+  `parent` is not given, the account moves under the first placeholder account (by
+  full name) of the new type that already holds an account of the new subtype (for
+  example a "Credit Cards" group holding other cards), else to the top level. Its
+  name must still be unique among
+  its new siblings; a clash is refused with the name to change.
+- Links (bank feeds, reconcile history, scheduled transactions, budgets) refer to the
+  account id and are unchanged. The audit log records the old and new type, subtype and
+  parent; the change is undoable.
+- Balances and reports change accordingly: past net worth now counts the account as a
+  liability, which is the correct reading.
+
+Acceptance tests:
+
+R3-1. A bank account with a 50.00 deposit and a 20.00 purchase (balance 30.00) changed
+      to liability/credit-card keeps both splits; its stored sum stays +30.00 and is
+      displayed negated as −30.00 (a credit balance on the card); the balance sheet
+      lists it under liabilities, and net worth (assets − liabilities) is unchanged.
+R3-2. Changing a brokerage, receivable or payable account's type is refused; changing a
+      placeholder with children is refused.
+R3-3. With a placeholder liability "Credit Cards" holding one card, a bank account changed to
+      credit-card without `parent` moves under it; with a sibling of the same name there,
+      the change is refused naming the clash.
+R3-4. Undo restores type, subtype and parent.

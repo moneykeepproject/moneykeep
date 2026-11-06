@@ -365,6 +365,8 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         created_at: now_rfc3339()?,
         tax_line,
         role: None,
+        retirement: false,
+        opening_none: false,
     };
     ctx.save_account(None, &account)?;
     let chart = Chart::load(ctx)?;
@@ -418,6 +420,12 @@ struct UpdateArgs {
     /// New tax line; null or an empty string removes it.
     #[serde(default)]
     tax_line: Patch<String>,
+    /// A retirement account (IRA, 401(k), Roth and similar); brokerage accounts only.
+    #[serde(default)]
+    retirement: Option<bool>,
+    /// The account started from zero and needs no opening balance.
+    #[serde(default)]
+    opening_none: Option<bool>,
 }
 
 fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
@@ -494,6 +502,17 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if new.placeholder && new.tax_line.is_some() {
         return Err(CommandError::Rejected(TAX_LINE_ON_HEADING.into()));
+    }
+    if let Some(r) = a.retirement {
+        if r && new.subtype != AccountSubtype::Brokerage {
+            return Err(CommandError::Rejected(
+                "only a brokerage account can be a retirement account".into(),
+            ));
+        }
+        new.retirement = r;
+    }
+    if let Some(z) = a.opening_none {
+        new.opening_none = z;
     }
     if type_changes && (new.placeholder || chart.children(old.id).next().is_some()) {
         return Err(CommandError::Rejected(format!(

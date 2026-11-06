@@ -321,6 +321,7 @@ fn ledger_register_perf_100k_rows() {
                 status: mk_core::TxnStatus::Posted,
                 void_reason: None,
                 reverses: None,
+                opening: false,
                 entered_at: format!("{i:010}"),
                 splits: vec![
                     mk_core::Split {

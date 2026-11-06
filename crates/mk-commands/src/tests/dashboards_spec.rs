@@ -536,7 +536,12 @@ fn dashboard_balances_attention_and_summary_blocks() {
     assert_eq!(groups[1]["name"], "Credit cards");
     assert_eq!(groups[1]["total"], "40.00");
     let att = data(&mut b, "home", "attention");
-    assert_eq!(att["items"], json!([]));
+    // opening-balances.md: Visa has a transaction and no opening balance (Checking's
+    // first transaction is against Opening Balances, an opening entry).
+    assert_eq!(
+        att["items"],
+        json!([{"label": "1 account needs an opening balance", "target": {"screen": "opening"}}])
+    );
     let dash = church(&mut b);
     let blk = add(
         &mut b,

@@ -370,6 +370,22 @@ INSERT INTO mileage_rate (id, grp, ord, json) VALUES
  ('rate-charity-2026-07-01', 'charity', 20260701, '{"id":"rate-charity-2026-07-01","kind":"charity","from":"2026-07-01","cents":"14.0"}');
 "#,
     },
+    Migration {
+        version: 18,
+        name: "opening balances: opening entries, retirement accounts, forgotten feed rows",
+        fix: None,
+        sql: r#"
+-- opening-balances.md: a transaction may be its account's opening entry; a brokerage
+-- account may be a retirement account; an account may have started from zero.
+ALTER TABLE txn ADD COLUMN opening INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE account ADD COLUMN retirement INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE account ADD COLUMN opening_none INTEGER NOT NULL DEFAULT 0;
+-- Feed rows removed by a statement start (grp = account id): imports skip them as
+-- duplicates.
+CREATE TABLE import_forgotten (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX import_forgotten_grp ON import_forgotten (grp, ord);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

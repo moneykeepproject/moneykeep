@@ -65,6 +65,8 @@ pub(crate) enum Kind {
     Trip,
     SavedTrip,
     MileageRate,
+    /// Feed rows an opening balance removed (migration v18).
+    ImportForgotten,
 }
 
 impl Kind {
@@ -111,6 +113,7 @@ impl Kind {
             Kind::Trip => DocTable::Trip,
             Kind::SavedTrip => DocTable::SavedTrip,
             Kind::MileageRate => DocTable::MileageRate,
+            Kind::ImportForgotten => DocTable::ImportForgotten,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book | Kind::BookName => {
                 return None;
             }
@@ -159,6 +162,7 @@ impl Kind {
             DocTable::Trip => Kind::Trip,
             DocTable::SavedTrip => Kind::SavedTrip,
             DocTable::MileageRate => Kind::MileageRate,
+            DocTable::ImportForgotten => Kind::ImportForgotten,
         }
     }
 }

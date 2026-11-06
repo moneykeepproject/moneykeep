@@ -490,6 +490,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     ui.title(header.at("account").str("full_name"));
     ui.no_scroll();
     let mut new_clicked = false;
+    let mut opening_for: Option<String> = None;
     ui.toolbar(|ui| {
         ui.hint("Filter").width(180);
         if app.register.focus_filter {
@@ -518,9 +519,21 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
                 }
             }
         }
+        // opening-balances.md: the account's ⋯ menu (left of + New, which stays
+        // rightmost).
+        if let Some(e) = super::opening::menu_entry(header.at("account")) {
+            let entries = vec![e.to_owned()];
+            ui.named("Account actions");
+            if ui.menu("…", &entries).chosen.is_some() {
+                opening_for = Some(id.clone());
+            }
+        }
         ui.tip("Add a transaction (Ctrl+N)");
         new_clicked = ui.primary("+ New").clicked();
     });
+    if let Some(a) = opening_for {
+        super::opening::open_for(app, &a);
+    }
     if new_clicked {
         popup::open_new(app);
     }

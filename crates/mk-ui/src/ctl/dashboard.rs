@@ -331,6 +331,8 @@ fn go(app: &mut App, t: &Value) {
         (_, "securities") => app.navigate(View::Securities),
         (_, "reports") => app.navigate(View::Reports),
         (_, "home") => app.navigate(View::Home),
+        // opening-balances.md: the setup checklist (a dialog over Home).
+        (_, "opening") => super::opening::open_checklist(app, None),
         (_, "accounts") => {
             if t.str("tab") == "fund" {
                 app.accounts.tab = "fund".into();

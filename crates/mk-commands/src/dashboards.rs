@@ -2035,6 +2035,29 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
             ));
         }
     }
+    // opening-balances.md: accounts without an opening balance, holdings without
+    // cost basis; both open the setup checklist.
+    let list = crate::opening::checklist(ctx, None)?;
+    let need = list
+        .get("need_opening")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if need > 0 {
+        items.push(item(
+            crate::opening::accounts_text(usize::try_from(need).unwrap_or(usize::MAX)),
+            json!({"screen": "opening"}),
+        ));
+    }
+    let basis = list
+        .get("holdings_need_basis")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if basis > 0 {
+        items.push(item(
+            crate::opening::holdings_text(usize::try_from(basis).unwrap_or(usize::MAX)),
+            json!({"screen": "opening"}),
+        ));
+    }
     // Scheduled transactions: overdue, and due in the next 7 days.
     let up = call(
         ctx,

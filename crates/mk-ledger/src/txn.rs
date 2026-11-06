@@ -401,6 +401,7 @@ mod tests {
             status: TxnStatus::Posted,
             void_reason: None,
             reverses: None,
+            opening: false,
             entered_at: String::new(),
             splits,
         }

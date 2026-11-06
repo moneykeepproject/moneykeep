@@ -1036,6 +1036,13 @@ fn classify_row(
         classify_redate(env, &mut row, target, &fp)?;
         return Ok(row);
     }
+    // opening-balances.md: a feed row removed by a statement start stays away.
+    if crate::opening::forgotten(ctx, target, &fp)? {
+        row.class = Class::Duplicate;
+        row.action = RowAction::Skip;
+        seen.insert(fp.clone());
+        return Ok(row);
+    }
     seen.insert(fp.clone());
     let amount = row.raw.amount;
     // OFX corrections of a committed FITID.
@@ -2013,6 +2020,8 @@ fn uncategorized_by_name(
         created_at: now_rfc3339()?,
         tax_line: None,
         role: None,
+        retirement: false,
+        opening_none: false,
     };
     ctx.save_account(None, &account)?;
     Ok(account.id)
@@ -2130,6 +2139,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
         if row.action == RowAction::Skip
             || row.class == Class::Duplicate
             || ctx.tx.fingerprint_exists(target, &fp)?
+            || crate::opening::forgotten(ctx, target, &fp)?
         {
             skipped += 1;
             row.result = Some(json!({ "skipped": true }));
@@ -2351,6 +2361,7 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                     status: TxnStatus::Posted,
                     void_reason: None,
                     reverses: None,
+                    opening: false,
                     entered_at: now_rfc3339()?,
                     splits,
                 };

@@ -98,6 +98,10 @@ pub(crate) struct Session {
     pub adjustment: Option<TransactionId>,
     /// Order among this account's finished reconciliations (1, 2, …).
     pub sequence: Option<i64>,
+    /// A later change (an opening balance's "Go ahead") made this period not add up:
+    /// shown as "to check" (opening-balances.md).
+    #[serde(default, skip_serializing_if = "mk_core::ledger::is_false")]
+    pub to_check: bool,
 }
 
 fn split_id(t: TransactionId, i: usize) -> String {
@@ -114,7 +118,7 @@ fn parse_split_id(s: &str) -> CommandResult<(TransactionId, usize)> {
     Ok((t.parse().map_err(|_| bad())?, i.parse().map_err(|_| bad())?))
 }
 
-fn sessions(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<Session>> {
+pub(crate) fn sessions(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<Session>> {
     ctx.tx
         .docs(DocTable::Reconciliation, Some(&account.to_string()))?
         .iter()
@@ -125,7 +129,7 @@ fn sessions(ctx: &Ctx<'_>, account: AccountId) -> CommandResult<Vec<Session>> {
         .collect()
 }
 
-fn save(ctx: &Ctx<'_>, s: &Session) -> CommandResult<()> {
+pub(crate) fn save(ctx: &Ctx<'_>, s: &Session) -> CommandResult<()> {
     let ord = ctx
         .tx
         .get_doc(DocTable::Reconciliation, &s.id)?
@@ -316,6 +320,7 @@ fn start(ctx: &Ctx<'_>, a: StartArgs) -> CommandResult<Value> {
         prior_flags: Vec::new(),
         adjustment: None,
         sequence: None,
+        to_check: false,
     };
     save(ctx, &s)?;
     session_json(ctx, &s)
@@ -489,6 +494,7 @@ fn finish(ctx: &Ctx<'_>, a: FinishArgs) -> CommandResult<Value> {
             status: TxnStatus::Posted,
             void_reason: None,
             reverses: None,
+            opening: false,
             entered_at: now_rfc3339()?,
             splits,
         };

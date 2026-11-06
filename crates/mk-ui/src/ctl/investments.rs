@@ -200,6 +200,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         app.inv.as_of = fmt::date(&app.today());
     }
     ui.title(acc.str("full_name"));
+    let mut open_opening = false;
     ui.toolbar(|ui| {
         for (key, label) in ACTIONS.iter().take(4) {
             if ui.button(*label).clicked() {
@@ -212,7 +213,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         if ui.button("Securities").clicked() {
             app.navigate(View::Securities);
         }
+        if ui.button("Set opening holdings…").clicked() {
+            open_opening = true;
+        }
     });
+    if open_opening {
+        super::opening::open_for(app, account);
+    }
     if app.inv.more_open {
         ui.wrap(|ui| {
             for (key, label) in ACTIONS.iter().skip(4) {
@@ -376,6 +383,7 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
     if let Some(sym) = open {
         app.inv.lots_modal = Some((account.to_owned(), sym));
     }
+    super::opening::basis_line(app, ui, &acc);
     if acc.at("unpriced").as_bool() == Some(true) {
         ui.secondary("Holdings without a price are left out of the totals.");
     }

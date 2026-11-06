@@ -49,7 +49,8 @@ fn kind_index(hint: &str) -> usize {
 /// The Add connection dialog.
 #[derive(Default)]
 pub(crate) struct AddFlow {
-    /// 0 token, 1 confirm, 2 accounts, 3 done, 4 resumable, 5 OFX host, 6 questions.
+    /// 0 token, 1 confirm, 2 accounts, 3 done, 4 resumable, 5 OFX host, 6 questions,
+    /// 7 offer to set opening balances.
     pub step: u8,
     /// "" (SimpleFIN), `ofx`, `snaptrade`, `stripe`, `square` or `paypal`.
     pub provider: String,
@@ -86,6 +87,8 @@ pub(crate) struct AddFlow {
     pub auth_token: String,
     /// Add an account by hand.
     pub manual: Option<ManualForm>,
+    /// Step 7 (opening-balances.md): the accounts just linked, for the checklist.
+    pub linked: Vec<String>,
 }
 
 impl std::fmt::Debug for AddFlow {
@@ -1129,6 +1132,7 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
         Vec::new()
     };
     let mut copy = None;
+    let mut opening = false;
     ui.dialog("add-connection", "Add connection", 600, |ui| {
         if f.step == 0 && offered.len() > 1 {
             let titles: Vec<String> = offered.iter().map(|p| p.1.to_owned()).collect();
@@ -1281,12 +1285,23 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
             4 => {
                 ui.label("The token was claimed and the access is saved. Resume when the provider answers; no new token is needed.");
             }
+            7 => {
+                ui.heading("Opening balances");
+                ui.label("Your accounts are linked. Each one needs an opening balance so its balance matches your bank: the bank gives only recent transactions.");
+                ui.secondary("MoneyKeep works it out from the balance your bank reports. You can change it any time.");
+            }
             _ => accounts_step(ui, &mut f, &accounts, &mut manual_add),
         }
         if let Some(e) = &f.error {
             ui.error_text(e.clone());
         }
         ui.actions(|ui| {
+            if f.step == 7 {
+                cancel |= ui.button("Later").clicked();
+                ui.spacer();
+                opening = ui.primary("Set opening balances now (recommended)").clicked();
+                return;
+            }
             if f.step < 2 || matches!(f.step, 5 | 6) {
                 cancel |= ui.button("Cancel").clicked();
             } else if f.step == 4 {
@@ -1311,6 +1326,10 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
     if security {
         app.config.settings_section = "Security".into();
         app.emit(AppEvent::ConfigChanged);
+        return;
+    }
+    if opening {
+        super::opening::open_checklist(app, Some(std::mem::take(&mut f.linked)));
         return;
     }
     if cancel {
@@ -1543,6 +1562,7 @@ fn link_accounts(app: &mut App, f: &mut AddFlow) {
     let Some(conn) = f.connection.clone() else {
         return;
     };
+    let mut linked = Vec::new();
     for r in &f.accounts {
         let mut target = r.target.clone();
         if target == "+new" {
@@ -1569,11 +1589,16 @@ fn link_accounts(app: &mut App, f: &mut AddFlow) {
             f.error = Some(e.display());
             return;
         }
+        if !target.is_empty() {
+            linked.push(target);
+        }
     }
     if f.accounts.iter().any(|r| !r.target.is_empty()) {
         sync_now(app, &conn);
     }
-    f.step = 3;
+    // opening-balances.md: the last step offers to set opening balances.
+    f.step = if linked.is_empty() { 3 } else { 7 };
+    f.linked = linked;
 }
 
 /// OFX: the profile is chosen; show its host for the user to acknowledge.

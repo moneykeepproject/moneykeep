@@ -879,6 +879,7 @@ fn sync(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<()> {
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at: old
             .as_ref()
             .map_or_else(now_rfc3339, |o| Ok(o.entered_at.clone()))?,
@@ -942,6 +943,7 @@ fn two_sided(
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at: now_rfc3339()?,
         splits: {
             let mut v = vec![

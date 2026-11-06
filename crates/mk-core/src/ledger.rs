@@ -224,6 +224,20 @@ pub struct Account {
     /// e.g. `receivable`. Set only by the program; at most one account per role.
     #[serde(default)]
     pub role: Option<String>,
+    /// A retirement account (IRA, 401(k), Roth and similar; brokerage accounts only,
+    /// opening-balances.md).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retirement: bool,
+    /// The account started from zero: it needs no opening balance
+    /// (opening-balances.md "Setup checklist").
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opening_none: bool,
+}
+
+/// For `skip_serializing_if`: leave a false flag out of the JSON.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// One leg of a transaction.
@@ -276,6 +290,9 @@ pub struct Transaction {
     pub reverses: Option<TransactionId>,
     pub entered_at: String,
     pub splits: Vec<Split>,
+    /// The account's opening entry (opening-balances.md): at most one per account.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opening: bool,
 }
 
 #[cfg(test)]

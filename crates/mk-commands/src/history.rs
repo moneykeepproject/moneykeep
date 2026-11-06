@@ -253,7 +253,8 @@ fn apply(
         | Kind::Vehicle
         | Kind::Trip
         | Kind::SavedTrip
-        | Kind::MileageRate => 0,
+        | Kind::MileageRate
+        | Kind::ImportForgotten => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -395,7 +396,8 @@ fn apply(
             | Kind::Vehicle
             | Kind::Trip
             | Kind::SavedTrip
-            | Kind::MileageRate) => {
+            | Kind::MileageRate
+            | Kind::ImportForgotten) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

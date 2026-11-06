@@ -335,6 +335,9 @@ pub fn groups_of(spec: &CommandSpec) -> Vec<Group> {
     if (spec.mutates && (n.ends_with(".delete") || n.ends_with(".void")))
         || n == "budget.remove_line"
         || n == "definition.uninstall"
+        // opening-balances.md: a statement start removes the transactions before it.
+        || n == "opening.apply"
+        || n == "opening.inv_apply"
     {
         out.push(Group::Delete);
     }
@@ -514,7 +517,8 @@ mod tests {
             delete.iter().all(|c| c.ends_with(".delete")
                 || c.ends_with(".void")
                 || *c == "budget.remove_line"
-                || *c == "definition.uninstall"),
+                || *c == "definition.uninstall"
+                || c.starts_with("opening.")),
             "{delete:?}"
         );
         let settings = members(Group::Settings);

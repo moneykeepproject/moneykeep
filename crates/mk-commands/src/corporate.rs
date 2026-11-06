@@ -170,6 +170,7 @@ fn post_corporate(
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at: now_rfc3339()?,
         splits,
     };

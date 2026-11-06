@@ -145,8 +145,10 @@ pub(crate) fn holdings_data(
     let mut all_basis = Decimal::ZERO;
     let mut all_cash = Decimal::ZERO;
     let mut any_unpriced = false;
+    let needing = crate::opening::basis_needed_holdings(ctx, None)?;
     for b in brokerages(&chart, refs)? {
         let c = cash.get(&b).copied().unwrap_or_default();
+        let need_n = needing.iter().filter(|(x, _)| *x == b).count();
         let mut rows = Vec::new();
         let mut market = Decimal::ZERO;
         let mut basis = Decimal::ZERO;
@@ -163,6 +165,7 @@ pub(crate) fn holdings_data(
                 continue;
             }
             let sec = secs.iter().find(|s| s.symbol == k.commodity.as_str());
+            let needed = needing.iter().any(|(_, s)| *s == k.id);
             add(&mut basis, v.basis);
             let (mv, gain, gain_pct) = if v.valued() {
                 add(&mut market, v.value);
@@ -190,6 +193,8 @@ pub(crate) fn holdings_data(
                     "market_value": mv.map_or(json!("unknown"), |m| json!(money(m))),
                     "gain": gain.map(money),
                     "gain_percent": gain_pct,
+                    "basis_needed": needed,
+                    "gain_note": needed.then_some("basis not entered"),
                 }),
                 mv,
             ));
@@ -215,6 +220,16 @@ pub(crate) fn holdings_data(
             "total": money(total_market),
             "unpriced": unpriced,
         });
+        if need_n > 0
+            && let Some(o) = acc.as_object_mut()
+        {
+            o.insert("basis_needed".into(), json!(need_n));
+            o.insert(
+                "basis_text".into(),
+                json!(crate::opening::holdings_text(need_n)),
+            );
+            o.insert("basis_where".into(), json!(crate::opening::BASIS_WHERE));
+        }
         if unpriced && let Some(o) = acc.as_object_mut() {
             o.insert(
                 "note".into(),
@@ -282,6 +297,7 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
         return Ok(json!({"lots": [], "as_of": as_of}));
     };
     let r = replay(ctx, acc, Some(as_of))?;
+    let flags = crate::opening::lot_flags(ctx)?;
     let rows: Vec<Value> = r
         .state
         .open()
@@ -304,6 +320,9 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
                 "term": if is_long_term(l.acquired, as_of) { "long" } else { "short" },
                 "unrealized_gain": unreal.map(money),
                 "txn": l.txn,
+                // opening-balances.md: a placeholder basis, and bought on several dates.
+                "basis_needed": flags.get(&l.id).is_some_and(|f| f.0),
+                "acquired_various": flags.get(&l.id).is_some_and(|f| f.1),
             })
         })
         .collect();
@@ -345,6 +364,7 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let secs = securities(ctx)?;
     let wash = crate::corporate::wash_sales(ctx)?;
+    let flags = crate::opening::lot_flags(ctx)?;
     let mut disallowed = Decimal::ZERO;
     let mut rows: Vec<(Date, String, Value, bool, Decimal, Decimal, Decimal)> = Vec::new();
     for b in brokerages(&chart, a.accounts.as_ref())? {
@@ -404,6 +424,10 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
                             "gain": money(g),
                             "term": if p.long_term { "long" } else { "short" },
                             "txn": f.txn,
+                            "basis_note": flags
+                                .get(&p.lot)
+                                .is_some_and(|f| f.0)
+                                .then_some("basis not entered"),
                         }),
                         p.long_term,
                         p.proceeds,

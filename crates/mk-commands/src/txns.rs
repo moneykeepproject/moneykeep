@@ -187,6 +187,7 @@ pub(crate) fn build(
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at,
         splits,
     })
@@ -387,6 +388,8 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     new.status = old.status;
     new.void_reason = old.void_reason.clone();
     new.reverses = old.reverses;
+    // opening-balances.md: edits keep the opening mark.
+    new.opening = old.opening;
     inherit_reconcile(&old.splits, &mut new.splits);
     crate::investments::check_plain_update(ctx, &old, &new)?;
     validate_change(ctx, Some(&old), Some(&new))?;
@@ -456,15 +459,22 @@ fn delete(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
     validate_change(ctx, Some(&old), None)?;
     let chart = Chart::load(ctx)?;
     let content = txn_json(&chart, &old)?;
-    ctx.remove_txn(&old)?;
-    crate::investments::after_plain_change(ctx, &old, true)?;
+    remove_with_effects(ctx, &old)?;
+    Ok(json!({ "deleted": old.id, "transaction": content }))
+}
+
+/// Remove a transaction (already validated) with everything a deletion does to
+/// what refers to it. Shared with the opening balance wizard's statement start.
+pub(crate) fn remove_with_effects(ctx: &Ctx<'_>, old: &Transaction) -> CommandResult<()> {
+    ctx.remove_txn(old)?;
+    crate::investments::after_plain_change(ctx, old, true)?;
     // An occurrence entered as this transaction becomes pending again.
     crate::schedules::unlink_txn(ctx, old.id)?;
     // Its receipts go to the inbox; an expense posted or matched to it is unlinked.
     crate::expenses::after_txn_delete(ctx, old.id)?;
     // A trip posted to it becomes ready again (mileage.md).
     crate::mileage::after_txn_delete(ctx, old.id)?;
-    Ok(json!({ "deleted": old.id, "transaction": content }))
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -508,6 +518,7 @@ fn reverse(ctx: &Ctx<'_>, a: ReverseArgs) -> CommandResult<Value> {
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: Some(orig.id),
+        opening: false,
         entered_at: now_rfc3339()?,
         splits,
     };

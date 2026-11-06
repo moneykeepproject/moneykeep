@@ -56,6 +56,8 @@ pub(crate) struct EditAccount {
     /// Money accounts (ledger-accounts.md revision 3): the chosen and the current
     /// index in `MONEY_KINDS`; `None` for other accounts.
     pub money: Option<(usize, usize)>,
+    /// Brokerage accounts: whether it is a retirement account (opening-balances.md).
+    pub retirement: Option<bool>,
     /// A group (placeholder or with sub-accounts) keeps its side.
     pub same_side: bool,
     /// The type of any other account, in words.
@@ -253,6 +255,11 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         if ui.button("Export IIF…").clicked() {
             super::iif::open_export(app);
         }
+        let more = vec!["Opening balances…".to_owned()];
+        ui.named("More account actions");
+        if ui.menu("…", &more).chosen.is_some() {
+            super::opening::open_checklist(app, None);
+        }
     });
     if let Some(e) = app.accounts.error.clone() {
         ui.error_text(e);
@@ -291,6 +298,8 @@ fn open_edit(app: &mut App, a: &Value) {
     let money = money_index(a).filter(|_| !placeholder).map(|i| (i, i));
     app.accounts.edit = Some(EditAccount {
         money,
+        retirement: (a.str("subtype") == "brokerage")
+            .then(|| a.at("retirement").as_bool() == Some(true)),
         same_side: placeholder || has_children,
         type_text: kind_label(a).to_owned(),
         group: String::new(),
@@ -325,6 +334,11 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
             if !d.placeholder {
                 tax_line_row(ui, &mut d.tax_line);
             }
+            if let Some(r) = d.retirement.as_mut() {
+                ui.form("", |ui| {
+                    ui.switch(r, "Retirement account (IRA, 401(k), Roth and similar)");
+                });
+            }
             if !d.role_purpose.is_empty() {
                 ui.secondary(role_line(&d.role_purpose));
             }
@@ -358,6 +372,9 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
                     "description": d.description});
                 if !d.placeholder {
                     set(&mut args, "tax_line", json!(d.tax_line.trim()));
+                }
+                if let Some(r) = d.retirement {
+                    set(&mut args, "retirement", json!(r));
                 }
                 if let Some((chosen, current)) = d.money
                     && chosen != current
@@ -570,6 +587,7 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
         .iter()
         .filter(|e| deletable || **e != "Delete")
         .map(|s| (*s).to_owned())
+        .chain(super::opening::menu_entry(a).map(str::to_owned))
         .collect();
         ui.named(format!("Actions for {full}"))
             .id(format!("actions:{id}"));
@@ -595,6 +613,9 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
         Some("Unarchive") => run(app, "account.unarchive"),
         Some("Archive") => run(app, "account.archive"),
         Some("Delete") => run(app, "account.delete"),
+        Some("Set opening balance…" | "Set opening holdings…") => {
+            super::opening::open_for(app, &id);
+        }
         _ => {}
     }
 }
@@ -604,7 +625,8 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let mut close = ui.dialog_closed("new-account");
-    ui.dialog("new-account", "New account", 520, |ui| {
+    let mut help = false;
+    ui.dialog("new-account", "New account", 560, |ui| {
         ui.group(|ui| {
             text_row(ui, "Account name", &mut d.name, "");
             ui.form("Kind", |ui| {
@@ -614,7 +636,13 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
             text_row(ui, "Parent account (optional)", &mut d.parent, "");
             text_row(ui, "Account number (optional)", &mut d.code, "e.g. 6010");
             tax_line_row(ui, &mut d.tax_line);
-            text_row(ui, "Opening balance (optional)", &mut d.opening, "");
+            ui.form("Opening balance (optional)", |ui| {
+                ui.width(160);
+                ui.field("Opening balance (optional)", &mut d.opening);
+                if ui.link("Help me work it out…").clicked() {
+                    help = true;
+                }
+            });
             date_row(ui, "Opening balance date", &mut d.opening_date);
             if let Some(e) = &d.error {
                 ui.error_text(e.clone());
@@ -626,16 +654,28 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
             }
             if ui.primary("Create account").clicked() {
                 match create(app, &d) {
-                    Ok(()) => close = true,
+                    Ok(_) => close = true,
                     Err(e) => d.error = Some(e),
                 }
             }
         });
     });
+    // opening-balances.md: create the account, then open the wizard for it.
+    if help {
+        let mut quick = d.clone();
+        quick.opening.clear();
+        match create(app, &quick) {
+            Ok(id) => {
+                close = true;
+                super::opening::open_for(app, &id);
+            }
+            Err(e) => d.error = Some(e),
+        }
+    }
     app.accounts.new = if close { None } else { Some(d) };
 }
 
-fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
+fn create(app: &mut App, d: &NewAccount) -> Result<String, String> {
     let (_, ty, sub) = KINDS.get(d.kind).copied().ok_or("choose a kind")?;
     let mut args = json!({"name": d.name, "type": ty, "subtype": sub});
     if !d.parent.trim().is_empty() {
@@ -654,21 +694,26 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
     }
     let created = app.run("account.create", args).map_err(|e| e.display())?;
     if let Some(amount) = opening.filter(|a| !a.is_zero()) {
-        let opening_id = app
-            .read("book.info", json!({}))
-            .map(|i| i.str("opening_balances_account").to_owned())
-            .unwrap_or_default();
-        let raw = if matches!(ty, "asset" | "expense") {
-            amount
+        // Quick entry: the opening entry itself (opening-balances.md), marked as the
+        // account's opening balance. Other kinds keep the plain transaction.
+        let res = if matches!(ty, "asset" | "liability") {
+            app.run(
+                "opening.apply",
+                json!({"account": created.str("id"), "amount": amount.to_string(), "date": date}),
+            )
         } else {
-            -amount
+            let opening_id = app
+                .read("book.info", json!({}))
+                .map(|i| i.str("opening_balances_account").to_owned())
+                .unwrap_or_default();
+            let raw = if ty == "expense" { amount } else { -amount };
+            app.run(
+                "txn.create",
+                json!({"date": date, "payee": "Opening balance", "splits": [
+                {"account": created.str("id"), "value": raw.to_string()},
+                {"account": opening_id, "value": (-raw).to_string()}]}),
+            )
         };
-        let res = app.run(
-            "txn.create",
-            json!({"date": date, "payee": "Opening balance", "splits": [
-            {"account": created.str("id"), "value": raw.to_string()},
-            {"account": opening_id, "value": (-raw).to_string()}]}),
-        );
         if let Err(e) = res {
             return Err(format!(
                 "The account was created, but its opening balance was not: {}",
@@ -676,7 +721,7 @@ fn create(app: &mut App, d: &NewAccount) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(created.str("id").to_owned())
 }
 
 fn small_dialogs(app: &mut App, ui: &mut Ui) {

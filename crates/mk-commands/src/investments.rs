@@ -783,7 +783,7 @@ struct PriceImportArgs {
     file_name: Option<String>,
 }
 
-fn parse_csv_line(line: &str) -> Vec<String> {
+pub(crate) fn parse_csv_line(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -991,7 +991,7 @@ impl DividendKind {
 
 /// A lot argument: `{lot, quantity}` for a sale or shares out (specific
 /// identification), `{acquired, quantity, basis}` for shares in.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LotArg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1003,6 +1003,13 @@ pub(crate) struct LotArg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
     pub basis: Option<Decimal>,
+    /// Shares in: the basis is a placeholder at market value, to be supplied later
+    /// (opening-balances.md "Basis needed").
+    #[serde(default, skip_serializing_if = "mk_core::ledger::is_false")]
+    pub basis_needed: bool,
+    /// Shares in: bought on several dates ("Various"); `acquired` is the start date.
+    #[serde(default, skip_serializing_if = "mk_core::ledger::is_false")]
+    pub acquired_various: bool,
 }
 
 /// Arguments shared by every action; each action checks the ones it needs.
@@ -1172,6 +1179,8 @@ fn new_account(
         created_at: now_rfc3339()?,
         tax_line: None,
         role: None,
+        retirement: false,
+        opening_none: false,
     };
     ctx.save_account(None, &a)?;
     Ok(a)
@@ -1219,7 +1228,7 @@ pub(crate) fn ensure_top(
     Ok(id)
 }
 
-fn opening_balances(ctx: &Ctx<'_>, chart: &mut Chart) -> CommandResult<AccountId> {
+pub(crate) fn opening_balances(ctx: &Ctx<'_>, chart: &mut Chart) -> CommandResult<AccountId> {
     if let Some(a) = chart
         .accounts
         .iter()
@@ -1755,11 +1764,40 @@ pub(crate) fn post(
     a: ActionArgs,
     existing: Option<(Transaction, InvMeta)>,
 ) -> CommandResult<Value> {
+    post_with(ctx, action, a, existing, None, false)
+}
+
+/// [`post`], with the other side of shares in replaced by `offset` (an opening
+/// entry against Owner's Equity, opening-balances.md). An edit of shares in keeps the
+/// other side it had, and any edit keeps the opening mark.
+pub(crate) fn post_with(
+    ctx: &Ctx<'_>,
+    action: Action,
+    a: ActionArgs,
+    existing: Option<(Transaction, InvMeta)>,
+    offset: Option<AccountId>,
+    opening: bool,
+) -> CommandResult<Value> {
     let (id, entered_at) = match &existing {
         Some((t, _)) => (t.id, t.entered_at.clone()),
         None => (TransactionId::new(), now_rfc3339()?),
     };
-    let p = build_posting(ctx, action, &a, id)?;
+    let mut p = build_posting(ctx, action, &a, id)?;
+    let keep = existing
+        .as_ref()
+        .filter(|(_, m)| m.action == Action::SharesIn && action == Action::SharesIn)
+        .and_then(|(_, m)| m.other_account);
+    if let (Some(to), Some(from)) = (offset.or(keep), p.meta.other_account)
+        && action == Action::SharesIn
+        && to != from
+    {
+        for s in &mut p.splits {
+            if s.account == from {
+                s.account = to;
+            }
+        }
+        p.meta.other_account = Some(to);
+    }
     let mut splits = p.splits;
     mk_ledger::sort_splits(&mut splits);
     let base: CommodityCode = base_currency(ctx)?.parse()?;
@@ -1773,12 +1811,14 @@ pub(crate) fn post(
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at,
         splits,
     };
     let mut replay = p.replay;
     match &existing {
         Some((old, old_meta)) => {
+            t.opening = opening || old.opening;
             if old.status == TxnStatus::Voided {
                 return Err(CommandError::Rejected(
                     "a voided transaction cannot be changed; unvoid it first".into(),
@@ -1791,6 +1831,7 @@ pub(crate) fn post(
             replay.extend(accounts_of(ctx, old_meta, old)?);
         }
         None => {
+            t.opening = opening;
             validate_change(ctx, None, Some(&t))?;
             ctx.save_txn(None, &t)?;
         }

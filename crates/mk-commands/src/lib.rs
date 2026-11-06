@@ -29,6 +29,7 @@ mod mileage;
 mod mileage_pdf;
 mod module_settings;
 pub mod ofx_conn;
+mod opening;
 mod pdf;
 mod performance;
 pub mod processors;
@@ -397,6 +398,7 @@ impl Registry {
         capture_wifi::register(&mut r);
         dashboards::register(&mut r);
         chart::register(&mut r);
+        opening::register(&mut r);
         r
     }
 

@@ -1346,6 +1346,7 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                             acquired: Some(acquired),
                             quantity: p.quantity,
                             basis: Some(basis),
+                            ..LotArg::default()
                         }]),
                         memo: Some(
                             "Moved in before an imported sale (acquired date assumed)".into(),
@@ -1492,6 +1493,7 @@ fn action_args(
                 acquired: r.overrides.acquired.or(row.acquired).or(Some(row.date)),
                 quantity: q,
                 basis: Some(basis),
+                ..LotArg::default()
             }]);
         }
         InvAction::SharesOut => {

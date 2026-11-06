@@ -217,6 +217,8 @@ fn connectivity_rev4_at19_review_from_settings_register_and_notice() {
     to_link_step(&mut h, "k19");
     choose(&mut h, "Link Everyday", "Assets:Checking");
     click(&mut h, "Done");
+    // opening-balances.md: the offer to set opening balances, answered Later.
+    click(&mut h, "Later");
     wait_for(&mut h, "My bank: 3 new transactions to review.");
     // The notice offers Review, which opens the batch.
     h.get_by_role_and_label(Role::Link, "Review").click();

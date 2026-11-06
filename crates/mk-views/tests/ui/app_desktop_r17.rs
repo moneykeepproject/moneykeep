@@ -130,6 +130,9 @@ fn app_desktop_at105_add_link_sync_attention() {
     assert!(has(&h, "Link Everyday") && has(&h, "Link Card"));
     choose(&mut h, "Link Everyday", "Assets:Checking");
     click(&mut h, "Done");
+    // opening-balances.md: the last step offers to set opening balances.
+    assert!(has(&h, "Set opening balances now (recommended)"));
+    click(&mut h, "Later");
     assert!(!has(&h, "Add connection"), "the dialog closed");
     wait_for(&mut h, "My bank: 3 new transactions to review.");
     h.state_mut().open_view_spec("home");
@@ -348,5 +351,41 @@ fn app_desktop_r17a_cancel_and_resume() {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+}
+
+/// opening-balances.md "Where the wizards start": after linking, Set opening
+/// balances now opens the checklist limited to the accounts just linked.
+#[test]
+fn opening_balances_offer_after_linking() {
+    let fake = FakeSimplefin::new(SET);
+    let secrets = MemorySecrets::new(true);
+    let (mut h, _d) = feeds_app(&fake, &secrets);
+    cmd(
+        &mut h,
+        "account.create",
+        json!({"name": "Savings", "type": "asset", "subtype": "bank", "parent": "Assets"}),
+    );
+    open_connections(&mut h);
+    click(&mut h, "Add connection…");
+    type_into(&mut h, "Setup token", &FakeSimplefin::token("uiob"));
+    type_into(&mut h, "Connection name", "My bank");
+    click(&mut h, "Continue");
+    click(&mut h, "Claim");
+    choose(&mut h, "Link Everyday", "Assets:Checking");
+    click(&mut h, "Done");
+    click(&mut h, "Set opening balances now (recommended)");
+    h.run_steps(2);
+    assert!(!has(&h, "Add connection"));
+    assert!(has(&h, "Set up opening balances"));
+    assert!(
+        has(&h, "0 of 1 accounts set up"),
+        "{:?}",
+        labels_containing(&h, "of")
+    );
+    assert!(has_contains(&h, "Status of Assets:Checking"));
+    assert!(
+        !has_contains(&h, "Status of Assets:Savings"),
+        "limited to the linked account"
     );
 }

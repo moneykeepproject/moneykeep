@@ -527,6 +527,7 @@ pub(crate) fn post_txn_numbered(
         status: TxnStatus::Posted,
         void_reason: None,
         reverses: None,
+        opening: false,
         entered_at: now_rfc3339()?,
         splits,
     };

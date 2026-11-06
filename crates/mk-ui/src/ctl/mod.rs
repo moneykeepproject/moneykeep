@@ -31,6 +31,7 @@ mod inv_import;
 mod investments;
 mod lists;
 mod mileage;
+mod opening;
 mod period_table;
 mod popup;
 mod presets;
@@ -196,6 +197,8 @@ pub struct App {
     pub(crate) capture: capture::CaptureState,
     pub(crate) defs: definitions::DefState,
     pub(crate) templates: templates::TemplatesState,
+    /// Opening balances: the wizards, the checklist and their help.
+    pub(crate) opening: opening::OpeningState,
     /// Expenses: open on the Inbox tab; open a new expense (from a shortcut).
     pub(crate) expenses_tab_inbox: bool,
     pub(crate) expenses_new: bool,
@@ -295,6 +298,7 @@ impl App {
             capture: capture::CaptureState::default(),
             defs: definitions::DefState::default(),
             templates: templates::TemplatesState::default(),
+            opening: opening::OpeningState::default(),
             expenses_tab_inbox: false,
             expenses_new: false,
             window_width: 1400,

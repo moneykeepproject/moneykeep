@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::{StoreError, StoreResult, WriteTx};
 
 const ACCOUNT_COLS: &str = "id, name, type, subtype, parent_id, commodity, code, description, \
-                            placeholder, archived, created_at, tax_line, role";
+                            placeholder, archived, created_at, tax_line, role, retirement, opening_none";
 
 /// Filter for [`WriteTx::transactions`].
 #[derive(Debug, Clone, Default)]
@@ -63,6 +63,8 @@ type RawAccount = (
     String,
     Option<String>,
     Option<String>,
+    bool,
+    bool,
 );
 
 fn raw_account(r: &Row<'_>) -> rusqlite::Result<RawAccount> {
@@ -80,6 +82,8 @@ fn raw_account(r: &Row<'_>) -> rusqlite::Result<RawAccount> {
         r.get(10)?,
         r.get(11)?,
         r.get(12)?,
+        r.get(13)?,
+        r.get(14)?,
     ))
 }
 
@@ -98,6 +102,8 @@ fn to_account(raw: RawAccount) -> StoreResult<Account> {
         created,
         tax_line,
         role,
+        retirement,
+        opening_none,
     ) = raw;
     Ok(Account {
         id: parse("account id", &id)?,
@@ -113,6 +119,8 @@ fn to_account(raw: RawAccount) -> StoreResult<Account> {
         created_at: created,
         tax_line,
         role,
+        retirement,
+        opening_none,
     })
 }
 
@@ -177,10 +185,11 @@ type RawTxn = (
     Option<String>,
     Option<String>,
     String,
+    bool,
 );
 
 const TXN_COLS: &str = "t.id, t.date, t.currency, t.payee, t.number, t.memo, t.status, t.void_reason, t.reverses, \
-     t.entered_at";
+     t.entered_at, t.opening";
 
 fn raw_txn(r: &Row<'_>) -> rusqlite::Result<RawTxn> {
     Ok((
@@ -194,11 +203,24 @@ fn raw_txn(r: &Row<'_>) -> rusqlite::Result<RawTxn> {
         r.get(7)?,
         r.get(8)?,
         r.get(9)?,
+        r.get(10)?,
     ))
 }
 
 fn to_txn(conn: &Connection, raw: RawTxn) -> StoreResult<Transaction> {
-    let (id, date, currency, payee, number, memo, status, void_reason, reverses, entered_at) = raw;
+    let (
+        id,
+        date,
+        currency,
+        payee,
+        number,
+        memo,
+        status,
+        void_reason,
+        reverses,
+        entered_at,
+        opening,
+    ) = raw;
     let splits = read_splits(conn, &id)?;
     Ok(Transaction {
         id: parse("transaction id", &id)?,
@@ -212,6 +234,7 @@ fn to_txn(conn: &Connection, raw: RawTxn) -> StoreResult<Transaction> {
         reverses: reverses.map(|r| parse("reverses", &r)).transpose()?,
         entered_at,
         splits,
+        opening,
     })
 }
 
@@ -239,14 +262,15 @@ impl WriteTx<'_> {
     pub fn put_account(&self, a: &Account) -> StoreResult<()> {
         self.tx.execute(
             &format!(
-                "INSERT INTO account ({ACCOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                "INSERT INTO account ({ACCOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (id) DO UPDATE SET
                    name = excluded.name, type = excluded.type, subtype = excluded.subtype,
                    parent_id = excluded.parent_id, commodity = excluded.commodity,
                    code = excluded.code, description = excluded.description,
                    placeholder = excluded.placeholder, archived = excluded.archived,
                    created_at = excluded.created_at, tax_line = excluded.tax_line,
-                   role = excluded.role"
+                   role = excluded.role, retirement = excluded.retirement,
+                   opening_none = excluded.opening_none"
             ),
             params![
                 a.id.to_string(),
@@ -262,6 +286,8 @@ impl WriteTx<'_> {
                 a.created_at,
                 a.tax_line,
                 a.role,
+                a.retirement,
+                a.opening_none,
             ],
         )?;
         Ok(())
@@ -343,13 +369,13 @@ impl WriteTx<'_> {
         let id = t.id.to_string();
         self.tx.execute(
             "INSERT INTO txn (id, date, currency, payee, number, memo, status, void_reason,
-                              reverses, entered_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                              reverses, entered_at, opening)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO UPDATE SET
                date = excluded.date, currency = excluded.currency, payee = excluded.payee,
                number = excluded.number, memo = excluded.memo, status = excluded.status,
                void_reason = excluded.void_reason, reverses = excluded.reverses,
-               entered_at = excluded.entered_at",
+               entered_at = excluded.entered_at, opening = excluded.opening",
             params![
                 id,
                 t.date.to_string(),
@@ -361,6 +387,7 @@ impl WriteTx<'_> {
                 t.void_reason,
                 t.reverses.map(|r| r.to_string()),
                 t.entered_at,
+                t.opening,
             ],
         )?;
         self.tx
@@ -552,6 +579,9 @@ pub enum DocTable {
     Trip,
     SavedTrip,
     MileageRate,
+    /// Feed rows removed by an opening balance's statement start (migration v18):
+    /// the import treats them as duplicates so the feed does not bring them back.
+    ImportForgotten,
 }
 
 impl DocTable {
@@ -597,6 +627,7 @@ impl DocTable {
             DocTable::Trip => "trip",
             DocTable::SavedTrip => "saved_trip",
             DocTable::MileageRate => "mileage_rate",
+            DocTable::ImportForgotten => "import_forgotten",
         }
     }
 }

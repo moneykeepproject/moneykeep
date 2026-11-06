@@ -44,5 +44,6 @@ mod capture_wifi_r10;
 mod capture_wifi_r12;
 mod common;
 mod dashboards_charts;
+mod opening_balances;
 mod table_columns;
 mod ui_slint;

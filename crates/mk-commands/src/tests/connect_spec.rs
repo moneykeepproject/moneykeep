@@ -883,3 +883,114 @@ fn connectivity_rev3_at18_sync_from_corrects_posted_dates() {
         "{dates:?}"
     );
 }
+
+// ----- revision 4: account kind when linking; staged rows per account ------------------
+
+#[test]
+fn connectivity_rev4_at18_kind_hint_from_the_account_name() {
+    let body = V2
+        .replace(r#""name": "Card""#, r#""name": "Chase Sapphire Visa""#)
+        .replace(r#""name": "Euro""#, r#""name": "Home Mortgage""#);
+    let (mut f, id) = connected(&body);
+    let c = f.b.run("connect.get", json!({"connection": id}));
+    let hint = |remote: &str| {
+        c["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["remote_account_id"] == remote)
+            .map(|a| a["kind_hint"].clone())
+            .unwrap()
+    };
+    assert_eq!(hint("a1"), "bank");
+    assert_eq!(hint("a2"), "credit-card");
+    assert_eq!(hint("a3"), "loan");
+    // The link step creates the account with that type and subtype, then links it.
+    let acc = f.b.run(
+        "account.create",
+        json!({"name": "Chase Sapphire Visa", "type": "liability", "subtype": "credit-card"}),
+    );
+    let l = link(
+        &mut f,
+        &id,
+        "a2",
+        acc["full_name"].as_str().unwrap(),
+        json!({}),
+    );
+    assert_eq!(l["account_name"], "Chase Sapphire Visa");
+    assert_eq!(l["kind_hint"], "credit-card");
+}
+
+#[test]
+fn connectivity_rev4_kind_hint_rules() {
+    let l = |name: &str| crate::connect::LinkDoc {
+        id: String::new(),
+        connection: String::new(),
+        remote_account_id: String::new(),
+        name: name.to_owned(),
+        conn_id: String::new(),
+        currency: None,
+        balance: None,
+        available: None,
+        balance_date: None,
+        account: None,
+        sync_from: None,
+        include_pending: false,
+        auto_commit: false,
+        last_seen: None,
+        last_success: None,
+        attention: None,
+        active: true,
+        account_key: String::new(),
+        remote: None,
+    };
+    use crate::connect::kind_hint;
+    assert_eq!(kind_hint(&l("AMEX Gold"), ""), "credit-card");
+    assert_eq!(kind_hint(&l("MasterCard"), ""), "credit-card");
+    assert_eq!(kind_hint(&l("Auto Loan"), ""), "loan");
+    assert_eq!(kind_hint(&l("Savings"), "Navy Credit Union"), "bank");
+    assert_eq!(kind_hint(&l("Account 1234"), "Discover"), "credit-card");
+    let mut ofx = l("Line");
+    ofx.remote = Some(crate::connect::RemoteInfo {
+        kind: "bank".into(),
+        acct_type: "CHECKING".into(),
+        ..Default::default()
+    });
+    assert_eq!(kind_hint(&ofx, ""), "bank");
+    ofx.name = "Visa".into();
+    assert_eq!(kind_hint(&ofx, ""), "bank", "OFX says what it is");
+    ofx.remote.as_mut().unwrap().kind = "card".into();
+    assert_eq!(kind_hint(&ofx, ""), "credit-card");
+}
+
+#[test]
+fn connectivity_rev4_at19_attention_counts_rows_per_account() {
+    let (mut f, id) = connected(V2);
+    link_all(&mut f, &id);
+    let out = sync(&mut f, true);
+    let batch = out["connections"][0]["batch"].clone();
+    let checking =
+        f.b.run("account.get", json!({"account": "Assets:Checking"}))["id"].clone();
+    let card =
+        f.b.run("account.get", json!({"account": "Liabilities:Card"}))["id"].clone();
+    let att = f.b.run("connect.attention", json!({}));
+    let item = att
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "batch")
+        .unwrap()
+        .clone();
+    assert_eq!(item["batch"], batch);
+    assert_eq!(item["connection"], json!(id));
+    assert_eq!(item["provider"], "SimpleFIN");
+    assert_eq!(item["count"], 3);
+    let per = item["accounts"].as_array().unwrap();
+    let of = |a: &Value| {
+        per.iter()
+            .find(|p| p["account"] == *a)
+            .map(|p| p["count"].clone())
+    };
+    assert_eq!(of(&checking), Some(json!(2)));
+    assert_eq!(of(&card), Some(json!(1)));
+}

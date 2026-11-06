@@ -490,7 +490,50 @@ fn status_label(s: &str) -> &'static str {
     }
 }
 
-fn link_json(chart: &Chart, l: &LinkDoc) -> Value {
+/// The kind a new MoneyKeep account for a remote account starts as in the link step
+/// (connectivity.md revision 4): `bank`, `credit-card`, `loan` or `investment`. OFX
+/// and SnapTrade say what the account is; SimpleFIN does not, so its account name
+/// (then its institution's name) is read for card and loan words.
+pub(crate) fn kind_hint(l: &LinkDoc, org: &str) -> &'static str {
+    if let Some(r) = &l.remote {
+        match r.kind.as_str() {
+            "card" => return "credit-card",
+            "investment" => return "investment",
+            _ => {}
+        }
+        if r.acct_type.eq_ignore_ascii_case("CREDITLINE") {
+            return "loan";
+        }
+        if !r.kind.is_empty() {
+            return "bank";
+        }
+    }
+    let words = |text: &str| -> Option<&'static str> {
+        // "Credit union" names an institution, not a card.
+        let t = text.to_lowercase().replace("credit union", "");
+        if ["loan", "mortgage"].iter().any(|w| t.contains(w)) {
+            Some("loan")
+        } else if ["card", "visa", "mastercard", "amex", "discover", "credit"]
+            .iter()
+            .any(|w| t.contains(w))
+        {
+            Some("credit-card")
+        } else {
+            None
+        }
+    };
+    words(&l.name).or_else(|| words(org)).unwrap_or("bank")
+}
+
+/// The institution name the provider gave for a remote account's server connection.
+fn org_of<'c>(c: &'c ConnDoc, l: &LinkDoc) -> &'c str {
+    c.connections
+        .iter()
+        .find(|s| s.conn_id == l.conn_id)
+        .map_or("", |s| s.name.as_str())
+}
+
+fn link_json(chart: &Chart, l: &LinkDoc, org: &str) -> Value {
     let account_name = l
         .account
         .as_deref()
@@ -510,6 +553,7 @@ fn link_json(chart: &Chart, l: &LinkDoc) -> Value {
         "account": l.account, "account_name": account_name, "sync_from": l.sync_from,
         "include_pending": l.include_pending, "auto_commit": l.auto_commit,
         "last_seen": l.last_seen, "attention": l.attention, "active": l.active,
+        "kind_hint": kind_hint(l, org),
     })
 }
 
@@ -538,7 +582,7 @@ pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let accounts: Vec<Value> = links(ctx, &c.id)?
         .iter()
-        .map(|l| link_json(&chart, l))
+        .map(|l| link_json(&chart, l, org_of(c, l)))
         .collect();
     let ofx = match &c.ofx {
         Some(s) => Some(json!({
@@ -1074,7 +1118,7 @@ fn link_account(ctx: &Ctx<'_>, a: LinkArgs) -> CommandResult<Value> {
         l.auto_commit = x;
     }
     save_link(ctx, &l)?;
-    Ok(link_json(&chart, &l))
+    Ok(link_json(&chart, &l, org_of(&conn, &l)))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2783,15 +2827,38 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
         let Some(feed) = b.feed.as_deref() else {
             continue;
         };
-        let n = crate::import::load_rows(ctx, &b.id)?
+        let rows = crate::import::load_rows(ctx, &b.id)?;
+        let waiting: Vec<&crate::import::RowDoc> = rows
             .iter()
             .filter(|r| {
                 r.class == crate::import::Class::New && r.action != crate::import::RowAction::Skip
             })
-            .count();
+            .collect();
+        let n = waiting.len();
         if n == 0 {
             continue;
         }
+        // connectivity.md revision 4: how many wait for each MoneyKeep account, so a
+        // register can offer Review.
+        let mut per: Vec<(AccountId, usize)> = Vec::new();
+        for r in &waiting {
+            let Some(acc) = b
+                .sections
+                .iter()
+                .find(|s| s.index == r.section)
+                .and_then(|s| s.account)
+            else {
+                continue;
+            };
+            match per.iter_mut().find(|(a, _)| *a == acc) {
+                Some((_, k)) => *k += 1,
+                None => per.push((acc, 1)),
+            }
+        }
+        let per_account: Vec<Value> = per
+            .iter()
+            .map(|(a, k)| json!({"account": a, "count": k}))
+            .collect();
         let provider = match conns.iter().find(|c| c.id == feed) {
             Some(c) if c.provider == crate::ofx_conn::PROVIDER => "OFX",
             Some(c) if c.provider == crate::snap_conn::PROVIDER => "SnapTrade",
@@ -2806,6 +2873,7 @@ pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
             (false, false) => "transactions",
         };
         items.push(json!({"kind": "batch", "batch": b.id, "connection": feed,
+            "provider": provider, "count": n, "accounts": per_account,
             "message": format!("{provider}: {n} new {what} to review")}));
     }
     for c in &conns {

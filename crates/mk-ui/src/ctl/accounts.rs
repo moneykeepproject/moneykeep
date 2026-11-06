@@ -53,6 +53,70 @@ pub(crate) struct EditAccount {
     pub role: String,
     pub role_purpose: String,
     pub error: Option<String>,
+    /// Money accounts (ledger-accounts.md revision 3): the chosen and the current
+    /// index in `MONEY_KINDS`; `None` for other accounts.
+    pub money: Option<(usize, usize)>,
+    /// A group (placeholder or with sub-accounts) keeps its side.
+    pub same_side: bool,
+    /// The type of any other account, in words.
+    pub type_text: String,
+    /// The Group chosen when the side changes ("" = Top level) and its choices.
+    pub group: String,
+    pub groups: Vec<String>,
+    /// The chart as the dialog opened (id, full name, type, subtype, parent,
+    /// placeholder, archived).
+    pub chart: Vec<Value>,
+}
+
+/// The account types a money account can switch among (app-desktop.md revision 35):
+/// (label, type, subtype).
+pub(crate) const MONEY_KINDS: [(&str, &str, &str); 6] = [
+    ("Bank", "asset", "bank"),
+    ("Cash", "asset", "cash"),
+    ("Other asset", "asset", "other-asset"),
+    ("Credit card", "liability", "credit-card"),
+    ("Loan", "liability", "loan"),
+    ("Other liability", "liability", "other-liability"),
+];
+
+fn money_index(a: &Value) -> Option<usize> {
+    MONEY_KINDS
+        .iter()
+        .position(|k| k.1 == a.str("type") && k.2 == a.str("subtype"))
+}
+
+/// The accounts of `ty` that may hold account `id`, by full name.
+fn group_choices(chart: &[Value], id: &str, ty: &str) -> Vec<String> {
+    let mut out: Vec<String> = chart
+        .iter()
+        .filter(|a| {
+            a.str("type") == ty && a.str("id") != id && a.at("archived").as_bool() != Some(true)
+        })
+        .map(|a| a.str("full_name").to_owned())
+        .collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out
+}
+
+/// The group `account.update` chooses when no parent is given: the first placeholder
+/// of the new type, by full name, that holds an account of the new subtype; else
+/// the top level ("").
+fn default_group(chart: &[Value], id: &str, ty: &str, sub: &str) -> String {
+    let mut found: Vec<String> = chart
+        .iter()
+        .filter(|g| {
+            g.at("placeholder").as_bool() == Some(true)
+                && g.at("archived").as_bool() != Some(true)
+                && g.str("id") != id
+                && g.str("type") == ty
+                && chart.iter().any(|c| {
+                    c.str("parent") == g.str("id") && c.str("id") != id && c.str("subtype") == sub
+                })
+        })
+        .map(|g| g.str("full_name").to_owned())
+        .collect();
+    found.sort_by_key(|n| n.to_lowercase());
+    found.into_iter().next().unwrap_or_default()
 }
 
 #[derive(Debug, Default)]
@@ -219,7 +283,19 @@ fn tax_line_row(ui: &mut Ui, text: &mut String) {
 }
 
 fn open_edit(app: &mut App, a: &Value) {
+    let chart = array(app.read("account.list", json!({"include_archived": true})));
+    let id = a.str("id");
+    let has_children = chart.iter().any(|c| c.str("parent") == id);
+    let placeholder = a.at("placeholder").as_bool() == Some(true);
+    // A heading shows its type as text ("Group"); it holds no transactions.
+    let money = money_index(a).filter(|_| !placeholder).map(|i| (i, i));
     app.accounts.edit = Some(EditAccount {
+        money,
+        same_side: placeholder || has_children,
+        type_text: kind_label(a).to_owned(),
+        group: String::new(),
+        groups: Vec::new(),
+        chart,
         id: a.str("id").to_owned(),
         name: a.str("name").to_owned(),
         code: a.str("code").to_owned(),
@@ -245,6 +321,7 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
                 ui.next().grow();
                 ui.multiline("Description", &mut d.description);
             });
+            account_type_rows(ui, &mut d);
             if !d.placeholder {
                 tax_line_row(ui, &mut d.tax_line);
             }
@@ -282,6 +359,22 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
                 if !d.placeholder {
                     set(&mut args, "tax_line", json!(d.tax_line.trim()));
                 }
+                if let Some((chosen, current)) = d.money
+                    && chosen != current
+                    && let (Some(new), Some(old)) =
+                        (MONEY_KINDS.get(chosen), MONEY_KINDS.get(current))
+                {
+                    set(&mut args, "type", json!(new.1));
+                    set(&mut args, "subtype", json!(new.2));
+                    if new.1 != old.1 {
+                        let parent = if d.group.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(d.group)
+                        };
+                        set(&mut args, "parent", parent);
+                    }
+                }
                 match app.run("account.update", args) {
                     Ok(_) => close = true,
                     Err(e) => d.error = Some(e.display()),
@@ -290,6 +383,56 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
         });
     });
     app.accounts.edit = if close { None } else { Some(d) };
+}
+
+/// Account type (a choice for money accounts, text for others) and, when the side
+/// changes, Group and the note (app-desktop.md revision 35).
+fn account_type_rows(ui: &mut Ui, d: &mut EditAccount) {
+    let Some((mut chosen, current)) = d.money else {
+        let text = d.type_text.clone();
+        ui.form("Account type", |ui| {
+            ui.label(text);
+        });
+        return;
+    };
+    let side = |i: usize| MONEY_KINDS.get(i).map_or("asset", |k| k.1);
+    let offered: Vec<usize> = (0..MONEY_KINDS.len())
+        .filter(|i| !d.same_side || side(*i) == side(current))
+        .collect();
+    let labels: Vec<&str> = offered
+        .iter()
+        .filter_map(|i| MONEY_KINDS.get(*i).map(|k| k.0))
+        .collect();
+    let mut pos = offered.iter().position(|i| *i == chosen).unwrap_or(0);
+    let mut changed = false;
+    ui.form("Account type", |ui| {
+        changed = super::form::choice(ui, "Account type", &mut pos, &labels);
+    });
+    if changed {
+        chosen = offered.get(pos).copied().unwrap_or(current);
+        d.money = Some((chosen, current));
+        if let Some(k) = MONEY_KINDS.get(chosen)
+            && side(chosen) != side(current)
+        {
+            d.groups = group_choices(&d.chart, &d.id, k.1);
+            d.group = default_group(&d.chart, &d.id, k.1, k.2);
+        }
+    }
+    if side(chosen) != side(current) {
+        let groups = d.groups.clone();
+        ui.form("Group", |ui| {
+            super::form::pick(ui, "Group", &mut d.group, &groups, Some("Top level"));
+        });
+        let shown = if side(chosen) == "liability" {
+            "a liability"
+        } else {
+            "an asset"
+        };
+        ui.secondary(format!(
+            "Balances and reports will show this account as {shown}. Its transactions \
+             do not change."
+        ));
+    }
 }
 
 fn account_tree(app: &mut App, ui: &mut Ui) {

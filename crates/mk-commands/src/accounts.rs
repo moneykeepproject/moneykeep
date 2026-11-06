@@ -23,7 +23,8 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add(
         "account.update",
-        "Change an account's name, code, description, tax line, subtype or placeholder flag",
+        "Change an account's name, code, description, tax line, subtype or placeholder flag, \
+         or switch a money account between bank, cash, credit card, loan and the like",
         true,
         update,
     );
@@ -396,8 +397,19 @@ struct UpdateArgs {
     /// New description, or null to remove it.
     #[serde(default)]
     description: Patch<String>,
+    /// New type, given together with `subtype`. Only a money account (bank, cash,
+    /// other-asset, credit-card, loan, other-liability) may change type, and only to
+    /// another money subtype; this is allowed even when it has splits.
+    #[serde(default, rename = "type")]
+    account_type: Option<AccountType>,
+    /// New subtype. With splits it may change only among the money subtypes.
     #[serde(default)]
     subtype: Option<AccountSubtype>,
+    /// New parent (id, full name or code; null for the top level). When the type
+    /// changes and this is absent, the account goes under the first group of the new
+    /// type that already holds an account of the new subtype, else to the top level.
+    #[serde(default)]
+    parent: Patch<String>,
     #[serde(default)]
     placeholder: Option<bool>,
     /// Allowed only while the account has never had a split.
@@ -415,13 +427,7 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     let used = ctx.tx.account_ever_used(old.id)?;
     let live = ctx.tx.account_has_live_splits(old.id)?;
     if let Some(name) = &a.name {
-        let name = normalise_name(name)?;
-        if chart.sibling_clash(old.parent, &name, Some(old.id)) {
-            return Err(CommandError::Rejected(format!(
-                "an account named {name:?} already exists there (names are compared ignoring case)"
-            )));
-        }
-        new.name = name;
+        new.name = normalise_name(name)?;
     }
     if let Some(code) = a.code.0 {
         new.code = code.as_deref().map(check_code).transpose()?;
@@ -439,14 +445,30 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
             check_description(d)?;
         }
     }
+    new.account_type = a.account_type.unwrap_or(old.account_type);
+    let type_changes = new.account_type != old.account_type;
     if let Some(sub) = a.subtype {
-        check_subtype(old.account_type, sub)?;
-        if sub != old.subtype && used {
-            return Err(CommandError::Rejected(
-                "the subtype can change only while the account has no splits".into(),
-            ));
-        }
+        check_subtype(new.account_type, sub)?;
         new.subtype = sub;
+    } else if type_changes {
+        return Err(CommandError::InvalidArgs(
+            "a new type needs a subtype too (for example liability with credit-card)".into(),
+        ));
+    }
+    let money = old.subtype.is_money() && new.subtype.is_money();
+    if type_changes && !money {
+        return Err(CommandError::Rejected(format!(
+            "{} is {}/{}; only a bank, cash, other asset, credit card, loan or other \
+             liability account can change type, and only to another of those",
+            chart.full_name(old.id),
+            old.account_type,
+            old.subtype
+        )));
+    }
+    if new.subtype != old.subtype && used && !money {
+        return Err(CommandError::Rejected(
+            "the subtype can change only while the account has no splits".into(),
+        ));
     }
     if let Some(c) = a.commodity {
         if c != old.commodity && used {
@@ -473,11 +495,69 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     if new.placeholder && new.tax_line.is_some() {
         return Err(CommandError::Rejected(TAX_LINE_ON_HEADING.into()));
     }
+    if type_changes && (new.placeholder || chart.children(old.id).next().is_some()) {
+        return Err(CommandError::Rejected(format!(
+            "{} is a group (placeholder or with sub-accounts), so its type cannot change: \
+             its sub-accounts would have a different type",
+            chart.full_name(old.id)
+        )));
+    }
+    new.parent = match a.parent.0 {
+        Some(p) => p
+            .as_deref()
+            .map(|p| chart.resolve(p).map(|acc| acc.id))
+            .transpose()?,
+        None if type_changes => default_group(&chart, &new),
+        None => old.parent,
+    };
+    check_parent(&chart, new.parent, new.account_type)?;
+    if let Some(p) = new.parent
+        && new.parent != old.parent
+        && would_create_cycle(old.id, p, &chart.parents())
+    {
+        return Err(CommandError::Rejected(
+            "an account cannot be moved under itself or one of its descendants".into(),
+        ));
+    }
+    if (new.name != old.name || new.parent != old.parent)
+        && chart.sibling_clash(new.parent, &new.name, Some(old.id))
+    {
+        let place = new
+            .parent
+            .map_or_else(|| "the top level".to_owned(), |p| chart.full_name(p));
+        return Err(CommandError::Rejected(format!(
+            "an account named {:?} already exists under {place} (names are compared ignoring \
+             case); change the name of one of them first",
+            new.name
+        )));
+    }
     if new != old {
         ctx.save_account(Some(&old), &new)?;
     }
     let chart = Chart::load(ctx)?;
     account_json(ctx, &chart, &new)
+}
+
+/// Where a money account goes when its type changes and no parent is given
+/// (ledger-accounts.md revision 3): the first placeholder of the new type, by full
+/// name, that already holds an account of the new subtype; else the top level.
+pub(crate) fn default_group(chart: &Chart, acc: &Account) -> Option<AccountId> {
+    let mut groups: Vec<(String, AccountId)> = chart
+        .accounts
+        .iter()
+        .filter(|g| {
+            g.placeholder
+                && !g.archived
+                && g.id != acc.id
+                && g.account_type == acc.account_type
+                && chart
+                    .children(g.id)
+                    .any(|c| c.id != acc.id && c.subtype == acc.subtype)
+        })
+        .map(|g| (chart.full_name(g.id).to_lowercase(), g.id))
+        .collect();
+    groups.sort();
+    groups.first().map(|(_, id)| *id)
 }
 
 // ---------------------------------------------------------------------------
@@ -700,9 +780,12 @@ pub(crate) fn check_account_transition(
             let used = cur.is_some() && ctx.tx.account_ever_used(t.id)?;
             let live = cur.is_some() && ctx.tx.account_has_live_splits(t.id)?;
             let changed = |f: &dyn Fn(&Account) -> bool| cur.is_none_or(f);
+            // ledger-accounts.md revision 3: money accounts switch freely among the
+            // six money subtypes, splits or not.
+            let money = cur.is_some_and(|c| c.subtype.is_money()) && t.subtype.is_money();
             if changed(&|c| c.account_type != t.account_type)
                 && cur.is_some()
-                && (used || chart.children(t.id).next().is_some())
+                && ((used && !money) || chart.children(t.id).next().is_some())
             {
                 return Err(CommandError::Rejected(
                     "the account type cannot change once the account has splits or \
@@ -710,7 +793,8 @@ pub(crate) fn check_account_transition(
                         .into(),
                 ));
             }
-            if changed(&|c| c.subtype != t.subtype || c.commodity != t.commodity) {
+            let sub_blocked = changed(&|c| c.subtype != t.subtype) && !money;
+            if sub_blocked || changed(&|c| c.commodity != t.commodity) {
                 if used {
                     return Err(CommandError::Rejected(
                         "the subtype and commodity cannot change after the account has had a \

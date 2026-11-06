@@ -122,6 +122,8 @@ pub struct Vm {
 #[allow(dead_code)]
 pub(crate) enum MessageAction {
     Show(View),
+    /// The same as Show, worded "Review" (staged feed rows).
+    Review(View),
     Undo,
 }
 

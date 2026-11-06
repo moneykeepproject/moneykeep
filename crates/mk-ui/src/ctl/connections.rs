@@ -23,6 +23,27 @@ pub(crate) struct RemoteChoice {
     pub status: String,
     /// `bank`, `card`, `investment`, `deposit`… ("" for SimpleFIN).
     pub kind: String,
+    /// The Kind of a new account (index in `NEW_KINDS`; connectivity.md revision 4),
+    /// starting at the provider's hint.
+    pub new_kind: usize,
+}
+
+/// The kinds a new account from a feed can be: (label, type, subtype).
+/// Investment only for providers that report holdings.
+pub(crate) const NEW_KINDS: [(&str, &str, &str); 4] = [
+    ("Bank", "asset", "bank"),
+    ("Credit card", "liability", "credit-card"),
+    ("Loan", "liability", "loan"),
+    ("Investment", "asset", "brokerage"),
+];
+
+fn kind_index(hint: &str) -> usize {
+    match hint {
+        "credit-card" => 1,
+        "loan" => 2,
+        "investment" => 3,
+        _ => 0,
+    }
 }
 
 /// The Add connection dialog.
@@ -253,6 +274,28 @@ fn sync_message(v: &Value) -> String {
     }
 }
 
+/// The sync result notice; when it staged rows that wait for review it offers
+/// **Review** (connectivity.md revision 4).
+fn report_sync(app: &mut App, v: &Value) {
+    let text = sync_message(v);
+    let first = v
+        .at("connections")
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let batch = first.str("batch").to_owned();
+    let waiting = first.at("new").as_u64().unwrap_or(0) > 0 && first.at("committed").is_null();
+    if !batch.is_empty() && waiting {
+        app.notify_with(
+            text,
+            super::MessageAction::Review(crate::View::Import { batch }),
+        );
+    } else {
+        app.notify(text);
+    }
+}
+
 /// Start a sync in the background (revision 17a); `connection` "" syncs every
 /// connection on its schedule. Backends without background jobs run it at once.
 fn start(app: &mut App, connection: &str, args: Value, report: bool) {
@@ -268,7 +311,7 @@ fn start_cmd(app: &mut App, cmd: &str, connection: &str, args: Value, report: bo
         }),
         Err(e) if e.code == "unsupported" => match app.run(cmd, args) {
             Ok(v) if report => {
-                app.notify(sync_message(&v));
+                report_sync(app, &v);
                 open_challenge(app, &v);
             }
             Ok(_) => {}
@@ -335,7 +378,7 @@ pub(crate) fn poll(app: &mut App) -> bool {
             Ok(v) => {
                 app.generation += 1;
                 if job.report {
-                    app.notify(sync_message(&v));
+                    report_sync(app, &v);
                     open_challenge(app, &v);
                 }
             }
@@ -576,14 +619,41 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             }
         });
     }
+    let staged = staged_batches(app);
     for c in &list {
         let id = c.str("id").to_owned();
         let label = c.str("label").to_owned();
-        ui.scope(id.clone(), |ui| connection_card(app, ui, c, &id, &label));
+        let mine: Vec<Value> = staged
+            .iter()
+            .filter(|b| b.str("connection") == id)
+            .cloned()
+            .collect();
+        ui.scope(id.clone(), |ui| {
+            connection_card(app, ui, c, &id, &label, &mine)
+        });
     }
 }
 
-fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str) {
+/// Staged feed batches with rows waiting for review (`connect.attention` items of
+/// kind `batch`: batch, connection, provider, count and per-account counts).
+pub(crate) fn staged_batches(app: &mut App) -> Vec<Value> {
+    if !super::accounts::connections_on(app) {
+        return Vec::new();
+    }
+    super::util::array(app.backend.invoke("connect.attention", json!({})).ok())
+        .into_iter()
+        .filter(|i| i.str("kind") == "batch")
+        .collect()
+}
+
+/// Open a staged batch for review.
+pub(crate) fn review(app: &mut App, batch: &str) {
+    app.navigate(crate::View::Import {
+        batch: batch.to_owned(),
+    });
+}
+
+fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str, staged: &[Value]) {
     ui.card(label, |ui| {
         ui.wrap(|ui| {
             let mut what = format!("{} · {}", provider_title(c.str("provider")), c.str("host"));
@@ -631,6 +701,25 @@ fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str)
                 line.push_str(&format!(" — {}", a.str("attention")));
             }
             ui.secondary(line);
+        }
+        // connectivity.md revision 4: what waits for review, with Review.
+        for (i, b) in staged.iter().enumerate() {
+            let text = b
+                .str("message")
+                .split_once(": ")
+                .map_or_else(|| b.str("message").to_owned(), |(_, t)| t.to_owned());
+            ui.row(|ui| {
+                ui.bold();
+                ui.label(text.clone());
+                ui.named(if i == 0 {
+                    format!("Review {label}")
+                } else {
+                    format!("Review {label} {}", i + 1)
+                });
+                if ui.primary("Review").clicked() {
+                    review(app, b.str("batch"));
+                }
+            });
         }
         if c.str("status") == "unfinished" {
             ui.row(|ui| {
@@ -863,6 +952,7 @@ fn remote_choices(v: &Value) -> Vec<RemoteChoice> {
                 linkable: !r.is_object() || r.at("linkable").as_bool() == Some(true),
                 status: r.str("status").to_owned(),
                 kind: r.str("kind").to_owned(),
+                new_kind: kind_index(a.str("kind_hint")),
             }
         })
         .collect()
@@ -1202,6 +1292,13 @@ fn add_dialog(app: &mut App, ui: &mut Ui) {
 /// Step 2: link each remote account, the start date and the options.
 fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &mut bool) {
     ui.heading("Accounts at this connection");
+    // OFX and SnapTrade report holdings, so only they offer Investment.
+    let holdings = matches!(f.provider.as_str(), "ofx" | "snaptrade");
+    let kinds: Vec<&str> = NEW_KINDS
+        .iter()
+        .take(if holdings { 4 } else { 3 })
+        .map(|k| k.0)
+        .collect();
     ui.group(|ui| {
         for r in f.accounts.iter_mut() {
             if !r.linkable {
@@ -1252,6 +1349,14 @@ fn accounts_step(ui: &mut Ui, f: &mut AddFlow, accounts: &[Value], manual_add: &
                     };
                 }
             });
+            if r.target == "+new" {
+                if r.new_kind >= kinds.len() {
+                    r.new_kind = 0;
+                }
+                ui.form("Kind", |ui| {
+                    choice(ui, &format!("Kind of {}", r.name), &mut r.new_kind, &kinds);
+                });
+            }
         }
     });
     if f.provider == "ofx" {
@@ -1402,11 +1507,10 @@ fn link_accounts(app: &mut App, f: &mut AddFlow) {
     for r in &f.accounts {
         let mut target = r.target.clone();
         if target == "+new" {
-            let (ty, sub) = match r.kind.as_str() {
-                "card" => ("liability", "credit-card"),
-                "investment" => ("asset", "brokerage"),
-                _ => ("asset", "bank"),
-            };
+            let (_, ty, sub) = NEW_KINDS
+                .get(r.new_kind)
+                .copied()
+                .unwrap_or(("Bank", "asset", "bank"));
             let mut acc = json!({"name": r.name, "type": ty, "subtype": sub});
             if r.currency.len() == 3 {
                 set(&mut acc, "commodity", json!(r.currency));

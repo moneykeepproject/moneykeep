@@ -58,6 +58,9 @@ pub(crate) struct RegisterState {
     vendor_on: bool,
     vendors: Vec<String>,
     vendor_links: HashMap<String, String>,
+    /// Staged feed rows for this account (connectivity.md revision 4):
+    /// (count, provider, batch) per staged batch.
+    pub review: Vec<(u64, String, String)>,
 }
 
 impl RegisterState {
@@ -247,6 +250,19 @@ fn sync(app: &mut App, account: &str) {
                 .collect(),
         );
     }
+    // The view may name the account by id or full name; attention items use the id.
+    let id = h.at("account").str("id").to_owned();
+    app.register.review = super::connections::staged_batches(app)
+        .iter()
+        .filter_map(|b| {
+            let n = b
+                .list("accounts")
+                .iter()
+                .find(|p| p.str("account") == id)
+                .and_then(|p| p.at("count").as_u64())?;
+            Some((n, b.str("provider").to_owned(), b.str("batch").to_owned()))
+        })
+        .collect();
     app.register.header = h;
     if switched || reorder {
         let n = total(&app.register);
@@ -508,6 +524,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     if new_clicked {
         popup::open_new(app);
     }
+    review_band(app, ui);
     keys(app, ui);
     // The date column fits the longest date in the chosen format.
     let longest = mk_core::Date::from_ymd(2026, 9, 30)
@@ -631,6 +648,33 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     });
     popup::show(app, ui, &header);
     confirm_dialogs(app, ui);
+}
+
+/// The band above the rows when feed rows for this account wait for review
+/// (connectivity.md revision 4).
+fn review_band(app: &mut App, ui: &mut Ui) {
+    let staged = app.register.review.clone();
+    for (i, (n, provider, batch)) in staged.iter().enumerate() {
+        let (noun, verb) = if *n == 1 {
+            ("transaction", "waits")
+        } else {
+            ("transactions", "wait")
+        };
+        ui.banner(Tone::Accent, |ui| {
+            ui.row(|ui| {
+                ui.next().grow();
+                ui.label(format!("{n} {noun} from {provider} {verb} for review"));
+                ui.named(if i == 0 {
+                    "Review staged transactions".to_owned()
+                } else {
+                    format!("Review staged transactions {}", i + 1)
+                });
+                if ui.primary("Review").clicked() {
+                    super::connections::review(app, batch);
+                }
+            });
+        });
+    }
 }
 
 fn row_ui(app: &mut App, ui: &mut Ui, i: usize, r: &Value, cols: &[Column], first_inc: bool) {

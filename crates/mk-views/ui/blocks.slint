@@ -444,6 +444,9 @@ export component SectionView inherits VerticalLayout {
         border-radius: Theme.radius;
         background: Theme.tone-bg(section.tone);
         min-height: bl.min-height;
+        // A banner keeps its own height when nothing on the page stretches (an
+        // empty register under a review band).
+        max-height: max(bl.min-height, bl.preferred-height);
         bl := VerticalLayout {
             padding-left: Theme.s4;
             padding-right: Theme.s3;

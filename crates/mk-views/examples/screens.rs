@@ -421,7 +421,140 @@ fn shots() -> Vec<Shot> {
                 );
             }),
         ),
+        // ledger-accounts.md revision 3 / app-desktop.md revision 35: Account type
+        // and Group in the Edit account dialog.
+        (
+            "acctkind-edit",
+            Box::new(|a: &mut App| {
+                a.navigate(mk_ui::View::Accounts);
+                let id = a
+                    .test_invoke("account.get", json!({"account": "Assets:Checking"}))
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_default();
+                a.act(
+                    &format!("account-row:{id}/actions:{id}"),
+                    mk_ui::ctl::Ev::Select,
+                    "1",
+                );
+                a.act(
+                    "dialog:edit-account/Account type",
+                    mk_ui::ctl::Ev::Select,
+                    "3",
+                );
+            }),
+        ),
+        // connectivity.md revision 4: the register band for staged feed rows.
+        (
+            "acctkind-review",
+            Box::new(|a: &mut App| {
+                *a = feed_app(theme_of(a));
+                a.navigate(mk_ui::View::Register {
+                    account: "Assets:Checking".into(),
+                });
+            }),
+        ),
+        // Settings → Connections: the connection's Review row.
+        (
+            "acctkind-connections",
+            Box::new(|a: &mut App| {
+                *a = feed_app(theme_of(a));
+                a.navigate(mk_ui::View::Settings);
+            }),
+        ),
     ]
+}
+
+/// A book linked to the scripted SimpleFIN server with one synced, unreviewed batch.
+fn feed_app(theme: mk_ui::Theme) -> App {
+    use mk_commands::connect::{Connector, FakeSimplefin, MemorySecrets};
+    let dir =
+        std::env::temp_dir().join(format!("mk-screens-{}-feed-{theme:?}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Household.moneykeep");
+    let fake = FakeSimplefin::new(
+        r#"{"errlist": [], "connections": [{"conn_id": "c1", "name": "First Bank"}],
+          "accounts": [
+            {"id": "a1", "name": "Everyday", "conn_id": "c1", "currency": "USD",
+             "balance": "1200.50", "balance-date": 1790812800, "transactions": [
+               {"id": "t1", "posted": 1790553600, "amount": "-45.10", "description": "Corner Grocery"},
+               {"id": "t2", "posted": 1790640000, "amount": "2000.00", "description": "Payroll"},
+               {"id": "t3", "posted": 1790726400, "amount": "-12.00", "description": "Bakery"}]},
+            {"id": "a2", "name": "Chase Sapphire Visa", "conn_id": "c1", "currency": "USD",
+             "balance": "-300.00", "balance-date": 1790812800, "transactions": []}]}"#,
+    );
+    let mut s = Session::create(&path, "Household", "USD", "app").unwrap();
+    s.set_connector(Connector {
+        fetcher: std::sync::Arc::new(fake),
+        secrets: Box::new(MemorySecrets::new(true)),
+        utc_offset_secs: 0,
+        now: Some(1_790_812_800),
+        host: None,
+    });
+    for (c, a) in [
+        ("module.enable", json!({"module": "bank-feeds"})),
+        (
+            "account.create",
+            json!({"name": "Assets", "type": "asset", "placeholder": true}),
+        ),
+        (
+            "account.create",
+            json!({"name": "Checking", "type": "asset", "subtype": "bank", "parent": "Assets"}),
+        ),
+        (
+            "account.create",
+            json!({"name": "Expenses", "type": "expense", "placeholder": true}),
+        ),
+        (
+            "account.create",
+            json!({"name": "Groceries", "type": "expense", "parent": "Expenses"}),
+        ),
+        (
+            "txn.create",
+            json!({"date": "2026-09-01", "payee": "Opening balance", "splits": [
+            {"account": "Assets:Checking", "value": "850.00"},
+            {"account": "Opening Balances", "value": "-850.00"}]}),
+        ),
+        (
+            "txn.create",
+            json!({"date": "2026-09-14", "payee": "Green Market", "splits": [
+            {"account": "Expenses:Groceries", "value": "64.20"},
+            {"account": "Assets:Checking", "value": "-64.20"}]}),
+        ),
+    ] {
+        s.invoke(c, a).unwrap();
+    }
+    let conn = s
+        .invoke(
+            "connect.add",
+            json!({"setup_input": FakeSimplefin::token("shots"), "label": "My bank", "confirm": true}),
+        )
+        .unwrap();
+    let id = conn["id"].as_str().unwrap().to_owned();
+    s.invoke(
+        "connect.link_account",
+        json!({"connection": id, "remote_account": "a1", "account": "Assets:Checking",
+               "sync_from": "2026-09-01"}),
+    )
+    .unwrap();
+    s.invoke("connect.sync", json!({"connection": id, "now": true}))
+        .unwrap();
+    let cfg = UserConfig {
+        theme,
+        date_format: "MM-DD-YYYY".into(),
+        settings_section: "Connections".into(),
+        ..UserConfig::default()
+    };
+    let mut app = App::new(
+        Box::new(Local {
+            session: Some(s),
+            name: Some("Household".into()),
+        }),
+        cfg,
+    );
+    app.set_today("2026-10-01");
+    app
 }
 
 fn save_png(path: &std::path::Path, buf: &slint::SharedPixelBuffer<slint::Rgba8Pixel>) {

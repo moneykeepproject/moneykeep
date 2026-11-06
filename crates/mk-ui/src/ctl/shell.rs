@@ -201,6 +201,12 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
                         app.navigate(view);
                     }
                 }
+                Some(MessageAction::Review(view)) => {
+                    if ui.link("Review").clicked() {
+                        app.clear_message();
+                        app.navigate(view);
+                    }
+                }
                 Some(MessageAction::Undo) if ui.link("Undo").clicked() => app.undo(),
                 Some(MessageAction::Undo) => {}
                 None => {}

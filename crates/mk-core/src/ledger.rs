@@ -109,6 +109,23 @@ string_enum!(
 );
 
 impl AccountSubtype {
+    /// The six money subtypes (ledger-accounts.md revision 3): bank, cash and other
+    /// asset; credit card, loan and other liability. A money account may switch
+    /// between them, and so between asset and liability, even after it has splits.
+    pub const MONEY: &'static [AccountSubtype] = &[
+        AccountSubtype::Bank,
+        AccountSubtype::Cash,
+        AccountSubtype::OtherAsset,
+        AccountSubtype::CreditCard,
+        AccountSubtype::Loan,
+        AccountSubtype::OtherLiability,
+    ];
+
+    /// Whether this is one of the six money subtypes.
+    pub fn is_money(self) -> bool {
+        Self::MONEY.contains(&self)
+    }
+
     /// The account type this subtype belongs to.
     pub fn account_type(self) -> AccountType {
         use AccountSubtype as S;

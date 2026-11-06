@@ -420,10 +420,10 @@ fn at7_subscriptions() {
     assert!(names.contains(&"estimate_ping".to_owned()));
 
     // A toggle that does not change the tool set sends nothing.
-    let out = modern_call(&mut s, 10, "module_enable", json!({"module": "mileage"}));
+    let out = modern_call(&mut s, 10, "module_enable", json!({"module": "time"}));
     assert_eq!(out.len(), 1);
 
-    // Undo of the mileage toggle changes nothing either; undo of estimates does.
+    // Undo of the time toggle changes nothing either; undo of estimates does.
     assert_eq!(modern_call(&mut s, 11, "history_undo", json!({})).len(), 1);
     let out = modern_call(&mut s, 12, "history_undo", json!({}));
     assert_eq!(out.len(), 2);

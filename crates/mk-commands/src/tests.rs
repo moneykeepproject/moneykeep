@@ -26,6 +26,7 @@ mod import_spec;
 mod input_safety_spec;
 mod inv_import_spec;
 mod investments_spec;
+mod mileage_spec;
 mod ofx_spec;
 mod phase0;
 mod processors_spec;

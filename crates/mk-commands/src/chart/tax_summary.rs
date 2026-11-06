@@ -269,6 +269,8 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
             Value::Null
         },
         "excluded": excluded,
+        // mileage.md: standard-rate mileage for the period, for the preparer.
+        "mileage": crate::mileage::tax_section(ctx, from, to)?,
     }))
 }
 
@@ -356,6 +358,26 @@ pub(crate) fn csv(data: &Value) -> String {
             String::new(),
             st(at(u, "total")),
         ]);
+    }
+    let m = at(data, "mileage");
+    if !m.is_null() {
+        let title = st(at(m, "title"));
+        for v in list(at(m, "vehicles")) {
+            for r in list(at(&v, "rows")) {
+                c.row(&[
+                    title.clone(),
+                    String::new(),
+                    format!(
+                        "{} — {} ({} mi)",
+                        st(at(&v, "name")),
+                        st(at(&r, "label")),
+                        st(at(&r, "miles"))
+                    ),
+                    String::new(),
+                    st(at(&r, "value")),
+                ]);
+            }
+        }
     }
     c.out
 }
@@ -565,6 +587,39 @@ pub(crate) fn export_pdf(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
             &[money(st(at(u, "total")))],
             true,
         );
+        d.y -= 12;
+    }
+    let m = at(&data, "mileage");
+    if !m.is_null() {
+        section(&mut d, &mut wr, &st(at(m, "title")), &["Miles", "Value"]);
+        for v in list(at(m, "vehicles")) {
+            heading(&mut d, &mut wr, &st(at(&v, "name")));
+            for r in list(at(&v, "rows")) {
+                row(
+                    &mut d,
+                    &mut wr,
+                    "",
+                    &st(at(&r, "label")),
+                    &[
+                        crate::mileage::miles_text(st(at(&r, "miles")).parse().unwrap_or_default()),
+                        money(st(at(&r, "value"))),
+                    ],
+                    false,
+                );
+            }
+            d.y -= 4;
+        }
+        for line in wrap(
+            &wr.encode(&st(at(m, "note"))),
+            Font::Regular,
+            8,
+            RIGHT - MARGIN,
+        ) {
+            d.need(11);
+            let y = d.y;
+            d.cur.text(MARGIN, y, Font::Regular, 8, &line);
+            d.y -= 11;
+        }
     }
     let last = std::mem::replace(&mut d.cur, Page { ops: Vec::new() });
     d.pages.push((last, Vec::new()));

@@ -58,6 +58,8 @@ pub enum View {
     Purchases,
     /// Expenses and the receipt inbox (expenses module, revision 28).
     Expenses,
+    /// Trips and vehicles (mileage module, revision 36).
+    Mileage,
 }
 
 /// Start screen or the main window.
@@ -363,6 +365,13 @@ fn is_mutating(command: &str) -> bool {
             | "receipt.inbox"
             | "receipt.list"
             | "receipt.find_transactions"
+            | "vehicle.list"
+            | "trip.get"
+            | "trip.list"
+            | "saved_trip.list"
+            | "mileage_rate.list"
+            | "mileage.report"
+            | "mileage.summary"
             | "dashboard.list"
             | "dashboard.get"
             | "dashboard.block_data"
@@ -496,6 +505,20 @@ pub(crate) fn describe_command(command: &str) -> String {
         "receipt.link" => "receipt attached",
         "receipt.unlink" => "receipt removed",
         "receipt.delete" => "receipt delete",
+        "vehicle.create" => "new vehicle",
+        "vehicle.update" => "vehicle edit",
+        "vehicle.delete" => "vehicle delete",
+        "vehicle.set_odometer" => "odometer readings",
+        "trip.create" => "new trip",
+        "trip.update" => "trip edit",
+        "trip.delete" => "trip delete",
+        "trip.post" => "trip posting",
+        "saved_trip.create" => "new saved trip",
+        "saved_trip.update" => "saved trip edit",
+        "saved_trip.delete" => "saved trip delete",
+        "mileage_rate.set" => "mileage rate",
+        "mileage_rate.delete" => "mileage rate delete",
+        "mileage.reapply_rates" => "rates applied again",
         "dashboard.create" => "new dashboard",
         "dashboard.update" => "dashboard rename",
         "dashboard.delete" => "dashboard delete",

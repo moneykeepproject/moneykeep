@@ -339,6 +339,37 @@ UPDATE account SET role = 'opening_balances'
  WHERE id = (SELECT opening_account_id FROM book LIMIT 1);
 "#,
     },
+    Migration {
+        version: 17,
+        name: "mileage: vehicles, trips, saved trips and standard rates",
+        fix: None,
+        sql: r#"
+-- Mileage tracking (mileage.md). Vehicles with their odometer readings per tax year.
+CREATE TABLE vehicle (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Trips, ordered by date.
+CREATE TABLE trip (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+CREATE INDEX trip_ord ON trip (ord);
+-- Named routes that fill the trip form.
+CREATE TABLE saved_trip (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- The dated standard rate table (grp = purpose kind). The shipped rows are the IRS
+-- standard rates of 2025 and 2026 (mileage.md Sources 1-2); the user adds, edits and
+-- deletes rows like any other record.
+CREATE TABLE mileage_rate (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+INSERT INTO mileage_rate (id, grp, ord, json) VALUES
+ ('rate-business-2025-01-01', 'business', 20250101, '{"id":"rate-business-2025-01-01","kind":"business","from":"2025-01-01","cents":"70.0"}'),
+ ('rate-medical-2025-01-01', 'medical', 20250101, '{"id":"rate-medical-2025-01-01","kind":"medical","from":"2025-01-01","cents":"21.0"}'),
+ ('rate-moving-2025-01-01', 'moving', 20250101, '{"id":"rate-moving-2025-01-01","kind":"moving","from":"2025-01-01","cents":"21.0"}'),
+ ('rate-charity-2025-01-01', 'charity', 20250101, '{"id":"rate-charity-2025-01-01","kind":"charity","from":"2025-01-01","cents":"14.0"}'),
+ ('rate-business-2026-01-01', 'business', 20260101, '{"id":"rate-business-2026-01-01","kind":"business","from":"2026-01-01","cents":"72.5"}'),
+ ('rate-medical-2026-01-01', 'medical', 20260101, '{"id":"rate-medical-2026-01-01","kind":"medical","from":"2026-01-01","cents":"20.5"}'),
+ ('rate-moving-2026-01-01', 'moving', 20260101, '{"id":"rate-moving-2026-01-01","kind":"moving","from":"2026-01-01","cents":"20.5"}'),
+ ('rate-charity-2026-01-01', 'charity', 20260101, '{"id":"rate-charity-2026-01-01","kind":"charity","from":"2026-01-01","cents":"14.0"}'),
+ ('rate-business-2026-07-01', 'business', 20260701, '{"id":"rate-business-2026-07-01","kind":"business","from":"2026-07-01","cents":"76.0"}'),
+ ('rate-medical-2026-07-01', 'medical', 20260701, '{"id":"rate-medical-2026-07-01","kind":"medical","from":"2026-07-01","cents":"23.5"}'),
+ ('rate-moving-2026-07-01', 'moving', 20260701, '{"id":"rate-moving-2026-07-01","kind":"moving","from":"2026-07-01","cents":"23.5"}'),
+ ('rate-charity-2026-07-01', 'charity', 20260701, '{"id":"rate-charity-2026-07-01","kind":"charity","from":"2026-07-01","cents":"14.0"}');
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

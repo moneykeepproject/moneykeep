@@ -22,6 +22,8 @@ use crate::{ReceiptTarget, fmt};
 /// The module this screen belongs to.
 pub(crate) const MODULE: &str = "expenses";
 const PERSONAL_LABEL: &str = "Personal funds (reimbursable)";
+/// Marks a trip id among the expense ids of a saved report.
+const TRIP_PREFIX: &str = "trip:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tab {
@@ -66,6 +68,8 @@ pub(crate) struct ReportDialog {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Reimburse {
     pub expenses: Vec<Value>,
+    /// Posted reimbursable trips not reimbursed yet, and whether each is included.
+    pub trips: Vec<(Value, bool)>,
     pub from_account: String,
     pub date: String,
     pub error: Option<String>,
@@ -219,6 +223,7 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         })
         .cloned()
         .collect();
+    let trips = super::mileage::open_reimbursable(app);
     ui.wrap(|ui| {
         if ui.primary("+ New expense").clicked() {
             open_new(app, Vec::new());
@@ -231,13 +236,14 @@ fn expenses_tab(app: &mut App, ui: &mut Ui) {
         if ui.button("Expense report…").clicked() {
             open_report(app);
         }
-        ui.enabled(!reimbursable.is_empty());
-        if reimbursable.is_empty() {
+        ui.enabled(!reimbursable.is_empty() || !trips.is_empty());
+        if reimbursable.is_empty() && trips.is_empty() {
             ui.tip("Select posted expenses paid with personal funds that are not reimbursed yet.");
         }
         if ui.button("Record reimbursement…").clicked() {
             app.expenses.reimburse = Some(Reimburse {
                 expenses: reimbursable.clone(),
+                trips: trips.iter().map(|t| (t.clone(), true)).collect(),
                 date: fmt::date(&app.today()),
                 ..Reimburse::default()
             });
@@ -926,34 +932,40 @@ fn report_dialog(app: &mut App, ui: &mut Ui) {
         set(&mut args, "category", json!(d.category));
     }
     match app.run("expense.report", args) {
-        Ok(v) => match base64::engine::general_purpose::STANDARD.decode(v.str("content_base64")) {
-            Ok(data) => {
-                for w in v.list("warnings") {
-                    if let Some(t) = w.as_str() {
-                        app.notify(t.to_owned());
+        Ok(v) => {
+            match base64::engine::general_purpose::STANDARD.decode(v.str("content_base64")) {
+                Ok(data) => {
+                    for w in v.list("warnings") {
+                        if let Some(t) = w.as_str() {
+                            app.notify(t.to_owned());
+                        }
+                    }
+                    let file_name = v.str("file_name").to_owned();
+                    if d.mark_reported {
+                        let expenses =
+                            v.list("expense_ids")
+                                .iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                // Trips ride along marked, so they are flagged too.
+                                .chain(v.list("trip_ids").iter().filter_map(|x| {
+                                    x.as_str().map(|t| format!("{TRIP_PREFIX}{t}"))
+                                }))
+                                .collect();
+                        app.emit(AppEvent::SaveExpenseReport {
+                            file_name,
+                            data,
+                            expenses,
+                        });
+                    } else {
+                        app.emit(AppEvent::SaveBytes { file_name, data });
                     }
                 }
-                let file_name = v.str("file_name").to_owned();
-                if d.mark_reported {
-                    let expenses = v
-                        .list("expense_ids")
-                        .iter()
-                        .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect();
-                    app.emit(AppEvent::SaveExpenseReport {
-                        file_name,
-                        data,
-                        expenses,
-                    });
-                } else {
-                    app.emit(AppEvent::SaveBytes { file_name, data });
+                Err(_) => {
+                    d.error = Some("The report could not be made.".into());
+                    app.expenses.report = Some(d);
                 }
             }
-            Err(_) => {
-                d.error = Some("The report could not be made.".into());
-                app.expenses.report = Some(d);
-            }
-        },
+        }
         Err(e) => {
             d.error = Some(e.display());
             app.expenses.report = Some(d);
@@ -966,7 +978,16 @@ pub(crate) fn report_saved(app: &mut App, expenses: &[String]) {
     if expenses.is_empty() {
         return;
     }
-    match app.run("expense.mark_reported", json!({ "expenses": expenses })) {
+    let (trips, expenses): (Vec<&String>, Vec<&String>) =
+        expenses.iter().partition(|e| e.starts_with(TRIP_PREFIX));
+    let trips: Vec<&str> = trips
+        .iter()
+        .filter_map(|t| t.strip_prefix(TRIP_PREFIX))
+        .collect();
+    match app.run(
+        "expense.mark_reported",
+        json!({ "expenses": expenses, "trips": trips }),
+    ) {
         Ok(v) => {
             let n = v
                 .get("marked_reported")
@@ -989,11 +1010,16 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
     };
     let l = app.lists().clone();
     let banks = accounts_where(&l, |a| matches!(a.str("subtype"), "bank" | "cash"));
-    let total: mk_core::Decimal = d
-        .expenses
-        .iter()
-        .filter_map(|e| e.str("amount").parse::<mk_core::Decimal>().ok())
-        .sum();
+    let total: mk_core::Decimal =
+        d.expenses
+            .iter()
+            .filter_map(|e| e.str("amount").parse::<mk_core::Decimal>().ok())
+            .chain(
+                d.trips.iter().filter(|(_, on)| *on).filter_map(|(t, _)| {
+                    t.str("reimburse_amount").parse::<mk_core::Decimal>().ok()
+                }),
+            )
+            .sum();
     let (mut ok, mut cancel) = (false, ui.dialog_closed("expense-reimburse"));
     ui.dialog("expense-reimburse", "Record reimbursement", 480, |ui| {
         ui.label("Paying yourself back for these expenses records one transfer for their total:");
@@ -1004,6 +1030,12 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
                 e.str("merchant"),
                 fmt::group(e.str("amount"))
             ));
+        }
+        if !d.trips.is_empty() {
+            ui.label("Mileage trips (posted, reimbursable):");
+            for (t, on) in &mut d.trips {
+                ui.checkbox(on, &super::mileage::reimburse_line(t));
+            }
         }
         ui.bold();
         ui.label(format!("Total {}", fmt::group(&total.to_string())));
@@ -1041,10 +1073,17 @@ fn reimburse_dialog(app: &mut App, ui: &mut Ui) {
         }
     };
     let ids: Vec<&str> = d.expenses.iter().map(|e| e.str("id")).collect();
-    match app.run(
-        "expense.record_reimbursement",
-        json!({"expenses": ids, "from_account": d.from_account, "date": date}),
-    ) {
+    let trip_ids: Vec<&str> = d
+        .trips
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(t, _)| t.str("id"))
+        .collect();
+    let mut args = json!({"expenses": ids, "from_account": d.from_account, "date": date});
+    if !trip_ids.is_empty() {
+        set(&mut args, "trips", json!(trip_ids));
+    }
+    match app.run("expense.record_reimbursement", args) {
         Ok(v) => {
             app.expenses.selected.clear();
             app.notify_with(

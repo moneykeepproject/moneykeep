@@ -18,7 +18,17 @@ pub(crate) struct Row {
     pub paid_with: String,
     pub purpose: String,
     pub amount: String,
-    pub receipt: bool,
+    pub receipt: Receipt,
+}
+
+/// The Receipt column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Receipt {
+    Yes,
+    #[default]
+    Missing,
+    /// A mileage trip: no receipt is needed.
+    NotApplicable,
 }
 
 /// One receipt in an expense's section.
@@ -38,6 +48,8 @@ pub(crate) enum Item {
     },
     /// A PDF receipt: listed by name, never merged.
     Pdf { file_name: String },
+    /// A line of text in place of a receipt (a trip's route, miles and rate).
+    Text(String),
 }
 
 #[derive(Debug, Clone)]
@@ -208,7 +220,11 @@ pub(crate) fn render(r: &Report) -> (Vec<u8>, Vec<char>) {
             SIZE,
             &wr.encode(&row.amount),
         );
-        let mark: &[u8] = if row.receipt { b"Yes" } else { b"Missing" };
+        let mark: &[u8] = match row.receipt {
+            Receipt::Yes => b"Yes",
+            Receipt::Missing => b"Missing",
+            Receipt::NotApplicable => b"N/A",
+        };
         d.cur.text(RECEIPT_X, y, Font::Regular, SIZE, mark);
         d.y -= h;
     }
@@ -271,6 +287,16 @@ pub(crate) fn render(r: &Report) -> (Vec<u8>, Vec<char>) {
         }
         for item in &s.items {
             match item {
+                Item::Text(line) => {
+                    let t = wr.encode(&line.replace('→', "->"));
+                    for part in wrap(&t, Font::Regular, SIZE + 1, RIGHT - MARGIN) {
+                        d.need(LEAD);
+                        let y = d.y;
+                        d.cur.text(MARGIN, y, Font::Regular, SIZE + 1, &part);
+                        d.y -= LEAD;
+                    }
+                    d.y -= 2;
+                }
                 Item::Pdf { file_name } => {
                     let t = wr.encode(&format!("{file_name} (PDF, attached separately)"));
                     for part in wrap(&t, Font::Regular, SIZE + 1, RIGHT - MARGIN) {
@@ -359,7 +385,7 @@ pub(crate) fn assemble(pages: &[(Page, Vec<usize>)], images: &[&Item]) -> Vec<u8
                 height,
                 flate_rgb,
             } => (*width, *height, "FlateDecode", flate_rgb.as_slice()),
-            Item::Pdf { .. } => (1, 1, "FlateDecode", &[][..]),
+            Item::Pdf { .. } | Item::Text(_) => (1, 1, "FlateDecode", &[][..]),
         };
         let mut body = format!(
             "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /{filter} /Length {} >>\nstream\n",

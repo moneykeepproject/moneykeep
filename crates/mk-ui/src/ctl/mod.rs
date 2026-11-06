@@ -30,6 +30,7 @@ mod import;
 mod inv_import;
 mod investments;
 mod lists;
+mod mileage;
 mod period_table;
 mod popup;
 mod presets;
@@ -182,6 +183,7 @@ pub struct App {
     pub(crate) sales: sales::SalesState,
     pub(crate) purchases: purchases::PurchasesState,
     pub(crate) expenses: expenses::ExpensesState,
+    pub(crate) mileage: mileage::MileageState,
     pub(crate) receipts: receipts::ReceiptsState,
     pub(crate) statements: statements::StatementsState,
     pub(crate) inv: investments::InvState,
@@ -278,6 +280,7 @@ impl App {
             sales: sales::SalesState::default(),
             purchases: purchases::PurchasesState::default(),
             expenses: expenses::ExpensesState::default(),
+            mileage: mileage::MileageState::default(),
             receipts: receipts::ReceiptsState::default(),
             statements: statements::StatementsState::default(),
             inv: investments::InvState::default(),
@@ -501,6 +504,7 @@ impl App {
             "sales" => View::Sales,
             "purchases" => View::Purchases,
             "expenses" => View::Expenses,
+            "mileage" => View::Mileage,
             "dashboard" => View::Dashboard { id: arg.to_owned() },
             "register" => View::Register { account },
             "reconcile" => View::Reconcile { account },

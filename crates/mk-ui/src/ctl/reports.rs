@@ -2111,5 +2111,37 @@ fn tax_summary(ui: &mut Ui, d: &Value) {
             });
         });
     }
+    // mileage.md: standard-rate mileage, for the preparer.
+    let m = d.at("mileage");
+    if !m.is_null() {
+        let cols = vec![
+            Column {
+                weight: 2,
+                ..col("Vehicle and purpose")
+            },
+            col_num("Miles"),
+            col_num("Value"),
+        ];
+        ui.table(m.str("title"), cols, |ui| {
+            for v in m.list("vehicles") {
+                let name = v.str("name");
+                heading_row(ui, name);
+                for r in v.list("rows") {
+                    ui.table_row(
+                        &format!("mileage#{}#{}", v.str("vehicle"), r.str("kind")),
+                        false,
+                        false,
+                        |ui| {
+                            ui.label(r.str("label"));
+                            num(ui, r.str("miles"), false);
+                            num(ui, r.str("value"), false);
+                        },
+                    );
+                    ui.indent_last(1);
+                }
+            }
+        });
+        ui.secondary(m.str("note"));
+    }
     excluded(ui, d);
 }

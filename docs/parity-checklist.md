@@ -66,7 +66,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Classes, locations | classes, locations | done (Phase 4c: name trees, class functions, tags on splits and document lines, required-tag settings, P&L by class or location, rules that set tags) |
 | Funds and restricted net assets (nonprofit) | funds | done (Phase 4c: General plus restricted funds, automatic releases linked to their expense, transfers, overspent warnings, statements of activities and financial position, functional expenses, fund activity) |
 | Projects and job costing | projects | — |
-| Time tracking, mileage | time, mileage | — |
+| Time tracking, mileage | time, mileage | mileage: desktop and book done (`mileage.md`: vehicles and odometer per year, dated standard rates with Re-apply, trips by miles or odometer with round trips and saved trips, reimbursable trips through expenses, mileage report PDF/CSV, Tax summary section); phone and capture server pending; time: — |
 | Inventory (average cost) | inventory | — |
 | 1099 tracking | 1099 | done (Phase 4b: NEC and MISC boxes, card payments excluded, account mapping, per-year thresholds; no filing) |
 | P&L, balance sheet, trial balance, general ledger | core | wip (trial balance done in Phase 1; balance sheet with retained earnings and net income in Phase 4a; profit and loss by total, class, location, fund, month, quarter or year and balance sheet by fund in Phase 4c; general ledger not started) |

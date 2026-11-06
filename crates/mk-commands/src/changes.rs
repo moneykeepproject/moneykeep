@@ -60,6 +60,11 @@ pub(crate) enum Kind {
     F1099Payer,
     F1099Recipient,
     F1099Form,
+    /// Mileage (migration v17).
+    Vehicle,
+    Trip,
+    SavedTrip,
+    MileageRate,
 }
 
 impl Kind {
@@ -102,6 +107,10 @@ impl Kind {
             Kind::F1099Payer => DocTable::F1099Payer,
             Kind::F1099Recipient => DocTable::F1099Recipient,
             Kind::F1099Form => DocTable::F1099Form,
+            Kind::Vehicle => DocTable::Vehicle,
+            Kind::Trip => DocTable::Trip,
+            Kind::SavedTrip => DocTable::SavedTrip,
+            Kind::MileageRate => DocTable::MileageRate,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book | Kind::BookName => {
                 return None;
             }
@@ -146,6 +155,10 @@ impl Kind {
             DocTable::F1099Payer => Kind::F1099Payer,
             DocTable::F1099Recipient => Kind::F1099Recipient,
             DocTable::F1099Form => Kind::F1099Form,
+            DocTable::Vehicle => Kind::Vehicle,
+            DocTable::Trip => Kind::Trip,
+            DocTable::SavedTrip => Kind::SavedTrip,
+            DocTable::MileageRate => Kind::MileageRate,
         }
     }
 }

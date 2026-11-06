@@ -249,7 +249,11 @@ fn apply(
         | Kind::Receipt
         | Kind::F1099Payer
         | Kind::F1099Recipient
-        | Kind::F1099Form => 0,
+        | Kind::F1099Form
+        | Kind::Vehicle
+        | Kind::Trip
+        | Kind::SavedTrip
+        | Kind::MileageRate => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -387,7 +391,11 @@ fn apply(
             | Kind::Receipt
             | Kind::F1099Payer
             | Kind::F1099Recipient
-            | Kind::F1099Form) => {
+            | Kind::F1099Form
+            | Kind::Vehicle
+            | Kind::Trip
+            | Kind::SavedTrip
+            | Kind::MileageRate) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

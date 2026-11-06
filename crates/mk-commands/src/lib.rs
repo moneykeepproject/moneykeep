@@ -25,6 +25,8 @@ mod import;
 mod inv_import;
 mod inv_reports;
 mod investments;
+mod mileage;
+mod mileage_pdf;
 mod module_settings;
 pub mod ofx_conn;
 mod pdf;
@@ -389,6 +391,7 @@ impl Registry {
         processors::register(&mut r);
         ofx_conn::register(&mut r);
         expenses::register(&mut r);
+        mileage::register(&mut r);
         capture::register(&mut r);
         capture_setup::register(&mut r);
         capture_wifi::register(&mut r);

@@ -70,7 +70,11 @@ pub const CATALOG: &[ModuleSpec] = &[
     ),
     m("projects", "Projects and job costing", &[]),
     m("time", "Time tracking", &[]),
-    m("mileage", "Mileage tracking", &[]),
+    m(
+        "mileage",
+        "Mileage: log trips by vehicle and purpose, apply standard mileage rates, and include reimbursable trips in expense reports",
+        &[],
+    ),
     m("1099", "Vendor 1099 tracking", &["bills"]),
     m(
         "multi-currency",

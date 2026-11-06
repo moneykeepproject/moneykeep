@@ -64,6 +64,8 @@ pub(crate) enum Kind {
     /// What an expense is paid with: a bank, cash or credit card account (stored as
     /// its id) or `personal` (expenses.md).
     PaidWith,
+    /// Cents per mile with up to one decimal (0–999.9), or null (mileage.md).
+    Cents,
 }
 
 /// One setting of a module's schema.
@@ -506,6 +508,41 @@ pub(crate) const SCHEMA: &[Def] = &[
         "null",
     ),
     d(
+        "mileage.default_purpose",
+        "Default purpose",
+        "The purpose kind new trips start with.",
+        Kind::Choice(crate::mileage::KIND_CHOICES),
+        "\"business\"",
+    ),
+    d(
+        "mileage.show_moving",
+        "Show moving",
+        "Offer the moving purpose kind (it applies only to certain military and intelligence community moves).",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "mileage.reimbursement_rate",
+        "Reimbursement rate (cents per mile)",
+        "The rate reimbursable trips are paid back at; empty uses the standard rate of the trip's purpose kind.",
+        Kind::Cents,
+        "null",
+    ),
+    d(
+        "mileage.expense_account",
+        "Mileage expense account",
+        "The expense account reimbursable trips are posted to (created as Auto: Mileage reimbursement on first use).",
+        Kind::Account(&[AccountSubtype::Expense]),
+        "null",
+    ),
+    d(
+        "mileage.distance_unit",
+        "Distance unit",
+        "Trips are measured in miles.",
+        Kind::Choice(&[("mi", "Miles")]),
+        "\"mi\"",
+    ),
+    d(
         "capture.auto_collect",
         "Collect automatically",
         "Bring in expenses from your phone when the book opens and then regularly while it is open.",
@@ -612,6 +649,7 @@ fn kind_json(k: &Kind) -> Value {
         Kind::Thresholds => json!({"type": "thresholds"}),
         Kind::Template => json!({"type": "template"}),
         Kind::PaidWith => json!({"type": "paid_with"}),
+        Kind::Cents => json!({"type": "cents"}),
     }
 }
 
@@ -816,6 +854,20 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
                 .ok_or_else(|| invalid("an account or personal".into()))?;
             json!(crate::expenses::paid_with_ref(ctx, r)?)
         }
+        Kind::Cents => {
+            let s = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            if s.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            json!(
+                crate::mileage::check_cents(&s)
+                    .map_err(|e| invalid(e.to_string()))?
+                    .to_string()
+            )
+        }
         Kind::Thresholds => {
             let o = v
                 .as_object()
@@ -947,6 +999,7 @@ fn default_label(d: &Def) -> Option<&'static str> {
         "sales-tax.default_rate" => Some("None"),
         "expenses.reimbursement_account" => Some("Reimbursements Payable"),
         "expenses.default_paid_with" => Some("None"),
+        "mileage.expense_account" => Some("Auto: Mileage reimbursement"),
         _ => None,
     }
 }
@@ -1030,7 +1083,8 @@ fn set_setting(ctx: &Ctx<'_>, a: SetArgs) -> CommandResult<Value> {
     let stored = if a.value.is_null() {
         None
     } else {
-        Some(validate(ctx, d, &a.value)?)
+        // A value that validates to null (an empty rate) resets to the default.
+        Some(validate(ctx, d, &a.value)?).filter(|v| !v.is_null())
     };
     if d.key == "funds.balance_by_fund" && stored == Some(Value::Bool(true)) {
         return Err(CommandError::Rejected(

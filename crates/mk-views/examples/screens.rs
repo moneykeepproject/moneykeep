@@ -454,6 +454,48 @@ fn shots() -> Vec<Shot> {
                 });
             }),
         ),
+        // mileage.md (app-desktop.md revision 36).
+        ("mileage-trips", Box::new(mileage_app)),
+        (
+            "mileage-report-dialog",
+            Box::new(|a: &mut App| {
+                mileage_app(a);
+                a.act("trips/Mileage report…", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "mileage-trip-form",
+            Box::new(|a: &mut App| {
+                mileage_app(a);
+                let id = a
+                    .test_invoke(
+                        "trip.list",
+                        json!({"from": "2026-10-27", "to": "2026-10-27"}),
+                    )
+                    .ok()
+                    .and_then(|v| v[0]["id"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                a.act(
+                    &format!("trips/trip:{id}/Open trip 2026-10-27 Office → Supplier"),
+                    mk_ui::ctl::Ev::Click,
+                    "",
+                );
+            }),
+        ),
+        (
+            "mileage-settings",
+            Box::new(|a: &mut App| {
+                mileage_app(a);
+                let _ = a.test_invoke(
+                    "saved_trip.create",
+                    json!({"name": "Pantry run", "from_place": "St. Mark's", "to_place": "Food pantry",
+                           "miles": "8.3", "round_trip": true, "purpose_kind": "charity",
+                           "purpose": "Food pantry delivery", "vehicle": "Parish van"}),
+                );
+                a.config.settings_section = "Mileage".into();
+                a.navigate(mk_ui::View::Settings);
+            }),
+        ),
         // Settings → Connections: the connection's Review row.
         (
             "acctkind-connections",
@@ -463,6 +505,51 @@ fn shots() -> Vec<Shot> {
             }),
         ),
     ]
+}
+
+/// mileage.md: two vehicles, odometer readings and a mix of trips (log only,
+/// reimbursable and posted, from the phone), then the Mileage screen.
+fn mileage_app(a: &mut App) {
+    for m in ["mileage", "expenses"] {
+        let _ = a.test_invoke("module.enable", json!({"module": m}));
+    }
+    for v in ["2019 Honda CR-V", "Parish van"] {
+        let _ = a.test_invoke("vehicle.create", json!({"name": v}));
+    }
+    let _ = a.test_invoke(
+        "vehicle.set_odometer",
+        json!({"vehicle": "2019 Honda CR-V", "year": 2026, "start": "30000", "end": "42000"}),
+    );
+    let trips = [
+        json!({"date": "2026-10-06", "vehicle": "2019 Honda CR-V", "from_place": "Office",
+               "to_place": "Client", "miles": "12.4", "round_trip": true,
+               "purpose": "Quarterly review with Acme"}),
+        json!({"date": "2026-10-14", "vehicle": "Parish van", "from_place": "St. Mark's",
+               "to_place": "Food pantry", "miles": "8.3", "round_trip": true,
+               "purpose_kind": "charity", "purpose": "Food pantry delivery for St. Mark's"}),
+        json!({"date": "2026-10-20", "vehicle": "2019 Honda CR-V", "from_place": "Home",
+               "to_place": "Clinic", "miles": "6.0", "round_trip": true,
+               "purpose_kind": "medical", "purpose": "Physical therapy"}),
+        json!({"date": "2026-10-27", "vehicle": "2019 Honda CR-V",
+               "odometer_start": "41210.3", "odometer_end": "41236.0",
+               "from_place": "Office", "to_place": "Supplier", "purpose": "Pick up samples",
+               "reimbursable": true, "driver": "Pat Lee"}),
+        json!({"date": "2026-10-30", "vehicle": "2019 Honda CR-V", "from_place": "Office",
+               "to_place": "Airport", "miles": "21.5", "purpose": "Conference travel",
+               "reimbursable": true, "driver": "Pat Lee", "source": "phone", "client_id": "p-1"}),
+        json!({"date": "2026-11-01", "vehicle": "Parish van", "miles": "14.0",
+               "purpose_kind": "personal"}),
+    ];
+    for t in trips {
+        let made = a.test_invoke("trip.create", t);
+        if let Ok(v) = made
+            && v.get("date").and_then(Value::as_str) == Some("2026-10-27")
+            && let Some(id) = v.get("id").and_then(Value::as_str)
+        {
+            let _ = a.test_invoke("trip.post", json!({"trip": id}));
+        }
+    }
+    a.open_view_spec("mileage");
 }
 
 /// A book linked to the scripted SimpleFIN server with one synced, unreviewed batch.
@@ -599,6 +686,8 @@ fn main() {
                 || name == "add-chart"
                 || name.starts_with("dashboard")
                 || name == "chart-hover"
+                || name == "mileage-settings"
+                || name == "mileage-trip-form"
             {
                 1800.0
             } else {

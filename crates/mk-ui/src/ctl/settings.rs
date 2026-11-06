@@ -1,5 +1,5 @@
-//! Settings (app-desktop.md revisions 7, 9, 14, 20, 21, 24, 26, 27): Book,
-//! Display, Operation, Security, Import, Connections, Phone capture, Definitions,
+//! Settings (app-desktop.md revisions 7, 9, 14, 20, 21, 24, 26, 27, 36): Book,
+//! Display, Operation, Security, Import, Connections, Phone capture, Mileage, Definitions,
 //! Templates and Features, chosen from the list on the left.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
 /// chosen yet).
-const SECTIONS: [&str; 11] = [
+const SECTIONS: [&str; 12] = [
     "Book",
     "Display",
     "Operation",
@@ -26,6 +26,7 @@ const SECTIONS: [&str; 11] = [
     "Import",
     "Connections",
     "Phone capture",
+    "Mileage",
     "Definitions",
     "Templates",
     "Features",
@@ -166,6 +167,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         || app.module_on("payment-processing")
         || app.module_on("investments");
     let expenses = app.module_on("expenses");
+    let mileage = app.module_on("mileage");
     let sections: Vec<&str> = SECTIONS
         .iter()
         .copied()
@@ -173,6 +175,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             (*s != "Templates" || invoicing)
                 && (*s != "Connections" || feeds)
                 && (*s != "Phone capture" || expenses)
+                && (*s != "Mileage" || mileage)
                 && (*s != "Advanced" || expenses)
         })
         .collect();
@@ -207,6 +210,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "Definitions" => super::definitions::settings_section(app, ui),
         "Connections" => super::connections::settings_section(app, ui),
         "Phone capture" => super::capture::settings_section(app, ui),
+        "Mileage" => super::mileage::settings_section(app, ui),
         "Advanced" => super::capture::advanced_section(app, ui),
         _ => display(app, ui),
     });

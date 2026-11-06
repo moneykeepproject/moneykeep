@@ -23,6 +23,9 @@ impl App {
         if self.module_on("expenses") {
             items.push(("Expenses", View::Expenses));
         }
+        if self.module_on("mileage") {
+            items.push(("Mileage", View::Mileage));
+        }
         if self.module_on("invoicing") {
             items.push(("Sales", View::Sales));
         }
@@ -257,6 +260,7 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Sales => super::sales::view(app, ui),
         View::Purchases => super::purchases::view(app, ui),
         View::Expenses => super::expenses::view(app, ui),
+        View::Mileage => super::mileage::view(app, ui),
         View::Dashboard { id } => super::dashboard::view(app, ui, Some(id)),
     }
     if !matches!(app.view, View::Scheduled) {

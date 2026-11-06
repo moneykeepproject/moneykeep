@@ -547,6 +547,11 @@ pub enum DocTable {
     F1099Payer,
     F1099Recipient,
     F1099Form,
+    /// Mileage (migration v17).
+    Vehicle,
+    Trip,
+    SavedTrip,
+    MileageRate,
 }
 
 impl DocTable {
@@ -588,6 +593,10 @@ impl DocTable {
             DocTable::F1099Payer => "f1099_payer",
             DocTable::F1099Recipient => "f1099_recipient",
             DocTable::F1099Form => "f1099_form",
+            DocTable::Vehicle => "vehicle",
+            DocTable::Trip => "trip",
+            DocTable::SavedTrip => "saved_trip",
+            DocTable::MileageRate => "mileage_rate",
         }
     }
 }

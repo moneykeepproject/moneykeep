@@ -462,6 +462,8 @@ fn delete(ctx: &Ctx<'_>, a: IdArgs) -> CommandResult<Value> {
     crate::schedules::unlink_txn(ctx, old.id)?;
     // Its receipts go to the inbox; an expense posted or matched to it is unlinked.
     crate::expenses::after_txn_delete(ctx, old.id)?;
+    // A trip posted to it becomes ready again (mileage.md).
+    crate::mileage::after_txn_delete(ctx, old.id)?;
     Ok(json!({ "deleted": old.id, "transaction": content }))
 }
 

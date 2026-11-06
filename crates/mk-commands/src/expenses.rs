@@ -1127,7 +1127,11 @@ fn expense_post(ctx: &Ctx<'_>, a: PostArgs) -> CommandResult<Value> {
 #[serde(deny_unknown_fields)]
 struct ReimburseArgs {
     /// Posted expenses paid with personal funds and not yet reimbursed.
+    #[serde(default)]
     expenses: Vec<String>,
+    /// Posted reimbursable trips not yet reimbursed (mileage.md).
+    #[serde(default)]
+    trips: Vec<String>,
     /// The bank or cash account the money comes from.
     from_account: String,
     /// Defaults to today.
@@ -1137,7 +1141,7 @@ struct ReimburseArgs {
 
 fn expense_record_reimbursement(ctx: &Ctx<'_>, a: ReimburseArgs) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
-    if a.expenses.is_empty() {
+    if a.expenses.is_empty() && a.trips.is_empty() {
         return Err(invalid("Choose at least one expense."));
     }
     let from = chart.resolve(a.from_account.trim())?;
@@ -1175,12 +1179,38 @@ fn expense_record_reimbursement(ctx: &Ctx<'_>, a: ReimburseArgs) -> CommandResul
         }
         list.push(e);
     }
+    let mut trips = Vec::new();
+    if !a.trips.is_empty() && !is_module_enabled(ctx.tx, crate::mileage::MODULE)? {
+        return Err(rejected("Trips need the Mileage feature."));
+    }
+    for r in &a.trips {
+        let t = crate::mileage::load_trip(ctx, r)?;
+        if !seen.insert(t.id.clone()) {
+            continue;
+        }
+        if !t.reimbursable || t.status != "posted" {
+            return Err(rejected(format!(
+                "The trip on {} isn't a posted reimbursable trip.",
+                t.date
+            )));
+        }
+        if t.reimbursement.is_some() {
+            return Err(rejected(format!(
+                "The trip on {} is already reimbursed.",
+                t.date
+            )));
+        }
+        trips.push(t);
+    }
     // Owed per liability account (the credit side of each expense's transaction).
     let mut owed: BTreeMap<AccountId, Decimal> = BTreeMap::new();
     let mut total = Decimal::ZERO;
-    for e in &list {
-        let amount = e.amount.unwrap_or_default();
-        let t = load_txn(ctx, e.transaction.unwrap_or_default())?;
+    let posted = list
+        .iter()
+        .map(|e| (e.transaction, e.amount.unwrap_or_default()))
+        .chain(trips.iter().map(|t| (t.transaction, t.reimburse_amount)));
+    for (txn, amount) in posted {
+        let t = load_txn(ctx, txn.unwrap_or_default())?;
         let liability = t
             .splits
             .iter()
@@ -1201,6 +1231,14 @@ fn expense_record_reimbursement(ctx: &Ctx<'_>, a: ReimburseArgs) -> CommandResul
                 e.amount.map(money).unwrap_or_default()
             )
         })
+        .chain(trips.iter().map(|t| {
+            format!(
+                "{} Mileage {} mi {}",
+                t.date,
+                t.miles,
+                money(t.reimburse_amount)
+            )
+        }))
         .collect();
     memo.push_str(&parts.join("; "));
     let memo: String = memo.chars().take(MAX_PURPOSE).collect();
@@ -1230,10 +1268,15 @@ fn expense_record_reimbursement(ctx: &Ctx<'_>, a: ReimburseArgs) -> CommandResul
         e.reimbursement = Some(id);
         save_expense(ctx, &e)?;
     }
+    for mut t in trips.clone() {
+        t.reimbursement = Some(id);
+        crate::mileage::save_trip(ctx, &t)?;
+    }
     Ok(json!({
         "transaction": id,
         "total": money(total),
         "expenses": list.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        "trips": trips.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
     }))
 }
 
@@ -1927,7 +1970,11 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
             },
             purpose: e.purpose.clone().unwrap_or_default(),
             amount: crate::sales::group(&money(amount)),
-            receipt: !receipts.is_empty(),
+            receipt: if receipts.is_empty() {
+                crate::expense_pdf::Receipt::Missing
+            } else {
+                crate::expense_pdf::Receipt::Yes
+            },
         });
         *by_cat.entry(cat).or_insert(Decimal::ZERO) += amount;
         total += amount;
@@ -1972,6 +2019,81 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
             });
         }
     }
+    // Posted reimbursable trips (mileage.md): like personal-funds expenses, with the
+    // route, miles and rate in place of a receipt.
+    let mut trips = crate::mileage::report_trips(ctx, a.from, a.to)?;
+    let cat_filter = a
+        .category
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+        .map(|c| chart.resolve(c.trim()).map(|x| x.id))
+        .transpose()?;
+    let paid_personal = match a.paid_with.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(p) => paid_with_ref(ctx, p)? == PERSONAL,
+        None => true,
+    };
+    if !paid_personal {
+        trips.clear();
+    }
+    trips.retain(|t| cat_filter.is_none_or(|c| t.category == Some(c)));
+    trips.sort_by(|x, y| {
+        x.date
+            .cmp(&y.date)
+            .then_with(|| x.created_at.cmp(&y.created_at))
+    });
+    for t in &trips {
+        let amount = t.reimburse_amount;
+        let cat = t
+            .category
+            .map(|c| chart.full_name(c))
+            .unwrap_or_else(|| "(no category)".into());
+        let vehicle = crate::mileage::vehicle_name(ctx, t.vehicle.as_deref())?;
+        let route = t.route().replace('→', "->");
+        let purpose = match &t.purpose {
+            Some(p) if !route.is_empty() => format!("{route} — {p}"),
+            Some(p) => p.clone(),
+            None => route.clone(),
+        };
+        rows.push(crate::expense_pdf::Row {
+            date: t.date.to_string(),
+            merchant: format!("Mileage — {vehicle}"),
+            category: cat.clone(),
+            paid_with: "Personal funds".into(),
+            purpose,
+            amount: crate::sales::group(&money(amount)),
+            receipt: crate::expense_pdf::Receipt::NotApplicable,
+        });
+        *by_cat.entry(cat).or_insert(Decimal::ZERO) += amount;
+        total += amount;
+        owed_all += amount;
+        if t.reimbursement.is_some() {
+            repaid += amount;
+        }
+        if a.include_receipts {
+            sections.push(crate::expense_pdf::Section {
+                heading: format!(
+                    "{}  Mileage — {vehicle}  {}",
+                    t.date,
+                    crate::sales::group(&money(amount))
+                ),
+                items: vec![crate::expense_pdf::Item::Text(format!(
+                    "{}: {} mi × {}¢ = {}",
+                    if route.is_empty() {
+                        "Trip"
+                    } else {
+                        route.as_str()
+                    },
+                    t.miles,
+                    crate::mileage::plain(t.reimburse_rate()),
+                    crate::sales::group(&money(amount))
+                ))],
+            });
+        }
+    }
+    if !trips.is_empty() {
+        rows.sort_by(|x, y| x.date.cmp(&y.date));
+        sections.sort_by(|x, y| x.heading.get(..10).cmp(&y.heading.get(..10)));
+    }
     let info = ctx.tx.info()?;
     let report = crate::expense_pdf::Report {
         book: info.name,
@@ -1993,6 +2115,12 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
     let file = format!("{title} {} to {}", a.from, a.to);
     let mut out = crate::sales::pdf_answer(&file, bytes, &replaced);
     set_key(&mut out, "expenses", json!(list.len()));
+    set_key(&mut out, "trips", json!(trips.len()));
+    set_key(
+        &mut out,
+        "trip_ids",
+        json!(trips.iter().map(|t| t.id.clone()).collect::<Vec<_>>()),
+    );
     set_key(&mut out, "total", json!(money(total)));
     // The included expenses, for `expense.mark_reported` once the PDF is saved.
     set_key(
@@ -2007,14 +2135,18 @@ fn expense_report(ctx: &Ctx<'_>, a: ReportArgs) -> CommandResult<Value> {
 #[serde(deny_unknown_fields)]
 struct MarkReportedArgs {
     /// The expenses to flag as reported (usually a saved report's `expense_ids`).
+    #[serde(default)]
     expenses: Vec<String>,
+    /// The trips to flag as reported (a saved report's `trip_ids`).
+    #[serde(default)]
+    trips: Vec<String>,
 }
 
 /// Set the `reported` flag (expenses.md revision 2). Expenses already flagged are
 /// left alone; when nothing changes no audit entry is written.
 fn expense_mark_reported(ctx: &Ctx<'_>, a: MarkReportedArgs) -> CommandResult<Value> {
     ctx.quiet_noop.set(true);
-    if a.expenses.is_empty() {
+    if a.expenses.is_empty() && a.trips.is_empty() {
         return Err(invalid("Choose at least one expense."));
     }
     let mut seen = HashSet::new();
@@ -2028,7 +2160,17 @@ fn expense_mark_reported(ctx: &Ctx<'_>, a: MarkReportedArgs) -> CommandResult<Va
         save_expense(ctx, &e)?;
         marked += 1;
     }
-    Ok(json!({"marked_reported": marked, "expenses": seen.len()}))
+    let mut seen_trips = HashSet::new();
+    for r in &a.trips {
+        let mut t = crate::mileage::load_trip(ctx, r)?;
+        if !seen_trips.insert(t.id.clone()) || t.reported {
+            continue;
+        }
+        t.reported = true;
+        crate::mileage::save_trip(ctx, &t)?;
+        marked += 1;
+    }
+    Ok(json!({"marked_reported": marked, "expenses": seen.len(), "trips": seen_trips.len()}))
 }
 
 /// Insert a key into a JSON object (no-op for other values).

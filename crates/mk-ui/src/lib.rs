@@ -20,7 +20,8 @@ pub mod theme;
 pub use app_icon::{APP_ICON_SIZE, app_icon_on, app_icon_rgba};
 pub use base::{
     AccountsPaneConfig, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
-    PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
+    MESSAGE_SECONDS, MessagePrefs, PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG,
+    TileCache, TileIcon, UserConfig, View,
 };
 pub use ctl::App;
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};

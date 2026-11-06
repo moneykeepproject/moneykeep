@@ -189,6 +189,10 @@ fn at72_change_address() {
             json!({"id": "2123456789abcdef0123456789abcdef", "name": "Away phone", "paired_at": NOW - 9 * 86_400, "via": "cloudflare"}),
         ];
     });
+    // The name leads to the new address on this computer (revision 12).
+    t.host.with(|s| {
+        s.names = vec![("moneykeep.home.arpa".into(), vec!["192.168.1.31".into()])];
+    });
     let v = t.b.run(
         "capture.wifi_change_address",
         json!({"address": "192.168.1.31", "name": "moneykeep.home.arpa"}),
@@ -255,4 +259,94 @@ fn wifi_commands_are_not_offered_over_mcp() {
     ] {
         assert!(crate::NOT_OVER_MCP.contains(&c), "{c}");
     }
+}
+
+/// mobile-capture.md revision 12, test 77 (command side): with an empty name the
+/// certificate and both QR addresses use the address alone, and nothing is looked
+/// up.
+#[test]
+fn r12_at77_blank_name_uses_the_address() {
+    let mut t = wifi_book();
+    let v = t.b.run(
+        "capture.wifi_apply",
+        json!({"address": "192.168.1.20", "name": "", "pin": "246813"}),
+    );
+    assert_eq!(v["host"], "192.168.1.20");
+    assert_eq!(v["cert_url"], "http://192.168.1.20:14080/");
+    assert_eq!(v["app_url"], "https://192.168.1.20:14443/");
+    let req = t.host.with(|s| s.wifi_installs[0].clone()).unwrap();
+    assert_eq!(
+        req.name, "",
+        "the certificate is made for the address alone"
+    );
+    assert!(t.host.with(|s| s.lookups.is_empty()).unwrap());
+    let p = t.b.run("capture.wifi_pair_code", json!({}));
+    assert_eq!(p["cert_url"], "http://192.168.1.20:14080/");
+    assert_eq!(p["pair_url"], "https://192.168.1.20:14443/#pair=ABCD2345");
+}
+
+/// Revision 12, test 78 (command side): a name that does not lead to the address
+/// is refused before anything is changed; Use it anyway (`name_anyway`) goes on; a
+/// name that leads to the address goes on without asking. Change address the same.
+#[test]
+fn r12_at78_name_must_lead_to_the_address() {
+    let mut t = wifi_book();
+    t.host.with(|s| {
+        s.names = vec![
+            ("elsewhere.home.arpa".into(), vec!["192.168.1.99".into()]),
+            ("moneykeep.home.arpa".into(), vec!["192.168.1.20".into()]),
+        ];
+    });
+    for name in ["nowhere.home.arpa", "elsewhere.home.arpa"] {
+        let e = t.b.err(
+            "capture.wifi_apply",
+            json!({"address": "192.168.1.20", "name": name, "pin": "246813"}),
+        );
+        assert_eq!(e.code(), "name_unresolved", "{name}: {e}");
+        assert_eq!(
+            e.to_string(),
+            text::name_unresolved("192.168.1.20"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        text::name_unresolved("192.168.1.20"),
+        "This name does not lead to 192.168.1.20 on this computer. Leave it blank to use the address."
+    );
+    // Nothing was changed: no install, nothing recorded.
+    assert!(t.host.with(|s| s.wifi_installs.is_empty()).unwrap());
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["wifi"]["started"], false);
+    // Use it anyway.
+    let v = t.b.run(
+        "capture.wifi_apply",
+        json!({"address": "192.168.1.20", "name": "nowhere.home.arpa", "pin": "246813", "name_anyway": true}),
+    );
+    assert_eq!(v["host"], "nowhere.home.arpa");
+    // A name that leads to the address needs no question.
+    let v = t.b.run(
+        "capture.wifi_apply",
+        json!({"address": "192.168.1.20", "name": "MoneyKeep.home.arpa"}),
+    );
+    assert_eq!(v["host"], "moneykeep.home.arpa");
+    // Change address checks the same way; clearing the name needs no lookup and
+    // makes the certificate for the address alone.
+    let e = t.b.err(
+        "capture.wifi_change_address",
+        json!({"address": "192.168.1.20", "name": "elsewhere.home.arpa"}),
+    );
+    assert_eq!(e.code(), "name_unresolved");
+    let before = t.host.with(|s| s.lookups.len()).unwrap();
+    let v = t.b.run(
+        "capture.wifi_change_address",
+        json!({"address": "192.168.1.20", "name": ""}),
+    );
+    assert_eq!(v["host"], "192.168.1.20");
+    assert_eq!(t.host.with(|s| s.lookups.len()).unwrap(), before);
+    let req = t
+        .host
+        .with(|s| s.wifi_installs.last().cloned())
+        .unwrap()
+        .unwrap();
+    assert_eq!(req.name, "");
 }

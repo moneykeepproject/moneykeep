@@ -1291,6 +1291,11 @@ export component ItemView inherits VerticalLayout {
             accessible-id: "button|" + item.id;
             accessible-description: item.desc;
             clicked => { Act.act(item.id, E.click, ""); }
+            // The message band waits while its button has the keyboard's focus
+            // (app-desktop.md revision 37).
+            changed has-focus => {
+                if item.report-focus { Act.act(item.id, self.has-focus ? E.focus : E.blur, ""); }
+            }
         }
     }
     if item.kind == K.link: LinkText {

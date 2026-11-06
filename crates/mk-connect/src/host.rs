@@ -542,6 +542,22 @@ impl CaptureHost for SystemHost {
         done.extend(actions_of(&report));
         Ok(done)
     }
+
+    /// The operating system's resolver (hosts file, the router's or company's DNS),
+    /// as a phone on the same network would ask it. Not found is an empty list.
+    fn resolve_name(&self, name: &str) -> Result<Vec<String>, String> {
+        use std::net::ToSocketAddrs;
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(list) = (name, 0u16).to_socket_addrs() {
+            for a in list {
+                let ip = a.ip().to_string();
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

@@ -394,19 +394,32 @@ pub(crate) fn scheduled(app: &mut App) {
     }
 }
 
-/// Settings → Phone capture.
+/// The heading of the Cloudflare part of Settings → Phone capture (revision 12).
+pub(crate) const CLOUDFLARE_HEADING: &str = "Advanced: phone capture over Cloudflare";
+
+/// Settings → Phone capture: the Wi-Fi part first (setup, status, phones), then
+/// collecting, then the Cloudflare part (mobile-capture.md revision 12).
 pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     let s = settings_json(app);
-    ui.card("Phone capture", |ui| {
+    super::capture_wifi::settings_card(app, ui);
+    ui.card("Status", |ui| {
         ui.secondary(
             "Photograph receipts and enter expenses on your phone; they wait on your capture server until MoneyKeep collects them into this book.",
         );
         status_light(app, ui, &s);
     });
-    super::capture_wifi::settings_card(app, ui);
     let configured = s.at("configured").as_bool().unwrap_or(false);
     phones(app, ui, configured);
     collecting(app, ui, &s, configured);
+    ui.card(CLOUDFLARE_HEADING, |ui| {
+        ui.secondary(
+            "For phones that must send from away from home, or networks that keep devices apart. It needs your own domain on Cloudflare; Wi-Fi capture is enough for most people.",
+        );
+        if ui.row(|ui| ui.button("Cloudflare settings…").clicked()) {
+            app.config.settings_section = "Advanced".to_owned();
+            app.emit(crate::AppEvent::ConfigChanged);
+        }
+    });
 }
 
 /// Settings > Advanced (revision 10): phone capture over Cloudflare, and a capture

@@ -75,6 +75,7 @@ export struct CellVm {
     maximum: int,
     error: string,
     color: color,
+    report-focus: bool,
 }
 
 export struct ItemVm {
@@ -107,6 +108,8 @@ export struct ItemVm {
     maximum: int,
     error: string,
     color: color,
+    // Report keyboard focus (the message band's buttons; app-desktop.md rev. 37).
+    report-focus: bool,
     // Items of a cell group (kind group).
     children: [CellVm],
 }

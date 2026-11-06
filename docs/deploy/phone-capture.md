@@ -10,9 +10,10 @@ There are two ways for the phone to reach your computer:
   to your computer directly over your home or office Wi-Fi. No Cloudflare account, no
   domain, nothing on the internet. You can enter expenses anywhere; they are sent the
   next time the phone is on the same Wi-Fi as your computer and you open the app.
-- **Phone capture over Cloudflare** (Settings > Advanced, described at the end): the
-  phone reaches your computer through Cloudflare from anywhere. It needs your own
-  domain on Cloudflare.
+- **Phone capture over Cloudflare** (in Settings > Phone capture after the Wi-Fi
+  part, set up under Settings > Advanced; described at the end): the phone reaches
+  your computer through Cloudflare from anywhere. It needs your own domain on
+  Cloudflare.
 
 This guide is written for someone who has never set up a network device. Take it one
 step at a time; each step says what to check before going on.
@@ -105,7 +106,8 @@ reservation".
 2. Add a **static mapping**: the computer's MAC address, the IP address it should
    always get (inside your LAN, ideally outside the dynamic pool), and a description
    such as "MoneyKeep computer". Save and apply.
-3. Optional, for a name instead of a number: in **Services > Unbound DNS >
+3. Optional, and only if you want a name instead of the number (see "A local name"
+   below; a fixed IP address needs no name): in **Services > Unbound DNS >
    Overrides** (Host overrides) add host `moneykeep`, domain `home.arpa`, with the
    same IP address. `home.arpa` is the name reserved for home networks (RFC 8375).
    Then enter `moneykeep.home.arpa` as the local name in Wi-Fi setup.
@@ -138,6 +140,24 @@ and different addresses. Reserve the one you normally use, and choose the same o
 in Wi-Fi setup. If you sometimes use the other, the phone cannot reach the computer
 then; it simply waits and sends later.
 
+### A local name (optional — leave it blank)
+
+Leave the name blank unless your network has its own DNS (an OPNsense or router host
+override, or your company's DNS). With a fixed IP address no name is needed.
+
+A name such as `moneykeep.home.arpa` works only when something on your network
+answers for it: the phone asks your router (or your company's DNS server) where the
+name leads, and most home routers do not know names you make up. If nothing answers,
+the phone cannot find the computer, while the IP address always works. When you type
+a name, Wi-Fi setup checks that it leads to the chosen address on this computer; if
+it does not, it says "This name does not lead to <address> on this computer. Leave
+it blank to use the address." and goes on only if you press **Use it anyway**.
+
+To drop a name already in use: Settings > Phone capture > **Change address…**, keep
+the address, clear the name and press Change address. MoneyKeep makes a new
+certificate for the address alone (the phones install the new certificate once;
+their pairing is kept).
+
 ## 3. Run Wi-Fi setup in MoneyKeep
 
 Open **Settings > Phone capture** and press **Set up Wi-Fi capture…**. The dialog
@@ -147,13 +167,17 @@ has six steps. You can close it at any time; it opens again where you stopped.
 1. **Address.** MoneyKeep lists this computer's addresses with the adapter names
    (and marks a network Windows treats as Public). Choose the one on the network
    your phone uses — usually the Wi-Fi or Ethernet adapter with an address starting
-   with `192.168.`, `10.` or `172.`. You may add a **local name** such as
-   `moneykeep.home.arpa` only if your router or DNS resolver points that name at the
-   address (see OPNsense above). The ports are 14443 (HTTPS) and 14080 (certificate
-   page) unless another program already uses them.
+   with `192.168.`, `10.` or `172.`. Leave **Local name (optional — leave blank)**
+   empty: blank is best, and the IP address is used for the certificate and pairing.
+   Type a name only if your router or DNS server answers for it (see "A local name"
+   above). The ports are 14443 (HTTPS) and 14080 (certificate page) unless another
+   program already uses them.
    - "This address is not one of this computer's addresses now": the computer is
      not connected to that network, or the address changed. Connect it, or choose
      the address shown.
+   - "This name does not lead to <address> on this computer": clear the name to use
+     the address (best), or press Use it anyway if you know the phones' network
+     answers for it.
 2. **Capture PIN.** Choose 6 to 12 digits and type them twice. Phones enter this PIN
    once, when they pair. It is not your book password: the phone never needs the
    key to your book. MoneyKeep's capture server keeps only a one-way hash of it

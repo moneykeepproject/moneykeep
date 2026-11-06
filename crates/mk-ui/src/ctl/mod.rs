@@ -140,6 +140,11 @@ pub struct App {
     pub(crate) message_action: Option<MessageAction>,
     pub(crate) message_details: Option<String>,
     pub(crate) message_details_open: bool,
+    /// When the status message appeared, or the pointer or focus last left it
+    /// (revision 37: it closes by itself that long after).
+    pub(crate) message_since: f64,
+    /// The pointer is over the message band.
+    pub(crate) message_hover: bool,
     events: Vec<AppEvent>,
     copied: Vec<String>,
     pub(crate) start: start::StartState,
@@ -241,6 +246,8 @@ impl App {
             message_action: None,
             message_details: None,
             message_details_open: false,
+            message_since: 0.0,
+            message_hover: false,
             events: Vec::new(),
             copied: Vec::new(),
             start: start::StartState::default(),
@@ -536,6 +543,21 @@ impl App {
         self.message = Some((text.into(), false));
         self.message_action = None;
         self.message_details = None;
+        self.message_since = self.now;
+    }
+
+    /// Tests: show a status message (an error when `error`) as an action would.
+    pub fn notify_for_tests(&mut self, text: &str, error: bool) {
+        if error {
+            self.notify_error(&UiError::new("test", text));
+        } else {
+            self.notify(text);
+        }
+    }
+
+    /// The status message on show and whether it is an error.
+    pub fn message_for_tests(&self) -> Option<(String, bool)> {
+        self.message.clone()
     }
 
     pub(crate) fn notify_with(&mut self, text: impl Into<String>, action: MessageAction) {
@@ -547,6 +569,7 @@ impl App {
         self.message = Some((e.display(), true));
         self.message_action = None;
         self.message_details = None;
+        self.message_since = self.now;
     }
 
     pub(crate) fn clear_message(&mut self) {
@@ -582,6 +605,7 @@ impl App {
         self.message = Some((text, true));
         self.message_action = None;
         self.message_details = Some(e.message.clone());
+        self.message_since = self.now;
     }
 
     pub(crate) fn emit(&mut self, e: AppEvent) {
@@ -987,6 +1011,7 @@ impl App {
             changed |= connections::poll(self);
             connections::scheduled(self);
             capture::scheduled(self);
+            changed |= shell::autoclose(self);
         }
         changed |= self.flush_config();
         changed

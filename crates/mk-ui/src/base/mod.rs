@@ -200,6 +200,51 @@ pub struct UserConfig {
     /// Scroll bar width in points (revision 27; 6–30, values outside are clamped).
     #[serde(default = "default_scroll_width")]
     pub scroll_bar_width: u32,
+    /// Status messages (revision 37): `ui.message_autoclose`, `ui.message_seconds`.
+    #[serde(default)]
+    pub ui: MessagePrefs,
+}
+
+/// The seconds Settings → Operation offers for closing status messages.
+pub const MESSAGE_SECONDS: [u32; 6] = [2, 3, 5, 8, 10, 15];
+
+/// Status messages close by themselves (Settings → Operation, revision 37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MessagePrefs {
+    /// Close status messages automatically (errors never close by themselves).
+    #[serde(default = "default_true")]
+    pub message_autoclose: bool,
+    /// After this many seconds (one of [`MESSAGE_SECONDS`]; others read as 3).
+    #[serde(default = "default_message_seconds")]
+    pub message_seconds: u32,
+}
+
+impl Default for MessagePrefs {
+    fn default() -> Self {
+        Self {
+            message_autoclose: true,
+            message_seconds: default_message_seconds(),
+        }
+    }
+}
+
+impl MessagePrefs {
+    /// The seconds in use: a value not offered reads as the default.
+    pub fn seconds(&self) -> u32 {
+        if MESSAGE_SECONDS.contains(&self.message_seconds) {
+            self.message_seconds
+        } else {
+            default_message_seconds()
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_message_seconds() -> u32 {
+    3
 }
 
 /// Sort transactions by date (Settings → Operation, revision 27).
@@ -244,6 +289,7 @@ impl Default for UserConfig {
             calculator: CalculatorConfig::default(),
             date_order: DateOrder::default(),
             scroll_bar_width: theme::SCROLL_WIDTH_DEFAULT,
+            ui: MessagePrefs::default(),
         }
     }
 }

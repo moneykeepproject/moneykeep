@@ -418,8 +418,43 @@ fn operation(app: &mut App, ui: &mut Ui) {
             app.emit(AppEvent::ConfigChanged);
         }
     });
+    messages(app, ui);
     ui.card("Transactions", |ui| {
         module_settings(app, ui, "book");
+    });
+}
+
+/// Status messages close by themselves (app-desktop.md revision 37).
+fn messages(app: &mut App, ui: &mut Ui) {
+    ui.card("Status messages", |ui| {
+        let mut prefs = app.config.ui;
+        ui.form("", |ui| {
+            ui.checkbox(
+                &mut prefs.message_autoclose,
+                "Close status messages automatically",
+            );
+        });
+        let seconds = crate::MESSAGE_SECONDS;
+        let options: Vec<String> = seconds.iter().map(|n| format!("{n} seconds")).collect();
+        let mut idx = seconds
+            .iter()
+            .position(|n| *n == prefs.seconds())
+            .unwrap_or(1);
+        ui.form("After", |ui| {
+            ui.next().width(160).enabled(prefs.message_autoclose);
+            if ui.combo("After", &mut idx, &options).changed()
+                && let Some(n) = seconds.get(idx)
+            {
+                prefs.message_seconds = *n;
+            }
+        });
+        ui.secondary(
+            "A message closes by itself that long after it appears; it waits while the pointer or keyboard is on it. Error messages stay until you press Dismiss.",
+        );
+        if prefs != app.config.ui {
+            app.config.ui = prefs;
+            app.emit(AppEvent::ConfigChanged);
+        }
     });
 }
 

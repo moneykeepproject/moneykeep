@@ -360,6 +360,13 @@ pub trait CaptureHost: Send + Sync {
         let _ = req;
         Err(NO_WIFI_HOST.into())
     }
+    /// The addresses a local name leads to on this computer (revision 12: Start
+    /// checks a typed name against the chosen address). A name that does not
+    /// resolve gives an empty list, not an error.
+    fn resolve_name(&self, name: &str) -> Result<Vec<String>, String> {
+        let _ = name;
+        Err(NO_WIFI_HOST.into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -374,6 +381,8 @@ pub(crate) enum HostOp {
     WifiAddresses,
     WifiInstall(WifiRequest),
     WifiRemove(WifiRemove),
+    /// Revision 12: what a local name leads to on this computer.
+    WifiResolve(String),
 }
 
 #[derive(Debug, Clone)]
@@ -386,6 +395,8 @@ pub(crate) enum HostOut {
     AudSet(bool, Vec<String>),
     Addresses(Vec<LocalAddress>),
     WifiInstalled(WifiOutcome),
+    /// The addresses a local name leads to (empty: it does not resolve).
+    Resolved(Vec<String>),
     Failed(String),
 }
 
@@ -416,6 +427,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
         HostOp::WifiRemove(r) => h
             .wifi_remove(r)
             .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::WifiResolve(n) => h
+            .resolve_name(n)
+            .map_or_else(HostOut::Failed, HostOut::Resolved),
     }
 }
 
@@ -3906,6 +3920,11 @@ pub mod testing {
         pub firewall_rules: Vec<FirewallRule>,
         pub wifi_certs: bool,
         pub fail_wifi: Option<String>,
+        /// The fake resolver (revision 12): local names and the addresses they
+        /// lead to; any other name does not resolve.
+        pub names: Vec<(String, Vec<String>)>,
+        /// The names looked up.
+        pub lookups: Vec<String>,
     }
 
     /// A computer with services, for tests.
@@ -4093,6 +4112,17 @@ pub mod testing {
                     format!("firewall rule \"{}\" removed", req.firewall_rule),
                     "Wi-Fi certificates removed".to_owned(),
                 ]
+            })
+            .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn resolve_name(&self, name: &str) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.lookups.push(name.to_owned());
+                s.names
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, a)| a.clone())
+                    .unwrap_or_default()
             })
             .ok_or_else(|| "fake poisoned".to_owned())
         }

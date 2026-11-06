@@ -31,6 +31,9 @@ pub(crate) const HELP: &str = include_str!("../../../../docs/deploy/phone-captur
 pub(crate) const WHY_FIXED: &str = "A phone keeps the capture app, its pairing and its unsent expenses for one address. If this computer's address changes, the phone sees a different app and must be set up again. So give this computer a fixed address first: a DHCP reservation in your router (or ask your network team on an office network).";
 pub(crate) const PIN_WHY: &str = "Not your book password: the phone never needs the key to your book. The PIN only proves that a phone pairing on your network was allowed by you.";
 pub(crate) const PUBLIC_WARNING: &str = "Windows treats this network as Public, so the firewall rule (Private and Domain networks only) will not let phones in. Change it: Settings > Network & internet > Wi-Fi (or Ethernet) > this network > Network profile type > Private network.";
+/// Revision 12: the name field's label and the line under it.
+pub(crate) const NAME_LABEL: &str = "Local name (optional — leave blank)";
+pub(crate) const NAME_LINE: &str = "Blank is best: the IP address is used for the certificate and pairing. Use a name only if your router or DNS server answers for it.";
 pub(crate) const CHANGE_WARNING: &str = "Phones paired to the old address must send everything in their Outbox first. After the change they must install the new certificate and pair again; anything still on them for the old address stays there.";
 
 pub(crate) const ANDROID_STEPS: [&str; 5] = [
@@ -87,6 +90,13 @@ pub(crate) struct WifiDialog {
     change_result: Option<Value>,
     /// Change PIN: open, and its two fields.
     pub pin_change: Option<(String, String)>,
+    /// Revision 12: Start found that the typed name does not lead to the address
+    /// (the words), and whether the user chose Use it anyway.
+    name_warning: Option<String>,
+    name_anyway: bool,
+    /// The same for Change address.
+    change_warning: Option<String>,
+    change_anyway: bool,
 }
 
 impl WifiDialog {
@@ -247,6 +257,19 @@ pub(crate) fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiEr
         (Kind::WifiPin, Err(e)) => {
             app.notify_error(&e);
         }
+        // Revision 12: the name does not lead to the address. Step 1 says so; Next
+        // waits for Use it anyway (or a blank name).
+        (Kind::WifiApply, Err(e)) if e.code == "name_unresolved" => {
+            d.error = None;
+            d.name_warning = Some(e.display());
+            d.name_anyway = false;
+            d.step = 0;
+        }
+        (Kind::WifiChange, Err(e)) if e.code == "name_unresolved" => {
+            d.error = None;
+            d.change_warning = Some(e.display());
+            d.change_anyway = false;
+        }
         (_, Err(e)) => d.error = Some(e.display()),
         _ => {}
     }
@@ -305,7 +328,7 @@ fn qr_block(app: &mut App, ui: &mut Ui, label: &str, url: &str) {
 fn step_ready(app: &mut App) -> bool {
     let d = &app.capture.wifi;
     match d.step {
-        0 => !d.address.trim().is_empty(),
+        0 => !d.address.trim().is_empty() && (d.name_warning.is_none() || d.name_anyway),
         1 => {
             pin_problem(&d.pin, &d.pin2).is_none()
                 || (d.pin.is_empty() && wifi(app).at("pin_set").as_bool() == Some(true))
@@ -463,6 +486,8 @@ fn address_step(app: &mut App, ui: &mut Ui) {
         app.capture.wifi.help_open = true;
     }
     let list = app.capture.wifi.addresses.clone();
+    // A warning about the name holds for the address it was checked against.
+    let before = app.capture.wifi.address.clone();
     match &list {
         None => ui.label("Looking up this computer's addresses…"),
         Some(l) if l.is_empty() => ui.secondary(
@@ -492,10 +517,17 @@ fn address_step(app: &mut App, ui: &mut Ui) {
             ui.width(180);
             ui.field("Address", &mut d.address);
         });
-        ui.form("Local name (optional)", |ui| {
-            ui.width(260).hint("e.g. moneykeep.home.arpa");
-            ui.field("Local name (optional)", &mut d.name);
+        // Revision 12: blank is best; the field starts empty.
+        let mut edited = false;
+        ui.form(NAME_LABEL, |ui| {
+            ui.width(260);
+            edited = ui.field(NAME_LABEL, &mut d.name).changed();
         });
+        ui.form("", |ui| ui.secondary(NAME_LINE));
+        if edited || d.address != before {
+            d.name_warning = None;
+            d.name_anyway = false;
+        }
         ui.form("Ports", |ui| {
             ui.width(90);
             ui.field("HTTPS port", &mut d.https);
@@ -503,12 +535,30 @@ fn address_step(app: &mut App, ui: &mut Ui) {
             ui.field("Certificate page port", &mut d.http);
         });
     });
-    ui.secondary("A local name works only when your router or DNS resolver points it at this address (see Help). Start checks that the address is on this computer and the ports are free.");
+    ui.secondary("Start checks that the address is on this computer, that the ports are free and that a typed name leads to the address.");
+    name_warning(ui, &mut d.name_warning, &mut d.name_anyway);
     if let Some(l) = &list
         && !d.address.trim().is_empty()
         && !l.iter().any(|a| a.str("address") == d.address.trim())
     {
         ui.error_text("This address is not one of this computer's addresses now.");
+    }
+}
+
+/// "This name does not lead to …" with Use it anyway (revision 12).
+fn name_warning(ui: &mut Ui, warning: &mut Option<String>, anyway: &mut bool) {
+    let Some(text) = warning.clone() else {
+        return;
+    };
+    ui.row(|ui| {
+        ui.tone(Tone::Warning);
+        ui.bold();
+        ui.label(text);
+    });
+    if *anyway {
+        ui.secondary("The name will be used anyway.");
+    } else if ui.row(|ui| ui.button("Use it anyway").clicked()) {
+        *anyway = true;
     }
 }
 
@@ -593,6 +643,12 @@ fn start_step(app: &mut App, ui: &mut Ui) {
                 "https_port": port(&d.https, 14443),
                 "http_port": port(&d.http, 14080),
             });
+            if d.name_anyway
+                && !d.name.trim().is_empty()
+                && let Some(o) = args.as_object_mut()
+            {
+                o.insert("name_anyway".into(), json!(true));
+            }
             if !d.pin.is_empty()
                 && let Some(o) = args.as_object_mut()
             {
@@ -825,6 +881,8 @@ pub(crate) fn settings_card(app: &mut App, ui: &mut Ui) {
                 if ui.button("Change address…").clicked() {
                     app.capture.wifi.change = Some((w.str("address").to_owned(), w.str("name").to_owned()));
                     app.capture.wifi.change_result = None;
+                    app.capture.wifi.change_warning = None;
+                    app.capture.wifi.change_anyway = false;
                 }
                 if ui.button("Change PIN…").clicked() {
                     app.capture.wifi.pin_change = Some((String::new(), String::new()));
@@ -837,7 +895,7 @@ pub(crate) fn settings_card(app: &mut App, ui: &mut Ui) {
                 app.capture.wifi.confirm_remove = true;
             }
         });
-        ui.secondary("To send from away from home, or on a network that keeps devices apart, use Cloudflare instead: Settings > Advanced.");
+        ui.secondary("To send from away from home, or on a network that keeps devices apart, use phone capture over Cloudflare instead (below).");
     });
 }
 
@@ -899,17 +957,30 @@ fn change_dialog(app: &mut App, ui: &mut Ui) {
                         ui.width(180);
                         ui.field("New address", &mut address);
                     });
-                    ui.form("Local name (optional)", |ui| {
+                    ui.form(NAME_LABEL, |ui| {
                         ui.width(260);
-                        ui.field("New local name", &mut name);
+                        if ui.field("New local name", &mut name).changed() {
+                            app.capture.wifi.change_warning = None;
+                            app.capture.wifi.change_anyway = false;
+                        }
                     });
+                    ui.form("", |ui| ui.secondary(NAME_LINE));
                 });
+                {
+                    let d = &mut app.capture.wifi;
+                    name_warning(ui, &mut d.change_warning, &mut d.change_anyway);
+                }
                 if let Some(e) = &app.capture.wifi.error {
                     ui.error_text(e.clone());
                 }
                 ui.actions(|ui| {
                     close |= ui.button("Cancel").clicked();
-                    ui.enabled(!working && !address.trim().is_empty());
+                    let d = &app.capture.wifi;
+                    ui.enabled(
+                        !working
+                            && !address.trim().is_empty()
+                            && (d.change_warning.is_none() || d.change_anyway),
+                    );
                     go = ui.primary("Change address").clicked();
                     if working {
                         ui.progress("Changing", -1);
@@ -939,12 +1010,14 @@ fn change_dialog(app: &mut App, ui: &mut Ui) {
     });
     if go {
         app.capture.wifi.error = None;
-        start(
-            app,
-            "capture.wifi_change_address",
-            json!({"address": address.trim(), "name": name.trim()}),
-            Kind::WifiChange,
-        );
+        let mut args = json!({"address": address.trim(), "name": name.trim()});
+        if app.capture.wifi.change_anyway
+            && !name.trim().is_empty()
+            && let Some(o) = args.as_object_mut()
+        {
+            o.insert("name_anyway".into(), json!(true));
+        }
+        start(app, "capture.wifi_change_address", args, Kind::WifiChange);
     }
     if close {
         app.capture.wifi.change_result = None;
@@ -1052,6 +1125,24 @@ mod tests {
         );
         assert!(lines.iter().any(|(k, _)| *k == "item"));
         assert!(!lines.iter().any(|(_, t)| t.contains("**")));
+    }
+
+    /// Revision 12: the help's name section starts with "Leave the name blank…",
+    /// and says how to drop a name already in use.
+    #[test]
+    fn r12_help_name_section() {
+        let lines = help_lines(HELP);
+        let at = lines
+            .iter()
+            .position(|(k, t)| *k == "h3" && t.starts_with("A local name"))
+            .unwrap();
+        assert_eq!(
+            lines[at + 1].1,
+            "Leave the name blank unless your network has its own DNS (an OPNsense or router host override, or your company's DNS). With a fixed IP address no name is needed."
+        );
+        let flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("makes a new certificate for the address alone (the phones install the new certificate once; their pairing is kept)"));
+        assert!(flat.contains("Use it anyway"));
     }
 
     /// Test 75: the help has the sections the spec lists, in order, including the

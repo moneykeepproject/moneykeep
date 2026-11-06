@@ -172,6 +172,7 @@ pub(crate) fn item(it: &Item, images: &mut Images) -> sl::ItemVm {
         maximum: it.maximum,
         error: s(&it.error),
         color: it.color.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+        report_focus: it.report_focus,
         children: ModelRc::new(VecModel::from(
             it.children
                 .iter()
@@ -218,6 +219,7 @@ fn cell(it: &Item, images: &mut Images) -> sl::CellVm {
         maximum: it.maximum,
         error: s(&it.error),
         color: it.color.map_or(Color::from_argb_u8(0, 0, 0, 0), rgb),
+        report_focus: it.report_focus,
     }
 }
 

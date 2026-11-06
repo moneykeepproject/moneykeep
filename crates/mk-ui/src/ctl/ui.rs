@@ -284,6 +284,9 @@ pub struct Item {
     pub color: Option<u32>,
     /// The items of a cell group.
     pub children: Vec<Item>,
+    /// The views report keyboard focus on this item (the message band's buttons,
+    /// app-desktop.md revision 37).
+    pub report_focus: bool,
 }
 
 impl Default for Item {
@@ -318,6 +321,7 @@ impl Default for Item {
             error: String::new(),
             color: None,
             children: Vec::new(),
+            report_focus: false,
         }
     }
 }
@@ -658,6 +662,8 @@ pub struct Ui {
     in_tabs: bool,
     /// The serial a focus or select request made while building gets.
     pub(crate) focus_serial: i32,
+    /// Interactive items added now report keyboard focus.
+    report_focus: bool,
 }
 
 /// Builds pages for an app outside the desktop controller (the phone app),
@@ -715,7 +721,14 @@ impl Ui {
             focus_serial: 1,
             in_toolbar: false,
             in_tabs: false,
+            report_focus: false,
         }
+    }
+
+    /// Interactive items added from now on report keyboard focus (`Ev::Focus`
+    /// and `Ev::Blur`), or stop doing so.
+    pub fn report_focus(&mut self, on: bool) {
+        self.report_focus = on;
     }
 
     /// Give focus to the item with this id (serial > 0) when it is built.
@@ -1551,6 +1564,7 @@ impl Ui {
         if next.quiet && !interactive {
             QUIET.clone_into(&mut item.id);
         }
+        item.report_focus |= interactive && self.report_focus;
         let resp = if interactive {
             let base = if let Some(id) = next.id {
                 id

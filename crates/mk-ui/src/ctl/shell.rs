@@ -184,12 +184,72 @@ fn features_menu(app: &mut App, ui: &mut Ui, current: &View) {
     }
 }
 
+/// The id the views report the pointer over the message band with (`enter`,
+/// `leave`).
+pub const MESSAGE_BAND: &str = "message-band";
+
+/// Whether keyboard focus is on an item of the message band (its ids are in the
+/// `msg` scope).
+fn band_focused(app: &App) -> bool {
+    app.focused
+        .as_deref()
+        .is_some_and(|f| f.starts_with("msg/"))
+}
+
+/// Revision 37: close a status message by itself after the chosen seconds,
+/// unless it is an error, the setting is off, or the pointer, keyboard focus or
+/// its open Details hold it (it then closes the full time after they leave).
+/// Returns whether the window changed.
+pub(crate) fn autoclose(app: &mut App) -> bool {
+    let Some((_, is_error)) = app.message.as_ref() else {
+        app.message_hover = false;
+        return false;
+    };
+    let prefs = app.config.ui;
+    if *is_error || !prefs.message_autoclose {
+        return false;
+    }
+    let details = app.message_details_open && app.message_details.is_some();
+    if app.message_hover || details || band_focused(app) {
+        app.message_since = app.now;
+        return false;
+    }
+    if crate::layout::elapsed(app.now, app.message_since, f64::from(prefs.seconds())) {
+        app.clear_message();
+        app.message_hover = false;
+        return true;
+    }
+    false
+}
+
 /// The message band under the top bar.
 pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
+    // The pointer over the band, or leaving it (revision 37).
+    match ui
+        .action()
+        .filter(|a| a.id == MESSAGE_BAND && a.ev == super::ui::Ev::Key)
+        .map(|a| a.value.clone())
+        .as_deref()
+    {
+        Some("enter") => {
+            ui.consume();
+            app.message_hover = true;
+        }
+        Some("leave") => {
+            ui.consume();
+            if app.message_hover {
+                app.message_since = app.now;
+            }
+            app.message_hover = false;
+        }
+        _ => {}
+    }
     let Some((text, is_error)) = app.message.clone() else {
         return;
     };
     let tone = if is_error { Tone::Error } else { Tone::Accent };
+    // Its items report keyboard focus, which holds the message.
+    ui.report_focus(true);
     ui.banner(tone, |ui| {
         ui.row(|ui| {
             ui.next().grow();
@@ -232,6 +292,7 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    ui.report_focus(false);
 }
 
 /// The main area: the current view.

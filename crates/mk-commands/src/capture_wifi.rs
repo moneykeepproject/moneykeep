@@ -34,6 +34,13 @@ pub mod text {
     pub const NOT_WINDOWS_FIREWALL: &str = "On macOS: System Settings > Network > Firewall — if it is on, allow incoming connections for moneykeep-server. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {HTTPS} and {HTTP} from your home network, e.g. `sudo ufw allow from 192.168.0.0/16 to any port {HTTPS},{HTTP} proto tcp`.";
     pub const WHY_FIXED: &str = "A phone keeps the capture app, its pairing and its unsent expenses for one address. If the computer's address changes, the phone sees a different app and must be set up again. Give the computer a fixed address (a DHCP reservation in your router) before you start.";
     pub const WHY_NOT_BOOK_PASSWORD: &str = "This is not your book password: the phone never needs the key to your book. The PIN only proves that a phone pairing on your network was allowed by you.";
+    /// Revision 12: a typed local name that does not lead to the chosen address
+    /// on this computer.
+    pub fn name_unresolved(address: &str) -> String {
+        format!(
+            "This name does not lead to {address} on this computer. Leave it blank to use the address."
+        )
+    }
     /// The status light when the computer lost the address.
     pub fn address_gone(address: &str) -> String {
         format!("Wi-Fi capture: this computer no longer has {address}")
@@ -235,6 +242,10 @@ pub(crate) struct ApplyArgs {
     /// The Capture PIN, 6–12 digits (stored by the server only as an Argon2id hash).
     #[serde(default)]
     pin: Option<String>,
+    /// Use the local name even though it does not lead to the address on this
+    /// computer (the user chose Use it anyway).
+    #[serde(default)]
+    name_anyway: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -251,6 +262,9 @@ pub(crate) struct ChangeArgs {
     address: String,
     #[serde(default)]
     name: Option<String>,
+    /// Use the local name even though it does not lead to the address.
+    #[serde(default)]
+    name_anyway: Option<bool>,
 }
 
 /// A checked address, name and ports.
@@ -339,6 +353,27 @@ fn place(
     })
 }
 
+/// A typed local name is looked up first, unless the user chose Use it anyway.
+fn needs_lookup(p: &Place, anyway: Option<bool>) -> bool {
+    !p.name.is_empty() && anyway != Some(true)
+}
+
+/// Look the name up on this computer (revision 12), then go on.
+fn name_check(
+    c: &Connector,
+    place: Place,
+    pin: Option<Zeroizing<String>>,
+    change: bool,
+) -> CommandResult<NetStep> {
+    let name = place.name.clone();
+    job(
+        c,
+        Op::NameChecked { place, pin, change },
+        Vec::new(),
+        Some(HostOp::WifiResolve(name)),
+    )
+}
+
 /// The firewall rule for these ports: Private and Domain networks only.
 pub fn firewall_rule(https_port: u16, http_port: u16) -> FirewallRule {
     FirewallRule {
@@ -352,6 +387,13 @@ pub fn firewall_rule(https_port: u16, http_port: u16) -> FirewallRule {
 #[derive(Clone)]
 pub(crate) enum Op {
     Addresses,
+    /// Revision 12: the typed local name was looked up; go on with Apply (`pin`)
+    /// or Change address (`change`) when it leads to the address.
+    NameChecked {
+        place: Place,
+        pin: Option<Zeroizing<String>>,
+        change: bool,
+    },
     /// The host turned Wi-Fi capture on; then the PIN is set (when given).
     Installed {
         place: Place,
@@ -380,6 +422,12 @@ impl std::fmt::Debug for Op {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Op::Addresses => f.write_str("Addresses"),
+            Op::NameChecked { place, change, .. } => f
+                .debug_struct("NameChecked")
+                .field("place", place)
+                .field("pin", &"(hidden)")
+                .field("change", change)
+                .finish(),
             Op::Installed { place, stale, .. } => f
                 .debug_struct("Installed")
                 .field("place", place)
@@ -543,32 +591,10 @@ impl Registry {
                 if pin.is_none() && !had_pin {
                     return Err(invalid(api::msg::PIN_RULE));
                 }
-                // The choice is recorded first, so a stopped setup resumes with it.
-                let p2 = p.clone();
-                self.wifi_write(
-                    store,
-                    actor,
-                    "capture.wifi_apply",
-                    json!({"address": p.address, "step": "address"}),
-                    &|_, w| {
-                        w.address.clone_from(&p2.address);
-                        w.name.clone_from(&p2.name);
-                        w.https_port = p2.https_port;
-                        w.http_port = p2.http_port;
-                        Ok(())
-                    },
-                )?;
-                let op = self.install_op(store, actor, &p)?;
-                job(
-                    c,
-                    Op::Installed {
-                        place: p,
-                        pin,
-                        stale: None,
-                    },
-                    Vec::new(),
-                    Some(op),
-                )
+                if needs_lookup(&p, a.name_anyway) {
+                    return name_check(c, p, pin, false);
+                }
+                self.wifi_apply_go(store, actor, c, p, pin)
             }
             "capture.wifi_set_pin" => {
                 let a: PinArgs = crate::parse_args(args)?;
@@ -607,8 +633,10 @@ impl Registry {
             }
             "capture.wifi_change_address" => {
                 let a: ChangeArgs = crate::parse_args(args)?;
-                let (ep, w) = self.wifi_read(store, actor, |ctx| {
-                    Ok((crate::capture::endpoint(ctx, c)?, load(ctx)?))
+                // The capture server must be known before anything is looked up.
+                let w = self.wifi_read(store, actor, |ctx| {
+                    crate::capture::endpoint(ctx, c)?;
+                    load(ctx)
                 })?;
                 if !w.installed {
                     return Err(coded("not_set_up", "Set up Wi-Fi capture first."));
@@ -619,17 +647,10 @@ impl Registry {
                     Some(w.https_port),
                     Some(w.http_port),
                 )?;
-                let op = self.install_op(store, actor, &p)?;
-                job(
-                    c,
-                    Op::Installed {
-                        place: p,
-                        pin: None,
-                        stale: Some(Vec::new()),
-                    },
-                    vec![ep.req(HttpMethod::Get, "/devices", None, MAX_JSON)],
-                    Some(op),
-                )
+                if needs_lookup(&p, a.name_anyway) {
+                    return name_check(c, p, None, true);
+                }
+                self.wifi_change_go(store, actor, c, p)
             }
             "capture.wifi_remove" => {
                 let ep = self.wifi_read(store, actor, |ctx| crate::capture::endpoint(ctx, c))?;
@@ -642,6 +663,65 @@ impl Registry {
             }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
         }
+    }
+
+    /// Apply, after the checks: record the choice, then turn Wi-Fi capture on.
+    fn wifi_apply_go(
+        &self,
+        store: &mut mk_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        p: Place,
+        pin: Option<Zeroizing<String>>,
+    ) -> CommandResult<NetStep> {
+        // The choice is recorded first, so a stopped setup resumes with it.
+        let p2 = p.clone();
+        self.wifi_write(
+            store,
+            actor,
+            "capture.wifi_apply",
+            json!({"address": p.address, "step": "address"}),
+            &|_, w| {
+                w.address.clone_from(&p2.address);
+                w.name.clone_from(&p2.name);
+                w.https_port = p2.https_port;
+                w.http_port = p2.http_port;
+                Ok(())
+            },
+        )?;
+        let op = self.install_op(store, actor, &p)?;
+        job(
+            c,
+            Op::Installed {
+                place: p,
+                pin,
+                stale: None,
+            },
+            Vec::new(),
+            Some(op),
+        )
+    }
+
+    /// Change address, after the checks.
+    fn wifi_change_go(
+        &self,
+        store: &mut mk_store::Store,
+        actor: &crate::Actor,
+        c: &Connector,
+        p: Place,
+    ) -> CommandResult<NetStep> {
+        let ep = self.wifi_read(store, actor, |ctx| crate::capture::endpoint(ctx, c))?;
+        let op = self.install_op(store, actor, &p)?;
+        job(
+            c,
+            Op::Installed {
+                place: p,
+                pin: None,
+                stale: Some(Vec::new()),
+            },
+            vec![ep.req(HttpMethod::Get, "/devices", None, MAX_JSON)],
+            Some(op),
+        )
     }
 
     pub(crate) fn wifi_resume(
@@ -669,6 +749,24 @@ impl Registry {
                 Some(HostOut::Failed(e)) => Err(coded("host_failed", e)),
                 _ => Ok(NetStep::Done(json!({"addresses": []}))),
             },
+            Op::NameChecked { place, pin, change } => {
+                let found = match host {
+                    Some(HostOut::Resolved(list)) => list,
+                    Some(HostOut::Failed(e)) => return Err(coded("host_failed", e)),
+                    _ => Vec::new(),
+                };
+                if !found.iter().any(|a| a.trim() == place.address) {
+                    return Err(coded(
+                        "name_unresolved",
+                        text::name_unresolved(&place.address),
+                    ));
+                }
+                if change {
+                    self.wifi_change_go(store, actor, c, place)
+                } else {
+                    self.wifi_apply_go(store, actor, c, place, pin)
+                }
+            }
             Op::Installed { place, pin, stale } => {
                 let o: WifiOutcome = match host {
                     Some(HostOut::WifiInstalled(o)) => o,

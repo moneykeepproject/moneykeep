@@ -273,11 +273,20 @@ export component AppWindow inherits Window {
                 }
             }
             // Messages.
-            if banner.length > 0: VerticalLayout {
-                padding-left: Theme.s3;
-                padding-right: Theme.s3;
-                padding-top: Theme.s2;
-                Sections { sections: banner; spacing: Theme.s2; }
+            // The pointer over the band holds a message that closes by itself
+            // (app-desktop.md revision 37); the area sees the pointer over its
+            // children, clicks stay with them.
+            if banner.length > 0: TouchArea {
+                min-height: bl.min-height;
+                preferred-height: bl.preferred-height;
+                max-height: bl.preferred-height;
+                changed has-hover => { Act.act("message-band", E.key, self.has-hover ? "enter" : "leave"); }
+                bl := VerticalLayout {
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    padding-top: Theme.s2;
+                    Sections { sections: banner; spacing: Theme.s2; }
+                }
             }
             HorizontalLayout {
                 vertical-stretch: 1;

@@ -1208,3 +1208,33 @@ server and API": tapping the selected Expense tab toggles the page to Mileage (a
 back); trips use the same Outbox and Sent lists; the server accepts, stores and lists
 `trip` submissions over both ways in (Wi-Fi and Cloudflare); the lists endpoint gains
 vehicles, saved trips and rates. Acceptance tests M10–M14 there.
+
+## Revision 12 (2026-11-06) — Wi-Fi setup: leave the name blank; Wi-Fi first (owner report)
+
+Owner report: pairing with a local name did not work (the phone could not find the
+name: a name needs the router or a DNS server to answer for it), while the fixed IP
+address did. Most users will not run their own DNS.
+
+- In step 1 of **Set up Wi-Fi capture** and in **Change address…**, the name field is
+  labelled **Local name (optional — leave blank)** with the line under it: "Blank is
+  best: the IP address is used for the certificate and pairing. Use a name only if
+  your router or DNS server answers for it." The field is empty by default (never
+  pre-filled from the computer's name).
+- When a name is typed, Start checks that it resolves on this computer to the chosen
+  address; when it does not, step 1 shows "This name does not lead to <address> on
+  this computer. Leave it blank to use the address." and Next stays available only
+  after **Use it anyway**.
+- Help: the name section starts with "Leave the name blank unless your network has
+  its own DNS (an OPNsense or router host override, or your company's DNS). With a
+  fixed IP address no name is needed." To drop a name already in use, **Change
+  address…** with the name cleared makes a new certificate for the address alone
+  (the phones install the new certificate once; their pairing is kept).
+- **Settings → Phone capture** lists the Wi-Fi part first (setup, status, phones) and
+  the Cloudflare part after it ("Advanced: phone capture over Cloudflare").
+
+Tests:
+77. Step 1 shows the new label and line; the field starts empty; with an empty name
+    the QR codes and certificate use the address only.
+78. A name that does not resolve to the address shows the warning and needs Use it
+    anyway.
+79. Settings → Phone capture: the Wi-Fi heading comes before the Cloudflare heading.

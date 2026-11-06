@@ -2210,3 +2210,27 @@ Specified in `mileage.md`: the **Mileage** module screen (Trips and Vehicles tab
 trip and vehicle dialogs, Settings → Mileage (Rates, Saved trips, defaults), Mileage
 report…, reimbursable trips in Expenses (Record reimbursement…, expense report) and the
 Mileage section of the Tax summary. All layout rules of `ui-slint.md` rev 2 apply.
+
+## Revision 37 — status messages close by themselves (2026-11-06, owner request)
+
+Owner request: stop having to press Dismiss after every action.
+
+- **Settings → Operation** gains **Close status messages automatically** (on by
+  default) with **After** seconds: 2, 3, 5, 8, 10, 15 (default 3). Stored per user
+  like the other Operation settings (`ui.message_autoclose`, `ui.message_seconds`).
+- When on, a status message (the band with Dismiss) closes by itself that many
+  seconds after it appears. The time restarts when a new message replaces it. While
+  the pointer is over the band, or keyboard focus is in it, or its Details are open,
+  it waits and closes the full time after the pointer or focus leaves.
+- **Error messages do not close by themselves** (they stay until Dismiss), so a
+  failure is never missed. Messages with an **Undo** action close like the others;
+  Undo stays available from the toolbar and Edit menu.
+- Off: messages stay until Dismiss, as before. Screen readers still get each message
+  when it appears (live region), whatever the setting.
+
+Tests:
+- With the default, an informational message disappears after 3 s of (mocked) time
+  and an error message is still shown after 10 s.
+- With 8 s chosen, the message is shown at 7 s and gone at 8 s; hovering at 7 s keeps
+  it past 8 s and it closes 8 s after the pointer leaves.
+- Off: the message is shown after 60 s.

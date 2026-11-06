@@ -38,4 +38,5 @@ mod app_desktop_r9;
 mod branding;
 mod common;
 mod dashboards_charts;
+mod table_columns;
 mod ui_slint;

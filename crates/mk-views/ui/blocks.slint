@@ -85,7 +85,11 @@ export component RowView inherits Rectangle {
                         placeholder: it.placeholder, options: it.options, index: it.index, icon: it.icon,
                         checked: it.checked, enabled: it.enabled, tone: it.tone,
                         align: it.align != 0 ? it.align : i < columns.length ? columns[i].align : 0,
-                        mono: it.mono, bold: it.bold, strike: it.strike, width: it.width, grow: true,
+                        mono: it.mono, bold: it.bold, strike: it.strike,
+                        // A field in a fixed-width column is exactly that wide; its own
+                        // 160 px default spilled into the next columns (invoice lines).
+                        width: it.width > 0 ? it.width : i < columns.length && columns[i].width > 0 ? columns[i].width : 0px,
+                        grow: true,
                         focus: it.focus, select: it.select, picture: it.picture, has-picture: it.has-picture,
                         chart: it.chart, number: it.number, minimum: it.minimum, maximum: it.maximum,
                         error: it.error, color: it.color, children: it.children,

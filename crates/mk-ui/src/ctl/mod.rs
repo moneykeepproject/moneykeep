@@ -16,6 +16,7 @@ mod budget;
 mod calculator;
 mod capture;
 mod capture_setup;
+mod capture_wifi;
 mod charts;
 mod connections;
 mod corporate;

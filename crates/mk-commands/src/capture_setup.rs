@@ -227,6 +227,101 @@ pub struct UninstallRequest {
     pub cloudflared: bool,
 }
 
+// ----- Wi-Fi capture on this computer (mobile-capture.md revision 10) ----------------------
+
+/// One of this computer's IPv4 addresses with its network adapter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalAddress {
+    pub address: String,
+    #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub mac: String,
+    /// Windows network profile (`Public`, `Private`, `DomainAuthenticated`).
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub dhcp: bool,
+}
+
+/// The inbound firewall rule Wi-Fi setup asks for (Windows Defender Firewall):
+/// the two ports, the Private and Domain profiles only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallRule {
+    pub name: String,
+    pub ports: Vec<u16>,
+    pub profiles: Vec<String>,
+}
+
+/// Turn Wi-Fi capture on (or move it to another address).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiRequest {
+    pub address: String,
+    #[serde(default)]
+    pub name: String,
+    pub https_port: u16,
+    pub http_port: u16,
+    /// The computer's name in the certificate authority's name.
+    #[serde(default)]
+    pub computer: String,
+    pub firewall: FirewallRule,
+    /// MoneyKeep has no desktop token for this server yet: make one.
+    #[serde(default)]
+    pub new_desktop_token: bool,
+    /// The server also listens on a LAN address for a tunnel on another device.
+    #[serde(default)]
+    pub allow_lan: bool,
+}
+
+/// What turning Wi-Fi capture on did.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WifiOutcome {
+    /// A new desktop token (when asked for one).
+    #[serde(default)]
+    pub desktop_token: Option<String>,
+    /// The address MoneyKeep uses on this computer (`http://127.0.0.1:8787`).
+    pub local_url: String,
+    pub ca_name: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub ca_created: bool,
+    pub ca_not_after: i64,
+    pub cert_not_before: i64,
+    pub cert_not_after: i64,
+    pub actions: Vec<String>,
+    /// The firewall rule was added (Windows).
+    #[serde(default)]
+    pub firewall_added: bool,
+    /// The server answered over HTTPS on the chosen address.
+    #[serde(default)]
+    pub answered: bool,
+    #[serde(default)]
+    pub check_error: Option<String>,
+}
+
+impl std::fmt::Debug for WifiOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WifiOutcome")
+            .field("fingerprint", &self.fingerprint)
+            .field("actions", &self.actions)
+            .field(
+                "desktop_token",
+                &self.desktop_token.as_ref().map(|_| "(hidden)"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Remove Wi-Fi capture from this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiRemove {
+    pub firewall_rule: String,
+    #[serde(default)]
+    pub allow_lan: bool,
+}
+
+const NO_WIFI_HOST: &str = "This computer cannot set up Wi-Fi capture from this MoneyKeep.";
+
 /// The capture server and `cloudflared` on this computer (section B5). The real one
 /// (in `mk-connect`) runs `moneykeep-server`'s service helper, asking Windows for
 /// permission once; tests use a fake.
@@ -248,6 +343,23 @@ pub trait CaptureHost: Send + Sync {
         aud: &str,
         update: &UpdateRequest,
     ) -> Result<(bool, Vec<String>), String>;
+    /// This computer's addresses on home or office networks (revision 10).
+    fn wifi_addresses(&self) -> Result<Vec<LocalAddress>, String> {
+        Err(NO_WIFI_HOST.into())
+    }
+    /// Turn Wi-Fi capture on: the server (installed or restarted), its certificates,
+    /// the firewall rule (one permission prompt on Windows), then check that the
+    /// address answers.
+    fn wifi_install(&self, req: &WifiRequest) -> Result<WifiOutcome, String> {
+        let _ = req;
+        Err(NO_WIFI_HOST.into())
+    }
+    /// Turn Wi-Fi capture off: the firewall rule, the certificates and keys; the
+    /// server keeps running for Cloudflare, if set up. Returns what was done.
+    fn wifi_remove(&self, req: &WifiRemove) -> Result<Vec<String>, String> {
+        let _ = req;
+        Err(NO_WIFI_HOST.into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -259,6 +371,9 @@ pub(crate) enum HostOp {
     Start,
     Update(UpdateRequest),
     SetAud(String, UpdateRequest),
+    WifiAddresses,
+    WifiInstall(WifiRequest),
+    WifiRemove(WifiRemove),
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +384,8 @@ pub(crate) enum HostOut {
     Started,
     /// `server.toml`'s AUD tag: changed (and the server restarted), what was done.
     AudSet(bool, Vec<String>),
+    Addresses(Vec<LocalAddress>),
+    WifiInstalled(WifiOutcome),
     Failed(String),
 }
 
@@ -290,6 +407,15 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
         HostOp::SetAud(aud, r) => h
             .set_access_aud(aud, r)
             .map_or_else(HostOut::Failed, |(c, done)| HostOut::AudSet(c, done)),
+        HostOp::WifiAddresses => h
+            .wifi_addresses()
+            .map_or_else(HostOut::Failed, HostOut::Addresses),
+        HostOp::WifiInstall(r) => h
+            .wifi_install(r)
+            .map_or_else(HostOut::Failed, HostOut::WifiInstalled),
+        HostOp::WifiRemove(r) => h
+            .wifi_remove(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
 
@@ -1049,7 +1175,7 @@ pub(crate) struct StatusPlan {
     collect_error: Option<String>,
 }
 
-fn job(
+pub(crate) fn job(
     c: &Connector,
     op: Op,
     calls: Vec<HttpRequest>,
@@ -2904,6 +3030,13 @@ impl Registry {
         if let Some(p) = desktop.as_ref().and_then(|d| d.access_problem.as_ref()) {
             problems.push(text::access_problem(&p.reason));
         }
+        // Revision 10: the Wi-Fi address went away (adapter off, another network).
+        if let Some(w) = desktop.as_ref().and_then(|d| d.wifi.as_ref())
+            && w.enabled
+            && !w.address_present
+        {
+            problems.push(crate::capture_wifi::text::address_gone(&w.address));
+        }
         if public_ok == Some(false) {
             problems.push(text::TUNNEL.to_owned());
         }
@@ -3337,6 +3470,12 @@ pub mod testing {
         pub hide_accounts: bool,
         /// `desktop/status`'s `access_problem` (revision 8).
         pub access_problem: Option<Value>,
+        /// Revision 10: the paired phones (`desktop/devices`), the PINs set
+        /// (`desktop/pin`, kept by this fake only to check what was sent) and
+        /// `desktop/status`'s `wifi`.
+        pub devices: Vec<Value>,
+        pub pins: Vec<String>,
+        pub wifi: Option<Value>,
     }
 
     /// A Cloudflare API and capture server answering through [`Fetcher`].
@@ -3376,6 +3515,9 @@ pub mod testing {
                     pairing_code: "ABCD2345".into(),
                     hide_accounts: false,
                     access_problem: None,
+                    devices: Vec::new(),
+                    pins: Vec::new(),
+                    wifi: None,
                 })),
             }
         }
@@ -3480,7 +3622,7 @@ pub mod testing {
                     .map(|(_, v)| v.clone())
             };
             if authority != CLOUDFLARE_HOST {
-                return capture_server(s, method, &authority, &path, &header);
+                return capture_server(s, method, &authority, &path, &header, body.as_ref());
             }
             if header("Authorization").as_deref() != Some(&format!("Bearer {}", s.token)) {
                 return fail(401, 10000, "Authentication error");
@@ -3668,6 +3810,7 @@ pub mod testing {
         authority: &str,
         path: &str,
         header: &dyn Fn(&str) -> Option<String>,
+        body: Option<&Value>,
     ) -> Result<HttpResponse, FetchError> {
         let local = authority.starts_with("127.0.0.1") || authority.starts_with("192.168.");
         let health = json!({"ok": true, "version": s.server_version});
@@ -3696,14 +3839,40 @@ pub mod testing {
             ("GET", api::DESKTOP_STATUS_PATH) if s.local_health => plain(
                 200,
                 json!({"waiting": s.waiting, "last_activity": 1_790_000_000, "version": s.server_version,
-                       "access_problem": s.access_problem}),
+                       "access_problem": s.access_problem, "wifi": s.wifi}),
             ),
+            ("PUT", "/api/v1/desktop/pin") if s.local_health => {
+                let pin = body
+                    .as_ref()
+                    .map(|b| str_of(b, "pin").to_owned())
+                    .unwrap_or_default();
+                match api::validate_pin(&pin) {
+                    Ok(p) => {
+                        s.pins.push(p);
+                        plain(200, json!({"pin_set": true}))
+                    }
+                    Err(m) => plain(422, json!({"error": {"code": "invalid", "message": m}})),
+                }
+            }
             ("POST", "/api/v1/desktop/pairing-codes") if s.local_health => plain(
                 201,
                 json!({"code": s.pairing_code, "expires_at": 0, "expires_in": 600, "client_url": null}),
             ),
             ("GET", "/api/v1/desktop/devices") if s.local_health => {
-                plain(200, json!({"devices": []}))
+                plain(200, json!({"devices": s.devices}))
+            }
+            ("DELETE", p) if s.local_health && p.starts_with("/api/v1/desktop/devices/") => {
+                let id = p.trim_start_matches("/api/v1/desktop/devices/").to_owned();
+                let before = s.devices.len();
+                s.devices.retain(|d| str_of(d, "id") != id);
+                if s.devices.len() < before {
+                    plain(200, json!({"revoked": true}))
+                } else {
+                    plain(
+                        404,
+                        json!({"error": {"code": "not_found", "message": "No such phone."}}),
+                    )
+                }
             }
             ("GET", "/api/v1/desktop/inbox") if s.local_health => plain(200, json!({"items": []})),
             ("PUT", "/api/v1/desktop/lists") if s.local_health => plain(200, json!({})),
@@ -3729,6 +3898,14 @@ pub mod testing {
         pub config_text: String,
         /// `set_access_aud` calls that changed `server.toml` (revision 8).
         pub aud_restarts: usize,
+        /// Wi-Fi capture (revision 10): the addresses listed, the requests seen.
+        pub addresses: Vec<LocalAddress>,
+        pub wifi_installs: Vec<WifiRequest>,
+        pub wifi_removes: Vec<WifiRemove>,
+        /// What the fake made: the firewall rules present, by name; certificates.
+        pub firewall_rules: Vec<FirewallRule>,
+        pub wifi_certs: bool,
+        pub fail_wifi: Option<String>,
     }
 
     /// A computer with services, for tests.
@@ -3858,6 +4035,64 @@ pub mod testing {
             self.with(|s| {
                 s.starts += 1;
                 s.report.server = ServiceState::Running;
+            })
+            .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn wifi_addresses(&self) -> Result<Vec<LocalAddress>, String> {
+            Ok(self.with(|s| s.addresses.clone()).unwrap_or_default())
+        }
+        fn wifi_install(&self, req: &WifiRequest) -> Result<WifiOutcome, String> {
+            self.with(|s| {
+                if let Some(e) = &s.fail_wifi {
+                    return Err(e.clone());
+                }
+                let moved = s
+                    .wifi_installs
+                    .last()
+                    .is_some_and(|l| l.address != req.address || l.name != req.name);
+                let fresh = s.wifi_installs.is_empty() || moved;
+                s.wifi_installs.push(req.clone());
+                s.firewall_rules.retain(|r| r.name != req.firewall.name);
+                let windows = s.report.os == "windows";
+                if windows {
+                    s.firewall_rules.push(req.firewall.clone());
+                }
+                s.wifi_certs = true;
+                s.report.server = ServiceState::Running;
+                let fp = if req.address.ends_with(".20") {
+                    "A1B2 C3D4 E5F6 0718 293A 4B5C 6D7E 8F90"
+                } else {
+                    "0F1E 2D3C 4B5A 6978 8796 A5B4 C3D2 E1F0"
+                };
+                Ok(WifiOutcome {
+                    desktop_token: req.new_desktop_token.then(|| DESKTOP_TOKEN.to_owned()),
+                    local_url: format!("http://127.0.0.1:{SERVER_PORT}"),
+                    ca_name: "MoneyKeep Capture CA (OFFICE-PC)".into(),
+                    fingerprint: fp.into(),
+                    ca_created: fresh,
+                    ca_not_after: 2_100_000_000,
+                    cert_not_before: 1_790_000_000,
+                    cert_not_after: 1_861_000_000,
+                    actions: vec![
+                        "capture server installed with the Wi-Fi listener".into(),
+                        format!("certificate for {} made", req.address),
+                    ],
+                    firewall_added: windows,
+                    answered: true,
+                    check_error: None,
+                })
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn wifi_remove(&self, req: &WifiRemove) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.wifi_removes.push(req.clone());
+                s.firewall_rules.retain(|r| r.name != req.firewall_rule);
+                s.wifi_certs = false;
+                vec![
+                    format!("firewall rule \"{}\" removed", req.firewall_rule),
+                    "Wi-Fi certificates removed".to_owned(),
+                ]
             })
             .ok_or_else(|| "fake poisoned".to_owned())
         }

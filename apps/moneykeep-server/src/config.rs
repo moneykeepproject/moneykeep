@@ -40,6 +40,24 @@ pub struct Config {
     /// set, a service-token identity must carry this ID (optional, not a secret).
     #[serde(default)]
     pub access_service_client_id: String,
+    /// Wi-Fi capture (mobile-capture.md revision 10): the IPv4 address phones use on
+    /// the home or office network; empty when Wi-Fi capture is off.
+    #[serde(default)]
+    pub wifi_address: String,
+    /// The optional local name for that address (e.g. `moneykeep.home.arpa`).
+    #[serde(default)]
+    pub wifi_name: String,
+    #[serde(default = "default_https_port")]
+    pub wifi_https_port: u16,
+    #[serde(default = "default_http_port")]
+    pub wifi_http_port: u16,
+}
+
+fn default_https_port() -> u16 {
+    mk_capture_api::DEFAULT_WIFI_HTTPS_PORT
+}
+fn default_http_port() -> u16 {
+    mk_capture_api::DEFAULT_WIFI_HTTP_PORT
 }
 
 fn default_listen() -> String {
@@ -70,6 +88,10 @@ impl Default for Config {
             inbox_limit_mb: DEFAULT_INBOX_LIMIT_MB,
             client_url: None,
             access_service_client_id: String::new(),
+            wifi_address: String::new(),
+            wifi_name: String::new(),
+            wifi_https_port: default_https_port(),
+            wifi_http_port: default_http_port(),
         }
     }
 }
@@ -139,6 +161,16 @@ pub fn render(c: &Config) -> String {
     if let Some(u) = &c.client_url {
         text.push_str(&format!("client_url = {}\n", quoted(u)));
     }
+    if !c.wifi_address.is_empty() {
+        text.push_str(&format!(
+            "\n# Wi-Fi capture: phones on this network use https://<address>:<port>.\n\
+             wifi_address = {}\nwifi_name = {}\nwifi_https_port = {}\nwifi_http_port = {}\n",
+            quoted(&c.wifi_address),
+            quoted(&c.wifi_name),
+            c.wifi_https_port,
+            c.wifi_http_port
+        ));
+    }
     text
 }
 
@@ -198,7 +230,30 @@ impl Config {
         if self.inbox_limit_mb == 0 {
             return Err("inbox_limit_mb must be more than 0.".into());
         }
+        self.wifi()?;
         Ok(addr)
+    }
+
+    /// Wi-Fi capture's address and ports, when it is on (revision 10).
+    pub fn wifi(&self) -> Result<Option<WifiListen>, String> {
+        if self.wifi_address.trim().is_empty() {
+            return Ok(None);
+        }
+        let ip = crate::wifi::check_address(&self.wifi_address)?;
+        let name = crate::wifi::check_name(&self.wifi_name)?;
+        for p in [self.wifi_https_port, self.wifi_http_port] {
+            if p < 1024 {
+                return Err(format!("wifi port {p} must be between 1024 and 65535."));
+            }
+        }
+        if self.wifi_https_port == self.wifi_http_port {
+            return Err("wifi_https_port and wifi_http_port must differ.".into());
+        }
+        Ok(Some(WifiListen {
+            target: crate::wifi::Target { ip, name },
+            https_port: self.wifi_https_port,
+            http_port: self.wifi_http_port,
+        }))
     }
 
     pub fn max_receipt_bytes(&self) -> usize {
@@ -210,6 +265,47 @@ impl Config {
     pub fn inbox_limit_bytes(&self) -> u64 {
         self.inbox_limit_mb.saturating_mul(1024 * 1024)
     }
+}
+
+/// Wi-Fi capture's listeners (from `server.toml`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiListen {
+    pub target: crate::wifi::Target,
+    pub https_port: u16,
+    pub http_port: u16,
+}
+
+/// Wi-Fi capture's settings in this `server.toml` text: on at `address` (with
+/// `name` and the ports), or off (`None`). Other settings are kept. Without a
+/// Cloudflare setup the loopback listener serves only this computer, so the Access
+/// check is off there (it needs a team domain and AUD tag).
+pub fn with_wifi(text: &str, wifi: Option<(&str, &str, u16, u16)>) -> Result<String, String> {
+    let mut c = if text.trim().is_empty() {
+        Config::default()
+    } else {
+        Config::parse(text)?
+    };
+    match wifi {
+        Some((address, name, https, http)) => {
+            c.wifi_address = address.trim().to_owned();
+            c.wifi_name = name.trim().to_owned();
+            c.wifi_https_port = https;
+            c.wifi_http_port = http;
+        }
+        None => {
+            c.wifi_address = String::new();
+            c.wifi_name = String::new();
+        }
+    }
+    if c.access_team_domain.trim().is_empty() && c.access_aud.trim().is_empty() {
+        c.access_required = false;
+    }
+    let allow_lan = c
+        .listen
+        .parse::<SocketAddr>()
+        .is_ok_and(|a| !a.ip().is_loopback());
+    c.check(allow_lan)?;
+    Ok(render(&c))
 }
 
 /// Make `access_aud` in this `server.toml` text `aud` (mobile-capture.md revision 8,
@@ -288,6 +384,28 @@ mod tests {
         assert_eq!(with_aud(&new, "0123abcd-new").unwrap(), None);
         assert!(with_aud(&new, "bad\"aud").is_err());
         assert!(with_aud(&new, " ").is_err());
+        // Revision 10: Wi-Fi settings round-trip; a fresh file turns Access off on
+        // loopback (no Cloudflare), a Cloudflare one keeps it.
+        let w = with_wifi(
+            "",
+            Some(("192.168.1.20", "moneykeep.home.arpa", 14443, 14080)),
+        )
+        .unwrap();
+        let back = Config::parse(&w).unwrap();
+        assert!(!back.access_required);
+        let wl = back.wifi().unwrap().unwrap();
+        assert_eq!(wl.target.ip.to_string(), "192.168.1.20");
+        assert_eq!(wl.target.name.as_deref(), Some("moneykeep.home.arpa"));
+        assert_eq!((wl.https_port, wl.http_port), (14443, 14080));
+        let cf = with_wifi(&new, Some(("10.0.0.5", "", 15000, 15001))).unwrap();
+        let back = Config::parse(&cf).unwrap();
+        assert!(back.access_required);
+        assert_eq!(back.access_aud, "0123abcd-new");
+        assert!(with_wifi(&cf, Some(("8.8.8.8", "", 14443, 14080))).is_err());
+        assert!(with_wifi(&cf, Some(("10.0.0.5", "", 14443, 14443))).is_err());
+        assert!(with_wifi(&cf, Some(("10.0.0.5", "", 80, 14080))).is_err());
+        let off = Config::parse(&with_wifi(&cf, None).unwrap()).unwrap();
+        assert!(off.wifi().unwrap().is_none());
         assert_eq!(
             Config {
                 access_team_domain: "https://Team.cloudflareaccess.com/".into(),

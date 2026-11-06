@@ -74,6 +74,21 @@ pub const DEFAULT_MAX_RECEIPTS_PER_EXPENSE: usize = 10;
 pub const DEFAULT_INBOX_LIMIT_MB: u64 = 1000;
 /// Default listen address of the capture server.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
+/// Wi-Fi capture (mobile-capture.md revision 10): the HTTPS port phones use.
+pub const DEFAULT_WIFI_HTTPS_PORT: u16 = 14443;
+/// Wi-Fi capture: the plain-HTTP helper port (certificate page and CA certificate).
+pub const DEFAULT_WIFI_HTTP_PORT: u16 = 14080;
+/// The Capture PIN's length in digits.
+pub const PIN_MIN: usize = 6;
+pub const PIN_MAX: usize = 12;
+/// The Windows Firewall rule Wi-Fi setup adds.
+pub const FIREWALL_RULE: &str = "MoneyKeep capture (Wi-Fi)";
+/// The certificate files on the helper port.
+pub const CA_CRT_PATH: &str = "/ca.crt";
+pub const CA_MOBILECONFIG_PATH: &str = "/moneykeep-ca.mobileconfig";
+/// `way` / `via` values.
+pub const VIA_WIFI: &str = "wifi";
+pub const VIA_CLOUDFLARE: &str = "cloudflare";
 
 /// Merchant (payee) text limit, as `expenses.md`.
 pub const MAX_MERCHANT: usize = 100;
@@ -175,6 +190,14 @@ pub mod msg {
     pub const IOS_INSTALL: &str = "To install: tap Share, then Add to Home Screen";
     pub const ALREADY_PAIRED: &str =
         "This phone is already paired. To pair it again, choose Sign out first.";
+    pub const PIN_WRONG: &str = "That PIN is not right. Check it in MoneyKeep on your computer.";
+    pub const PIN_NOT_SET: &str =
+        "Wi-Fi capture has no Capture PIN yet. Finish Wi-Fi setup in MoneyKeep on your computer.";
+    pub const PIN_RULE: &str = "The Capture PIN is 6 to 12 digits.";
+    /// The status text while items wait and the server cannot be reached.
+    pub const WAITING_NOT_CONNECTED: &str = "Waiting — not connected to your computer";
+    /// The Outbox note for a phone that uses the Wi-Fi address.
+    pub const SEND_ON_WIFI: &str = "Will send when you are on the same Wi-Fi as your computer";
     pub const STORAGE_KEPT: &str = "Storage: kept";
     pub const STORAGE_MAY_CLEAR: &str = "Storage: may be cleared by the browser";
 }
@@ -208,6 +231,26 @@ pub fn pair_url(host: &str, code: &str) -> String {
     let h = host.trim().trim_end_matches('/');
     let h = h.strip_prefix("https://").unwrap_or(h);
     format!("https://{h}/#{PAIR_FRAGMENT}{}", normalize_code(code))
+}
+
+/// A Capture PIN as typed: `Ok` with its digits when it is 6–12 digits.
+pub fn validate_pin(pin: &str) -> Result<String, String> {
+    let p = pin.trim();
+    if (PIN_MIN..=PIN_MAX).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(p.to_owned())
+    } else {
+        Err(msg::PIN_RULE.to_owned())
+    }
+}
+
+/// The certificate page a phone opens first (QR code 1): `http://<host>:<port>/`.
+pub fn cert_page_url(host: &str, http_port: u16) -> String {
+    format!("http://{}:{http_port}/", host.trim())
+}
+
+/// The Wi-Fi pairing address (QR code 2): `https://<host>:<port>/#pair=<code>`.
+pub fn wifi_pair_url(host: &str, https_port: u16, code: &str) -> String {
+    pair_url(&format!("{}:{https_port}", host.trim()), code)
 }
 
 /// The pairing code in a page fragment (`#pair=ABCD2345`, with or without the `#`),
@@ -246,6 +289,27 @@ pub fn fit_within(w: u32, h: u32, side: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mobile-capture.md revision 10: the PIN rule and the two QR addresses.
+    #[test]
+    fn wifi_pin_and_addresses() {
+        assert_eq!(validate_pin(" 246813 ").as_deref(), Ok("246813"));
+        assert!(validate_pin("12345").is_err());
+        assert!(validate_pin("1234567890123").is_err());
+        assert!(validate_pin("12 456").is_err());
+        assert_eq!(
+            cert_page_url("192.168.1.20", DEFAULT_WIFI_HTTP_PORT),
+            "http://192.168.1.20:14080/"
+        );
+        assert_eq!(
+            wifi_pair_url("192.168.1.20", DEFAULT_WIFI_HTTPS_PORT, "abcd2345"),
+            "https://192.168.1.20:14443/#pair=ABCD2345"
+        );
+        assert_eq!(
+            code_from_fragment("#pair=ABCD2345").as_deref(),
+            Some("ABCD2345")
+        );
+    }
 
     /// mobile-capture.md AT16: photo scaling keeps ≤ 2,400 px and the aspect ratio.
     #[test]

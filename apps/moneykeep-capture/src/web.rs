@@ -623,6 +623,13 @@ impl Platform for WebPlatform {
         web_sys::window().is_none_or(|w| w.navigator().on_line())
     }
 
+    fn visible(&self) -> bool {
+        // `document.hidden` (Page Visibility): false when the app is back on screen.
+        web_sys::window()
+            .and_then(|w| w.document())
+            .is_none_or(|d| !d.hidden())
+    }
+
     fn default_device_name(&self) -> String {
         let ua = web_sys::window()
             .and_then(|w| w.navigator().user_agent().ok())

@@ -110,6 +110,75 @@ pub trait ServiceManager {
     fn install_cloudflared_service(&self, exe: &Path, token: &str) -> Result<(), String>;
     /// `cloudflared service uninstall`.
     fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String>;
+    /// Add Wi-Fi capture's inbound firewall rule (mobile-capture.md revision 10):
+    /// `Ok(true)` when added, `Ok(false)` when this system has no firewall MoneyKeep
+    /// manages (the setup explains what to do instead).
+    fn add_firewall_rule(&self, rule: &FirewallRule) -> Result<bool, String> {
+        let _ = rule;
+        Ok(false)
+    }
+    /// Remove the rule by name: `Ok(true)` when this system has such rules.
+    fn remove_firewall_rule(&self, name: &str) -> Result<bool, String> {
+        let _ = name;
+        Ok(false)
+    }
+}
+
+/// An inbound rule for Wi-Fi capture's two ports (revision 10). Only the Private
+/// and Domain network profiles are ever used: never Public.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallRule {
+    pub name: String,
+    pub ports: Vec<u16>,
+    pub profiles: Vec<String>,
+    /// The program the rule is limited to (the installed server), when known.
+    #[serde(default)]
+    pub program: Option<PathBuf>,
+}
+
+impl FirewallRule {
+    /// The profiles kept: Private and Domain only, in that order.
+    pub fn safe_profiles(&self) -> Vec<&'static str> {
+        ["Private", "Domain"]
+            .into_iter()
+            .filter(|p| self.profiles.iter().any(|q| q.eq_ignore_ascii_case(p)))
+            .collect()
+    }
+}
+
+/// The PowerShell commands (Windows Defender Firewall, `New-NetFirewallRule`) that
+/// replace the rule: an earlier rule of the same name is removed first.
+pub fn firewall_script(rule: &FirewallRule) -> Result<String, String> {
+    let profiles = rule.safe_profiles();
+    if profiles.is_empty() || rule.ports.is_empty() || rule.name.trim().is_empty() {
+        return Err(
+            "the firewall rule needs a name, ports and the Private or Domain profile".into(),
+        );
+    }
+    let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let ports: Vec<String> = rule.ports.iter().map(u16::to_string).collect();
+    let program = rule
+        .program
+        .as_ref()
+        .map(|p| format!(" -Program {}", q(&p.display().to_string())))
+        .unwrap_or_default();
+    Ok(format!(
+        "Remove-NetFirewallRule -DisplayName {name} -ErrorAction SilentlyContinue; \
+         New-NetFirewallRule -DisplayName {name} -Description {desc} -Direction Inbound -Action Allow \
+         -Protocol TCP -LocalPort {ports} -Profile {profiles}{program} | Out-Null",
+        name = q(&rule.name),
+        desc = q("Lets phones on your home or office network reach MoneyKeep phone capture."),
+        ports = ports.join(","),
+        profiles = profiles.join(","),
+    ))
+}
+
+/// The PowerShell command removing the rule by name.
+pub fn firewall_remove_script(name: &str) -> String {
+    format!(
+        "Remove-NetFirewallRule -DisplayName '{}' -ErrorAction SilentlyContinue",
+        name.replace('\'', "''")
+    )
 }
 
 /// Checks a downloaded file's code signature; `Ok` carries the signer's subject.
@@ -240,6 +309,15 @@ pub struct Plan {
     /// moves it to `data_dir` when `data_dir` has no server yet.
     #[serde(default)]
     pub legacy_data_dir: Option<PathBuf>,
+    /// Add Wi-Fi capture's inbound firewall rule (revision 10).
+    #[serde(default)]
+    pub firewall_rule: Option<FirewallRule>,
+    /// Remove the firewall rule of this name (Remove Wi-Fi capture).
+    #[serde(default)]
+    pub remove_firewall_rule: Option<String>,
+    /// Restart the server's service (Wi-Fi settings changed) when it is installed.
+    #[serde(default)]
+    pub restart_server: bool,
 }
 
 impl std::fmt::Debug for Plan {
@@ -573,6 +651,13 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         sm.uninstall_cloudflared_service(&cf)?;
         report.actions.push("cloudflared service removed".into());
     }
+    if let Some(name) = &plan.remove_firewall_rule
+        && sm.remove_firewall_rule(name)?
+    {
+        report
+            .actions
+            .push(format!("firewall rule \"{name}\" removed"));
+    }
     if plan.remove_server && sm.server_state() != State::NotInstalled {
         sm.uninstall_server()?;
         report.actions.push("capture server service removed".into());
@@ -588,6 +673,30 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         report
             .actions
             .push("capture server installed as a service that starts with the computer".into());
+    } else if plan.restart_server && sm.server_state() != State::NotInstalled {
+        sm.stop_server(std::time::Duration::from_secs(30))?;
+        sm.start_server()?;
+        report.actions.push("capture server restarted".into());
+    }
+    if let Some(rule) = &plan.firewall_rule {
+        let mut rule = rule.clone();
+        if rule.program.is_none() {
+            rule.program = sm.server_path();
+        }
+        if sm.add_firewall_rule(&rule)? {
+            let ports: Vec<String> = rule.ports.iter().map(u16::to_string).collect();
+            report.actions.push(format!(
+                "firewall rule \"{}\" added for ports {} ({} networks only)",
+                rule.name,
+                ports.join(" and "),
+                rule.safe_profiles().join(" and ")
+            ));
+        } else {
+            report.actions.push(
+                "no firewall rule was added: this system's firewall is not managed by MoneyKeep (see the help)"
+                    .into(),
+            );
+        }
     }
     if let Some(token) = &plan.tunnel_token {
         if let Some((_, command_line)) = sm.cloudflared_service() {
@@ -675,6 +784,137 @@ pub fn lan_addresses() -> Vec<String> {
         Some(std::net::IpAddr::V4(ip)) if ip.is_private() => vec![ip.to_string()],
         _ => Vec::new(),
     }
+}
+
+/// One of this computer's IPv4 addresses on a home or office network, with its
+/// network adapter (Wi-Fi setup's address list, mobile-capture.md revision 10).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalAddress {
+    pub address: String,
+    /// The adapter's name, e.g. `Wi-Fi` or `Ethernet` (`wlan0` on Linux).
+    #[serde(default)]
+    pub adapter: String,
+    /// The adapter's MAC address (for a DHCP reservation).
+    #[serde(default)]
+    pub mac: String,
+    /// Windows network profile: `Public`, `Private` or `DomainAuthenticated`.
+    #[serde(default)]
+    pub profile: String,
+    /// The address came from DHCP (a reservation keeps it fixed).
+    #[serde(default)]
+    pub dhcp: bool,
+}
+
+/// The PowerShell script listing IPv4 addresses with adapter, MAC address and
+/// network profile as JSON (Windows; `Get-NetIPAddress`, `Get-NetAdapter`,
+/// `Get-NetConnectionProfile`).
+pub const ADDRESSES_SCRIPT: &str = "ConvertTo-Json -Compress -InputObject @(Get-NetIPAddress -AddressFamily IPv4 | \
+     ForEach-Object { $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
+     $p = Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; \
+     [pscustomobject]@{ address = $_.IPAddress; adapter = $_.InterfaceAlias; mac = [string]$a.MacAddress; \
+     profile = [string]$p.NetworkCategory; dhcp = ([string]$_.PrefixOrigin -eq 'Dhcp') } })";
+
+fn usable(ip: &str) -> bool {
+    ip.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|a| a.is_private() || a.is_link_local())
+}
+
+/// Parse the Windows script's JSON.
+pub fn parse_windows_addresses(json: &str) -> Vec<LocalAddress> {
+    serde_json::from_str::<Vec<LocalAddress>>(json.trim())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| usable(&a.address))
+        .map(|mut a| {
+            a.mac = a.mac.replace('-', ":").to_ascii_lowercase();
+            a
+        })
+        .collect()
+}
+
+/// Parse `ip -o -4 addr show` (Linux); `mac` reads an adapter's MAC address.
+pub fn parse_ip_addr(text: &str, mac: impl Fn(&str) -> String) -> Vec<LocalAddress> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let adapter = f.get(1)?.trim_end_matches(':').to_owned();
+            let pos = f.iter().position(|w| *w == "inet")?;
+            let address = f.get(pos + 1)?.split('/').next()?.to_owned();
+            usable(&address).then(|| LocalAddress {
+                mac: mac(&adapter),
+                dhcp: f.contains(&"dynamic"),
+                address,
+                adapter,
+                profile: String::new(),
+            })
+        })
+        .collect()
+}
+
+/// Parse `ifconfig` (macOS).
+pub fn parse_ifconfig(text: &str) -> Vec<LocalAddress> {
+    let mut out = Vec::new();
+    let mut adapter = String::new();
+    let mut mac = String::new();
+    let mut found: Vec<String> = Vec::new();
+    let flush = |adapter: &str, mac: &str, found: &mut Vec<String>, out: &mut Vec<LocalAddress>| {
+        for a in found.drain(..) {
+            out.push(LocalAddress {
+                address: a,
+                adapter: adapter.to_owned(),
+                mac: mac.to_owned(),
+                profile: String::new(),
+                dhcp: false,
+            });
+        }
+    };
+    for line in text.lines() {
+        if !line.starts_with(['\t', ' ']) && line.contains(':') {
+            flush(&adapter, &mac, &mut found, &mut out);
+            adapter = line.split(':').next().unwrap_or("").to_owned();
+            mac.clear();
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        match (f.first(), f.get(1)) {
+            (Some(&"ether"), Some(m)) => mac = (*m).to_owned(),
+            (Some(&"inet"), Some(a)) if usable(a) => found.push((*a).to_owned()),
+            _ => {}
+        }
+    }
+    flush(&adapter, &mac, &mut found, &mut out);
+    out
+}
+
+/// This computer's addresses on home or office networks.
+pub fn local_addresses() -> Vec<LocalAddress> {
+    let found = if cfg!(windows) {
+        windows::addresses().unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        run(Path::new("ifconfig"), &[])
+            .map(|t| parse_ifconfig(&t))
+            .unwrap_or_default()
+    } else {
+        run(Path::new("ip"), &["-o", "-4", "addr", "show"])
+            .map(|t| {
+                parse_ip_addr(&t, |a| {
+                    std::fs::read_to_string(format!("/sys/class/net/{a}/address"))
+                        .map(|m| m.trim().to_owned())
+                        .unwrap_or_default()
+                })
+            })
+            .unwrap_or_default()
+    };
+    if found.is_empty() {
+        return lan_addresses()
+            .into_iter()
+            .map(|address| LocalAddress {
+                address,
+                ..LocalAddress::default()
+            })
+            .collect();
+    }
+    found
 }
 
 /// `services status` with these service controls (`old`: the controls of the
@@ -1357,6 +1597,22 @@ pub mod windows {
         fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String> {
             hidden(exe, &["service", "uninstall"])
         }
+        fn add_firewall_rule(&self, rule: &FirewallRule) -> Result<bool, String> {
+            let script = firewall_script(rule)?;
+            hidden(
+                Path::new("powershell"),
+                &["-NoProfile", "-NonInteractive", "-Command", &script],
+            )
+            .map(|()| true)
+        }
+        fn remove_firewall_rule(&self, name: &str) -> Result<bool, String> {
+            let script = firewall_remove_script(name);
+            hidden(
+                Path::new("powershell"),
+                &["-NoProfile", "-NonInteractive", "-Command", &script],
+            )
+            .map(|()| true)
+        }
     }
 
     /// The PowerShell script that reports a file's Authenticode signer only when the
@@ -1389,6 +1645,23 @@ pub mod windows {
                 Err(format!("signature status {text}"))
             }
         }
+    }
+
+    /// The IPv4 addresses with adapter, MAC address and network profile (as the user;
+    /// no elevation needed).
+    pub fn addresses() -> Result<Vec<LocalAddress>, String> {
+        let out = Os::run_hidden(
+            Path::new("powershell"),
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                ADDRESSES_SCRIPT,
+            ],
+        )?;
+        Ok(parse_windows_addresses(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
     }
 
     /// `service-run`.

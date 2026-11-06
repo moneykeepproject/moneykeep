@@ -351,6 +351,7 @@ fn settings(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
         "last_count": st.last_count,
         "last_collect_error": st.last_collect_error,
         "setup": crate::capture_setup::summary(ctx)?,
+        "wifi": crate::capture_wifi::summary(ctx)?,
     }))
 }
 

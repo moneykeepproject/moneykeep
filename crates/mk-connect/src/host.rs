@@ -14,7 +14,8 @@
 use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
-    CaptureHost, HostReport, InstallOutcome, InstallRequest, UninstallRequest, UpdateRequest,
+    CaptureHost, HostReport, InstallOutcome, InstallRequest, LocalAddress, UninstallRequest,
+    UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
@@ -254,7 +255,7 @@ impl SystemHost {
     }
 }
 
-fn actions(report: &Value) -> Vec<String> {
+fn actions_of(report: &Value) -> Vec<String> {
     report
         .get("actions")
         .and_then(Value::as_array)
@@ -336,7 +337,7 @@ impl CaptureHost for SystemHost {
         Ok(InstallOutcome {
             desktop_token: token,
             local_url: format!("http://{}", req.listen),
-            actions: actions(&report),
+            actions: actions_of(&report),
             cloudflared_service: report
                 .get("cloudflared_service")
                 .and_then(Value::as_bool)
@@ -351,7 +352,7 @@ impl CaptureHost for SystemHost {
             "remove_server": req.server,
             "remove_cloudflared": req.cloudflared,
         }))?;
-        Ok(actions(&report))
+        Ok(actions_of(&report))
     }
 
     fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
@@ -365,7 +366,7 @@ impl CaptureHost for SystemHost {
             "allow_lan": req.allow_lan,
             "legacy_data_dir": self.old_data(),
         }))?;
-        Ok(actions(&report))
+        Ok(actions_of(&report))
     }
 
     fn set_access_aud(
@@ -394,6 +395,152 @@ impl CaptureHost for SystemHost {
         let dir = self.active_dir()?.to_path_buf();
         self.apply(&json!({"data_dir": dir, "start_server": true}))
             .map(|_| ())
+    }
+
+    // ----- Wi-Fi capture (mobile-capture.md revision 10) -----------------------------
+
+    fn wifi_addresses(&self) -> Result<Vec<LocalAddress>, String> {
+        let out = self.output(&["wifi", "addresses"])?;
+        serde_json::from_str(out.trim())
+            .map_err(|e| format!("the address list was not understood: {e}"))
+    }
+
+    fn wifi_install(&self, req: &WifiRequest) -> Result<WifiOutcome, String> {
+        let dir = self.active_dir()?.to_path_buf();
+        let d = dir.display().to_string();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let fresh = !dir.join("server.toml").is_file();
+        // 1. The server's data folder and a desktop token MoneyKeep keeps.
+        let token = if fresh {
+            Some(self.output(&["init", "--data", &d, "--key-file", "--json"])?)
+        } else if req.new_desktop_token {
+            Some(self.output(&["rotate-desktop-token", "--data", &d, "--key-file", "--json"])?)
+        } else {
+            None
+        };
+        let desktop_token = match token {
+            Some(out) => Some(
+                serde_json::from_str::<Value>(out.trim())
+                    .ok()
+                    .and_then(|v| {
+                        v.get("desktop_token")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .ok_or("moneykeep-server did not report a desktop token")?,
+            ),
+            None => None,
+        };
+        // 2. server.toml and the certificates (keys in a sealed file: the service
+        //    may run under another account than the user's credential store).
+        let https = req.https_port.to_string();
+        let http = req.http_port.to_string();
+        let mut args = vec![
+            "wifi",
+            "configure",
+            "--data",
+            &d,
+            "--address",
+            &req.address,
+            "--name",
+            &req.name,
+            "--https-port",
+            &https,
+            "--http-port",
+            &http,
+            "--key-file",
+        ];
+        if !req.computer.is_empty() {
+            args.extend(["--computer", req.computer.as_str()]);
+        }
+        let made: Value = serde_json::from_str(self.output(&args)?.trim())
+            .map_err(|e| format!("moneykeep-server's answer was not understood: {e}"))?;
+        // 3. The service (installed, or restarted to read the new settings) and the
+        //    firewall rule: one permission prompt on Windows.
+        let installed =
+            self.inspect().server != mk_commands::capture_setup::ServiceState::NotInstalled;
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "install_server": !installed,
+            "restart_server": installed,
+            "allow_lan": req.allow_lan,
+            "firewall_rule": {
+                "name": req.firewall.name,
+                "ports": req.firewall.ports,
+                "profiles": req.firewall.profiles,
+            },
+        }))?;
+        let mut actions = vec![
+            if made.get("ca_created").and_then(Value::as_bool) == Some(true) {
+                format!(
+                    "certificate authority \"{}\" made",
+                    made.get("ca_name").and_then(Value::as_str).unwrap_or("")
+                )
+            } else {
+                "certificate authority kept".to_owned()
+            },
+        ];
+        actions.push(format!(
+            "server certificate for {} made or kept",
+            req.address
+        ));
+        let more = actions_of(&report);
+        let firewall_added = more.iter().any(|a| a.starts_with("firewall rule"));
+        actions.extend(more);
+        // 4. Does it answer on the address?
+        let check: Value = self
+            .output(&["wifi", "check", "--data", &d, "--wait", "20"])
+            .ok()
+            .and_then(|o| serde_json::from_str(o.trim()).ok())
+            .unwrap_or(Value::Null);
+        let num = |k: &str| made.get(k).and_then(Value::as_i64).unwrap_or(0);
+        Ok(WifiOutcome {
+            desktop_token,
+            local_url: format!(
+                "http://127.0.0.1:{}",
+                mk_commands::capture_setup::SERVER_PORT
+            ),
+            ca_name: made
+                .get("ca_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            fingerprint: made
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            ca_created: made.get("ca_created").and_then(Value::as_bool) == Some(true),
+            ca_not_after: num("ca_not_after"),
+            cert_not_before: num("cert_not_before"),
+            cert_not_after: num("cert_not_after"),
+            actions,
+            firewall_added,
+            answered: check.get("ok").and_then(Value::as_bool) == Some(true),
+            check_error: check
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn wifi_remove(&self, req: &WifiRemove) -> Result<Vec<String>, String> {
+        let dir = self.active_dir()?.to_path_buf();
+        let d = dir.display().to_string();
+        let out: Value = serde_json::from_str(
+            self.output(&["wifi", "remove", "--data", &d, "--key-file"])?
+                .trim(),
+        )
+        .unwrap_or(Value::Null);
+        let mut done = actions_of(&out);
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "restart_server": true,
+            "allow_lan": req.allow_lan,
+            "remove_firewall_rule": req.firewall_rule,
+        }))?;
+        done.extend(actions_of(&report));
+        Ok(done)
     }
 }
 

@@ -29,6 +29,10 @@ impl Storage for Mem {
 struct Review {
     store: Mem,
     loaded: Option<Vec<(String, String)>>,
+    /// Revision 10: the Wi-Fi address answers `pair-info` with "PIN required".
+    wifi: bool,
+    next: u64,
+    answers: Vec<(u64, Response)>,
 }
 
 impl Platform for Review {
@@ -47,11 +51,21 @@ impl Platform for Review {
     fn random16(&self) -> [u8; 16] {
         [7; 16]
     }
-    fn send(&mut self, _req: Request) -> u64 {
-        1
+    fn send(&mut self, req: Request) -> u64 {
+        self.next += 1;
+        if self.wifi && req.path == "/api/v1/pair-info" {
+            self.answers.push((
+                self.next,
+                Response {
+                    status: 200,
+                    body: br#"{"pin_required": true, "way": "wifi"}"#.to_vec(),
+                },
+            ));
+        }
+        self.next
     }
     fn poll(&mut self) -> Vec<(u64, Response)> {
-        Vec::new()
+        std::mem::take(&mut self.answers)
     }
     fn pick_photos(&mut self, _camera: bool) {}
     fn poll_photos(&mut self) -> Vec<Result<PickedPhoto, String>> {
@@ -90,6 +104,9 @@ fn app() -> CaptureApp<Review> {
             ("token".into(), "review-token".into()),
             ("lists".into(), lists.into()),
         ]),
+        wifi: false,
+        next: 0,
+        answers: Vec::new(),
     });
     a.tick();
     a
@@ -100,7 +117,24 @@ fn unpaired() -> CaptureApp<Review> {
     let mut a = CaptureApp::new(Review {
         store: Mem::default(),
         loaded: Some(Vec::new()),
+        wifi: false,
+        next: 0,
+        answers: Vec::new(),
     });
+    a.tick();
+    a
+}
+
+/// A phone opening QR code 2 on the Wi-Fi address: the PIN is asked.
+fn wifi_pair() -> CaptureApp<Review> {
+    let mut a = CaptureApp::new(Review {
+        store: Mem::default(),
+        loaded: Some(Vec::new()),
+        wifi: true,
+        next: 0,
+        answers: Vec::new(),
+    });
+    a.tick();
     a.tick();
     a
 }
@@ -187,6 +221,22 @@ fn main() {
         v.act("Purpose (optional)", 1, "Shelf brackets");
         v.show().unwrap();
         views.push((v, out.join(format!("phone8-form-{word}.png"))));
+    }
+    // Revision 10, test 76: the Wi-Fi Pair screen with the Capture PIN, part typed
+    // (masked), light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        let v = PhoneView::new(wifi_pair()).unwrap();
+        v.window().set_theme_choice(theme);
+        v.window()
+            .window()
+            .set_size(slint::LogicalSize::new(390.0, 844.0));
+        v.act("Pairing code", 1, "ABCD2345");
+        v.act("Name for this phone", 1, "Anna's Pixel");
+        for d in ["2", "4", "6", "8"] {
+            v.act(d, 0, "");
+        }
+        v.show().unwrap();
+        views.push((v, out.join(format!("phone10-pin-{word}.png"))));
     }
     slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {

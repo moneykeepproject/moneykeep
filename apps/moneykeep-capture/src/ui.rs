@@ -95,6 +95,11 @@ pub trait Platform {
     /// Go to the app's start page (`/`) through the network, so Cloudflare Access
     /// can redirect to its sign-in (mobile-capture.md revision 6).
     fn go_to_start(&mut self) {}
+    /// The page is on screen (`document.visibilityState`, revision 10): coming
+    /// back to the app sends the outbox at once.
+    fn visible(&self) -> bool {
+        true
+    }
 }
 
 /// What the browser says about installing the app.
@@ -113,12 +118,15 @@ const TOKEN_KEY: &str = "token";
 const DISCONNECTED_KEY: &str = "disconnected";
 const HINT_KEY: &str = "install_hint_dismissed";
 const LISTS_KEY: &str = "lists";
+/// The phone's way in, remembered at pairing (`wifi` or `cloudflare`, revision 10).
+const WAY_KEY: &str = "way";
 const REFRESH_MS: i64 = 60_000;
 const MAX_PHOTOS: usize = api::DEFAULT_MAX_RECEIPTS_PER_EXPENSE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pending {
     Pair,
+    PairInfo,
     Lists,
     Expenses,
     Outbox,
@@ -218,6 +226,18 @@ pub struct CaptureApp<P: Platform> {
     notice: Option<(&'static str, i64)>,
     /// "Clear this expense?" is asked.
     clear_ask: bool,
+    /// The Capture PIN as typed on the Pair screen (revision 10), shown or masked.
+    pin: String,
+    pin_shown: bool,
+    /// The server asks for the PIN (`pair-info`).
+    pin_required: bool,
+    /// This phone uses the Wi-Fi address.
+    wifi: bool,
+    /// A code from the QR code waits for `pair-info` before pairing.
+    auto_pair: bool,
+    /// The last request did not reach the server.
+    unreachable: bool,
+    was_visible: bool,
 }
 
 impl<P: Platform> std::fmt::Debug for CaptureApp<P> {
@@ -338,6 +358,13 @@ impl<P: Platform> CaptureApp<P> {
             edit_from: Screen::Outbox,
             notice: None,
             clear_ask: false,
+            pin: String::new(),
+            pin_shown: false,
+            pin_required: false,
+            wifi: false,
+            auto_pair: false,
+            unreachable: false,
+            was_visible: true,
         }
     }
 
@@ -388,6 +415,8 @@ impl<P: Platform> CaptureApp<P> {
                         disconnected = true;
                     } else if k == HINT_KEY {
                         self.hint_dismissed = true;
+                    } else if k == WAY_KEY {
+                        self.wifi = v == api::VIA_WIFI;
                     }
                 }
                 if self.token.is_none() {
@@ -414,9 +443,14 @@ impl<P: Platform> CaptureApp<P> {
                     if self.token.is_some() {
                         self.banner = Some((false, msg::ALREADY_PAIRED.into()));
                     } else {
+                        // Revision 10: ask first whether a Capture PIN is needed;
+                        // without one the code pairs at once as before.
                         self.pair_code = code;
-                        self.send_pair();
+                        self.auto_pair = true;
                     }
+                }
+                if self.token.is_none() {
+                    self.api("GET", "/pair-info", None, None, Pending::PairInfo);
                 }
                 if self.token.is_some() {
                     self.go_tab(Screen::Expense);
@@ -450,6 +484,13 @@ impl<P: Platform> CaptureApp<P> {
             self.refresh();
         }
         self.was_online = online;
+        // Back on screen (revision 10): the phone may be home on the Wi-Fi again.
+        let visible = self.p.visible();
+        if visible && !self.was_visible {
+            self.outbox.retry_now();
+            self.refresh();
+        }
+        self.was_visible = visible;
         if now - self.last_refresh_ms >= REFRESH_MS {
             self.last_refresh_ms = now;
             self.outbox.retry_now();
@@ -506,7 +547,27 @@ impl<P: Platform> CaptureApp<P> {
 
     fn answer(&mut self, what: Pending, r: Response) {
         let now = self.p.now_ms();
+        if what != Pending::PairInfo {
+            self.unreachable = r.status == 0;
+        }
         match what {
+            Pending::PairInfo => {
+                let info = (r.status == 200 && !is_access_login(&r))
+                    .then(|| serde_json::from_slice::<api::PairInfo>(&r.body).ok())
+                    .flatten();
+                if let Some(i) = &info {
+                    self.pin_required = i.pin_required;
+                    self.wifi = i.way == api::VIA_WIFI;
+                }
+                if self.auto_pair {
+                    self.auto_pair = false;
+                    // Without an answer (an older server, or Access's sign-in) pair
+                    // as before; with a PIN to enter, wait for it.
+                    if !self.pin_required {
+                        self.send_pair();
+                    }
+                }
+            }
             Pending::Pair => {
                 if r.status == 201 {
                     match serde_json::from_slice::<PairResponse>(&r.body) {
@@ -526,7 +587,18 @@ impl<P: Platform> CaptureApp<P> {
                     // The server's settings, not the sign-in (revision 8).
                     self.pair_error = Some(m);
                 } else if r.status == 0 {
-                    self.pair_error = Some("No connection. Try again when online.".into());
+                    self.pair_error = Some(if self.wifi {
+                        "Can't reach your computer. Is this phone on the same Wi-Fi?".into()
+                    } else {
+                        "No connection. Try again when online.".into()
+                    });
+                } else if error_code(&r) == "pin_wrong" {
+                    self.pin_required = true;
+                    self.pin.clear();
+                    self.pair_error = Some(msg::PIN_WRONG.into());
+                } else if error_code(&r) == "pin_not_set" {
+                    self.pin_required = true;
+                    self.pair_error = Some(server_message(&r));
                 } else {
                     self.pair_error = Some(server_message(&r));
                 }
@@ -604,6 +676,13 @@ impl<P: Platform> CaptureApp<P> {
         match result {
             Ok(()) => {
                 self.token = Some(token);
+                self.pin.clear();
+                let way = if self.wifi {
+                    api::VIA_WIFI
+                } else {
+                    api::VIA_CLOUDFLARE
+                };
+                self.p.storage().put(WAY_KEY, way);
                 self.p.storage().delete(DISCONNECTED_KEY);
                 self.p.set_paired_before();
                 self.p.request_persistence();
@@ -1023,8 +1102,12 @@ impl<P: Platform> CaptureApp<P> {
 
     /// The status light: offline, waiting to send, or connected.
     fn status(&self) -> (&'static str, &'static str) {
+        let waiting = self.outbox.items.iter().any(|i| i.state == State::Queued);
         if !self.p.online() {
             ("red", "Status: offline")
+        } else if waiting && self.unreachable {
+            // Revision 10: items wait and the computer cannot be reached.
+            ("yellow", msg::WAITING_NOT_CONNECTED)
         } else if self.signin
             || self.outbox.unpaired
             || self.outbox.items.iter().any(|i| i.state != State::Draft)
@@ -1192,6 +1275,9 @@ impl<P: Platform> CaptureApp<P> {
                 .chars()
                 .take(api::MAX_DEVICE_NAME)
                 .collect();
+            if self.pin_required {
+                self.pin_pad(ui);
+            }
             let waiting = self.pending.iter().any(|(_, w)| *w == Pending::Pair);
             ui.row(|ui| {
                 ui.enabled(!waiting);
@@ -1203,6 +1289,68 @@ impl<P: Platform> CaptureApp<P> {
                 ui.error_text(e.clone());
             }
         });
+    }
+
+    /// The Capture PIN (revision 10): masked dots (or the digits, with the eye), and a
+    /// digits keypad, so the phone's own keyboard is not needed.
+    fn pin_pad(&mut self, ui: &mut Ui) {
+        ui.caption("Capture PIN (the one you chose in MoneyKeep on your computer)");
+        let n = self.pin.chars().count();
+        ui.row(|ui| {
+            ui.next().grow();
+            ui.named(format!(
+                "Capture PIN, {n} digit{} entered{}",
+                if n == 1 { "" } else { "s" },
+                if self.pin_shown { ", shown" } else { "" }
+            ));
+            if n == 0 {
+                ui.secondary("6 to 12 digits");
+            } else if self.pin_shown {
+                ui.mono();
+                ui.big_heading(self.pin.clone());
+            } else {
+                ui.big_heading("●".repeat(n));
+            }
+            let (icon, name) = if self.pin_shown {
+                ("eye-off", "Hide PIN")
+            } else {
+                ("eye", "Show PIN")
+            };
+            if ui.icon_toggle(icon, name, self.pin_shown).clicked() {
+                self.pin_shown = !self.pin_shown;
+            }
+        });
+        let mut pressed: Option<char> = None;
+        ui.grid("", 3, 52, |ui| {
+            for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]] {
+                ui.row(|ui| {
+                    for d in row {
+                        if key(ui, d, d, "", "") {
+                            pressed = d.chars().next();
+                        }
+                    }
+                });
+            }
+            ui.row(|ui| {
+                if key(ui, "Clear", "Clear PIN", "", "quiet") {
+                    pressed = Some('c');
+                }
+                if key(ui, "0", "0", "", "") {
+                    pressed = Some('0');
+                }
+                if key(ui, "", "Delete digit", "backspace", "") {
+                    pressed = Some('b');
+                }
+            });
+        });
+        match pressed {
+            Some('c') => self.pin.clear(),
+            Some('b') => {
+                self.pin.pop();
+            }
+            Some(d) if d.is_ascii_digit() && n < api::PIN_MAX => self.pin.push(d),
+            _ => {}
+        }
     }
 
     /// The Install hint, once, until dismissed (revision 3); `offer_only`: only the
@@ -1239,9 +1387,11 @@ impl<P: Platform> CaptureApp<P> {
 
     /// `POST /pair` with the code and the phone's name.
     fn send_pair(&mut self) {
+        let pin = self.pin.trim();
         let body = serde_json::to_vec(&api::PairRequest {
             code: api::normalize_code(&self.pair_code),
             device_name: self.device_name.clone(),
+            pin: (!pin.is_empty()).then(|| pin.to_owned()),
         })
         .unwrap_or_default();
         self.pair_error = None;
@@ -1289,6 +1439,8 @@ impl<P: Platform> CaptureApp<P> {
     fn outbox_screen(&mut self, ui: &mut Ui) {
         if self.outbox.items.is_empty() {
             ui.secondary("Nothing waiting to send.");
+        } else if self.wifi && self.outbox.items.iter().any(|i| i.state == State::Queued) {
+            ui.secondary(msg::SEND_ON_WIFI);
         }
         let now = self.p.now_ms();
         let online = self.p.online();
@@ -1882,6 +2034,21 @@ impl<P: Platform> CaptureApp<P> {
                 self.sheet = None;
                 true
             }
+            // The Capture PIN takes digits from a hardware keyboard too.
+            None if self.screen == Screen::Pair && self.pin_required => match name {
+                "backspace" => {
+                    self.pin.pop();
+                    true
+                }
+                d if d.len() == 1
+                    && d.bytes().all(|b| b.is_ascii_digit())
+                    && self.pin.len() < api::PIN_MAX =>
+                {
+                    self.pin.push_str(d);
+                    true
+                }
+                _ => false,
+            },
             _ if name == "escape" && self.about => {
                 self.about = false;
                 true
@@ -2038,6 +2205,8 @@ mod tests {
         next: u64,
         /// Each new expense gets its own id.
         ids: std::cell::Cell<u8>,
+        /// The page is hidden (another app on screen).
+        hidden: bool,
     }
 
     impl Platform for Fake {
@@ -2111,6 +2280,9 @@ mod tests {
         fn go_to_start(&mut self) {
             self.starts += 1;
         }
+        fn visible(&self) -> bool {
+            !self.hidden
+        }
     }
 
     fn reply(app: &mut CaptureApp<Fake>, id: u64, status: u16, body: &str) {
@@ -2138,6 +2310,7 @@ mod tests {
         let body = serde_json::to_vec(&api::PairRequest {
             code: api::normalize_code(&app.pair_code),
             device_name: app.device_name.clone(),
+            pin: None,
         })
         .unwrap();
         app.api(
@@ -2229,6 +2402,16 @@ mod tests {
         app.tick();
         assert_eq!(app.pair_code, "ABCD2345");
         assert_eq!(app.screen, Screen::Pair);
+        // Revision 10: first whether a PIN is asked; without one it pairs at once.
+        let (info, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!(req.path, "/api/v1/pair-info");
+        reply(
+            &mut app,
+            info,
+            200,
+            r#"{"pin_required": false, "way": "cloudflare"}"#,
+        );
+        app.tick();
         let (_, req) = app.p.sent.last().cloned().unwrap();
         assert_eq!((req.method, req.path.as_str()), ("POST", "/api/v1/pair"));
         let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
@@ -2250,7 +2433,213 @@ mod tests {
         });
         app.tick();
         assert!(app.pair_code.is_empty());
-        assert!(app.p.sent.is_empty());
+        assert!(!app.p.sent.iter().any(|(_, r)| r.path == "/api/v1/pair"));
+    }
+
+    /// mobile-capture.md test 73 (logic): the Wi-Fi Pair screen asks for the PIN
+    /// before pairing; a wrong PIN is explained; the outbox retries on open, on
+    /// `online`, on coming back to the screen and every 60 s; a Wi-Fi phone's
+    /// waiting text.
+    #[test]
+    fn at73_pin_pairing_and_retries() {
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some("#pair=ABCD2345".into()),
+            ..Fake::default()
+        });
+        app.tick();
+        let (info, _) = app.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app,
+            info,
+            200,
+            r#"{"pin_required": true, "way": "wifi"}"#,
+        );
+        app.tick();
+        assert!(app.pin_required && app.wifi);
+        assert!(
+            !app.p.sent.iter().any(|(_, r)| r.path == "/api/v1/pair"),
+            "waits for the PIN"
+        );
+        // Digits only, at most 12.
+        for k in ["2", "4", "x", "6", "8", "1", "3"] {
+            app.key_typed(k);
+        }
+        assert_eq!(app.pin, "246813");
+        app.key_typed("backspace");
+        app.key_typed("3");
+        app.send_pair();
+        let (id, req) = app.p.sent.last().cloned().unwrap();
+        let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["pin"], "246813");
+        reply(
+            &mut app,
+            id,
+            401,
+            r#"{"error": {"code": "pin_wrong", "message": "x"}}"#,
+        );
+        app.tick();
+        assert_eq!(
+            app.pair_error.as_deref(),
+            Some("That PIN is not right. Check it in MoneyKeep on your computer.")
+        );
+        assert!(app.pin.is_empty(), "typed again");
+        // Pairing succeeds: the way in is kept.
+        app.pin = "246813".into();
+        app.send_pair();
+        let (id, _) = app.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app,
+            id,
+            201,
+            &serde_json::json!({"device_id": "d1", "device_token": "t".repeat(43)}).to_string(),
+        );
+        app.tick();
+        app.tick();
+        assert_eq!(app.screen, Screen::Expense);
+        assert_eq!(app.p.store.0.get("way").map(String::as_str), Some("wifi"));
+
+        // Retries: a queued expense that cannot reach the computer.
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("way".to_owned(), "wifi".to_owned()),
+            ]),
+            ..Fake::default()
+        });
+        app.tick();
+        assert!(app.wifi);
+        let sends = |app: &CaptureApp<Fake>| {
+            app.p
+                .sent
+                .iter()
+                .filter(|(_, r)| r.path == "/api/v1/expenses" && r.method == "POST")
+                .count()
+        };
+        let mut f = app.fresh_form();
+        f.amount = "12.50".into();
+        f.merchant = "Hardware store".into();
+        app.form = Some(f);
+        app.save_form(true);
+        app.tick();
+        assert_eq!(sends(&app), 1, "sent at once");
+        // No answer from the computer (another network).
+        let fail = |app: &mut CaptureApp<Fake>| {
+            let (id, _) = app
+                .p
+                .sent
+                .iter()
+                .rev()
+                .find(|(_, r)| r.path == "/api/v1/expenses")
+                .cloned()
+                .unwrap();
+            reply(app, id, 0, "");
+            app.tick();
+        };
+        fail(&mut app);
+        assert_eq!(
+            app.status(),
+            ("yellow", "Waiting — not connected to your computer")
+        );
+        // Coming back to the screen sends again at once.
+        app.p.hidden = true;
+        app.tick();
+        assert_eq!(sends(&app), 1);
+        app.p.hidden = false;
+        app.tick();
+        assert_eq!(sends(&app), 2, "on visibility");
+        fail(&mut app);
+        // The phone reports it is online again.
+        app.p.online = false;
+        app.tick();
+        app.p.online = true;
+        app.tick();
+        assert_eq!(sends(&app), 3, "on online");
+        fail(&mut app);
+        // Every 60 seconds while open.
+        app.p.now += 60_000;
+        app.tick();
+        assert_eq!(sends(&app), 4, "every 60 s");
+        // The Outbox explains when it will send.
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(2);
+        h.view().with_app(|a| a.go_tab(Screen::Outbox));
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Will send when you are on the same Wi-Fi as your computer")
+                .is_some()
+        );
+    }
+
+    /// A phone on the Wi-Fi Pair screen, the PIN asked.
+    fn pin_screen() -> CaptureApp<Fake> {
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some("#pair=ABCD2345".into()),
+            ..Fake::default()
+        });
+        app.tick();
+        let (info, _) = app.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app,
+            info,
+            200,
+            r#"{"pin_required": true, "way": "wifi"}"#,
+        );
+        app.tick();
+        app
+    }
+
+    /// Test 73 (screen): the PIN is masked, the eye shows and hides it, the keys are
+    /// digits, and the wrong-PIN message shows — in the real phone window.
+    #[test]
+    fn at73_pin_screen() {
+        let mut h = Phone::new(pin_screen(), 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Capture PIN, 0 digits entered").is_some());
+        for d in ["2", "4", "6", "8", "1", "3"] {
+            h.get_by_label(d).click();
+            h.run_steps(1);
+        }
+        // Masked: the accessible name never carries the digits.
+        assert!(h.query_by_label("Capture PIN, 6 digits entered").is_some());
+        assert!(h.query_all_by_label_contains("246813").next().is_none());
+        assert!(h.view().with_app(|a| a.pin == "246813" && !a.pin_shown));
+        h.get_by_label("Show PIN").click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Capture PIN, 6 digits entered, shown")
+                .is_some()
+        );
+        h.get_by_label("Hide PIN").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Capture PIN, 6 digits entered").is_some());
+        h.get_by_label("Delete digit").click();
+        h.run_steps(1);
+        assert!(h.query_by_label("Capture PIN, 5 digits entered").is_some());
+        for k in ["0", "1", "9", "Clear PIN", "Name for this phone"] {
+            assert!(h.query_by_label(k).is_some(), "{k}");
+        }
+        // The wrong-PIN message.
+        h.view().with_app(|a| {
+            a.pin = "111111".into();
+            a.send_pair();
+            let (id, _) = a.p.sent.last().cloned().unwrap();
+            reply(
+                a,
+                id,
+                401,
+                r#"{"error": {"code": "pin_wrong", "message": "x"}}"#,
+            );
+        });
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("That PIN is not right. Check it in MoneyKeep on your computer.")
+                .is_some()
+        );
     }
 
     /// mobile-capture.md revision 3, the cause of "asks to pair again": a paired
@@ -2460,6 +2849,15 @@ mod tests {
         let code = api::pair_url("capture.example.com", "ABCD2345");
         app.p.fragment = Some(format!("#{}", code.split_once('#').unwrap().1));
         app.tick();
+        let (info, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!(req.path, "/api/v1/pair-info");
+        reply(
+            app,
+            info,
+            200,
+            r#"{"pin_required": false, "way": "cloudflare"}"#,
+        );
+        app.tick();
         let (id, req) = app.p.sent.last().cloned().unwrap();
         assert_eq!(req.path, "/api/v1/pair");
         reply(
@@ -2495,7 +2893,11 @@ mod tests {
         let code = api::pair_url("capture.example.com", "ABCD2345");
         app.p.fragment = Some(format!("#{}", code.split_once('#').unwrap().1));
         app.tick();
-        let (id, _) = app.p.sent.last().cloned().unwrap();
+        let (info, _) = app.p.sent.last().cloned().unwrap();
+        reply(&mut app, info, 404, "{}");
+        app.tick();
+        let (id, req) = app.p.sent.last().cloned().unwrap();
+        assert_eq!(req.path, "/api/v1/pair", "an older server: pairs as before");
         reply(
             &mut app,
             id,

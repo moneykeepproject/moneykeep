@@ -103,6 +103,14 @@ fn type_field(h: &mut H, label: &str, text: &str) {
     h.run_steps(2);
 }
 
+/// Settings > Advanced: phone capture over Cloudflare (revision 10).
+fn open_advanced(h: &mut H) {
+    h.state_mut().open_view_spec("settings");
+    h.run();
+    h.get_by_role_and_label(Role::Tab, "Advanced").click();
+    h.run_steps(3);
+}
+
 fn open_phone_capture(h: &mut H) {
     h.state_mut().open_view_spec("settings");
     h.run();
@@ -125,7 +133,9 @@ fn app_desktop_at180_status_light_states() {
             .count(),
         1
     );
-    assert!(has(&t.h, "Set up phone capture…"));
+    assert!(has(&t.h, "Set up Wi-Fi capture…"));
+    open_advanced(&mut t.h);
+    assert!(has(&t.h, "Set up phone capture over Cloudflare…"));
 
     // Set up: green, in the top bar and in Settings.
     let mut t = start(true);
@@ -193,8 +203,8 @@ fn app_desktop_at180_status_light_states() {
 #[test]
 fn app_desktop_at181_setup_dialog_walkthrough() {
     let mut t = start(false);
-    open_phone_capture(&mut t.h);
-    press(&mut t.h, "Set up phone capture…");
+    open_advanced(&mut t.h);
+    press(&mut t.h, "Set up phone capture over Cloudflare…");
     // The step list.
     for (i, s) in [
         "Before you start",
@@ -278,7 +288,7 @@ fn app_desktop_at181_setup_dialog_walkthrough() {
     assert!(!shows(&t.h, "Step 1: Before you start"));
     // Settings now offers the later changes.
     assert!(has(&t.h, "Change address or emails…"));
-    assert!(has(&t.h, "Remove phone capture…"));
+    assert!(has(&t.h, "Remove phone capture over Cloudflare…"));
 }
 
 /// The dialog can be closed and resumes where it stopped; Remove phone capture asks
@@ -286,15 +296,18 @@ fn app_desktop_at181_setup_dialog_walkthrough() {
 #[test]
 fn setup_dialog_resumes_and_remove_confirms() {
     let mut t = start(false);
-    open_phone_capture(&mut t.h);
-    press(&mut t.h, "Set up phone capture…");
+    open_advanced(&mut t.h);
+    press(&mut t.h, "Set up phone capture over Cloudflare…");
     press(&mut t.h, "Next");
     type_field(&mut t.h, "Cloudflare API token", TEST_TOKEN);
     press(&mut t.h, "Check token");
     wait_for(&mut t.h, "This token has every permission needed.");
     press(&mut t.h, "Close");
     assert!(!has(&t.h, "Step 1: Before you start"));
-    press(&mut t.h, "Continue setting up phone capture…");
+    press(
+        &mut t.h,
+        "Continue setting up phone capture over Cloudflare…",
+    );
     assert!(
         shows(&t.h, "This token has every permission needed."),
         "resumed at step 2"
@@ -303,8 +316,8 @@ fn setup_dialog_resumes_and_remove_confirms() {
     // After a full setup whose token was deleted, removal asks for one.
     let mut t = start(true);
     cmd(&mut t.h, "capture.forget_cloudflare_token", json!({}));
-    open_phone_capture(&mut t.h);
-    press(&mut t.h, "Remove phone capture…");
+    open_advanced(&mut t.h);
+    press(&mut t.h, "Remove phone capture over Cloudflare…");
     assert!(shows(
         &t.h,
         "The Access application for capture.example.com"
@@ -317,7 +330,7 @@ fn setup_dialog_resumes_and_remove_confirms() {
         t.cf.with(|s| s.tunnels.is_empty() && s.apps.is_empty())
             .unwrap()
     );
-    assert!(has(&t.h, "Set up phone capture…"));
+    assert!(has(&t.h, "Set up phone capture over Cloudflare…"));
 }
 
 /// mobile-capture.md AT36 in Settings: Repair Cloudflare settings rewrites the
@@ -325,7 +338,7 @@ fn setup_dialog_resumes_and_remove_confirms() {
 #[test]
 fn repair_from_settings() {
     let mut t = start(true);
-    open_phone_capture(&mut t.h);
+    open_advanced(&mut t.h);
     press(&mut t.h, "Repair Cloudflare settings");
     wait_for(&mut t.h, "Cloudflare settings repaired");
     assert!(

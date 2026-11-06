@@ -14,6 +14,7 @@ mod book_profile_spec;
 mod brokerage_spec;
 mod budgets_spec;
 mod capture_setup_spec;
+mod capture_wifi_spec;
 mod connect_spec;
 mod dashboards_spec;
 mod definitions_spec;

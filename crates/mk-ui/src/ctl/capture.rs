@@ -35,6 +35,13 @@ pub(crate) enum Kind {
     Update,
     /// Check (revision 8): the Access application against `server.toml`.
     Access,
+    // Wi-Fi capture (mobile-capture.md revision 10).
+    WifiAddresses,
+    WifiApply,
+    WifiPin,
+    WifiPair,
+    WifiChange,
+    WifiRemove,
 }
 
 /// How often the status light checks while the app is open (seconds).
@@ -59,7 +66,7 @@ pub(crate) struct CaptureState {
     status: Option<(bool, String)>,
     pair: Option<PairShown>,
     devices: Option<Vec<Value>>,
-    devices_gen: u64,
+    pub(crate) devices_gen: u64,
     /// When the last automatic collect started.
     last_collect: Option<f64>,
     /// Generation seen for the lists debounce, and when a change was first seen.
@@ -84,6 +91,21 @@ pub(crate) struct CaptureState {
     /// The last Check answer (revision 8): its text, and whether the Access
     /// application is gone (Create it again is offered).
     pub(crate) access: Option<(String, bool)>,
+    /// Wi-Fi capture's setup dialog (revision 10).
+    pub(crate) wifi: super::capture_wifi::WifiDialog,
+}
+
+impl CaptureState {
+    /// The paired phones as last listed.
+    pub(crate) fn devices_list(&self) -> Option<Vec<Value>> {
+        self.devices.clone()
+    }
+    /// Their ids.
+    pub(crate) fn devices_ids(&self) -> Option<Vec<String>> {
+        self.devices
+            .as_ref()
+            .map(|l| l.iter().map(|d| d.str("id").to_owned()).collect())
+    }
 }
 
 /// Forget per-book state (a new book was opened).
@@ -141,6 +163,15 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         ) => {
             super::capture_setup::finished(app, kind, out);
         }
+        (
+            Kind::WifiAddresses
+            | Kind::WifiApply
+            | Kind::WifiPin
+            | Kind::WifiPair
+            | Kind::WifiChange
+            | Kind::WifiRemove,
+            out,
+        ) => super::capture_wifi::finished(app, kind, out),
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
         (Kind::Status { dialog: false }, Err(_)) => {}
         (Kind::Update, Err(e)) if e.code == "confirm_needed" => {
@@ -360,6 +391,22 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         ui.secondary(
             "Photograph receipts and enter expenses on your phone; they wait on your capture server until MoneyKeep collects them into this book.",
         );
+        status_light(app, ui, &s);
+    });
+    super::capture_wifi::settings_card(app, ui);
+    let configured = s.at("configured").as_bool().unwrap_or(false);
+    phones(app, ui, configured);
+    collecting(app, ui, &s, configured);
+}
+
+/// Settings > Advanced (revision 10): phone capture over Cloudflare, and a capture
+/// server set up by hand.
+pub(crate) fn advanced_section(app: &mut App, ui: &mut Ui) {
+    let s = settings_json(app);
+    ui.card("Phone capture over Cloudflare", |ui| {
+        ui.secondary(
+            "For phones that must send from away from home, or networks that keep devices apart: the capture server is reached through a Cloudflare Tunnel with Cloudflare Access sign-in. It needs your own domain on Cloudflare. It can be on together with Wi-Fi capture; each phone uses one of the two addresses.",
+        );
         status_and_setup(app, ui, &s);
     });
     if app.capture.url.is_none() {
@@ -436,8 +483,6 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             }
         }
     }
-    phones(app, ui, configured);
-    collecting(app, ui, &s, configured);
 }
 
 /// Pairing and paired phones.
@@ -460,7 +505,7 @@ fn phones(app: &mut App, ui: &mut Ui, configured: bool) {
             }
         });
         if !configured {
-            ui.secondary("Set the server address and token first.");
+            ui.secondary("Set up Wi-Fi capture first (or Cloudflare under Settings > Advanced).");
         } else if devices.is_empty() {
             ui.secondary("No phones are paired.");
         } else {
@@ -468,6 +513,10 @@ fn phones(app: &mut App, ui: &mut Ui, configured: bool) {
                 Column {
                     weight: 2,
                     ..col("Name")
+                },
+                Column {
+                    width: 110,
+                    ..col("Way in")
                 },
                 Column {
                     width: 120,
@@ -487,6 +536,11 @@ fn phones(app: &mut App, ui: &mut Ui, configured: bool) {
                     let name = d.str("name").to_owned();
                     ui.table_row(d.str("id"), false, false, |ui| {
                         ui.label(name.clone());
+                        ui.label(if d.str("via") == "wifi" {
+                            "Wi-Fi"
+                        } else {
+                            "Cloudflare"
+                        });
                         ui.label(epoch_date(d.at("paired_at").as_i64()));
                         ui.label(epoch_date(d.at("last_seen").as_i64()));
                         ui.named(format!("Revoke {name}"));
@@ -544,8 +598,8 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
     });
 }
 
-/// The big status light, Check now / Start server, and the setup buttons.
-fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
+/// The big status light with Check now, Update server and Start server.
+fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
     let setup = s.at("setup");
     let status = if app.capture.set_up {
         app.capture.light.clone().unwrap_or_else(|| {
@@ -603,13 +657,25 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
     if app.capture.set_up {
         ui.secondary(super::capture_setup::tooltip(&status));
     }
+}
+
+/// Cloudflare's setup buttons (Settings > Advanced).
+fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
+    let setup = s.at("setup");
+    let status = app.capture.light.clone().unwrap_or(Value::Null);
+    access_check(
+        app,
+        ui,
+        &status,
+        setup.at("complete").as_bool() == Some(true),
+    );
     let complete = setup.at("complete").as_bool() == Some(true);
     ui.wrap(|ui| {
         if !complete {
             let label = if setup.at("started").as_bool() == Some(true) {
-                "Continue setting up phone capture…"
+                "Continue setting up phone capture over Cloudflare…"
             } else {
-                "Set up phone capture…"
+                "Set up phone capture over Cloudflare…"
             };
             if ui.primary(label).clicked() {
                 super::capture_setup::open(app, None);
@@ -634,7 +700,7 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
                 super::capture_setup::open_pairing(app);
             }
         }
-        if setup.at("started").as_bool() == Some(true) && ui.button("Remove phone capture…").clicked() {
+        if setup.at("started").as_bool() == Some(true) && ui.button("Remove phone capture over Cloudflare…").clicked() {
             let list: Vec<String> =
                 setup.list("resources").iter().filter_map(Value::as_str).map(str::to_owned).collect();
             let needs_token = setup.at("has_cloudflare_token").as_bool() != Some(true);
@@ -642,7 +708,10 @@ fn status_and_setup(app: &mut App, ui: &mut Ui, s: &Value) {
         }
     });
     if complete {
-        ui.secondary(format!("Phone address: https://{}", setup.str("address")));
+        ui.secondary(format!(
+            "Cloudflare phone address: https://{}",
+            setup.str("address")
+        ));
     }
 }
 
@@ -792,7 +861,7 @@ fn remove_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 /// "2026-10-23" of Unix seconds ("—" when unknown).
-fn epoch_date(secs: Option<i64>) -> String {
+pub(crate) fn epoch_date(secs: Option<i64>) -> String {
     match secs {
         Some(s) => crate::fmt::date(&mk_capture_api::format_date(s.div_euclid(86_400))),
         None => "—".into(),
@@ -811,6 +880,8 @@ pub(crate) fn spaced(code: &str) -> String {
 /// The pairing code pop-up, the revoke confirmation, the setup dialog and the
 /// removal confirmation.
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    super::capture_wifi::poll(app);
+    super::capture_wifi::dialogs(app, ui);
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
     update_dialog(app, ui);

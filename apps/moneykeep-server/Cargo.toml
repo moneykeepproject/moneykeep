@@ -40,6 +40,12 @@ ring = { version = "0.17", default-features = false }
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
+# Wi-Fi capture (mobile-capture.md revision 10): the local certificate authority and
+# the server certificate (MIT OR Apache-2.0; signs with the `ring` already used).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# The Capture PIN, stored only as an Argon2id hash (as book passwords are derived).
+argon2.workspace = true
+time.workspace = true
 # The inbox key in the operating system's credential store when there is one.
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
@@ -49,6 +55,8 @@ windows-service = "0.8"
 
 [dev-dependencies]
 tempfile.workspace = true
+# Test 67: reading the certificates' extensions back.
+x509-parser = { version = "0.18", default-features = false }
 mk-import.workspace = true
 
 [lints]

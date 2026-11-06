@@ -802,7 +802,14 @@ fn qr_picture(app: &mut App, text: &str) -> Option<Rc<Picture>> {
     {
         return pic.clone();
     }
-    let pic = qr_matrix(text).and_then(|(size, cells)| {
+    let pic = make_qr(text);
+    app.capture.setup.qr = Some((text.to_owned(), pic.clone()));
+    pic
+}
+
+/// The QR code of `text` as a picture: 5 pixels a module, a four-module quiet zone.
+pub(crate) fn make_qr(text: &str) -> Option<Rc<Picture>> {
+    qr_matrix(text).and_then(|(size, cells)| {
         const MODULE: usize = 5;
         const QUIET: usize = 4;
         let side = (size + 2 * QUIET) * MODULE;
@@ -827,9 +834,7 @@ fn qr_picture(app: &mut App, text: &str) -> Option<Rc<Picture>> {
             height: w,
             rgba,
         }))
-    });
-    app.capture.setup.qr = Some((text.to_owned(), pic.clone()));
-    pic
+    })
 }
 
 #[cfg(test)]

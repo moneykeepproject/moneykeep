@@ -21,9 +21,21 @@ struct FakeSm {
     cloudflared: RefCell<Option<PathBuf>>,
     service: RefCell<Option<(State, String)>>,
     log: RefCell<Vec<String>>,
+    /// Firewall rules present (Windows-like), by name.
+    rules: RefCell<Vec<services::FirewallRule>>,
 }
 
 impl ServiceManager for FakeSm {
+    fn add_firewall_rule(&self, rule: &services::FirewallRule) -> Result<bool, String> {
+        services::firewall_script(rule)?;
+        self.rules.borrow_mut().retain(|r| r.name != rule.name);
+        self.rules.borrow_mut().push(rule.clone());
+        Ok(true)
+    }
+    fn remove_firewall_rule(&self, name: &str) -> Result<bool, String> {
+        self.rules.borrow_mut().retain(|r| r.name != name);
+        Ok(true)
+    }
     fn server_state(&self) -> State {
         *self.server.borrow()
     }
@@ -674,4 +686,97 @@ fn status_reports_the_old_name() {
     *old.server.borrow_mut() = State::Stopped;
     assert!(services::status(&sm, Some(&old)).old_name);
     assert!(!services::status(&sm, None).old_name);
+}
+
+/// mobile-capture.md revision 10, test 71 (service layer): the Wi-Fi firewall rule
+/// is for the two ports and the Private and Domain profiles only (never Public),
+/// limited to the installed server; Remove Wi-Fi capture takes it away.
+#[test]
+fn at71_firewall_rule_private_and_domain_only() {
+    let rule = services::FirewallRule {
+        name: "MoneyKeep capture (Wi-Fi)".into(),
+        ports: vec![14443, 14080],
+        profiles: vec!["Private".into(), "Domain".into(), "Public".into()],
+        program: None,
+    };
+    assert_eq!(rule.safe_profiles(), vec!["Private", "Domain"]);
+    let script = services::firewall_script(&rule).unwrap();
+    assert!(script.contains("New-NetFirewallRule -DisplayName 'MoneyKeep capture (Wi-Fi)'"));
+    assert!(script.contains("-Direction Inbound -Action Allow"));
+    assert!(script.contains("-Protocol TCP -LocalPort 14443,14080 -Profile Private,Domain"));
+    assert!(!script.contains("Public"));
+    let only_public = services::FirewallRule {
+        profiles: vec!["Public".into()],
+        ..rule.clone()
+    };
+    assert!(services::firewall_script(&only_public).is_err());
+    assert!(services::firewall_remove_script("O'Neil").contains("'O''Neil'"));
+    // Through a plan: added after the service, with its program.
+    let sm = FakeSm::default();
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Plan {
+        data_dir: PathBuf::from("/data/capture"),
+        install_server: true,
+        firewall_rule: Some(services::FirewallRule {
+            profiles: vec!["Private".into(), "Domain".into()],
+            ..rule.clone()
+        }),
+        ..Plan::default()
+    };
+    let r = apply(
+        &p,
+        &sm,
+        &FakeSig(Ok(SIGNED.into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a.contains("Private and Domain networks only")),
+        "{r:?}"
+    );
+    let added = sm.rules.borrow()[0].clone();
+    assert!(added.program.is_some(), "limited to the installed server");
+    let p = Plan {
+        data_dir: PathBuf::from("/data/capture"),
+        remove_firewall_rule: Some("MoneyKeep capture (Wi-Fi)".into()),
+        ..Plan::default()
+    };
+    let r = apply(
+        &p,
+        &sm,
+        &FakeSig(Ok(SIGNED.into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok);
+    assert!(sm.rules.borrow().is_empty());
+}
+
+/// The address lists of each system are read with their adapters.
+#[test]
+fn local_address_lists_are_parsed() {
+    let w = services::parse_windows_addresses(
+        r#"[{"address":"192.168.1.20","adapter":"Wi-Fi","mac":"A4-B1-C2-D3-E4-F5","profile":"Private","dhcp":true},
+            {"address":"127.0.0.1","adapter":"Loopback","mac":"","profile":"","dhcp":false}]"#,
+    );
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].mac, "a4:b1:c2:d3:e4:f5");
+    let l = services::parse_ip_addr(
+        "1: lo    inet 127.0.0.1/8 scope host lo\n2: wlan0    inet 192.168.1.20/24 brd 192.168.1.255 scope global dynamic wlan0\n",
+        |a| format!("mac-of-{a}"),
+    );
+    assert_eq!(l.len(), 1);
+    assert_eq!((l[0].adapter.as_str(), l[0].dhcp), ("wlan0", true));
+    assert_eq!(l[0].mac, "mac-of-wlan0");
+    let m = services::parse_ifconfig(
+        "lo0: flags=8049<UP>\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags=8863<UP>\n\tether aa:bb:cc:dd:ee:ff\n\tinet 10.0.0.7 netmask 0xffffff00\n",
+    );
+    assert_eq!(m.len(), 1);
+    assert_eq!(
+        (m[0].adapter.as_str(), m[0].mac.as_str()),
+        ("en0", "aa:bb:cc:dd:ee:ff")
+    );
 }

@@ -36,6 +36,7 @@ mod app_desktop_r7;
 mod app_desktop_r8;
 mod app_desktop_r9;
 mod branding;
+mod capture_wifi_r10;
 mod common;
 mod dashboards_charts;
 mod table_columns;

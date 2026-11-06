@@ -92,7 +92,8 @@ fn app_desktop_at179_phone_capture_settings() {
     let (mut h, _book) = capture_app(&server);
     h.state_mut().open_view_spec("settings");
     h.run();
-    h.get_by_role_and_label(Role::Tab, "Phone capture").click();
+    // Revision 10: a server set up by hand is under Settings > Advanced.
+    h.get_by_role_and_label(Role::Tab, "Advanced").click();
     h.run();
     assert!(has(&h, "Server address"));
     assert_eq!(value(&h, "Server address"), server.url());
@@ -100,6 +101,8 @@ fn app_desktop_at179_phone_capture_settings() {
     // Test connection.
     click_s(&mut h, "Test connection");
     wait_for(&mut h, "Connected to the capture server");
+    h.get_by_role_and_label(Role::Tab, "Phone capture").click();
+    h.run();
 
     // Pair a phone: the code shows large, with its countdown and the page address.
     click_s(&mut h, "Pair a phone…");

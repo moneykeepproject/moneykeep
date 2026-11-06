@@ -177,6 +177,9 @@ pub struct TokenRow {
 pub enum PairOutcome {
     Paired,
     Wrong,
+    /// The code was right but the Capture PIN was not (revision 10): counted
+    /// toward the code's failure limit.
+    PinWrong,
 }
 
 /// A stored receipt's owner and state.
@@ -274,6 +277,19 @@ impl Store {
             [],
         )
         .map_err(db_err)?;
+        // Revision 10: each phone's way in. Phones paired before came through the
+        // Cloudflare address (or a manual setup of it).
+        let has_via = conn
+            .prepare("SELECT 1 FROM pragma_table_info('token') WHERE name = 'via'")
+            .and_then(|mut st| st.exists([]))
+            .map_err(db_err)?;
+        if !has_via {
+            conn.execute(
+                "ALTER TABLE token ADD COLUMN via TEXT NOT NULL DEFAULT 'cloudflare'",
+                [],
+            )
+            .map_err(db_err)?;
+        }
         Ok(Self { conn, key, path })
     }
 
@@ -374,22 +390,43 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_device(&self, name: &str, hash: &[u8], now: i64) -> StoreResult<String> {
+    /// A newly paired phone; `via` is its way in (`wifi` or `cloudflare`).
+    pub fn add_device(&self, name: &str, hash: &[u8], now: i64, via: &str) -> StoreResult<String> {
         let id = new_id()?;
         self.conn
             .execute(
-                "INSERT INTO token (id, kind, hash, name, paired_at) VALUES (?1, 'device', ?2, ?3, ?4)",
-                params![id, hash, name, now],
+                "INSERT INTO token (id, kind, hash, name, paired_at, via) VALUES (?1, 'device', ?2, ?3, ?4, ?5)",
+                params![id, hash, name, now, via],
             )
             .map_err(db_err)?;
         Ok(id)
+    }
+
+    /// The Capture PIN's stored hash (revision 10), if one is set.
+    pub fn pin(&self) -> StoreResult<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = 'pin'", [], |r| r.get(0))
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Keep the Capture PIN's hash (never the PIN).
+    pub fn set_pin(&self, hash: &str) -> StoreResult<()> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('pin', ?1)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![hash],
+            )
+            .map(|_| ())
+            .map_err(db_err)
     }
 
     pub fn devices(&self) -> StoreResult<Vec<Device>> {
         let mut st = self
             .conn
             .prepare(
-                "SELECT id, name, paired_at, last_seen FROM token
+                "SELECT id, name, paired_at, last_seen, via FROM token
                  WHERE kind = 'device' AND revoked = 0 ORDER BY paired_at",
             )
             .map_err(db_err)?;
@@ -400,6 +437,7 @@ impl Store {
                     name: r.get(1)?,
                     paired_at: r.get(2)?,
                     last_seen: r.get(3)?,
+                    via: r.get(4)?,
                 })
             })
             .map_err(db_err)?;
@@ -436,6 +474,19 @@ impl Store {
     /// Try a code against the active one: right → used up; wrong → counted, and the
     /// fifth wrong try ends the code.
     pub fn try_pair(&self, hash: &[u8], now: i64, max_wrong: u32) -> StoreResult<PairOutcome> {
+        self.try_pair_pin(hash, now, max_wrong, true)
+    }
+
+    /// [`Store::try_pair`] with the Capture PIN's check (revision 10): a right code
+    /// with a wrong PIN is not used up but counts as a wrong try, and the fifth wrong
+    /// try (code or PIN) ends the code.
+    pub fn try_pair_pin(
+        &self,
+        hash: &[u8],
+        now: i64,
+        max_wrong: u32,
+        pin_ok: bool,
+    ) -> StoreResult<PairOutcome> {
         let active: Option<(i64, Vec<u8>, i64)> = self
             .conn
             .query_row(
@@ -449,7 +500,8 @@ impl Store {
         let Some((id, stored, wrong)) = active else {
             return Ok(PairOutcome::Wrong);
         };
-        if ct_eq(&stored, hash) {
+        let code_ok = ct_eq(&stored, hash);
+        if code_ok && pin_ok {
             self.conn
                 .execute("UPDATE pairing SET done = 1 WHERE id = ?1", params![id])
                 .map_err(db_err)?;
@@ -463,7 +515,11 @@ impl Store {
                 params![id, wrong, done],
             )
             .map_err(db_err)?;
-        Ok(PairOutcome::Wrong)
+        Ok(if code_ok {
+            PairOutcome::PinWrong
+        } else {
+            PairOutcome::Wrong
+        })
     }
 
     // ----- receipts ------------------------------------------------------------------

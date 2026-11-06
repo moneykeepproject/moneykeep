@@ -16,6 +16,26 @@ use crate::jwt::Identity;
 use crate::limits::Verdict;
 use crate::store::{self, PairOutcome};
 
+/// Which listener a request came in on (mobile-capture.md revision 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// The loopback listener: this computer, and Cloudflare's tunnel (the Access
+    /// check applies).
+    Loopback,
+    /// The Wi-Fi listener (HTTPS on the network): the device token is the check,
+    /// and the PIN at pairing.
+    Wifi,
+}
+
+impl Via {
+    fn way(self) -> &'static str {
+        match self {
+            Via::Loopback => api::VIA_CLOUDFLARE,
+            Via::Wifi => api::VIA_WIFI,
+        }
+    }
+}
+
 /// The answer to send.
 struct Reply {
     status: u16,
@@ -73,6 +93,9 @@ enum Route {
     DesktopDevices,
     DesktopRevoke(String),
     DesktopStatus,
+    DesktopPin,
+    DesktopWifi,
+    PairInfo,
     Health,
     /// A file of the phone app (any path outside `/api/`).
     Page(String),
@@ -96,6 +119,9 @@ impl Route {
             Route::DesktopDevices => "/api/v1/desktop/devices",
             Route::DesktopRevoke(_) => "/api/v1/desktop/devices/{id}",
             Route::DesktopStatus => "/api/v1/desktop/status",
+            Route::DesktopPin => "/api/v1/desktop/pin",
+            Route::DesktopWifi => "/api/v1/desktop/wifi",
+            Route::PairInfo => "/api/v1/pair-info",
             Route::Health => "/api/v1/health",
             Route::Page(_) => "(page)",
             Route::NotFound => "(other)",
@@ -113,6 +139,8 @@ impl Route {
                 | Route::DesktopDevices
                 | Route::DesktopRevoke(_)
                 | Route::DesktopStatus
+                | Route::DesktopPin
+                | Route::DesktopWifi
         )
     }
 
@@ -154,6 +182,9 @@ fn route(method: &str, path: &str) -> Route {
         ("GET", ["desktop", "devices"]) => Some(Route::DesktopDevices),
         ("DELETE", ["desktop", "devices", id]) => id_ok(id).map(Route::DesktopRevoke),
         ("GET", ["desktop", "status"]) => Some(Route::DesktopStatus),
+        ("PUT", ["desktop", "pin"]) => Some(Route::DesktopPin),
+        ("GET", ["desktop", "wifi"]) => Some(Route::DesktopWifi),
+        ("GET", ["pair-info"]) => Some(Route::PairInfo),
         ("GET", ["health"]) => Some(Route::Health),
         _ => None,
     };
@@ -220,17 +251,18 @@ fn refuse(state: &State, reason: &str, now: i64) {
 }
 
 /// Answer one request.
-pub(crate) fn handle(state: &State, mut req: tiny_http::Request) {
+pub(crate) fn handle(state: &State, mut req: tiny_http::Request, via: Via) {
     let started = Instant::now();
     let method = req.method().as_str().to_ascii_uppercase();
     let path = req.url().split('?').next().unwrap_or("").to_owned();
     let r = route(&method, &path);
-    let reply = process(state, &mut req, &r);
+    let reply = process(state, &mut req, &r, via);
     let ms = started.elapsed().as_millis();
     (state.log)(&format!(
-        "{method} {} {} {ms}ms",
+        "{method} {} {} {ms}ms{}",
         r.template(),
-        reply.status
+        reply.status,
+        if via == Via::Wifi { " (wifi)" } else { "" }
     ));
     let mut resp = tiny_http::Response::from_data(reply.body)
         .with_status_code(tiny_http::StatusCode(reply.status));
@@ -254,9 +286,120 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request) {
     let _ = req.respond(resp);
 }
 
+/// The plain-HTTP helper of Wi-Fi capture (revision 10): only the certificate page,
+/// the CA certificate and the iPhone profile (all public); every other path is
+/// redirected to the HTTPS address.
+pub(crate) fn helper(state: &State, req: tiny_http::Request) {
+    let started = Instant::now();
+    let method = req.method().as_str().to_ascii_uppercase();
+    let path = req.url().split('?').next().unwrap_or("").to_owned();
+    let (status, body, ct, location, label): (u16, Vec<u8>, &str, Option<String>, &str) =
+        match (state.wifi.as_ref(), method.as_str(), path.as_str()) {
+            (Some(w), "GET" | "HEAD", "/") => {
+                let info = w.info.read().map(|i| i.clone()).unwrap_or_default();
+                let ua = header(&req, "User-Agent").unwrap_or_default();
+                let page = crate::wifi::page_for(&info, w.listen.https_port, &ua);
+                (
+                    200,
+                    page.into_bytes(),
+                    "text/html; charset=utf-8",
+                    None,
+                    "/",
+                )
+            }
+            (Some(w), "GET" | "HEAD", api::CA_CRT_PATH) => (
+                200,
+                w.ca_der.read().map(|d| d.clone()).unwrap_or_default(),
+                "application/x-x509-ca-cert",
+                None,
+                api::CA_CRT_PATH,
+            ),
+            (Some(w), "GET" | "HEAD", api::CA_MOBILECONFIG_PATH) => {
+                let der = w.ca_der.read().map(|d| d.clone()).unwrap_or_default();
+                let name = w.info.read().map(|i| i.ca_name.clone()).unwrap_or_default();
+                (
+                    200,
+                    crate::wifi::mobileconfig(&der, &name).into_bytes(),
+                    "application/x-apple-aspen-config",
+                    None,
+                    api::CA_MOBILECONFIG_PATH,
+                )
+            }
+            (Some(w), _, _) => {
+                let to = format!(
+                    "https://{}:{}{}",
+                    w.listen.target.host(),
+                    w.listen.https_port,
+                    if path.starts_with('/') {
+                        path.as_str()
+                    } else {
+                        "/"
+                    }
+                );
+                (
+                    301,
+                    Vec::new(),
+                    "text/plain; charset=utf-8",
+                    Some(to),
+                    "(redirect)",
+                )
+            }
+            (None, _, _) => (
+                404,
+                b"Not found".to_vec(),
+                "text/plain; charset=utf-8",
+                None,
+                "(off)",
+            ),
+        };
+    (state.log)(&format!(
+        "{method} {label} {status} {}ms (wifi helper)",
+        started.elapsed().as_millis()
+    ));
+    let body = if method == "HEAD" { Vec::new() } else { body };
+    let mut resp =
+        tiny_http::Response::from_data(body).with_status_code(tiny_http::StatusCode(status));
+    let mut headers: Vec<(&str, String)> = vec![
+        ("Content-Type", ct.to_owned()),
+        ("Cache-Control", "no-store".to_owned()),
+    ];
+    if let Some(l) = location {
+        headers.push(("Location", l));
+    }
+    if path == api::CA_CRT_PATH {
+        headers.push((
+            "Content-Disposition",
+            "attachment; filename=\"moneykeep-ca.crt\"".to_owned(),
+        ));
+    }
+    if path == api::CA_MOBILECONFIG_PATH {
+        headers.push((
+            "Content-Disposition",
+            "attachment; filename=\"moneykeep-ca.mobileconfig\"".to_owned(),
+        ));
+    }
+    for (k, v) in headers
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .chain(crate::wifi::HELPER_HEADERS)
+    {
+        if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            resp.add_header(h);
+        }
+    }
+    let _ = req.respond(resp);
+}
+
 /// The caller's address for failure counting: Cloudflare's `CF-Connecting-IP` when
 /// present (requests arrive from cloudflared on loopback), else the peer.
-fn source(req: &tiny_http::Request) -> String {
+fn source(state: &State, req: &tiny_http::Request, via: Via) -> String {
+    if via == Via::Wifi {
+        // The relay connects from a loopback port; the phone's address is known by
+        // that port. A `CF-Connecting-IP` header from the network is not believed.
+        let port = req.remote_addr().map(|a| a.port());
+        let phone = port.and_then(|p| state.peers.lock().ok().and_then(|m| m.get(&p).copied()));
+        return phone.map_or_else(|| "wifi".into(), |ip| ip.to_string());
+    }
     header(req, "CF-Connecting-IP")
         .filter(|s| s.len() <= 64)
         .or_else(|| req.remote_addr().map(|a| a.ip().to_string()))
@@ -288,9 +431,13 @@ fn page(state: &State, path: &str) -> Reply {
     }
 }
 
-fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
+fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> Reply {
     if let Route::Page(path) = r {
         return page(state, path);
+    }
+    // The desktop API stays on this computer: its token never crosses the Wi-Fi.
+    if via == Via::Wifi && r.desktop() {
+        return error(404, "not_found", "No such address.");
     }
     let now = state.clock.now();
     if now - state.last_purge.load(Ordering::SeqCst) >= 60 {
@@ -304,7 +451,7 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
             l.tidy(now);
         }
     }
-    let src = source(req);
+    let src = source(state, req, via);
     let fail = |state: &State| {
         if let Ok(mut l) = state.limits.lock() {
             l.failure(&src, now);
@@ -317,8 +464,10 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
     // 1. Cloudflare Access. The desktop usually connects on the loopback address or
     //    the LAN without Access; a token it does send is still checked. A service
     //    token's identity (the desktop's status check through the public address) may
-    //    use only the health route and the desktop API.
-    if let Some(v) = &state.verifier {
+    //    use only the health route and the desktop API. Only the loopback listener
+    //    (behind the tunnel) has the Access check; on the Wi-Fi listener the device
+    //    token is the check (revision 10).
+    if let Some(v) = state.verifier.as_ref().filter(|_| via == Via::Loopback) {
         let identity = match header(req, "Cf-Access-Jwt-Assertion") {
             Some(t) => match v.verify(&t, now) {
                 Ok(id) => Some(id),
@@ -368,6 +517,20 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
             &api::Health {
                 ok: true,
                 version: crate::VERSION.to_owned(),
+            },
+        );
+    }
+    if *r == Route::PairInfo {
+        let pin = match state.store.lock().map(|s| s.pin()) {
+            Ok(Ok(p)) => p.is_some(),
+            Ok(Err(e)) => return internal(state, &e),
+            Err(_) => return internal(state, "store lock"),
+        };
+        return json(
+            200,
+            &api::PairInfo {
+                pin_required: pin || via == Via::Wifi,
+                way: via.way().to_owned(),
             },
         );
     }
@@ -431,7 +594,7 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
     let device = token.as_ref().map(|t| t.id.clone()).unwrap_or_default();
     let content_type = header(req, "Content-Type").unwrap_or_default();
     match r {
-        Route::Pair => pair(state, &body, now, || fail(state)),
+        Route::Pair => pair(state, &body, now, via, || fail(state)),
         Route::Lists => get_lists(state),
         Route::PostReceipt => post_receipt(state, &device, &content_type, &body, now),
         Route::PostExpense => post_expense(state, &device, &body, now),
@@ -447,7 +610,9 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route) -> Reply {
         Route::DesktopDevices => devices(state),
         Route::DesktopRevoke(id) => revoke(state, id),
         Route::DesktopStatus => desktop_status(state),
-        Route::Health | Route::Page(_) | Route::NotFound => {
+        Route::DesktopPin => set_pin(state, &body),
+        Route::DesktopWifi => json(200, &wifi_state(state)),
+        Route::Health | Route::PairInfo | Route::Page(_) | Route::NotFound => {
             error(404, "not_found", "No such address.")
         }
     }
@@ -483,10 +648,26 @@ macro_rules! tryr {
 
 // ----- phone API -----------------------------------------------------------------------
 
-fn pair(state: &State, body: &[u8], now: i64, fail: impl Fn()) -> Reply {
+fn pair(state: &State, body: &[u8], now: i64, via: Via, fail: impl Fn()) -> Reply {
     let p: PairRequest = match parse(body) {
         Ok(p) => p,
         Err(r) => return r,
+    };
+    // The Capture PIN (revision 10): always on the Wi-Fi address; on the Cloudflare
+    // address once one is set.
+    let stored_pin = match state.store.lock() {
+        Ok(s) => tryr!(state, s.pin()),
+        Err(_) => return internal(state, "store lock"),
+    };
+    if via == Via::Wifi && stored_pin.is_none() {
+        return error(409, "pin_not_set", msg::PIN_NOT_SET);
+    }
+    let pin_ok = match &stored_pin {
+        None => true,
+        Some(h) => p
+            .pin
+            .as_deref()
+            .is_some_and(|pin| crate::pin::verify(pin.trim(), h)),
     };
     let code = api::normalize_code(&p.code);
     let name = match api::validate_device_name(&p.device_name) {
@@ -502,7 +683,7 @@ fn pair(state: &State, body: &[u8], now: i64, fail: impl Fn()) -> Reply {
     let outcome = if code.len() == PAIRING_CODE_LEN {
         tryr!(
             state,
-            s.try_pair(&store::token_hash(&code), now, PAIRING_MAX_WRONG)
+            s.try_pair_pin(&store::token_hash(&code), now, PAIRING_MAX_WRONG, pin_ok)
         )
     } else {
         tryr!(state, s.try_pair(b"-", now, PAIRING_MAX_WRONG))
@@ -510,7 +691,10 @@ fn pair(state: &State, body: &[u8], now: i64, fail: impl Fn()) -> Reply {
     match outcome {
         PairOutcome::Paired => {
             let token = tryr!(state, store::new_token());
-            let id = tryr!(state, s.add_device(&name, &store::token_hash(&token), now));
+            let id = tryr!(
+                state,
+                s.add_device(&name, &store::token_hash(&token), now, via.way())
+            );
             json(
                 201,
                 &PairResponse {
@@ -522,6 +706,10 @@ fn pair(state: &State, body: &[u8], now: i64, fail: impl Fn()) -> Reply {
         PairOutcome::Wrong => {
             fail();
             error(401, "pair_failed", msg::PAIR_FAILED)
+        }
+        PairOutcome::PinWrong => {
+            fail();
+            error(401, "pin_wrong", msg::PIN_WRONG)
         }
     }
 }
@@ -866,17 +1054,73 @@ fn devices(state: &State) -> Reply {
 }
 
 fn desktop_status(state: &State) -> Reply {
-    let s = store!(state);
-    let (_, waiting, _) = tryr!(state, s.counts());
+    let (waiting, last_activity) = {
+        let s = store!(state);
+        let (_, waiting, _) = tryr!(state, s.counts());
+        (waiting, tryr!(state, s.last_activity()))
+    };
     json(
         200,
         &api::DesktopStatus {
             waiting,
-            last_activity: tryr!(state, s.last_activity()),
+            last_activity,
             version: crate::VERSION.to_owned(),
             access_problem: state.access_problem.lock().ok().and_then(|p| p.clone()),
+            wifi: state.wifi.as_ref().map(|_| wifi_state(state)),
         },
     )
+}
+
+/// `PUT /desktop/pin`: keep the Capture PIN's Argon2id hash (revision 10).
+fn set_pin(state: &State, body: &[u8]) -> Reply {
+    let p: api::SetPin = match parse(body) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let pin = match api::validate_pin(&p.pin) {
+        Ok(pin) => zeroize::Zeroizing::new(pin),
+        Err(m) => {
+            return field_errors(vec![FieldError {
+                field: "pin".into(),
+                message: m,
+            }]);
+        }
+    };
+    let hash = tryr!(state, crate::pin::hash_with(&pin, state.pin_cost));
+    let s = store!(state);
+    tryr!(state, s.set_pin(&hash));
+    json(200, &serde_json::json!({"pin_set": true}))
+}
+
+/// The Wi-Fi listener's public facts.
+fn wifi_state(state: &State) -> api::WifiState {
+    let pin_set = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.pin().ok().flatten())
+        .is_some();
+    let Some(w) = &state.wifi else {
+        return api::WifiState {
+            pin_set,
+            ..api::WifiState::default()
+        };
+    };
+    let info = w.info.read().map(|i| i.clone()).unwrap_or_default();
+    api::WifiState {
+        enabled: true,
+        address: w.listen.target.ip.to_string(),
+        name: w.listen.target.name.clone().unwrap_or_default(),
+        https_port: w.listen.https_port,
+        http_port: w.listen.http_port,
+        fingerprint: info.fingerprint,
+        ca_not_after: info.ca_not_after,
+        cert_not_before: info.cert_not_before,
+        cert_not_after: info.cert_not_after,
+        pin_set,
+        address_present: crate::wifi::address_present(w.listen.target.ip),
+        listening: w.listening.load(Ordering::SeqCst),
+    }
 }
 
 fn revoke(state: &State, id: &str) -> Reply {

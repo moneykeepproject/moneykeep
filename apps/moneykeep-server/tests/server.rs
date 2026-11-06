@@ -137,6 +137,8 @@ fn start_full(cfg: impl FnOnce(&mut Config), phone_app: Option<PhoneApp>) -> T {
         clock: clock.clone(),
         threads: 2,
         phone_app,
+        credentials: None,
+        pin_cost: moneykeep_server::pin::Cost { m: 64, t: 1, p: 1 },
     })
     .unwrap();
     T {
@@ -679,6 +681,8 @@ fn at09_unsafe_listen_refused() {
         clock: Arc::new(Clock::default()),
         threads: 1,
         phone_app: None,
+        credentials: None,
+        pin_cost: moneykeep_server::pin::COST,
     };
     let lan = Config {
         listen: "0.0.0.0:0".into(),

@@ -8,6 +8,67 @@ pub struct PairRequest {
     pub code: String,
     #[serde(default)]
     pub device_name: String,
+    /// The Capture PIN (mobile-capture.md revision 10): required on the Wi-Fi address,
+    /// and on the Cloudflare address once a PIN is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+}
+
+/// What the Pair screen needs to know before pairing (`GET /api/v1/pair-info`,
+/// revision 10): whether the PIN is asked, and which way in this address is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PairInfo {
+    pub pin_required: bool,
+    /// `wifi` or `cloudflare`.
+    pub way: String,
+}
+
+/// The desktop sets the Capture PIN (`PUT /api/v1/desktop/pin`, revision 10). The
+/// server keeps only its Argon2id hash.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SetPin {
+    pub pin: String,
+}
+
+impl core::fmt::Debug for SetPin {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SetPin(hidden)")
+    }
+}
+
+/// The Wi-Fi listener as the server has it (`GET /api/v1/desktop/wifi`, and in
+/// `desktop/status`; revision 10). Public facts only: no key, no PIN.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WifiState {
+    pub enabled: bool,
+    /// The IPv4 address the phones use.
+    #[serde(default)]
+    pub address: String,
+    /// The optional local name (e.g. `moneykeep.home.arpa`).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub https_port: u16,
+    #[serde(default)]
+    pub http_port: u16,
+    /// The CA's SHA-256 fingerprint, 8 groups of 4 hex digits.
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub ca_not_after: i64,
+    #[serde(default)]
+    pub cert_not_before: i64,
+    #[serde(default)]
+    pub cert_not_after: i64,
+    #[serde(default)]
+    pub pin_set: bool,
+    /// This computer still has the address (an adapter switched off or another
+    /// network takes it away).
+    #[serde(default)]
+    pub address_present: bool,
+    /// The Wi-Fi listener answers (it started on the address).
+    #[serde(default)]
+    pub listening: bool,
 }
 
 /// The answer to a pairing: the phone's bearer token (shown to the phone only, once).
@@ -247,6 +308,9 @@ pub struct Device {
     pub paired_at: i64,
     #[serde(default)]
     pub last_seen: Option<i64>,
+    /// The phone's way in (revision 10): `wifi` or `cloudflare`.
+    #[serde(default)]
+    pub via: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -275,6 +339,9 @@ pub struct DesktopStatus {
     /// (mobile-capture.md revision 8).
     #[serde(default)]
     pub access_problem: Option<AccessProblem>,
+    /// The Wi-Fi listener, when Wi-Fi capture is on (revision 10).
+    #[serde(default)]
+    pub wifi: Option<WifiState>,
 }
 
 /// Why the capture server refused a phone's Cloudflare sign-in: the log text (no

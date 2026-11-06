@@ -1,4 +1,403 @@
-# Deploying phone capture
+# Phone capture
+
+Phone capture lets you photograph receipts and enter expenses on your phone. They are
+kept on the phone first (in its **Outbox**) and sent to MoneyKeep on your computer,
+which files them into your book. Your book never leaves your computer.
+
+There are two ways for the phone to reach your computer:
+
+- **Wi-Fi capture** (the normal setup, described first in this guide): the phone talks
+  to your computer directly over your home or office Wi-Fi. No Cloudflare account, no
+  domain, nothing on the internet. You can enter expenses anywhere; they are sent the
+  next time the phone is on the same Wi-Fi as your computer and you open the app.
+- **Phone capture over Cloudflare** (Settings > Advanced, described at the end): the
+  phone reaches your computer through Cloudflare from anywhere. It needs your own
+  domain on Cloudflare.
+
+This guide is written for someone who has never set up a network device. Take it one
+step at a time; each step says what to check before going on.
+
+```
+Phone (on your Wi-Fi) ──HTTPS──> https://192.168.1.20:14443   phone app and its API
+        │                         (a certificate your phone trusts once)
+        └──HTTP──> http://192.168.1.20:14080   only the certificate page and the
+                                               certificate itself
+                     moneykeep-server on this computer
+                               ▲
+          MoneyKeep desktop ───┘ on this computer only (127.0.0.1)
+```
+
+## Contents
+
+1. What you need
+2. Give the computer a fixed address
+3. Run Wi-Fi setup in MoneyKeep
+4. Install the certificate on the phone
+5. Pair the phone
+6. Everyday use
+7. If the computer's address changes
+8. Removing
+9. Troubleshooting
+10. Security notes
+11. When to use Cloudflare instead
+
+Then: Advanced: phone capture over Cloudflare.
+
+## 1. What you need
+
+- **The computer with MoneyKeep**, turned on, with MoneyKeep running (or the capture
+  service installed by the setup, which starts with the computer). It must be on the
+  **same network** as the phone: the same Wi-Fi, or a cable to the same router.
+- **A phone** with **Chrome** (Android) or **Safari** (iPhone or iPad). Other browsers
+  may work, but the steps below use these two.
+- **A few minutes.** You do steps 2 and 3 once on the computer, and steps 4 and 5 once
+  on each phone.
+- **For an iPhone or iPad: a passcode** on the phone. iOS asks for it to install the
+  certificate.
+- **The capture server program.** If MoneyKeep says the capture server program
+  (`moneykeep-server`) is missing, build it once from the MoneyKeep source folder
+  with `cargo xtask dist-capture` (see "Build the server with the phone app" in the
+  Advanced part below).
+- In MoneyKeep, **Features > Expenses** must be turned on.
+
+## 2. Give the computer a fixed address
+
+### Why the address must not change
+
+Every device on your network has an address, such as `192.168.1.20`. Your phone
+keeps the capture app, its pairing with your computer and any expenses not yet sent
+**for one address**. If the computer's address changes, the phone sees a different
+app: it would need the certificate again and a new pairing, and expenses still in
+the old app stay there. So before you start, make sure the computer keeps its
+address.
+
+Most home routers hand out addresses automatically (this is called **DHCP**) and may
+give the computer a different one after a restart. The fix is a **DHCP
+reservation**: you tell the router "always give this computer this address". The
+router recognises the computer by its network adapter's **MAC address** (six pairs
+of letters and digits, such as `a4:b1:c2:d3:e4:f5`). MoneyKeep shows the address and
+the MAC address of each adapter in Wi-Fi setup's first step and in **Details**.
+
+Pick the way that matches your network:
+
+### Home router
+
+1. Find your router's admin page. The address and the password are usually printed
+   on a sticker on the router (for example `http://192.168.1.1` or
+   `http://192.168.0.1`). Some routers use an app from the internet provider
+   instead.
+2. Sign in and look for a page called **DHCP reservation**, **Address reservation**,
+   **Static lease**, **Fixed IP**, **IP & MAC binding** or **Reserved IP**. It is often
+   under LAN, Network, DHCP server or Advanced.
+3. Add a reservation: choose the computer from the list of connected devices (or
+   type its MAC address), and keep the address it has now — the one MoneyKeep shows.
+4. Save. Some routers apply it at once; others after the computer reconnects.
+5. Restart the computer, open MoneyKeep, Settings > Phone capture > Set up Wi-Fi
+   capture, and check that the address is still the same.
+
+If you cannot find the page, search the web for your router's model name and "DHCP
+reservation".
+
+### OPNsense or pfSense firewalls
+
+1. Open **Services > DHCPv4 >** your LAN interface (in newer versions with Kea or
+   dnsmasq, the matching "Reservations" or "Hosts" page).
+2. Add a **static mapping**: the computer's MAC address, the IP address it should
+   always get (inside your LAN, ideally outside the dynamic pool), and a description
+   such as "MoneyKeep computer". Save and apply.
+3. Optional, for a name instead of a number: in **Services > Unbound DNS >
+   Overrides** (Host overrides) add host `moneykeep`, domain `home.arpa`, with the
+   same IP address. `home.arpa` is the name reserved for home networks (RFC 8375).
+   Then enter `moneykeep.home.arpa` as the local name in Wi-Fi setup.
+4. Make sure the firewall rules of the Wi-Fi network allow devices to reach the
+   computer on TCP ports 14443 and 14080 (a guest network with isolation blocks this).
+
+### Corporate or office network
+
+If on a corporate network, request a fixed IP address via DHCP reservation from your
+network team. Do not change network settings yourself. Ask your network or IT team
+for a **fixed IP address via a DHCP reservation** for this computer: give them its
+MAC address, shown in MoneyKeep's Wi-Fi setup **Details**, and say which adapter
+(Wi-Fi or Ethernet) you use. Ask them too whether phones on the Wi-Fi may reach this
+computer on **TCP ports 14443 and 14080** — many office and guest Wi-Fi networks keep
+devices from reaching each other ("client isolation"). If they cannot allow it, use
+Cloudflare instead (Settings > Advanced, section 11).
+
+### A static address set on the computer itself
+
+You can also type a fixed address into the computer's own network settings. Do this
+only if you know your network's free address range: an address the router also hands
+to another device makes both stop working. A reservation in the router (above) is
+better.
+
+### Laptops: Wi-Fi and Ethernet
+
+A reservation belongs to one network adapter. A laptop's Wi-Fi and its Ethernet
+port (or a USB or dock adapter) are different adapters with different MAC addresses
+and different addresses. Reserve the one you normally use, and choose the same one
+in Wi-Fi setup. If you sometimes use the other, the phone cannot reach the computer
+then; it simply waits and sends later.
+
+## 3. Run Wi-Fi setup in MoneyKeep
+
+Open **Settings > Phone capture** and press **Set up Wi-Fi capture…**. The dialog
+has six steps. You can close it at any time; it opens again where you stopped.
+**Details** lists what was made; **Help** shows this guide.
+
+1. **Address.** MoneyKeep lists this computer's addresses with the adapter names
+   (and marks a network Windows treats as Public). Choose the one on the network
+   your phone uses — usually the Wi-Fi or Ethernet adapter with an address starting
+   with `192.168.`, `10.` or `172.`. You may add a **local name** such as
+   `moneykeep.home.arpa` only if your router or DNS resolver points that name at the
+   address (see OPNsense above). The ports are 14443 (HTTPS) and 14080 (certificate
+   page) unless another program already uses them.
+   - "This address is not one of this computer's addresses now": the computer is
+     not connected to that network, or the address changed. Connect it, or choose
+     the address shown.
+2. **Capture PIN.** Choose 6 to 12 digits and type them twice. Phones enter this PIN
+   once, when they pair. It is not your book password: the phone never needs the
+   key to your book. MoneyKeep's capture server keeps only a one-way hash of it
+   (Argon2id), never the PIN itself. You can change it later (Change PIN); phones
+   already paired keep working.
+3. **Firewall.** On Windows, the next step adds an inbound firewall rule named
+   **MoneyKeep capture (Wi-Fi)** for the two ports, for **Private and Domain
+   networks only**. If Windows treats your network as **Public**, the rule does not
+   apply and phones cannot connect: open Windows **Settings > Network & internet >
+   Wi-Fi** (or Ethernet) **>** your network, and set **Network profile type** to
+   **Private network**. On macOS, if the firewall is on (System Settings > Network >
+   Firewall), allow incoming connections for `moneykeep-server` when asked. On
+   Linux, if a firewall such as ufw or firewalld is on, allow TCP ports 14443 and
+   14080 from your home network, for example
+   `sudo ufw allow from 192.168.0.0/16 to any port 14443,14080 proto tcp`.
+4. **Start.** Press **Start**. Windows asks once for permission (to install or
+   update the capture service and add the firewall rule). MoneyKeep then:
+   - installs (or updates) the capture server as a service that starts with the
+     computer, with the Wi-Fi listener on the chosen address;
+   - makes a small **certificate authority** for this computer ("MoneyKeep Capture
+     CA (<computer name>)") and a certificate for the address — the private keys stay
+     in the computer's protected storage and never leave it;
+   - adds the firewall rule and sets the Capture PIN;
+   - checks that the server answers on the address.
+   If the check fails: "port already used" names the port and the next free one —
+   change it in step 1; "address not on this computer" — see step 1; otherwise see
+   Troubleshooting.
+5. **Certificate on the phone.** MoneyKeep shows **QR code 1** and the
+   certificate's **fingerprint** (8 groups of 4 characters). Follow section 4 on the
+   phone, then press Next.
+6. **Pair.** MoneyKeep shows **QR code 2** and a pairing code that lasts 10 minutes.
+   Follow section 5. When the phone has paired, the dialog shows **Paired: <name>**.
+
+## 4. Install the certificate on the phone
+
+**Why this is needed, and why it is safe.** A phone only installs a web app, keeps it
+for offline use and keeps its storage when the address is secure (HTTPS). Secure
+addresses need a certificate the phone trusts. Your computer makes its own small
+certificate authority, and each phone trusts it once. It is **limited to your
+computer's address** (and local name): the phone will not accept it for any other
+website, so it cannot be used to read your other traffic. The certificate page is
+plain HTTP, so **compare the fingerprint** the phone shows with the one in MoneyKeep
+before you trust it.
+
+### Android
+
+Wording varies a little between phone makers and Android versions.
+
+1. Scan **QR code 1** with the camera and open the link (it starts with `http://` and
+   ends with `:14080/`). The certificate page shows the fingerprint; compare it with
+   MoneyKeep's.
+2. Tap **Download certificate (Android)**. If Chrome asks, keep the file.
+3. Open **Settings > Security** (or **Security & privacy**) **> More security
+   settings > Encryption & credentials**. Searching Settings for "certificate" also
+   finds it.
+4. Tap **Install a certificate > CA certificate**, read the warning, then **Install
+   anyway**.
+5. Choose the downloaded file **moneykeep-ca.crt** (in Downloads). The phone may ask
+   for its screen lock (PIN, pattern or fingerprint).
+6. Check under **Trusted credentials > User** that **MoneyKeep Capture CA** is
+   listed. Tapping it shows its details, including the SHA-256 fingerprint: its
+   first 32 characters are the ones MoneyKeep shows.
+
+### iPhone or iPad
+
+1. Scan **QR code 1** with the **Camera** app and tap the link; it opens in **Safari**
+   (use Safari: other browsers cannot install profiles). Compare the fingerprint
+   with MoneyKeep's.
+2. Tap **Download certificate (iPhone or iPad)**, then **Allow**. iOS says "Profile
+   Downloaded".
+3. Open **Settings**. Tap **Profile Downloaded** near the top (or **General > VPN &
+   Device Management** > MoneyKeep Capture CA), then **Install**, enter the phone's
+   passcode, and **Install** again. The profile is shown as unsigned; that is
+   expected for a certificate your own computer made.
+4. Open **Settings > General > About > Certificate Trust Settings** (at the very
+   bottom) and turn on full trust for **MoneyKeep Capture CA**. Without this step
+   Safari still says the connection is not private.
+5. Check the fingerprint: General > VPN & Device Management > the profile > More
+   Details shows the SHA-256 fingerprint; its first 32 characters match MoneyKeep's.
+
+## 5. Pair the phone
+
+1. In MoneyKeep, go to the dialog's **Pair** step (or Settings > Phone capture >
+   **Pair a phone over Wi-Fi…**). It shows **QR code 2**.
+2. Scan it with the phone. The capture app opens at `https://<address>:14443/`.
+3. Type the **Capture PIN** (the keypad shows digits; tap the eye to see what you
+   typed) and a **name for this phone**, such as "Anna's Pixel". Tap **Pair**.
+   - "That PIN is not right. Check it in MoneyKeep on your computer.": try again.
+     After 5 wrong PINs the code stops working; press **New code** in MoneyKeep.
+4. MoneyKeep shows **Paired: <name>**. The phone shows the Expense screen.
+5. **Install the app on the home screen**, so it opens like an app, works without a
+   connection and keeps its pairing:
+   - **Android (Chrome):** tap **Install app** in the capture app, or Chrome's menu ⋮ >
+     **Install app** (or Add to Home screen).
+   - **iPhone or iPad (Safari):** tap **Share > Add to Home Screen**, open the new
+     icon, and **pair again inside the installed app** with a new code (Pair a phone
+     over Wi-Fi…). On iPhone the installed app has its own storage, separate from
+     Safari's.
+
+## 6. Everyday use
+
+- **Entering expenses** works anywhere, also without any connection: everything is
+  saved on the phone first, in the **Outbox**.
+- **Sending** happens when the phone can reach your computer: the app tries when it
+  opens, when the phone comes back online, when you switch back to the app, and every
+  minute while it is open. Web browsers do not let a closed web app send in the
+  background reliably, so: **once you are home, open the app** and it sends by
+  itself.
+- **The status light** in the phone's top bar: green — connected; yellow "Waiting —
+  not connected to your computer" — items wait and the computer cannot be reached
+  (not on the same Wi-Fi, or the computer is off); red — the phone is offline. The
+  Outbox says "Will send when you are on the same Wi-Fi as your computer".
+- **On the computer**, MoneyKeep collects what the phones sent every 15 minutes while
+  a book is open (and on Collect now), and the capture service keeps everything
+  until then, even when MoneyKeep is closed. The computer must be on and awake for
+  phones to send.
+- The certificate of the server renews itself automatically before it ends; nothing
+  changes on the phone. The certificate authority lasts 10 years.
+
+## 7. If the computer's address changes
+
+If the router gave the computer a new address (no reservation, a new router, a
+move):
+
+1. **First send everything** in each phone's Outbox, if you can (on the old address).
+2. In MoneyKeep: Settings > Phone capture > **Change address…**. Read the warning,
+   choose the new address and press Change address. MoneyKeep makes a new
+   certificate (and a new certificate authority, because it is limited to the
+   address), and lists the phones that have not been in contact for over a day.
+3. On each phone: install the new certificate (section 4) and pair again (section 5).
+   The app at the old address is a different app to the phone; anything still in its
+   Outbox stays there.
+4. Remove the old app from the phone: Android — long-press its icon > Uninstall (or
+   App info > Uninstall); iPhone — long-press > Remove App > Delete. Remove the old
+   certificate too (section 8).
+
+Then set up a DHCP reservation (section 2) so it does not happen again.
+
+## 8. Removing
+
+- **A phone:** in MoneyKeep, Settings > Phone capture > Paired phones > **Revoke**.
+  The phone can no longer send. Anything still on it stays there.
+- **The app on the phone:** Android — long-press the icon > Uninstall; iPhone —
+  long-press > Remove App > Delete App.
+- **The certificate on the phone:** Android — Settings > Security > Encryption &
+  credentials > **Trusted credentials > User** > MoneyKeep Capture CA > Remove;
+  iPhone — Settings > General > **VPN & Device Management** > the MoneyKeep profile >
+  **Remove Profile**.
+- **Wi-Fi capture altogether:** Settings > Phone capture > **Remove Wi-Fi
+  capture…**. MoneyKeep stops the Wi-Fi listener, removes the firewall rule, the
+  certificates and their keys, and disconnects the phones paired over Wi-Fi (after a
+  warning). Phone capture over Cloudflare, if set up, keeps working.
+
+## 9. Troubleshooting
+
+**"This site can't be reached" / "Safari can't connect to the server"**
+
+- Is the phone on the **same Wi-Fi** as the computer? Not on mobile data (turn mobile
+  data off for a moment to test), not on a guest Wi-Fi.
+- Is the computer **on and awake**, and is the capture service running? MoneyKeep's
+  status light should be green or yellow, not red ("the server isn't running" — press
+  Start server).
+- Is the address still the same? MoneyKeep's light says "Wi-Fi capture: this
+  computer no longer has <address>" when the address went away.
+- Windows: is the firewall rule **MoneyKeep capture (Wi-Fi)** present (Windows
+  Security > Firewall & network protection > Advanced settings > Inbound Rules), and
+  is the network **Private**, not Public (section 3, step 3)?
+- **VPN apps**, **Private DNS** (Android: Settings > Network > Private DNS — try
+  "Off" or "Automatic") or **ad-blocker apps** on the phone can block local
+  addresses. Turn them off to test.
+- **Guest Wi-Fi or office Wi-Fi isolation** ("client isolation", "AP isolation")
+  keeps devices from reaching each other. Use the main Wi-Fi, ask your network team,
+  or use Cloudflare.
+- Some mesh or range-extender systems put devices on separate networks; connect the
+  phone to the main router's Wi-Fi.
+
+**"Your connection is not private" / "This Connection Is Not Private"**
+
+- The certificate is not installed, or not trusted: repeat section 4. On iPhone the
+  **Certificate Trust Settings** switch is the step most often missed.
+- Wrong address: the phone must open exactly the address of QR code 2 (with
+  `https://` and `:14443`). An old bookmark may point to an old address.
+- The phone's **date and time** are far off: set them to automatic (Settings > Date &
+  time). The certificate is valid from one day before it was made, so small
+  differences are fine.
+
+**"That PIN is not right"**: check the Capture PIN in MoneyKeep (Change PIN if you
+forgot it). After 5 wrong PINs the pairing code ends; make a new code.
+
+**The app will not install / Install app is missing**
+
+- Android: use Chrome; the certificate must be trusted first (the address must show
+  a lock, not a warning). The button can take a few seconds to appear on the first
+  visit; reload once if needed, or use Chrome's menu ⋮ > Install app.
+- iPhone: there is no Install button; use Share > Add to Home Screen in Safari, then
+  pair inside the installed app.
+- Already installed: the button is not shown inside the installed app.
+
+**Expenses stay in the Outbox**
+
+- Open the app while on the computer's Wi-Fi and wait a minute; it sends by itself.
+- If an item says it needs attention, open it: the server refused something (for
+  example a photo type) and says why.
+- "This phone was disconnected": the phone was revoked or Wi-Fi capture was moved or
+  removed. Pair again; the Outbox is kept and sent after pairing.
+
+## 10. Security notes
+
+- **The device key**: when a phone pairs, the server gives it a long random token.
+  Every request from the phone carries it; the server keeps only a hash of it.
+  Revoking a phone ends its token.
+- **The Capture PIN** protects pairing: anyone on your network still needs a pairing
+  code shown on your computer (valid 10 minutes, ended after 5 wrong tries) **and**
+  the PIN. The server keeps only an Argon2id hash of the PIN. Once a PIN is set,
+  pairing over Cloudflare asks for it too.
+- **The certificate authority is limited** (X.509 name constraints) to your
+  computer's address and local name, and signs nothing else. Its private key stays on
+  the computer, in the operating system's credential store (or, for the Windows
+  service, in an encrypted file in the capture server's data folder); it is never
+  sent to a phone or written to a log.
+- **What is on the network**: the certificate page (port 14080) serves only the
+  certificate page and the public certificate; everything else there redirects to
+  HTTPS. The phone app and its API (port 14443) need TLS; the desktop's own API is
+  not reachable from the network.
+- **A lost phone**: revoke it in MoneyKeep at once (Paired phones > Revoke). Consider
+  changing the Capture PIN.
+- Your book is never on the server or the phone; the phone receives only the lists
+  it needs for its menus (categories, payment methods, recent merchants).
+
+## 11. When to use Cloudflare instead
+
+Use **phone capture over Cloudflare** (Settings > Advanced) when:
+
+- you want the phone to send **from away from home** at once, not when back on the
+  Wi-Fi;
+- your network keeps devices apart (office or guest Wi-Fi with client isolation) and
+  this cannot be changed;
+- you already run a Cloudflare Tunnel.
+
+Both can be on at once. A phone uses one of them: the Wi-Fi address and the
+Cloudflare address are two separate apps to the phone. For a phone that must send
+from away from home, pair it over Cloudflare.
+
+# Advanced: phone capture over Cloudflare
 
 This guide sets up phone capture as `docs/specs/mobile-capture.md` (revision 2)
 describes: a small capture server on the computer MoneyKeep runs on, reached from
@@ -57,7 +456,7 @@ Support/MoneyKeep/capture`), so rebuilding never touches the running server.
 
 **Updating after a rebuild.** Run `cargo xtask dist-capture` again; it ends with
 "Built — open MoneyKeep and press Update server". The status light turns yellow
-("The capture server is older than this app") and Settings > Phone capture shows
+("The capture server is older than this app") and Settings > Advanced shows
 **Update server**: Windows asks for permission once, then MoneyKeep stops the
 service, copies the new program into the install folder (keeping the old one until
 the new one answers), starts it and checks it; if the new one does not start, the
@@ -72,8 +471,8 @@ on a computer with internet access and run it again.
 
 ## 1. Guided setup (recommended)
 
-In MoneyKeep turn on Features > Expenses, then open Settings > **Phone capture** and
-press **Set up phone capture…**. The dialog walks through eight steps; each has one
+In MoneyKeep turn on Features > Expenses, then open Settings > **Advanced** > **Phone capture over Cloudflare** and
+press **Set up phone capture over Cloudflare…**. The dialog walks through eight steps; each has one
 button that does the work and shows a check mark or a plain error with **Try again**.
 You can close the dialog and continue later where you stopped. **Details** at the
 bottom lists every Cloudflare call (method, path, result), never a token.
@@ -139,12 +538,12 @@ launchd agent; `cloudflared` must already be installed (Cloudflare's package
 repository, or `brew install cloudflared`) and its service is installed with
 administrator rights (`pkexec` / an administrator prompt).
 
-**Later changes.** Settings > Phone capture offers **Change address or emails…**,
+**Later changes.** Settings > Advanced offers **Change address or emails…**,
 **Repair Cloudflare settings** (sets the Access application's 30-day session and its
 policies again — use it once for setups made before this was the default),
-**Pair a phone with a QR code…** and **Remove phone capture…**. Changes ask for an API
+**Pair a phone with a QR code…** and **Remove phone capture over Cloudflare…**. Changes ask for an API
 token when none is stored. A different address: remove phone capture, then set it up
-again. **Remove phone capture** lists what will go, then uninstalls the services and
+again. **Remove phone capture over Cloudflare** lists what will go, then uninstalls the services and
 deletes, through the API, exactly what setup created (DNS record, the tunnel or only
 its rule in an existing tunnel, Access application, policies, service token).
 
@@ -234,7 +633,7 @@ a `config.yml`.
    --client-url …` writes these.) Restart the service. Phone requests now need a
    valid Access token for that application; check the computer's clock is right
    (tokens more than a minute out of time are refused, and the log says so).
-6. **MoneyKeep.** Settings > Phone capture > Connection: server address
+6. **MoneyKeep.** Settings > Advanced > Connection: server address
    `http://127.0.0.1:8787` (or `http://<LAN address>:8787` with "This network is
    trusted"), the desktop token, **Save**, **Test connection**.
 7. **Pair.** **Pair a phone…** shows an 8-character code for 10 minutes; open
@@ -276,12 +675,12 @@ as JPEG.
 
 ## A lost phone, and rotating tokens
 
-- **Lost phone:** Settings > Phone capture > Paired phones > **Revoke**. Its next
+- **Lost phone:** Settings > Advanced > Paired phones > **Revoke**. Its next
   request is refused. Also end its Access session (Zero Trust > My Team > Users >
   the user > Revoke sessions).
 - **Desktop token:** run the setup's Install again, or
   `moneykeep-server rotate-desktop-token --data <folder> --key-file` and paste the
-  new token in Settings > Phone capture.
+  new token in Settings > Advanced.
 - **Service token:** remove phone capture and set it up again, or create a new token
   in Access, add it to the Service Auth policy and delete the old one.
 

@@ -18,7 +18,7 @@ use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
 /// chosen yet).
-const SECTIONS: [&str; 10] = [
+const SECTIONS: [&str; 11] = [
     "Book",
     "Display",
     "Operation",
@@ -29,6 +29,7 @@ const SECTIONS: [&str; 10] = [
     "Definitions",
     "Templates",
     "Features",
+    "Advanced",
 ];
 
 #[derive(Debug, Default)]
@@ -172,6 +173,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             (*s != "Templates" || invoicing)
                 && (*s != "Connections" || feeds)
                 && (*s != "Phone capture" || expenses)
+                && (*s != "Advanced" || expenses)
         })
         .collect();
     let current = if sections.contains(&app.config.settings_section.as_str()) {
@@ -205,6 +207,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "Definitions" => super::definitions::settings_section(app, ui),
         "Connections" => super::connections::settings_section(app, ui),
         "Phone capture" => super::capture::settings_section(app, ui),
+        "Advanced" => super::capture::advanced_section(app, ui),
         _ => display(app, ui),
     });
 }

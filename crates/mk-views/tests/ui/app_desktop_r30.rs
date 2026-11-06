@@ -59,7 +59,7 @@ fn app_desktop_at182_paste_and_copy() {
     let (mut h, _dir) = app();
     h.state_mut().open_view_spec("settings");
     h.run();
-    h.get_by_role_and_label(Role::Tab, "Phone capture").click();
+    h.get_by_role_and_label(Role::Tab, "Advanced").click();
     h.run_steps(2);
     // A normal field.
     paste_into(
@@ -70,7 +70,7 @@ fn app_desktop_at182_paste_and_copy() {
     );
     assert_eq!(value(&h, "Server address"), "http://127.0.0.1:8787");
     // A password field: the pasted token is the one checked.
-    h.get_by_role_and_label(Role::Button, "Set up phone capture…")
+    h.get_by_role_and_label(Role::Button, "Set up phone capture over Cloudflare…")
         .click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Next").click();

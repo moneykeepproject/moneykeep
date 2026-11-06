@@ -39,6 +39,7 @@ pub use import::auto_committable;
 mod budgets;
 mod capture;
 pub mod capture_setup;
+pub mod capture_wifi;
 pub mod modules;
 mod profiles;
 mod reconcile;
@@ -170,6 +171,11 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.setup_repair",
     "capture.start_server",
     "capture.update_server",
+    "capture.wifi_apply",
+    "capture.wifi_change_address",
+    "capture.wifi_pair_code",
+    "capture.wifi_remove",
+    "capture.wifi_set_pin",
     "connect.add",
     "connect.disconnect",
     "connect.answer_challenge",
@@ -385,6 +391,7 @@ impl Registry {
         expenses::register(&mut r);
         capture::register(&mut r);
         capture_setup::register(&mut r);
+        capture_wifi::register(&mut r);
         dashboards::register(&mut r);
         chart::register(&mut r);
         r

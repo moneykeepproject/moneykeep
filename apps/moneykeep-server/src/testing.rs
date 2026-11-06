@@ -43,6 +43,8 @@ impl LocalServer {
             }),
             clock: clock.clone(),
             threads: 2,
+            credentials: None,
+            pin_cost: crate::pin::Cost { m: 64, t: 1, p: 1 },
             phone_app: None,
         })?;
         Ok(Self {

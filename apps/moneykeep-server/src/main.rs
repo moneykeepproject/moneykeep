@@ -99,6 +99,56 @@ enum Cmd {
         #[command(subcommand)]
         action: ServicesCmd,
     },
+    /// Wi-Fi capture (MoneyKeep's Wi-Fi setup, mobile-capture.md revision 10).
+    Wifi {
+        #[command(subcommand)]
+        action: WifiCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WifiCmd {
+    /// Print this computer's network addresses (adapter, MAC address, network
+    /// profile) as JSON.
+    Addresses,
+    /// Turn Wi-Fi capture on at this address: server.toml, the certificate
+    /// authority and the server certificate (keys in the credential store, or
+    /// sealed files with --key-file). Prints what was made as JSON. The server
+    /// reads it when it next starts.
+    Configure {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        address: String,
+        /// A local name for the address, e.g. moneykeep.home.arpa.
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long, default_value_t = mk_capture_api::DEFAULT_WIFI_HTTPS_PORT)]
+        https_port: u16,
+        #[arg(long, default_value_t = mk_capture_api::DEFAULT_WIFI_HTTP_PORT)]
+        http_port: u16,
+        #[arg(long)]
+        key_file: bool,
+        /// The computer's name in the certificate authority's name.
+        #[arg(long)]
+        computer: Option<String>,
+    },
+    /// Turn Wi-Fi capture off: server.toml, the certificates and their keys.
+    Remove {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        key_file: bool,
+    },
+    /// Check that the Wi-Fi address answers over HTTPS with this server's
+    /// certificate; prints {"ok": bool, "error": …}.
+    Check {
+        #[arg(long)]
+        data: PathBuf,
+        /// Keep trying for this many seconds (the service may be starting).
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -214,6 +264,121 @@ fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
     }
 }
 
+fn wifi_configure(
+    data: &Path,
+    address: &str,
+    name: &str,
+    ports: (u16, u16),
+    key_file: bool,
+    computer: Option<String>,
+) -> Result<(), String> {
+    use moneykeep_server::wifi;
+    let ip = wifi::check_address(address)?;
+    let name = wifi::check_name(name)?;
+    if !wifi::address_present(ip) {
+        return Err(format!(
+            "This computer does not have the address {ip} now. Check that it is connected to the network, or choose another address."
+        ));
+    }
+    let path = data.join(moneykeep_server::config::CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let current = Config::parse(&text)
+        .ok()
+        .and_then(|c| c.wifi().ok().flatten());
+    // A port our own running server holds is not "in use by another program".
+    for (port, other) in [(ports.0, ports.1), (ports.1, ports.0)] {
+        let ours = current
+            .as_ref()
+            .is_some_and(|c| c.target.ip == ip && (c.https_port == port || c.http_port == port));
+        if !ours {
+            wifi::check_port(ip, port, other)?;
+        }
+    }
+    let new = moneykeep_server::config::with_wifi(
+        &text,
+        Some((
+            &ip.to_string(),
+            name.as_deref().unwrap_or(""),
+            ports.0,
+            ports.1,
+        )),
+    )?;
+    let secrets = moneykeep_server::secrets::Secrets::open(data, key_home(key_file), None)?;
+    let computer = computer
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(wifi::computer_name);
+    let target = wifi::Target { ip, name };
+    let m = wifi::ensure(data, &secrets, &target, &computer, Clock::default().now())?;
+    moneykeep_server::store::write_private(&path, new.as_bytes())?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "address": ip.to_string(),
+            "name": target.name,
+            "https_port": ports.0,
+            "http_port": ports.1,
+            "ca_name": m.info.ca_name,
+            "fingerprint": m.info.fingerprint,
+            "ca_created": m.ca_created,
+            "renewed": m.renewed,
+            "ca_not_after": m.info.ca_not_after,
+            "cert_not_before": m.info.cert_not_before,
+            "cert_not_after": m.info.cert_not_after,
+            "keys": secrets.location(wifi::CA_KEY),
+        })
+    );
+    Ok(())
+}
+
+fn wifi_remove(data: &Path, key_file: bool) -> Result<(), String> {
+    let path = data.join(moneykeep_server::config::CONFIG_FILE);
+    let mut actions = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let new = moneykeep_server::config::with_wifi(&text, None)?;
+        moneykeep_server::store::write_private(&path, new.as_bytes())?;
+        actions.push("Wi-Fi capture turned off in server.toml".to_owned());
+    }
+    let secrets = moneykeep_server::secrets::Secrets::open(data, key_home(key_file), None)?;
+    actions.extend(moneykeep_server::wifi::remove(data, &secrets));
+    println!("{}", serde_json::json!({ "actions": actions }));
+    Ok(())
+}
+
+fn wifi_check(data: &Path, wait: u64) -> Result<(), String> {
+    use moneykeep_server::wifi;
+    let text = std::fs::read_to_string(data.join(moneykeep_server::config::CONFIG_FILE))
+        .map_err(|e| format!("cannot read server.toml: {e}"))?;
+    let w = Config::parse(&text)?
+        .wifi()?
+        .ok_or("Wi-Fi capture is not turned on in server.toml")?;
+    let ca = std::fs::read_to_string(data.join(wifi::CA_CERT_FILE))
+        .ok()
+        .and_then(|t| wifi::from_pem(&t))
+        .ok_or("the Wi-Fi certificate authority is missing")?;
+    let addr = std::net::SocketAddr::from((w.target.ip, w.https_port));
+    let started = std::time::Instant::now();
+    let result = loop {
+        let r = wifi::https_get(
+            addr,
+            &w.target.ip.to_string(),
+            &ca,
+            mk_capture_api::HEALTH_PATH,
+        );
+        match r {
+            Ok((200, _)) => break Ok(()),
+            Ok((s, _)) => break Err(format!("the server answered HTTP {s}")),
+            Err(e) if started.elapsed().as_secs() >= wait => break Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    };
+    println!(
+        "{}",
+        serde_json::json!({ "ok": result.is_ok(), "error": result.err() })
+    );
+    Ok(())
+}
+
 fn run(
     data: PathBuf,
     allow_lan: bool,
@@ -304,6 +469,29 @@ fn main() -> ExitCode {
                     .map_err(|e| e.to_string())
             }
             ServicesCmd::Apply { plan, report } => apply_plan(&plan, &report),
+        },
+        Cmd::Wifi { action } => match action {
+            WifiCmd::Addresses => serde_json::to_string(&services::local_addresses())
+                .map(|s| println!("{s}"))
+                .map_err(|e| e.to_string()),
+            WifiCmd::Configure {
+                data,
+                address,
+                name,
+                https_port,
+                http_port,
+                key_file,
+                computer,
+            } => wifi_configure(
+                &data,
+                &address,
+                &name,
+                (https_port, http_port),
+                key_file,
+                computer,
+            ),
+            WifiCmd::Remove { data, key_file } => wifi_remove(&data, key_file),
+            WifiCmd::Check { data, wait } => wifi_check(&data, wait),
         },
     };
     match result {

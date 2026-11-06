@@ -1122,6 +1122,7 @@ pub(crate) fn is_network(name: &str) -> bool {
         "connect.add" | "connect.resume" | "connect.sync" | "connect.answer_challenge"
     ) || crate::capture::is_network(name)
         || crate::capture_setup::is_network(name)
+        || crate::capture_wifi::is_network(name)
 }
 
 #[derive(Debug, Clone)]
@@ -1160,6 +1161,8 @@ pub(crate) enum NetOp {
     Capture(crate::capture::Op),
     /// Phone capture setup and status (mobile-capture.md revision 2).
     CaptureSetup(Box<crate::capture_setup::Op>),
+    /// Wi-Fi capture setup (mobile-capture.md revision 10).
+    CaptureWifi(Box<crate::capture_wifi::Op>),
 }
 
 #[derive(Debug, Clone)]
@@ -1453,6 +1456,9 @@ impl Registry {
         if crate::capture_setup::is_network(name) {
             return self.setup_start(store, actor, name, args);
         }
+        if crate::capture_wifi::is_network(name) {
+            return self.wifi_start(store, actor, name, args);
+        }
         match name {
             "connect.add" => {
                 let a: AddArgs = crate::parse_args(args)?;
@@ -1626,6 +1632,9 @@ impl Registry {
         }
         if let NetOp::CaptureSetup(op) = f.op {
             return self.setup_resume(store, actor, c, *op, f.responses, f.host_out);
+        }
+        if let NetOp::CaptureWifi(op) = f.op {
+            return self.wifi_resume(store, actor, c, *op, f.responses, f.host_out);
         }
         let first = f
             .responses
@@ -1899,7 +1908,7 @@ impl Registry {
                 Ok(NetStep::Done(v))
             }
             // Handled above.
-            NetOp::Capture(_) | NetOp::CaptureSetup(_) => {
+            NetOp::Capture(_) | NetOp::CaptureSetup(_) | NetOp::CaptureWifi(_) => {
                 Err(rejected("unexpected phone capture step"))
             }
         }

@@ -7,7 +7,7 @@
 //! [`Storage`] trait (IndexedDB in the browser, a map in tests).
 
 use base64::Engine;
-use mk_capture_api::{ExpenseFields, ExpensePatch, NewExpense};
+use mk_capture_api::{ExpenseFields, ExpensePatch, NewExpense, NewTrip, TripFields, TripPatch};
 use serde::{Deserialize, Serialize};
 
 /// First retry delay; it doubles per failure up to [`MAX_BACKOFF_MS`].
@@ -67,7 +67,12 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub client_id: String,
+    /// The expense's fields (empty for a trip).
     pub fields: ExpenseFields,
+    /// A trip instead of an expense (mobile-capture.md revision 11): sent to
+    /// `/trips`, with no photos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trip: Option<TripFields>,
     #[serde(default)]
     pub photos: Vec<Photo>,
     pub state: State,
@@ -90,6 +95,8 @@ pub struct Sent {
     pub client_id: String,
     pub server_id: String,
     pub fields: ExpenseFields,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trip: Option<TripFields>,
     pub photos: usize,
     pub sent_ms: i64,
 }
@@ -120,6 +127,14 @@ pub enum Action {
         server_id: String,
         body: ExpensePatch,
     },
+    /// `POST /trips` (revision 11).
+    SubmitTrip { client_id: String, body: NewTrip },
+    /// `PATCH /trips/{server_id}`.
+    PatchTrip {
+        client_id: String,
+        server_id: String,
+        body: TripPatch,
+    },
 }
 
 impl Action {
@@ -127,8 +142,15 @@ impl Action {
         match self {
             Action::Upload { client_id, .. }
             | Action::Submit { client_id, .. }
-            | Action::Patch { client_id, .. } => client_id,
+            | Action::Patch { client_id, .. }
+            | Action::SubmitTrip { client_id, .. }
+            | Action::PatchTrip { client_id, .. } => client_id,
         }
+    }
+
+    /// A trip's request.
+    pub fn is_trip(&self) -> bool {
+        matches!(self, Action::SubmitTrip { .. } | Action::PatchTrip { .. })
     }
 }
 
@@ -242,7 +264,24 @@ impl Outbox {
             .items
             .iter()
             .find(|i| i.state == State::Queued && i.next_try_ms <= now_ms)?;
-        let action = if let Some((n, p)) = item
+        let action = if let Some(trip) = &item.trip {
+            match &item.server_id {
+                Some(server_id) => Action::PatchTrip {
+                    client_id: item.client_id.clone(),
+                    server_id: server_id.clone(),
+                    body: TripPatch {
+                        fields: trip.clone(),
+                    },
+                },
+                None => Action::SubmitTrip {
+                    client_id: item.client_id.clone(),
+                    body: NewTrip {
+                        client_id: item.client_id.clone(),
+                        fields: trip.clone(),
+                    },
+                },
+            }
+        } else if let Some((n, p)) = item
             .photos
             .iter()
             .enumerate()
@@ -320,6 +359,7 @@ impl Outbox {
                         client_id: item.client_id,
                         server_id,
                         fields: item.fields,
+                        trip: item.trip,
                         photos: item.photos.len(),
                         sent_ms: now_ms,
                     },
@@ -435,6 +475,7 @@ mod tests {
                 amount: Some("4.50".into()),
                 ..ExpenseFields::default()
             },
+            trip: None,
             photos: vec![Photo {
                 jpeg: vec![0xFF, 0xD8, 0xFF, 1, 2, 3],
                 width: 2400,
@@ -541,6 +582,48 @@ mod tests {
         let o = Outbox::load(&store.entries());
         assert!(o.items.is_empty());
         assert_eq!(o.sent.len(), 1);
+    }
+
+    /// Revision 11: a trip goes to `/trips` with its client id (no photos), and
+    /// its sent record keeps the trip.
+    #[test]
+    fn trips_are_sent_as_trips() {
+        let mut store = Mem::default();
+        let mut o = Outbox::default();
+        let cid = uuid_from([3; 16]);
+        let mut t = item(&cid);
+        t.photos.clear();
+        t.fields = ExpenseFields::default();
+        t.trip = Some(TripFields {
+            date: "2026-11-05".into(),
+            purpose_kind: "business".into(),
+            miles: "12.4".into(),
+            round_trip: true,
+            ..TripFields::default()
+        });
+        o.put(t, &mut store);
+        let o2 = Outbox::load(&store.entries());
+        assert_eq!(
+            o2.items[0].trip.as_ref().unwrap().miles,
+            "12.4",
+            "survives a reload"
+        );
+        let a = o.next_action(0, true).unwrap();
+        assert!(a.is_trip());
+        let Action::SubmitTrip { body, .. } = &a else {
+            panic!("{a:?}");
+        };
+        assert_eq!(body.client_id, cid);
+        o.complete(
+            &a,
+            Outcome::Submitted {
+                server_id: "t1".into(),
+            },
+            5,
+            &mut store,
+        );
+        assert!(o.items.is_empty());
+        assert!(o.sent[0].trip.is_some());
     }
 
     #[test]

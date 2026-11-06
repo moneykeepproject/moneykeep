@@ -337,6 +337,11 @@ fn go(app: &mut App, t: &Value) {
             }
             app.navigate(View::Accounts);
         }
+        (_, "mileage") => {
+            // Trips from the phone to finish (mileage.md).
+            app.mileage.tab = super::mileage::Tab::Trips;
+            app.navigate(View::Mileage);
+        }
         (_, "expenses") => {
             // The inbox, or the expense list (phone expenses to review).
             app.expenses_tab_inbox = t.str("tab") == "inbox";

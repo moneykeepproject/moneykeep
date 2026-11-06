@@ -877,6 +877,8 @@ export component AmountCard inherits Rectangle {
     in property <string> caption;
     in property <string> symbol;
     in property <string> amount;
+    // A unit after the amount ("mi" for the phone's Miles card, revision 11).
+    in property <string> suffix;
     in property <bool> unset;
     in property <string> name;
     in property <string> aid;
@@ -906,7 +908,7 @@ export component AmountCard inherits Rectangle {
         HorizontalLayout {
             spacing: Theme.s2;
             alignment: start;
-            Text {
+            if symbol != "": Text {
                 text: symbol;
                 color: Theme.text-secondary;
                 font-size: 24px;
@@ -920,6 +922,13 @@ export component AmountCard inherits Rectangle {
                 font-size: 32px;
                 font-weight: 600;
                 font-family: Theme.number-font;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            if suffix != "": Text {
+                text: suffix;
+                color: Theme.text-secondary;
+                font-size: 24px;
                 vertical-alignment: center;
                 accessible-role: none;
             }

@@ -1134,3 +1134,190 @@ fn at31_at35_installable_app_is_served() {
 fn hs_of(t: &T, path: &str) -> Vec<(String, String)> {
     get_full(&t.base(), path, &[]).1
 }
+
+fn trip_json(client: &str) -> Value {
+    json!({"client_id": client, "date": mk_capture_api::format_date(
+        mk_capture_api::today_from_unix(Clock::default().now(), 0)),
+        "vehicle_id": "veh-1", "purpose_kind": "business", "purpose": "Client visit",
+        "from_place": "Office", "to_place": "Client", "miles": "12.4", "round_trip": true,
+        "reimbursable": false})
+}
+
+/// mileage.md M12: a trip with miles 0, an unknown purpose kind or a 600-character
+/// purpose is refused with 400 and the reason; an older-API phone (lists without
+/// asking for mileage, expenses as before) keeps working.
+#[test]
+fn m12_trips_are_checked_and_older_phones_keep_working() {
+    let t = start();
+    let token = t.pair();
+    let cid = "8d2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4";
+    for (field, value, reason) in [
+        ("miles", json!("0"), "Miles must be more than 0."),
+        (
+            "purpose_kind",
+            json!("vacation"),
+            "The purpose kind must be business, medical, moving, charity or personal.",
+        ),
+        (
+            "purpose",
+            json!("p".repeat(600)),
+            "Purpose can be at most 500 characters.",
+        ),
+    ] {
+        let mut body = trip_json(cid);
+        body[field] = value;
+        let (s, v) = t.post_json(&token, "/trips", &body);
+        assert_eq!(s, 400, "{field}: {v}");
+        assert_eq!(v["error"]["message"], reason, "{field}");
+        assert_eq!(v["error"]["fields"][0]["field"], field);
+    }
+    // Nothing was stored.
+    let (_, inbox) = t.desktop("GET", "/inbox", None);
+    let inbox: Value = serde_json::from_slice(&inbox).unwrap();
+    assert!(inbox.get("trips").is_none(), "{inbox}");
+    // The desktop publishes lists with mileage; a phone that does not ask gets the
+    // lists it knows (its parser refuses unknown fields), one that asks gets them.
+    let lists = json!({"book_id": "b1", "categories": ["Expenses:Office"],
+        "mileage_enabled": true, "default_purpose": "business",
+        "vehicles": [{"id": "veh-1", "name": "2019 Honda CR-V"}],
+        "saved_trips": [{"id": "s1", "name": "Office to client", "from_place": "Office",
+            "to_place": "Client", "miles": "12.4", "round_trip": true,
+            "purpose_kind": "business", "purpose": "Client visit"}],
+        "mileage_rates": [{"kind": "business", "from": "2026-01-01", "cents": "72.5"}]});
+    let (s, _) = t.desktop("PUT", "/lists", Some(lists.to_string().as_bytes()));
+    assert_eq!(s, 200);
+    let (s, old) = t.phone("GET", "/lists", Some(&t.jwt()), Some(&token), None, None);
+    assert_eq!(s, 200);
+    let old: mk_capture_api::Lists = serde_json::from_slice(&old).unwrap();
+    assert!(!old.has_mileage());
+    assert_eq!(old.categories, ["Expenses:Office"]);
+    let (s, new) = t.phone(
+        "GET",
+        "/lists?mileage=1",
+        Some(&t.jwt()),
+        Some(&token),
+        None,
+        None,
+    );
+    assert_eq!(s, 200);
+    let new: mk_capture_api::Lists = serde_json::from_slice(&new).unwrap();
+    assert!(new.mileage_enabled);
+    assert_eq!(new.vehicles[0].name, "2019 Honda CR-V");
+    assert_eq!(new.saved_trips[0].miles, "12.4");
+    // Expenses work as before.
+    let (s, _) = t.post_json(
+        &token,
+        "/expenses",
+        &expense("6a1c2b3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "4.50", &[]),
+    );
+    assert_eq!(s, 201);
+}
+
+/// mileage.md M11 (server part, the Cloudflare way in): a trip is stored
+/// encrypted, a resend of its client_id makes nothing new, it can be changed and
+/// deleted while waiting, the desktop sees it in the inbox, and its status (taken
+/// with the book's amount, or refused with the reason) reaches the phone.
+#[test]
+fn m11_trips_wait_are_taken_and_refused() {
+    let t = start();
+    let token = t.pair();
+    let cid = "8d2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4";
+    let mut body = trip_json(cid);
+    body["purpose"] = json!("Zebra pantry delivery unique");
+    let (s, first) = t.post_json(&token, "/trips", &body);
+    assert_eq!(s, 201, "{first}");
+    assert_eq!(first["status"], "waiting");
+    let (s, again) = t.post_json(&token, "/trips", &body);
+    assert_eq!(s, 200, "a resend returns the stored trip");
+    assert_eq!(again["id"], first["id"]);
+    assert!(
+        !contains(&t.db(), b"Zebra pantry"),
+        "trip fields are encrypted"
+    );
+    let id = first["id"].as_str().unwrap().to_owned();
+    // Changed while waiting.
+    body["miles"] = json!("13");
+    let b = body.to_string();
+    let (s, v) = t.phone(
+        "PATCH",
+        &format!("/trips/{id}"),
+        Some(&t.jwt()),
+        Some(&token),
+        Some("application/json"),
+        Some(b.as_bytes()),
+    );
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&v));
+    // The desktop's inbox lists it; the status counts it.
+    let (_, inbox) = t.desktop("GET", "/inbox", None);
+    let inbox: mk_capture_api::Inbox = serde_json::from_slice(&inbox).unwrap();
+    assert_eq!(inbox.trips.len(), 1);
+    assert_eq!(inbox.trips[0].fields.miles, "13.0");
+    assert_eq!(inbox.trips[0].device_name, "Test phone");
+    let (_, st) = t.desktop("GET", "/status", None);
+    let st: Value = serde_json::from_slice(&st).unwrap();
+    assert_eq!(st["waiting"], 1);
+    // Taken, with the book's amount.
+    let ack = json!({"amount": "18.85"}).to_string();
+    let (s, _) = t.desktop("POST", &format!("/trips/{id}/ack"), Some(ack.as_bytes()));
+    assert_eq!(s, 200);
+    let (s, list) = t.phone("GET", "/trips", Some(&t.jwt()), Some(&token), None, None);
+    assert_eq!(s, 200);
+    let list: mk_capture_api::TripList = serde_json::from_slice(&list).unwrap();
+    assert!(list.waiting.is_empty());
+    assert_eq!(list.done[0].status, mk_capture_api::TripStatus::Taken);
+    assert_eq!(list.done[0].amount.as_deref(), Some("18.85"));
+    // Taken trips cannot change or go.
+    let (s, _) = t.phone(
+        "DELETE",
+        &format!("/trips/{id}"),
+        Some(&t.jwt()),
+        Some(&token),
+        None,
+        None,
+    );
+    assert_eq!(s, 409);
+    // A second trip, refused by the desktop with a reason; a third deleted while
+    // waiting.
+    let (_, second) = t.post_json(
+        &token,
+        "/trips",
+        &trip_json("1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"),
+    );
+    let second = second["id"].as_str().unwrap().to_owned();
+    let ack = json!({"refused": "Mileage is turned off in this book."}).to_string();
+    let (s, _) = t.desktop(
+        "POST",
+        &format!("/trips/{second}/ack"),
+        Some(ack.as_bytes()),
+    );
+    assert_eq!(s, 200);
+    let (_, third) = t.post_json(
+        &token,
+        "/trips",
+        &trip_json("2b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"),
+    );
+    let third = third["id"].as_str().unwrap().to_owned();
+    let (s, _) = t.phone(
+        "DELETE",
+        &format!("/trips/{third}"),
+        Some(&t.jwt()),
+        Some(&token),
+        None,
+        None,
+    );
+    assert_eq!(s, 200);
+    let (_, list) = t.phone("GET", "/trips", Some(&t.jwt()), Some(&token), None, None);
+    let list: mk_capture_api::TripList = serde_json::from_slice(&list).unwrap();
+    let refused = list.done.iter().find(|x| x.id == second).unwrap();
+    assert_eq!(refused.status, mk_capture_api::TripStatus::Refused);
+    assert_eq!(
+        refused.reason.as_deref(),
+        Some("Mileage is turned off in this book.")
+    );
+    assert_eq!(list.done.len(), 2);
+    // Without the Access sign-in the trip route is refused like every other.
+    let (s, _) = t.phone("GET", "/trips", None, Some(&token), None, None);
+    assert_eq!(s, 401);
+    // The log has no trip contents.
+    assert!(!t.log_text().contains("Client visit"));
+}

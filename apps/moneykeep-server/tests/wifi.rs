@@ -496,3 +496,44 @@ fn at70_pairing_with_the_pin() {
     assert_eq!(d["devices"][0]["name"], "Pixel");
     assert_eq!(d["devices"][1]["via"], "cloudflare");
 }
+
+/// mileage.md M11 (server part, the Wi-Fi way in): the same trip endpoints over
+/// the Wi-Fi listener with the device token, and the desktop takes it from the
+/// loopback inbox.
+#[test]
+fn m11_trips_over_the_wifi() {
+    let w = start_wifi(false);
+    let (s, _) = w.desktop("PUT", "/pin", Some(json!({"pin": "246813"})));
+    assert_eq!(s, 200);
+    let code = w.code();
+    let (s, v) = w.pair(&code, Some("246813"));
+    assert_eq!(s, 201, "{v}");
+    let token = v["device_token"].as_str().unwrap().to_owned();
+    let today =
+        mk_capture_api::format_date(mk_capture_api::today_from_unix(Clock::default().now(), 0));
+    let trip = json!({"client_id": "8d2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4", "date": today,
+        "vehicle_id": "veh-1", "purpose_kind": "charity", "purpose": "Food pantry delivery",
+        "from_place": "Home", "to_place": "St. Mark's", "miles": "8.5"});
+    let (s, v) = w.tls("POST", "/api/v1/trips", Some(&token), Some(trip.clone()));
+    assert_eq!(s, 201, "{v}");
+    let (s, again) = w.tls("POST", "/api/v1/trips", Some(&token), Some(trip));
+    assert_eq!((s, &again["id"]), (200, &v["id"]));
+    let (s, list) = w.tls("GET", "/api/v1/trips", Some(&token), None);
+    assert_eq!(s, 200);
+    assert_eq!(list["waiting"][0]["to_place"], "St. Mark's");
+    // The desktop's acknowledgement is not on the Wi-Fi.
+    let id = v["id"].as_str().unwrap().to_owned();
+    let (s, _) = w.tls(
+        "POST",
+        &format!("/api/v1/desktop/trips/{id}/ack"),
+        Some(&w.desktop.clone()),
+        Some(json!({})),
+    );
+    assert_eq!(s, 404);
+    let (_, inbox) = w.desktop("GET", "/inbox", None);
+    assert_eq!(inbox["trips"][0]["fields"]["miles"], "8.5");
+    let (s, _) = w.desktop("POST", &format!("/trips/{id}/ack"), Some(json!({})));
+    assert_eq!(s, 200);
+    let (_, list) = w.tls("GET", "/api/v1/trips", Some(&token), None);
+    assert_eq!(list["done"][0]["status"], "taken");
+}

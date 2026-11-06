@@ -1,6 +1,7 @@
 //! The phone screens (mobile-capture.md "WASM client"): Pair, then three tabs
 //! (revision 9): Expense (a new expense: the form), Outbox and Sent, with an item
-//! opened from a list on its own screen. Everything the
+//! opened from a list on its own screen. Revision 11: tapping the selected Expense
+//! tab switches its page to Mileage (a trip form) and back. Everything the
 //! browser does (requests, IndexedDB, the file input and the canvas) sits behind
 //! [`Platform`], so these screens build and run natively too.
 
@@ -10,7 +11,7 @@ use std::rc::Rc;
 
 use mk_capture_api::{
     self as api, ExpenseFields, ExpenseList, Lists, PairResponse, ReceiptCreated, Submission,
-    SubmissionStatus, Tags, msg,
+    SubmissionStatus, Tags, TripFields, TripList, TripStatus, TripSubmission, msg,
 };
 use mk_ui::ctl::ui::{Align, Item as UiItem, Kind, Picture, Tone, Ui};
 
@@ -120,6 +121,12 @@ const HINT_KEY: &str = "install_hint_dismissed";
 const LISTS_KEY: &str = "lists";
 /// The phone's way in, remembered at pairing (`wifi` or `cloudflare`, revision 10).
 const WAY_KEY: &str = "way";
+/// The Expense tab's page last shown: `mileage` or `expense` (revision 11).
+const PAGE_KEY: &str = "page";
+/// The one-time "Tap Expense again to log mileage" tip was closed.
+const TIP_KEY: &str = "mileage_tip_seen";
+/// The last places used on trips (From and To suggestions), most recent first.
+const PLACES_KEY: &str = "places";
 const REFRESH_MS: i64 = 60_000;
 const MAX_PHOTOS: usize = api::DEFAULT_MAX_RECEIPTS_PER_EXPENSE;
 
@@ -129,6 +136,7 @@ enum Pending {
     PairInfo,
     Lists,
     Expenses,
+    Trips,
     Outbox,
     DeleteSent(String),
 }
@@ -169,9 +177,39 @@ struct Form {
     fund: String,
     photos: Vec<Photo>,
     error: Option<String>,
-    /// What the form held when it opened (fields, photo count): leaving with
+    /// What the form held when it opened ([`CaptureApp::snapshot`]): leaving with
     /// anything else asks first (revision 7).
-    baseline: Option<(ExpenseFields, usize)>,
+    baseline: Option<String>,
+    /// A trip instead of an expense (revision 11).
+    trip: Option<TripForm>,
+}
+
+/// The trip form's fields (mileage.md "Phone"); the date is the form's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TripForm {
+    saved_trip_id: String,
+    vehicle_id: String,
+    purpose_kind: String,
+    /// One way when `round_trip` is on.
+    miles: String,
+    /// "Enter odometer readings".
+    odometer: bool,
+    odo_start: String,
+    odo_end: String,
+    round_trip: bool,
+    from_place: String,
+    to_place: String,
+    purpose: String,
+    reimbursable: bool,
+}
+
+/// What a keypad sheet fills in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Amount,
+    Miles,
+    OdoStart,
+    OdoEnd,
 }
 
 /// A bottom sheet over the form (mobile-capture.md revision 7).
@@ -181,6 +219,7 @@ enum Sheet {
     Keypad {
         expr: String,
         error: Option<&'static str>,
+        target: Target,
     },
     /// The calendar on a month.
     Calendar { month: calendar::Month },
@@ -196,6 +235,16 @@ pub struct CaptureApp<P: Platform> {
     pub outbox: Outbox,
     lists: Lists,
     server: ExpenseList,
+    /// This phone's trips on the server (revision 11).
+    trips: TripList,
+    /// The Expense tab shows Mileage (remembered on the phone).
+    mileage: bool,
+    /// The Mileage page's unfinished trip while another page shows.
+    trip_draft: Option<Form>,
+    /// The vehicle and purpose kind of the last trip saved (the next starts with them).
+    last_trip: Option<(String, String)>,
+    tip_seen: bool,
+    places: Vec<String>,
     pair_code: String,
     device_name: String,
     pair_error: Option<String>,
@@ -328,6 +377,18 @@ pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
     }
 }
 
+/// [`classify`] for an outbox action: a trip that a capture server from before
+/// mileage does not know (its 404 for an unknown address, or 405) stays in the
+/// Outbox and is tried again later (mobile-capture.md revision 11).
+pub fn classify_for(a: &Action, r: &Response) -> Result<Vec<u8>, Outcome> {
+    if a.is_trip() && (r.status == 405 || (r.status == 404 && error_code(r) == "not_found")) {
+        return Err(Outcome::Retry {
+            message: msg::NO_MILEAGE.into(),
+        });
+    }
+    classify(r)
+}
+
 impl<P: Platform> CaptureApp<P> {
     pub fn new(p: P) -> Self {
         Self {
@@ -337,6 +398,12 @@ impl<P: Platform> CaptureApp<P> {
             outbox: Outbox::default(),
             lists: Lists::default(),
             server: ExpenseList::default(),
+            trips: TripList::default(),
+            mileage: false,
+            trip_draft: None,
+            last_trip: None,
+            tip_seen: false,
+            places: Vec::new(),
             pair_code: String::new(),
             device_name: String::new(),
             pair_error: None,
@@ -391,10 +458,14 @@ impl<P: Platform> CaptureApp<P> {
             return;
         }
         if !self.pending.iter().any(|(_, w)| *w == Pending::Lists) {
-            self.api("GET", "/lists", None, None, Pending::Lists);
+            // Revision 11: ask for the mileage lists too (an older server ignores it).
+            self.api("GET", "/lists?mileage=1", None, None, Pending::Lists);
         }
         if !self.pending.iter().any(|(_, w)| *w == Pending::Expenses) {
             self.api("GET", "/expenses", None, None, Pending::Expenses);
+        }
+        if !self.pending.iter().any(|(_, w)| *w == Pending::Trips) {
+            self.api("GET", "/trips", None, None, Pending::Trips);
         }
     }
 
@@ -417,6 +488,12 @@ impl<P: Platform> CaptureApp<P> {
                         self.hint_dismissed = true;
                     } else if k == WAY_KEY {
                         self.wifi = v == api::VIA_WIFI;
+                    } else if k == PAGE_KEY {
+                        self.mileage = v == "mileage";
+                    } else if k == TIP_KEY {
+                        self.tip_seen = true;
+                    } else if k == PLACES_KEY {
+                        self.places = serde_json::from_str(v).unwrap_or_default();
                     }
                 }
                 if self.token.is_none() {
@@ -542,6 +619,28 @@ impl<P: Platform> CaptureApp<P> {
                     Pending::Outbox,
                 )
             }
+            Action::SubmitTrip { body, .. } => {
+                let b = serde_json::to_vec(body).unwrap_or_default();
+                self.api(
+                    "POST",
+                    "/trips",
+                    Some(b),
+                    Some("application/json"),
+                    Pending::Outbox,
+                )
+            }
+            Action::PatchTrip {
+                server_id, body, ..
+            } => {
+                let b = serde_json::to_vec(body).unwrap_or_default();
+                self.api(
+                    "PATCH",
+                    &format!("/trips/{server_id}"),
+                    Some(b),
+                    Some("application/json"),
+                    Pending::Outbox,
+                )
+            }
         }
     }
 
@@ -624,6 +723,16 @@ impl<P: Platform> CaptureApp<P> {
                     self.note_failure(&r);
                 }
             }
+            Pending::Trips => {
+                // An older server has no trips (404): nothing to show.
+                if r.status == 200 && !is_access_login(&r) {
+                    if let Ok(l) = serde_json::from_slice::<TripList>(&r.body) {
+                        self.trips = l;
+                    }
+                } else if r.status != 404 {
+                    self.note_failure(&r);
+                }
+            }
             Pending::DeleteSent(id) => {
                 if r.status == 200 {
                     let store = self.p.storage();
@@ -635,7 +744,7 @@ impl<P: Platform> CaptureApp<P> {
             }
             Pending::Outbox => {
                 let Some(a) = self.action.take() else { return };
-                let outcome = match classify(&r) {
+                let outcome = match classify_for(&a, &r) {
                     Ok(body) => match &a {
                         Action::Upload { .. } => serde_json::from_slice::<ReceiptCreated>(&body)
                             .map(|c| Outcome::Uploaded {
@@ -646,6 +755,13 @@ impl<P: Platform> CaptureApp<P> {
                             }),
                         Action::Submit { .. } | Action::Patch { .. } => {
                             serde_json::from_slice::<Submission>(&body)
+                                .map(|s| Outcome::Submitted { server_id: s.id })
+                                .unwrap_or(Outcome::Retry {
+                                    message: "The answer was not understood.".into(),
+                                })
+                        }
+                        Action::SubmitTrip { .. } | Action::PatchTrip { .. } => {
+                            serde_json::from_slice::<TripSubmission>(&body)
                                 .map(|s| Outcome::Submitted { server_id: s.id })
                                 .unwrap_or(Outcome::Retry {
                                     message: "The answer was not understood.".into(),
@@ -730,8 +846,9 @@ impl<P: Platform> CaptureApp<P> {
         // The form shown, or the Expense tab's kept one (a tab was switched while
         // the picker was open).
         let form = match (&mut self.form, &mut self.draft) {
-            (Some(f), _) | (None, Some(f)) => f,
-            (None, None) => return,
+            (Some(f), _) if f.trip.is_none() => f,
+            (_, Some(f)) => f,
+            _ => return,
         };
         if form.photos.len() >= MAX_PHOTOS {
             form.error = Some(format!("An expense can have at most {MAX_PHOTOS} photos."));
@@ -751,9 +868,11 @@ impl<P: Platform> CaptureApp<P> {
     /// Show `f` (an outbox item or a sent expense) for changes; leaving it with
     /// changes asks first, and it returns to the tab it was opened from.
     fn open_form(&mut self, mut f: Form) {
-        f.baseline = Some((Self::fields_of(&f), f.photos.len()));
-        if self.screen == Screen::Expense {
-            self.draft = self.form.take();
+        f.baseline = Some(Self::snapshot(&f));
+        if self.screen == Screen::Expense
+            && let Some(cur) = self.form.take()
+        {
+            self.park(cur);
         }
         if matches!(self.screen, Screen::Outbox | Screen::Sent) {
             self.edit_from = self.screen;
@@ -766,7 +885,67 @@ impl<P: Platform> CaptureApp<P> {
 
     /// Whether the form differs from what it held when it opened.
     fn form_changed(f: &Form) -> bool {
-        f.baseline.as_ref() != Some(&(Self::fields_of(f), f.photos.len()))
+        f.baseline.as_ref() != Some(&Self::snapshot(f))
+    }
+
+    /// What a form holds, for telling whether it changed.
+    fn snapshot(f: &Form) -> String {
+        match &f.trip {
+            Some(t) => format!("trip|{}|{t:?}", f.date),
+            None => format!("{:?}|{}", Self::fields_of(f), f.photos.len()),
+        }
+    }
+
+    /// Keep the Expense tab's unfinished form (an expense or a trip) while another
+    /// page or tab shows.
+    fn park(&mut self, f: Form) {
+        if f.trip.is_some() {
+            self.trip_draft = Some(f);
+        } else {
+            self.draft = Some(f);
+        }
+    }
+
+    /// The kept form of a page, or a new one when it was left untouched.
+    fn unpark(&mut self, trip: bool) -> Form {
+        let kept = if trip {
+            self.trip_draft.take()
+        } else {
+            self.draft.take()
+        };
+        match kept.filter(Self::form_changed) {
+            Some(f) => f,
+            None if trip => self.fresh_trip(),
+            None => self.fresh_form(),
+        }
+    }
+
+    /// The Expense tab shows Mileage (the book has the mileage module on).
+    fn showing_mileage(&self) -> bool {
+        self.mileage && self.lists.mileage_enabled
+    }
+
+    /// Tapping the selected Expense tab: Expense ⇄ Mileage (revision 11). The
+    /// unfinished form of each page is kept; the choice is remembered.
+    fn toggle_page(&mut self) {
+        if let Some(f) = self.form.take() {
+            self.park(f);
+        }
+        self.mileage = !self.showing_mileage();
+        let word = if self.mileage { "mileage" } else { "expense" };
+        self.p.storage().put(PAGE_KEY, word);
+        self.close_tip();
+        self.sheet = None;
+        self.clear_ask = false;
+        let f = self.unpark(self.mileage);
+        self.form = Some(f);
+    }
+
+    fn close_tip(&mut self) {
+        if !self.tip_seen {
+            self.tip_seen = true;
+            self.p.storage().put(TIP_KEY, "1");
+        }
     }
 
     /// The top bar's back arrow (only on an opened item): asks first when it has
@@ -792,7 +971,36 @@ impl<P: Platform> CaptureApp<P> {
     /// A new expense with today's date (its baseline set, so changes show).
     fn fresh_form(&mut self) -> Form {
         let mut f = self.new_form();
-        f.baseline = Some((Self::fields_of(&f), 0));
+        f.baseline = Some(Self::snapshot(&f));
+        f
+    }
+
+    /// A new trip with today's date, the last trip's vehicle and purpose kind (or
+    /// the only vehicle, and the book's default purpose).
+    fn fresh_trip(&mut self) -> Form {
+        let mut f = self.new_form();
+        let (vehicle, kind) = self.last_trip.clone().unwrap_or_default();
+        let vehicles = &self.lists.vehicles;
+        let vehicle_id = if vehicles.iter().any(|v| v.id == vehicle) {
+            vehicle
+        } else if let [only] = vehicles.as_slice() {
+            only.id.clone()
+        } else {
+            String::new()
+        };
+        let purpose_kind = if api::is_trip_kind(&kind) {
+            kind
+        } else if api::is_trip_kind(&self.lists.default_purpose) {
+            self.lists.default_purpose.clone()
+        } else {
+            "business".to_owned()
+        };
+        f.trip = Some(TripForm {
+            vehicle_id,
+            purpose_kind,
+            ..TripForm::default()
+        });
+        f.baseline = Some(Self::snapshot(&f));
         f
     }
 
@@ -804,7 +1012,11 @@ impl<P: Platform> CaptureApp<P> {
             return;
         }
         match self.screen {
-            Screen::Expense => self.draft = self.form.take(),
+            Screen::Expense => {
+                if let Some(f) = self.form.take() {
+                    self.park(f);
+                }
+            }
             Screen::Edit => self.form = None,
             _ => {}
         }
@@ -813,8 +1025,7 @@ impl<P: Platform> CaptureApp<P> {
         self.clear_ask = false;
         self.screen = tab;
         if tab == Screen::Expense {
-            let kept = self.draft.take().filter(Self::form_changed);
-            let f = kept.unwrap_or_else(|| self.fresh_form());
+            let f = self.unpark(self.showing_mileage());
             self.form = Some(f);
         }
     }
@@ -828,6 +1039,15 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn form_from_item(i: &Item) -> Form {
+        if let Some(t) = &i.trip {
+            return Form {
+                client_id: i.client_id.clone(),
+                server_id: i.server_id.clone(),
+                date: t.date.clone(),
+                trip: Some(trip_form_from(t)),
+                ..Form::default()
+            };
+        }
         let f = &i.fields;
         let s = |v: &Option<String>| v.clone().unwrap_or_default();
         Form {
@@ -845,6 +1065,23 @@ impl<P: Platform> CaptureApp<P> {
             photos: i.photos.clone(),
             error: None,
             baseline: None,
+            trip: None,
+        }
+    }
+
+    /// A trip on the server opened for changes (`server`: it is still waiting), or
+    /// a refused one to send again as a new trip.
+    fn form_from_trip(&mut self, sub: &TripSubmission, fields: &TripFields, server: bool) -> Form {
+        Form {
+            client_id: if server {
+                sub.client_id.clone()
+            } else {
+                crate::outbox::uuid_from(self.p.random16())
+            },
+            server_id: server.then(|| sub.id.clone()),
+            date: fields.date.clone(),
+            trip: Some(trip_form_from(fields)),
+            ..Form::default()
         }
     }
 
@@ -879,6 +1116,7 @@ impl<P: Platform> CaptureApp<P> {
                 .collect(),
             error: None,
             baseline: None,
+            trip: None,
         }
     }
 
@@ -898,11 +1136,89 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
+    /// Remember a trip's places for the From and To suggestions (the last 20).
+    fn remember_places(&mut self, t: &TripForm) {
+        for p in [&t.to_place, &t.from_place] {
+            let p = p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            self.places.retain(|x| !x.eq_ignore_ascii_case(p));
+            self.places.insert(0, p.to_owned());
+        }
+        self.places.truncate(api::PLACES_KEPT);
+        if let Ok(json) = serde_json::to_string(&self.places) {
+            self.p.storage().put(PLACES_KEY, &json);
+        }
+    }
+
+    /// Save the trip form to the outbox (revision 11).
+    fn save_trip(&mut self, mut f: Form, t: TripForm, send: bool) {
+        let trip = trip_fields_of(&f, &t, self.lists.reimbursable_enabled);
+        if send {
+            let today = api::parse_date(&self.p.today()).unwrap_or(0);
+            let mut problems: Vec<String> = Vec::new();
+            if !self.lists.vehicles.is_empty() && trip.vehicle_id.is_empty() {
+                problems.push("Choose a vehicle.".into());
+            }
+            if let Err(errors) = api::validate_trip(&trip, today) {
+                problems.extend(errors.into_iter().map(|e| e.message));
+            }
+            if !problems.is_empty() {
+                f.error = Some(problems.join(" "));
+                self.form = Some(f);
+                return;
+            }
+        }
+        self.remember_places(&t);
+        self.last_trip = Some((t.vehicle_id.clone(), t.purpose_kind.clone()));
+        let item = Item {
+            client_id: f.client_id.clone(),
+            fields: ExpenseFields::default(),
+            trip: Some(trip),
+            photos: Vec::new(),
+            state: if send { State::Queued } else { State::Draft },
+            server_id: f.server_id,
+            attempts: 0,
+            next_try_ms: 0,
+            last_error: None,
+            created_ms: self.p.now_ms(),
+        };
+        let store = self.p.storage();
+        self.outbox.put(item, store);
+        self.after_save(send, true);
+    }
+
+    /// After saving: an opened item returns to its tab; the Expense tab starts a
+    /// new form of the same kind and confirms (revision 9).
+    fn after_save(&mut self, send: bool, trip: bool) {
+        self.sheet = None;
+        self.discard = false;
+        if self.screen == Screen::Edit {
+            self.close_edit();
+        } else if self.token.is_none() {
+            self.screen = Screen::Pair;
+        } else {
+            let f = if trip {
+                self.fresh_trip()
+            } else {
+                self.fresh_form()
+            };
+            self.form = Some(f);
+            let word = if send { "Sent" } else { "Saved for later" };
+            self.notice = Some((word, self.p.now_ms() + NOTICE_MS));
+        }
+    }
+
     /// Save the form to the outbox (`send`: queued; else a draft).
     fn save_form(&mut self, send: bool) {
         let Some(mut f) = self.form.take() else {
             return;
         };
+        if let Some(t) = f.trip.clone() {
+            self.save_trip(f, t, send);
+            return;
+        }
         let fields = Self::fields_of(&f);
         if send {
             let today = api::parse_date(&self.p.today()).unwrap_or(0);
@@ -929,6 +1245,7 @@ impl<P: Platform> CaptureApp<P> {
         let item = Item {
             client_id: f.client_id.clone(),
             fields,
+            trip: None,
             photos: f.photos,
             state: if send { State::Queued } else { State::Draft },
             server_id: f.server_id,
@@ -939,18 +1256,7 @@ impl<P: Platform> CaptureApp<P> {
         };
         let store = self.p.storage();
         self.outbox.put(item, store);
-        self.sheet = None;
-        self.discard = false;
-        if self.screen == Screen::Edit {
-            self.close_edit();
-        } else if self.token.is_none() {
-            self.screen = Screen::Pair;
-        } else {
-            // The Expense tab starts a new expense and confirms (revision 9).
-            self.form = Some(self.fresh_form());
-            let word = if send { "Sent" } else { "Saved for later" };
-            self.notice = Some((word, self.p.now_ms() + NOTICE_MS));
-        }
+        self.after_save(send, false);
     }
 
     /// A photo's thumbnail as a picture (cached by `key`).
@@ -1035,22 +1341,33 @@ impl<P: Platform> CaptureApp<P> {
             return;
         }
         let waiting = self.outbox.items.len();
+        // Revision 11: the Expense tab names the page it shows, and tapping it
+        // while selected switches the page.
+        let (page, page_icon, other) = if self.showing_mileage() {
+            ("Mileage", "sym-car", "Expense")
+        } else {
+            ("Expense", "receipt-pencil", "Mileage")
+        };
         let tabs = [
-            (Screen::Expense, "Expense", "receipt-pencil", 0),
-            (Screen::Outbox, "Outbox", "outbox", waiting),
-            (Screen::Sent, "Sent", "sent", 0),
+            (Screen::Expense, "Expense", page, page_icon, 0),
+            (Screen::Outbox, "Outbox", "Outbox", "outbox", waiting),
+            (Screen::Sent, "Sent", "Sent", "sent", 0),
         ];
+        let toggles = self.lists.mileage_enabled;
         let mut chosen = None;
         ui.tab_bar(|ui| {
-            for (screen, text, icon, count) in tabs {
+            for (screen, key, text, icon, count) in tabs {
                 let mut name = text.to_owned();
                 if count > 0 {
                     name.push_str(&format!(", {count} waiting"));
                 }
                 if screen == self.screen {
                     name.push_str(", selected");
+                    if screen == Screen::Expense && toggles {
+                        name.push_str(&format!(", tap again for {other}"));
+                    }
                 }
-                ui.next().id(format!("tab:{text}"));
+                ui.next().id(format!("tab:{key}"));
                 let item = UiItem {
                     kind: Kind::BottomTab,
                     text: text.to_owned(),
@@ -1065,8 +1382,12 @@ impl<P: Platform> CaptureApp<P> {
                 }
             }
         });
-        if let Some(tab) = chosen {
-            self.go_tab(tab);
+        match chosen {
+            Some(Screen::Expense) if self.screen == Screen::Expense && toggles => {
+                self.toggle_page();
+            }
+            Some(tab) => self.go_tab(tab),
+            None => {}
         }
     }
 
@@ -1077,9 +1398,12 @@ impl<P: Platform> CaptureApp<P> {
         }
         let mut keep = ui.dialog_closed("clear");
         let mut clear = false;
-        ui.dialog("clear", "Clear this expense?", 360, |ui| {
+        let what = self.form_word();
+        ui.dialog("clear", &format!("Clear this {what}?"), 360, |ui| {
             ui.close_label("Keep");
-            ui.label("What you entered is removed and a new expense starts.");
+            ui.label(format!(
+                "What you entered is removed and a new {what} starts."
+            ));
             ui.actions(|ui| {
                 if ui.button("Clear").clicked() {
                     clear = true;
@@ -1093,10 +1417,24 @@ impl<P: Platform> CaptureApp<P> {
             self.clear_ask = false;
             self.sheet = None;
             if self.screen == Screen::Expense {
-                self.form = Some(self.fresh_form());
+                let f = if what == "trip" {
+                    self.fresh_trip()
+                } else {
+                    self.fresh_form()
+                };
+                self.form = Some(f);
             }
         } else if keep {
             self.clear_ask = false;
+        }
+    }
+
+    /// "trip" or "expense": what the form shown holds.
+    fn form_word(&self) -> &'static str {
+        if self.form.as_ref().is_some_and(|f| f.trip.is_some()) {
+            "trip"
+        } else {
+            "expense"
         }
     }
 
@@ -1121,10 +1459,16 @@ impl<P: Platform> CaptureApp<P> {
     /// The top bar (revision 7): the back arrow on screens other than Home, the
     /// screen title, the status light and the menu.
     fn top_bar(&mut self, ui: &mut Ui) {
+        let trip = self.form_word() == "trip";
         let title = match self.screen {
             Screen::Edit if self.form.as_ref().is_some_and(|f| f.server_id.is_some()) => {
-                "Change expense"
+                if trip {
+                    "Change trip"
+                } else {
+                    "Change expense"
+                }
             }
+            Screen::Edit | Screen::Expense if trip => "Mileage",
             Screen::Edit | Screen::Expense => "Expense",
             Screen::Outbox => "Outbox",
             Screen::Sent => "Sent",
@@ -1207,7 +1551,8 @@ impl<P: Platform> CaptureApp<P> {
         }
         let mut keep = ui.dialog_closed("discard");
         let mut discard = false;
-        ui.dialog("discard", "Discard this expense?", 360, |ui| {
+        let what = self.form_word();
+        ui.dialog("discard", &format!("Discard this {what}?"), 360, |ui| {
             ui.close_label("Keep editing");
             ui.label("What you entered is not saved.");
             ui.actions(|ui| {
@@ -1465,7 +1810,10 @@ impl<P: Platform> CaptureApp<P> {
             ui.scope(i.client_id.clone(), |ui| {
                 ui.card("", |ui| {
                     ui.bold();
-                    ui.label(summary(&i.fields, i.photos.len()));
+                    ui.label(match &i.trip {
+                        Some(t) => t.summary(),
+                        None => summary(&i.fields, i.photos.len()),
+                    });
                     ui.label(status);
                     ui.row(|ui| {
                         if ui.button("Edit").clicked() {
@@ -1490,7 +1838,14 @@ impl<P: Platform> CaptureApp<P> {
     fn sent_screen(&mut self, ui: &mut Ui) {
         let waiting = self.server.waiting.clone();
         let collected = self.server.collected.clone();
-        if waiting.is_empty() && collected.is_empty() {
+        let trips: Vec<TripSubmission> = self
+            .trips
+            .waiting
+            .iter()
+            .chain(self.trips.done.iter())
+            .cloned()
+            .collect();
+        if waiting.is_empty() && collected.is_empty() && trips.is_empty() {
             ui.secondary("Nothing sent yet.");
         }
         let mut edit_sub: Option<Submission> = None;
@@ -1529,18 +1884,70 @@ impl<P: Platform> CaptureApp<P> {
                 });
             });
         }
+        // Trips (revision 11): waiting, taken with the book's amount, or refused
+        // with the reason (and sent again as a new trip).
+        let symbol = currency_symbol(&self.lists.base_currency).to_owned();
+        let mut open_trip: Option<(TripSubmission, TripFields, bool)> = None;
+        for s in &trips {
+            let local = self.outbox.sent.iter().find(|x| x.client_id == s.client_id);
+            let fields = if s.fields == TripFields::default() {
+                local.and_then(|l| l.trip.clone()).unwrap_or_default()
+            } else {
+                s.fields.clone()
+            };
+            ui.scope(format!("trip:{}", s.id), |ui| {
+                ui.card("", |ui| {
+                    ui.bold();
+                    ui.label(fields.summary());
+                    let day = s
+                        .done_at
+                        .map(|t| api::format_date(t.div_euclid(86_400)))
+                        .unwrap_or_default();
+                    match s.status {
+                        TripStatus::Waiting => {
+                            ui.label("Waiting for your computer");
+                            ui.row(|ui| {
+                                if ui.button("Edit").clicked() {
+                                    open_trip = Some((s.clone(), fields.clone(), true));
+                                }
+                                if ui.button("Delete").clicked() {
+                                    del_sub = Some(format!("trip:{}", s.id));
+                                }
+                            });
+                        }
+                        TripStatus::Taken => ui.label(match &s.amount {
+                            Some(a) => format!("Collected on {day} \u{b7} {symbol}{a}"),
+                            None => format!("Collected on {day}"),
+                        }),
+                        TripStatus::Refused => {
+                            ui.label(format!(
+                                "Not taken: {}",
+                                s.reason.clone().unwrap_or_default()
+                            ));
+                            ui.row(|ui| {
+                                if ui.button("Send again").clicked() {
+                                    open_trip = Some((s.clone(), fields.clone(), false));
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        }
+        if let Some((sub, fields, server)) = open_trip {
+            let f = self.form_from_trip(&sub, &fields, server);
+            self.open_form(f);
+        }
         if let Some(s) = edit_sub {
             let f = self.form_from_submission(&s);
             self.open_form(f);
         }
         if let Some(id) = del_sub {
-            self.api(
-                "DELETE",
-                &format!("/expenses/{id}"),
-                None,
-                None,
-                Pending::DeleteSent(id.clone()),
-            );
+            let (path, id) = match id.strip_prefix("trip:") {
+                Some(t) => (format!("/trips/{t}"), t.to_owned()),
+                None => (format!("/expenses/{id}"), id),
+            };
+            self.api("DELETE", &path, None, None, Pending::DeleteSent(id));
         }
     }
 
@@ -1555,6 +1962,10 @@ impl<P: Platform> CaptureApp<P> {
                 return;
             }
         };
+        if f.trip.is_some() {
+            self.trip_screen(ui, f);
+            return;
+        }
         let lists = self.lists.clone();
         let today = api::parse_date(&self.p.today()).unwrap_or(0);
         // 1. The Amount card: one button that opens the keypad.
@@ -1580,6 +1991,7 @@ impl<P: Platform> CaptureApp<P> {
                 self.sheet = Some(Sheet::Keypad {
                     expr: keypad::start(&f.amount),
                     error: None,
+                    target: Target::Amount,
                 });
             }
         });
@@ -1707,20 +2119,53 @@ impl<P: Platform> CaptureApp<P> {
         if let Some(n) = open_photo {
             self.sheet = Some(Sheet::Photo(n));
         }
-        // The action row: Send (wide) and Save for later, fixed above the tab bar,
-        // with the confirmation of the last one above it for a few seconds.
+        let action = self.action_row(ui, None);
+        self.sheets(ui, &mut f, today);
+        self.form = Some(f);
+        match action {
+            1 => self.save_form(true),
+            2 => self.save_form(false),
+            _ => {}
+        }
+    }
+
+    /// The action row: Send (wide) and Save for later, fixed above the tab bar,
+    /// with the confirmation of the last one above it for a few seconds, and
+    /// revision 11's one-time tip above them, and a trip's computed line (always in
+    /// sight). 1: Send, 2: Save for later.
+    fn action_row(&mut self, ui: &mut Ui, line: Option<String>) -> i32 {
         let now = self.p.now_ms();
         if self.notice.is_some_and(|(_, until)| now >= until) {
             self.notice = None;
         }
         let notice = self.notice.filter(|_| self.screen == Screen::Expense);
+        let tip = self.screen == Screen::Expense && self.lists.mileage_enabled && !self.tip_seen;
+        let mut close_tip = false;
         let mut action = 0;
         ui.footer(|ui| {
+            if tip {
+                ui.row(|ui| {
+                    ui.next().grow().icon("sym-car");
+                    if ui.button(msg::MILEAGE_TIP).clicked() {
+                        close_tip = true;
+                    }
+                    ui.tip("Close tip");
+                    if ui.icon_button("close", "Close tip", false).clicked() {
+                        close_tip = true;
+                    }
+                });
+            }
             if let Some((word, _)) = notice {
                 ui.row(|ui| {
                     ui.next().grow().align(Align::Center);
                     ui.bold();
                     ui.label(word);
+                });
+            } else if let Some(l) = line {
+                ui.row(|ui| {
+                    ui.next().grow().align(Align::Center);
+                    ui.bold();
+                    ui.label(l);
                 });
             }
             ui.row(|ui| {
@@ -1733,6 +2178,222 @@ impl<P: Platform> CaptureApp<P> {
                 }
             });
         });
+        if close_tip {
+            self.close_tip();
+        }
+        action
+    }
+
+    /// The Mileage page's form (mileage.md "Phone"): Saved trip, Date, Vehicle,
+    /// Purpose kind, the Miles card or the odometer readings, Round trip, From and
+    /// To with the last places as suggestions, Purpose, Reimbursable, and the
+    /// computed line; Send and Save for later as for expenses.
+    fn trip_screen(&mut self, ui: &mut Ui, mut f: Form) {
+        let lists = self.lists.clone();
+        let today = api::parse_date(&self.p.today()).unwrap_or(0);
+        let mut t = f.trip.clone().unwrap_or_default();
+        ui.card("", |ui| {
+            if !lists.saved_trips.is_empty() {
+                let caption = "Saved trip (optional)";
+                ui.caption(caption);
+                ui.row(|ui| {
+                    ui.next().grow();
+                    let mut options = vec!["None".to_owned()];
+                    options.extend(lists.saved_trips.iter().map(|s| s.name.clone()));
+                    let mut idx = if t.saved_trip_id.is_empty() {
+                        0
+                    } else {
+                        lists
+                            .saved_trips
+                            .iter()
+                            .position(|s| s.id == t.saved_trip_id)
+                            .map_or(usize::MAX, |i| i + 1)
+                    };
+                    if ui.combo(caption, &mut idx, &options).changed() {
+                        match idx.checked_sub(1).and_then(|i| lists.saved_trips.get(i)) {
+                            Some(st) => apply_saved(&mut t, st, &lists),
+                            None => t.saved_trip_id.clear(),
+                        }
+                    }
+                });
+            }
+            self.date_field(ui, &f, today);
+            ui.caption("Vehicle");
+            ui.row(|ui| {
+                ui.next().grow();
+                if lists.vehicles.is_empty() {
+                    ui.secondary(
+                        "No vehicles yet. Add one in MoneyKeep on your computer; this trip waits there for a vehicle.",
+                    );
+                    return;
+                }
+                let mut options = vec!["Choose a vehicle".to_owned()];
+                options.extend(lists.vehicles.iter().map(|v| v.name.clone()));
+                let mut idx = lists
+                    .vehicles
+                    .iter()
+                    .position(|v| v.id == t.vehicle_id)
+                    .map_or(0, |i| i + 1);
+                if ui.combo("Vehicle", &mut idx, &options).changed() {
+                    t.vehicle_id = idx
+                        .checked_sub(1)
+                        .and_then(|i| lists.vehicles.get(i))
+                        .map(|v| v.id.clone())
+                        .unwrap_or_default();
+                }
+            });
+            let kinds = purpose_kinds(&lists, &t.purpose_kind);
+            ui.caption("Purpose kind");
+            ui.row(|ui| {
+                ui.next().grow();
+                let options: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
+                let mut idx = kinds
+                    .iter()
+                    .position(|k| k.0 == t.purpose_kind)
+                    .unwrap_or(usize::MAX);
+                if ui.combo("Purpose kind", &mut idx, &options).changed()
+                    && let Some(k) = kinds.get(idx)
+                {
+                    t.purpose_kind = k.0.clone();
+                }
+            });
+            // Miles typed, or the odometer's Start and End (below).
+            if ui.switch(&mut t.odometer, "Enter odometer readings").changed() && t.odometer {
+                // The round trip is already in the readings.
+                t.round_trip = false;
+            }
+        });
+        // The Miles card (opens the keypad), or the odometer readings.
+        if t.odometer {
+            ui.card("", |ui| {
+                for (caption, value, target, id) in [
+                    ("Start", t.odo_start.clone(), Target::OdoStart, "odo-start"),
+                    ("End", t.odo_end.clone(), Target::OdoEnd, "odo-end"),
+                ] {
+                    ui.caption(caption);
+                    ui.row(|ui| {
+                        ui.next().id(id);
+                        let shown = if value.is_empty() {
+                            "Enter reading".to_owned()
+                        } else {
+                            value.clone()
+                        };
+                        let b = UiItem {
+                            kind: Kind::FieldButton,
+                            text: shown.clone(),
+                            label: format!("Odometer {}, {shown}", caption.to_lowercase()),
+                            icon: "sym-calculator".to_owned(),
+                            grow: true,
+                            ..UiItem::default()
+                        };
+                        if ui.item(b, true).clicked() {
+                            self.sheet = Some(Sheet::Keypad {
+                                expr: keypad::start(&value),
+                                error: None,
+                                target,
+                            });
+                        }
+                    });
+                }
+            });
+        } else {
+            let set = !t.miles.trim().is_empty();
+            let shown = if set {
+                t.miles.clone()
+            } else {
+                "0.0".to_owned()
+            };
+            let caption = if t.round_trip {
+                "Miles, one way"
+            } else {
+                "Miles"
+            };
+            let card = UiItem {
+                kind: Kind::AmountCard,
+                text: shown.clone(),
+                desc: "mi".to_owned(),
+                placeholder: caption.to_owned(),
+                label: format!("{caption}, {shown}"),
+                tone: if set { Tone::Normal } else { Tone::Secondary },
+                grow: true,
+                ..UiItem::default()
+            };
+            ui.group(|ui| {
+                ui.next().id("miles");
+                if ui.item(card, true).clicked() {
+                    self.sheet = Some(Sheet::Keypad {
+                        expr: keypad::start(&t.miles),
+                        error: None,
+                        target: Target::Miles,
+                    });
+                }
+            });
+        }
+        ui.card("", |ui| {
+            ui.enabled(!t.odometer);
+            ui.switch(&mut t.round_trip, "Round trip");
+            if t.round_trip
+                && let Ok(one) = api::parse_tenths(&t.miles)
+                && one > 0
+            {
+                ui.secondary(format!(
+                    "One way {} mi \u{2192} {} mi",
+                    api::tenths_text(one),
+                    api::tenths_text(one.saturating_mul(2))
+                ));
+            }
+            for (caption, which) in [("From", false), ("To", true)] {
+                let text = if which {
+                    &mut t.to_place
+                } else {
+                    &mut t.from_place
+                };
+                Self::field(ui, caption, caption, "", text);
+                *text = text.chars().take(api::MAX_PLACE).collect();
+                let typed = text.trim().to_lowercase();
+                if !typed.is_empty() {
+                    let hits: Vec<String> = self
+                        .places
+                        .iter()
+                        .filter(|p| {
+                            let l = p.to_lowercase();
+                            l.starts_with(&typed) && l != typed
+                        })
+                        .take(4)
+                        .cloned()
+                        .collect();
+                    if !hits.is_empty() {
+                        ui.wrap(|ui| {
+                            for p in hits {
+                                if ui.button(p.clone()).clicked() {
+                                    *text = p;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            let personal = t.purpose_kind == "personal";
+            ui.caption(if personal {
+                "Purpose (optional)"
+            } else {
+                "Purpose"
+            });
+            ui.row(|ui| {
+                ui.next().grow();
+                ui.multiline("Purpose", &mut t.purpose);
+            });
+            t.purpose = t.purpose.chars().take(api::MAX_TRIP_PURPOSE).collect();
+            if lists.reimbursable_enabled && !personal {
+                ui.switch(&mut t.reimbursable, "Reimbursable");
+            }
+        });
+        if let Some(e) = &f.error {
+            ui.error_text(e.clone());
+        }
+        let line = trip_line(&t, &f.date, &lists);
+        let action = self.action_row(ui, Some(line));
+        f.trip = Some(t);
         self.sheets(ui, &mut f, today);
         self.form = Some(f);
         match action {
@@ -1742,10 +2403,37 @@ impl<P: Platform> CaptureApp<P> {
         }
     }
 
+    /// The Date field (a field-styled button that opens the calendar).
+    fn date_field(&mut self, ui: &mut Ui, f: &Form, today: i64) {
+        let day = api::parse_date(&f.date);
+        let date_text = day.map_or_else(|| f.date.clone(), calendar::long_form);
+        ui.caption("Date");
+        ui.row(|ui| {
+            ui.next().id("date");
+            let b = UiItem {
+                kind: Kind::FieldButton,
+                text: date_text.clone(),
+                label: format!("Date, {date_text}"),
+                icon: "sym-calendar".to_owned(),
+                grow: true,
+                ..UiItem::default()
+            };
+            if ui.item(b, true).clicked() {
+                self.sheet = Some(Sheet::Calendar {
+                    month: calendar::month_of(day.unwrap_or(today)),
+                });
+            }
+        });
+    }
+
     /// The open sheet over the form: the keypad, the calendar or a photo.
     fn sheets(&mut self, ui: &mut Ui, f: &mut Form, today: i64) {
         match self.sheet.clone() {
-            Some(Sheet::Keypad { expr, error }) => self.keypad_sheet(ui, f, expr, error),
+            Some(Sheet::Keypad {
+                expr,
+                error,
+                target,
+            }) => self.keypad_sheet(ui, f, expr, error, target),
             Some(Sheet::Calendar { month }) => self.calendar_sheet(ui, f, month, today),
             Some(Sheet::Photo(n)) => {
                 let closed = ui.dialog_closed("photo");
@@ -1782,6 +2470,7 @@ impl<P: Platform> CaptureApp<P> {
         f: &mut Form,
         mut expr: String,
         mut error: Option<&'static str>,
+        target: Target,
     ) {
         let closed = ui.dialog_closed("keypad");
         let mut done = false;
@@ -1789,13 +2478,26 @@ impl<P: Platform> CaptureApp<P> {
         let mut added: Option<i64> = None;
         ui.sheet("keypad", "", false, |ui| {
             ui.close_label("Close keypad");
+            let what = match target {
+                Target::Amount => "",
+                Target::Miles => "Miles",
+                Target::OdoStart => "Odometer start",
+                Target::OdoEnd => "Odometer end",
+            };
+            if !what.is_empty() {
+                ui.caption(what);
+            }
             ui.row(|ui| {
                 ui.next().grow().align(Align::Right);
                 ui.big_heading(keypad::show(&expr));
             });
             ui.row(|ui| {
                 ui.next().grow().align(Align::Right);
-                ui.secondary(keypad::result_line(&expr));
+                ui.secondary(if target == Target::Amount {
+                    keypad::result_line(&expr)
+                } else {
+                    keypad::result_line_tenths(&expr)
+                });
             });
             if let Some(e) = error {
                 ui.row(|ui| {
@@ -1803,15 +2505,18 @@ impl<P: Platform> CaptureApp<P> {
                     ui.error_text(e);
                 });
             }
-            ui.grid("", 4, 48, |ui| {
-                ui.row(|ui| {
-                    for n in [5, 10, 20, 50] {
-                        if key(ui, &format!("+{n}"), &format!("Add {n}"), "", "") {
-                            added = Some(n);
+            // The quick-add row (not for odometer readings).
+            if matches!(target, Target::Amount | Target::Miles) {
+                ui.grid("", 4, 48, |ui| {
+                    ui.row(|ui| {
+                        for n in [5, 10, 20, 50] {
+                            if key(ui, &format!("+{n}"), &format!("Add {n}"), "", "") {
+                                added = Some(n);
+                            }
                         }
-                    }
+                    });
                 });
-            });
+            }
             ui.grid("", 4, 56, |ui| {
                 use keypad::Key as K;
                 let rows: [[KeySpec; 4]; 4] = [
@@ -1877,23 +2582,40 @@ impl<P: Platform> CaptureApp<P> {
             // Closed without Done: the amount stays as it was.
             self.sheet = None;
         } else if done {
-            self.keypad_done(f, &expr);
+            self.keypad_done(f, &expr, target);
         } else {
-            self.sheet = Some(Sheet::Keypad { expr, error });
+            self.sheet = Some(Sheet::Keypad {
+                expr,
+                error,
+                target,
+            });
         }
     }
 
-    /// Done: the amount, or the refusal shown in the sheet (which stays open).
-    fn keypad_done(&mut self, f: &mut Form, expr: &str) {
-        match keypad::done(expr) {
+    /// Done: the amount (or the miles, or a reading), or the refusal shown in the
+    /// sheet (which stays open).
+    fn keypad_done(&mut self, f: &mut Form, expr: &str, target: Target) {
+        let result = match target {
+            Target::Amount => keypad::done(expr),
+            Target::Miles => keypad::done_tenths(expr, false),
+            Target::OdoStart | Target::OdoEnd => keypad::done_tenths(expr, true),
+        };
+        match result {
             Ok(v) => {
-                f.amount = v;
+                match (target, f.trip.as_mut()) {
+                    (Target::Amount, _) => f.amount = v,
+                    (Target::Miles, Some(t)) => t.miles = v,
+                    (Target::OdoStart, Some(t)) => t.odo_start = v,
+                    (Target::OdoEnd, Some(t)) => t.odo_end = v,
+                    _ => {}
+                }
                 self.sheet = None;
             }
             Err(e) => {
                 self.sheet = Some(Sheet::Keypad {
                     expr: expr.to_owned(),
                     error: Some(e),
+                    target,
                 });
             }
         }
@@ -2007,14 +2729,14 @@ impl<P: Platform> CaptureApp<P> {
             return false;
         }
         match self.sheet.clone() {
-            Some(Sheet::Keypad { expr, .. }) => {
+            Some(Sheet::Keypad { expr, target, .. }) => {
                 if name == "escape" {
                     self.sheet = None;
                     return true;
                 }
                 if name == "enter" {
                     if let Some(mut f) = self.form.take() {
-                        self.keypad_done(&mut f, &expr);
+                        self.keypad_done(&mut f, &expr, target);
                         self.form = Some(f);
                     }
                     return true;
@@ -2024,6 +2746,7 @@ impl<P: Platform> CaptureApp<P> {
                         self.sheet = Some(Sheet::Keypad {
                             expr: keypad::press(&expr, k),
                             error: None,
+                            target,
                         });
                         true
                     }
@@ -2115,6 +2838,140 @@ impl<P: Platform + 'static> mk_views::phone::PageApp for CaptureApp<P> {
     fn screen_key(&self) -> String {
         format!("{:?}", self.screen)
     }
+}
+
+/// The trip form from a trip's fields.
+fn trip_form_from(t: &TripFields) -> TripForm {
+    let odometer = t.odometer_start.is_some() && t.odometer_end.is_some();
+    TripForm {
+        saved_trip_id: t.saved_trip_id.clone().unwrap_or_default(),
+        vehicle_id: t.vehicle_id.clone(),
+        purpose_kind: t.purpose_kind.clone(),
+        miles: if odometer {
+            String::new()
+        } else {
+            t.miles.clone()
+        },
+        odometer,
+        odo_start: t.odometer_start.clone().unwrap_or_default(),
+        odo_end: t.odometer_end.clone().unwrap_or_default(),
+        round_trip: t.round_trip,
+        from_place: t.from_place.clone(),
+        to_place: t.to_place.clone(),
+        purpose: t.purpose.clone(),
+        reimbursable: t.reimbursable,
+    }
+}
+
+/// The miles of the whole trip in tenths, when known: end − start, or the miles
+/// (twice for a round trip).
+fn trip_tenths(t: &TripForm) -> Option<u64> {
+    if t.odometer {
+        let s = api::parse_tenths(&t.odo_start).ok()?;
+        let e = api::parse_tenths(&t.odo_end).ok()?;
+        return e.checked_sub(s).filter(|d| *d > 0);
+    }
+    let m = api::parse_tenths(&t.miles).ok()?;
+    Some(if t.round_trip { m.saturating_mul(2) } else { m })
+}
+
+/// The trip as sent (`reimbursable_on`: the book's expenses module is on).
+fn trip_fields_of(f: &Form, t: &TripForm, reimbursable_on: bool) -> TripFields {
+    let reading = |v: &str| (t.odometer && !v.trim().is_empty()).then(|| v.trim().to_owned());
+    TripFields {
+        date: f.date.trim().to_owned(),
+        vehicle_id: t.vehicle_id.clone(),
+        purpose_kind: t.purpose_kind.clone(),
+        purpose: t.purpose.trim().to_owned(),
+        from_place: t.from_place.trim().to_owned(),
+        to_place: t.to_place.trim().to_owned(),
+        miles: if t.odometer {
+            trip_tenths(t).map(api::tenths_text).unwrap_or_default()
+        } else {
+            t.miles.trim().to_owned()
+        },
+        odometer_start: reading(&t.odo_start),
+        odometer_end: reading(&t.odo_end),
+        round_trip: t.round_trip && !t.odometer,
+        reimbursable: t.reimbursable && reimbursable_on && t.purpose_kind != "personal",
+        saved_trip_id: opt(&t.saved_trip_id),
+    }
+}
+
+/// The computed line: "24.8 mi × 72.5¢ = $17.98" (the phone's copy of the book's
+/// rate table; the book recomputes when it takes the trip).
+fn trip_line(t: &TripForm, date: &str, lists: &Lists) -> String {
+    let total = trip_tenths(t).unwrap_or(0);
+    let miles = api::tenths_text(total);
+    if t.purpose_kind == "personal" {
+        return format!("{miles} mi \u{b7} personal, no rate");
+    }
+    match api::rate_for(&lists.mileage_rates, &t.purpose_kind, date) {
+        Some(c) => format!(
+            "{miles} mi \u{d7} {}\u{a2} = {}{}",
+            api::cents_text(c),
+            currency_symbol(&lists.base_currency),
+            api::money_text(api::trip_value_cents(total, c))
+        ),
+        None => format!("{miles} mi \u{b7} no standard rate for this date"),
+    }
+}
+
+/// A saved trip fills the form: route, one-way miles, round trip, purpose kind,
+/// purpose and vehicle (when it is one of the active ones).
+fn apply_saved(t: &mut TripForm, s: &api::ListSavedTrip, lists: &Lists) {
+    t.saved_trip_id.clone_from(&s.id);
+    t.from_place = s.from_place.clone().unwrap_or_default();
+    t.to_place = s.to_place.clone().unwrap_or_default();
+    t.miles.clone_from(&s.miles);
+    t.round_trip = s.round_trip;
+    t.odometer = false;
+    if api::is_trip_kind(&s.purpose_kind) {
+        t.purpose_kind.clone_from(&s.purpose_kind);
+    }
+    t.purpose = s.purpose.clone().unwrap_or_default();
+    if let Some(v) = s
+        .vehicle
+        .as_ref()
+        .filter(|v| lists.vehicles.iter().any(|x| &x.id == *v))
+    {
+        t.vehicle_id.clone_from(v);
+    }
+}
+
+/// The purpose kinds offered (kind, label): the book's, else Business, Medical,
+/// Charity and Personal; the trip's own kind stays offered.
+fn purpose_kinds(lists: &Lists, current: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = lists
+        .purpose_kinds
+        .iter()
+        .filter(|k| api::is_trip_kind(&k.kind))
+        .map(|k| {
+            let label = if k.label.is_empty() {
+                capitalised(&k.kind)
+            } else {
+                k.label.clone()
+            };
+            (k.kind.clone(), label)
+        })
+        .collect();
+    if v.is_empty() {
+        v = ["business", "medical", "charity", "personal"]
+            .iter()
+            .map(|k| ((*k).to_owned(), capitalised(k)))
+            .collect();
+    }
+    if api::is_trip_kind(current) && !v.iter().any(|k| k.0 == current) {
+        v.push((current.to_owned(), capitalised(current)));
+    }
+    v
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// "2026-10-23 · Office Depot · 45.20 · 1 photo".
@@ -2681,7 +3538,7 @@ mod tests {
             .sent
             .iter()
             .rev()
-            .find(|(_, r)| r.path == "/api/v1/lists")
+            .find(|(_, r)| r.path.starts_with("/api/v1/lists"))
             .map(|(id, _)| *id)
             .unwrap()
     }
@@ -3628,6 +4485,347 @@ mod tests {
             "on the Pair screen"
         );
         assert!(h.query_by_label("Pair").is_some());
+    }
+
+    /// Lists with mileage (revision 11): one active vehicle, a saved trip, rates.
+    const MILEAGE_LISTS: &str = r#"{"base_currency": "USD", "mileage_enabled": true,
+        "reimbursable_enabled": true, "default_purpose": "business",
+        "purpose_kinds": [{"kind": "business", "label": "Business"},
+            {"kind": "medical", "label": "Medical"}, {"kind": "charity", "label": "Charity"},
+            {"kind": "personal", "label": "Personal"}],
+        "vehicles": [{"id": "veh-1", "name": "2019 Honda CR-V"},
+            {"id": "veh-2", "name": "Church van"}],
+        "saved_trips": [{"id": "s1", "name": "Office to client", "from_place": "Office",
+            "to_place": "Client", "miles": "12.4", "round_trip": true,
+            "purpose_kind": "business", "purpose": "Client visit", "vehicle": "veh-2"}],
+        "mileage_rates": [{"kind": "business", "from": "2026-01-01", "cents": "72.5"},
+            {"kind": "charity", "from": "2026-01-01", "cents": "14"}]}"#;
+
+    fn mileage_app(online: bool) -> CaptureApp<Fake> {
+        let mut app = CaptureApp::new(Fake {
+            online,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("lists".to_owned(), MILEAGE_LISTS.to_owned()),
+            ]),
+            ..Fake::default()
+        });
+        app.tick();
+        app
+    }
+
+    fn trip_of(h: &Phone) -> TripForm {
+        h.view().with_app(|a| {
+            a.form
+                .as_ref()
+                .and_then(|f| f.trip.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// mileage.md M10: on the Expense tab, tapping Expense shows the Mileage form
+    /// (title, tab label and icon change; the one-time tip); tapping again returns
+    /// with the unfinished expense kept, and the unfinished trip is kept too; the
+    /// choice is remembered on the phone.
+    #[test]
+    fn m10_expense_tab_toggles_mileage() {
+        let mut h = Phone::new(mileage_app(false), 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::MILEAGE_TIP).is_some(), "the tip");
+        h.get_by_label("Merchant").set_text("Corner Grocery");
+        h.run_steps(2);
+        let tab = h
+            .get_by_label("Expense, selected, tap again for Mileage")
+            .aid();
+        assert!(tab.starts_with("tab|"), "{tab}");
+        h.get_by_label("Expense, selected, tap again for Mileage")
+            .click();
+        h.run_steps(3);
+        // The Mileage page: title, tab name, the form.
+        assert!(
+            h.query_by_label("Mileage, selected, tap again for Expense")
+                .is_some()
+        );
+        assert!(
+            h.query_all_by_label("Mileage")
+                .any(|n| n.aid().starts_with("heading|")),
+            "the title"
+        );
+        assert!(h.query_by_label("Miles, 0.0").is_some());
+        assert!(h.query_by_label("Merchant").is_none());
+        assert!(h.query_by_label(msg::MILEAGE_TIP).is_none(), "tip closed");
+        assert_eq!(
+            h.view()
+                .with_app(|a| a.p.store.0.get("page").cloned())
+                .as_deref(),
+            Some("mileage")
+        );
+        assert!(
+            h.view()
+                .with_app(|a| a.p.store.0.contains_key("mileage_tip_seen"))
+        );
+        // The vehicle is not preselected with two active vehicles; the kind is the
+        // book's default.
+        let t = trip_of(&h);
+        assert_eq!(
+            (t.vehicle_id.as_str(), t.purpose_kind.as_str()),
+            ("", "business")
+        );
+        h.get_by_label("From").set_text("Office");
+        h.run_steps(2);
+        // Another tab and back: still the Mileage page, with the trip kept.
+        h.get_by_label("Outbox").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Mileage").is_some(),
+            "the tab's name follows the page"
+        );
+        h.get_by_label("Mileage").click();
+        h.run_steps(3);
+        assert_eq!(trip_of(&h).from_place, "Office");
+        // Back to Expense: the unfinished expense is there.
+        h.get_by_label("Mileage, selected, tap again for Expense")
+            .click();
+        h.run_steps(3);
+        h.view().with_app(|a| {
+            let f = a.form.as_ref().unwrap();
+            assert!(f.trip.is_none());
+            assert_eq!(f.merchant, "Corner Grocery");
+        });
+        assert!(
+            h.query_all_by_label("Expense")
+                .any(|n| n.aid().starts_with("heading|"))
+        );
+        // The choice is remembered: a restart opens on the page last shown.
+        let mut app = mileage_app(false);
+        app.p.loaded = Some(vec![
+            ("token".to_owned(), "t".repeat(43)),
+            ("lists".to_owned(), MILEAGE_LISTS.to_owned()),
+            ("page".to_owned(), "mileage".to_owned()),
+            ("mileage_tip_seen".to_owned(), "1".to_owned()),
+        ]);
+        app.screen = Screen::Loading;
+        app.tick();
+        assert!(app.form.as_ref().unwrap().trip.is_some());
+        // Without mileage in the book the tab does not toggle.
+        let mut h = Phone::new(paired_app(false), 390.0, 844.0);
+        h.run_steps(3);
+        h.get_by_label("Expense, selected").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Merchant").is_some());
+        assert!(h.query_by_label(msg::MILEAGE_TIP).is_none());
+    }
+
+    /// M13 (phone part) and M2: choosing the saved trip fills the route, miles,
+    /// round trip, purpose and vehicle; the computed line; the odometer switch
+    /// shows Start and End and turns Round trip off.
+    #[test]
+    fn m13_saved_trip_fills_the_form() {
+        let mut app = mileage_app(false);
+        app.toggle_page();
+        // Tall enough to show the whole form at once.
+        let mut h = Phone::new(app, 390.0, 1400.0);
+        h.run_steps(3);
+        // The saved trip chosen in its picker.
+        h.view().act("Saved trip (optional)", 5, "1");
+        h.run_steps(2);
+        let t = trip_of(&h);
+        assert_eq!(
+            (
+                t.from_place.as_str(),
+                t.to_place.as_str(),
+                t.miles.as_str(),
+                t.round_trip,
+                t.purpose.as_str(),
+                t.vehicle_id.as_str()
+            ),
+            ("Office", "Client", "12.4", true, "Client visit", "veh-2")
+        );
+        assert!(h.query_by_label("Miles, one way, 12.4").is_some());
+        assert!(
+            h.query_by_label("24.8 mi \u{d7} 72.5\u{a2} = $17.98")
+                .is_some(),
+            "the computed line: {:?}",
+            h.nodes()
+                .iter()
+                .map(|n| n.label.clone())
+                .filter(|l| l.contains("mi"))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            h.query_by_label("One way 12.4 mi \u{2192} 24.8 mi")
+                .is_some()
+        );
+        // The saved-trip picker is real and lists it.
+        assert!(h.query_by_label("Saved trip (optional)").is_some());
+        // Odometer readings: Start and End with the keypad, round trip off.
+        h.get_by_label("Enter odometer readings").click();
+        h.run_steps(3);
+        assert!(!trip_of(&h).round_trip);
+        h.get_by_label("Odometer start, Enter reading").click();
+        h.run_steps(3);
+        tap(&mut h, "4 5 2 1 0 . 3 Done");
+        h.get_by_label("Odometer end, Enter reading").click();
+        h.run_steps(3);
+        tap(&mut h, "4 5 2 3 6 Done");
+        let t = trip_of(&h);
+        assert_eq!(
+            (t.odo_start.as_str(), t.odo_end.as_str()),
+            ("45210.3", "45236.0")
+        );
+        // M3: 25.7 mi, the round trip disabled.
+        assert!(
+            h.query_by_label("25.7 mi \u{d7} 72.5\u{a2} = $18.63")
+                .is_some()
+        );
+        assert!(!h.get_by_label("Round trip").enabled());
+    }
+
+    /// M11 (phone part): a trip saved for later appears in the Outbox as "Mileage ·
+    /// 24.8 mi · Office → Client"; Send posts it to `/trips` with its client_id;
+    /// after Send the form resets with today's date, the same vehicle and purpose
+    /// kind; the places are remembered; an older server keeps it in the Outbox.
+    #[test]
+    fn m11_trips_go_through_the_outbox() {
+        let mut app = mileage_app(true);
+        app.toggle_page();
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        h.view().with_app(|a| {
+            let f = a.form.as_mut().unwrap();
+            let t = f.trip.as_mut().unwrap();
+            t.vehicle_id = "veh-1".into();
+            t.purpose_kind = "charity".into();
+            t.miles = "12.4".into();
+            t.from_place = "Office".into();
+            t.to_place = "Client".into();
+            t.purpose = "Food pantry delivery".into();
+        });
+        h.run_steps(2);
+        // Save for later: in the Outbox.
+        h.get_by_label("Save for later").click();
+        h.run_steps(2);
+        let t = trip_of(&h);
+        assert_eq!(
+            (
+                t.vehicle_id.as_str(),
+                t.purpose_kind.as_str(),
+                t.from_place.as_str()
+            ),
+            ("veh-1", "charity", ""),
+            "a new trip with the same vehicle and kind"
+        );
+        h.get_by_label("Outbox, 1 waiting").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Mileage \u{b7} 12.4 mi \u{b7} Office \u{2192} Client")
+                .is_some()
+        );
+        // Edit it: the trip form; Send from there.
+        h.get_by_label("Edit").click();
+        h.run_steps(3);
+        assert!(
+            h.query_all_by_label("Mileage")
+                .any(|n| n.aid().starts_with("heading|"))
+        );
+        h.view()
+            .with_app(|a| a.form.as_mut().unwrap().trip.as_mut().unwrap().round_trip = true);
+        h.run_steps(1);
+        h.get_by_label("Send").click();
+        h.run_steps(3);
+        let (id, req) = h.view().with_app(|a| {
+            a.p.sent
+                .iter()
+                .rev()
+                .find(|(_, r)| r.path == "/api/v1/trips" && r.method == "POST")
+                .cloned()
+                .unwrap()
+        });
+        let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["miles"], "12.4");
+        assert_eq!(body["round_trip"], true);
+        assert_eq!(body["vehicle_id"], "veh-1");
+        assert_eq!(body["purpose_kind"], "charity");
+        assert_eq!(body["date"], "2026-10-23");
+        let cid = body["client_id"].as_str().unwrap().to_owned();
+        assert!(api::is_uuid(&cid));
+        // An older server does not know /trips: the trip stays in the Outbox.
+        h.view().with_app(|a| {
+            reply(
+                a,
+                id,
+                404,
+                r#"{"error":{"code":"not_found","message":"No such address."}}"#,
+            );
+            a.tick();
+            assert_eq!(a.outbox.items.len(), 1);
+            assert_eq!(a.outbox.items[0].state, State::Queued);
+            assert_eq!(
+                a.outbox.items[0].last_error.as_deref(),
+                Some(msg::NO_MILEAGE)
+            );
+            // Sent again later with the same client_id; this time it is stored.
+            a.outbox.retry_now();
+            a.tick();
+            let (id, req) =
+                a.p.sent
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| r.path == "/api/v1/trips")
+                    .cloned()
+                    .unwrap();
+            let again: serde_json::Value =
+                serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+            assert_eq!(again["client_id"], cid.as_str());
+            reply(
+                a,
+                id,
+                201,
+                &serde_json::json!({"id": "0123456789abcdef0123456789abcdef", "client_id": cid,
+                    "status": "waiting", "created_at": 1, "date": "2026-10-23",
+                    "purpose_kind": "charity", "miles": "12.4", "round_trip": true,
+                    "from_place": "Office", "to_place": "Client"})
+                .to_string(),
+            );
+            a.tick();
+            assert!(a.outbox.items.is_empty());
+            assert_eq!(a.places, ["Office", "Client"], "the places are remembered");
+            assert!(a.p.store.0.get("places").unwrap().contains("Client"));
+        });
+        // The Sent list shows it taken with the book's amount.
+        h.view().with_app(|a| {
+            a.trips = serde_json::from_value(serde_json::json!({"waiting": [], "done": [
+                {"id": "0123456789abcdef0123456789abcdef", "client_id": cid, "status": "taken",
+                 "created_at": 1, "done_at": 1_793_000_000, "amount": "3.47",
+                 "date": "2026-10-23", "purpose_kind": "charity", "miles": "12.4",
+                 "round_trip": true, "from_place": "Office", "to_place": "Client"}]}))
+            .unwrap();
+            a.go_tab(Screen::Sent);
+        });
+        h.run_steps(3);
+        assert!(
+            h.query_by_label(
+                "Mileage \u{b7} 24.8 mi \u{b7} Office \u{2192} Client \u{2192} Office"
+            )
+            .is_some()
+        );
+        assert!(h.query_all_by_label_contains("$3.47").next().is_some());
+        // Validation before queueing: a trip without miles is not sent.
+        h.view().with_app(|a| {
+            a.go_tab(Screen::Expense);
+            let f = a.form.as_mut().unwrap();
+            f.trip.as_mut().unwrap().to_place = "Somewhere".into();
+            a.save_form(true);
+            assert!(
+                a.form
+                    .as_ref()
+                    .unwrap()
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("Enter the miles.")
+            );
+        });
     }
 
     #[test]

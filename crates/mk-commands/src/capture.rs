@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use mk_capture_api::{self as api, Inbox, InboxItem, Lists, TagLists};
+use mk_capture_api::{self as api, Inbox, InboxItem, Lists, TagLists, TripInboxItem};
 use mk_core::{AccountSubtype, AccountType};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,10 @@ const MAX_JSON_ANSWER: usize = 4 * 1024 * 1024;
 const MAX_RECEIPT_ANSWER: usize = 12 * 1024 * 1024;
 
 const NOT_SET_UP: &str = "Phone capture is not set up: enter the server address and desktop token in Settings > Phone capture.";
+
+/// Why a trip from the phone is refused: the book's mileage module is off
+/// (mobile-capture.md revision 11). The phone shows it on the trip's Sent row.
+const TRIPS_OFF: &str = "Mileage is turned off in this book. Turn it on in MoneyKeep (Settings > Features), then send the trip again.";
 
 /// Commands that make requests.
 pub(crate) fn is_network(name: &str) -> bool {
@@ -544,10 +548,88 @@ pub(crate) fn lists_doc(ctx: &Ctx<'_>) -> CommandResult<Lists> {
         merchants: crate::expenses::recent_merchants(ctx, api::MAX_RECENT_MERCHANTS)?,
         tags,
         published_at: None,
+        ..Lists::default()
     };
     l.categories.truncate(api::MAX_LIST_ITEMS);
     l.paid_with.truncate(api::MAX_LIST_ITEMS);
+    add_mileage_lists(ctx, &mut l)?;
     Ok(l)
+}
+
+/// The mileage parts of the lists (mobile-capture.md revision 11): active vehicles,
+/// saved trips, purpose kinds, the rate table, whether trips can be reimbursable
+/// and the default purpose. Nothing when the module is off, so the document stays
+/// as an older server knows it.
+fn add_mileage_lists(ctx: &Ctx<'_>, l: &mut Lists) -> CommandResult<()> {
+    if !is_module_enabled(ctx.tx, crate::mileage::MODULE)? {
+        return Ok(());
+    }
+    let v = crate::mileage::phone_lists(ctx)?;
+    let text = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(str::to_owned);
+    let arr = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    l.mileage_enabled = v.get("mileage_enabled").and_then(Value::as_bool) == Some(true);
+    l.reimbursable_enabled = v.get("reimbursable_enabled").and_then(Value::as_bool) == Some(true);
+    l.default_purpose = text(&v, "default_purpose").unwrap_or_default();
+    l.purpose_kinds = arr("purpose_kinds")
+        .iter()
+        .map(|k| api::PurposeKind {
+            kind: text(k, "kind").unwrap_or_default(),
+            label: text(k, "label").unwrap_or_default(),
+        })
+        .collect();
+    l.vehicles = arr("vehicles")
+        .iter()
+        .map(|x| api::ListVehicle {
+            id: text(x, "id").unwrap_or_default(),
+            name: text(x, "name").unwrap_or_default(),
+        })
+        .collect();
+    l.saved_trips = arr("saved_trips")
+        .iter()
+        .map(|x| api::ListSavedTrip {
+            id: text(x, "id").unwrap_or_default(),
+            name: text(x, "name").unwrap_or_default(),
+            from_place: text(x, "from_place"),
+            to_place: text(x, "to_place"),
+            miles: text(x, "miles").unwrap_or_default(),
+            round_trip: x.get("round_trip").and_then(Value::as_bool) == Some(true),
+            purpose_kind: text(x, "purpose_kind").unwrap_or_default(),
+            purpose: text(x, "purpose"),
+            vehicle: text(x, "vehicle"),
+        })
+        .collect();
+    l.mileage_rates = arr("mileage_rates")
+        .iter()
+        .map(|x| api::ListRate {
+            kind: text(x, "kind").unwrap_or_default(),
+            from: text(x, "from").unwrap_or_default(),
+            cents: text(x, "cents").unwrap_or_default(),
+        })
+        .collect();
+    l.vehicles.truncate(api::MAX_LIST_ITEMS);
+    l.saved_trips.truncate(api::MAX_SAVED_TRIPS);
+    l.mileage_rates.truncate(api::MAX_LIST_ITEMS);
+    Ok(())
+}
+
+/// The `PUT /lists` body, and the same without the mileage parts for a server
+/// from before mileage, which refuses fields it does not know (400).
+fn lists_bodies(l: &Lists) -> CommandResult<(Vec<u8>, Option<Vec<u8>>)> {
+    let full = serde_json::to_vec(l).map_err(|e| CommandError::Integrity(e.to_string()))?;
+    let plain = if l.has_mileage() {
+        Some(
+            serde_json::to_vec(&l.without_mileage())
+                .map_err(|e| CommandError::Integrity(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    Ok((full, plain))
 }
 
 fn lists_hash(l: &Lists) -> String {
@@ -566,6 +648,9 @@ pub(crate) enum Op {
     Revoke,
     Publish {
         hash: String,
+        /// The lists without mileage, sent again when the server refuses the
+        /// full document (a server from before revision 11).
+        fallback: Option<(Endpoint, Vec<u8>)>,
     },
     Inbox {
         ep: Endpoint,
@@ -573,12 +658,14 @@ pub(crate) enum Op {
     Receipts {
         ep: Endpoint,
         items: Vec<InboxItem>,
+        trips: Vec<TripInboxItem>,
         already: Vec<String>,
         mismatch: bool,
     },
     Ack {
         result: Value,
         acks: usize,
+        fallback: Option<(Endpoint, Vec<u8>)>,
     },
 }
 
@@ -793,11 +880,14 @@ impl Registry {
                         json!({"published": false, "unchanged": true, "hash": hash}),
                     ));
                 }
-                let body = serde_json::to_vec(&lists)
-                    .map_err(|e| CommandError::Integrity(e.to_string()))?;
+                let (body, plain) = lists_bodies(&lists)?;
+                let req = ep.req(HttpMethod::Put, "/lists", Some(body), 64 * 1024);
                 job(
-                    Op::Publish { hash },
-                    vec![ep.req(HttpMethod::Put, "/lists", Some(body), 64 * 1024)],
+                    Op::Publish {
+                        hash,
+                        fallback: plain.map(|p| (ep, p)),
+                    },
+                    vec![req],
                 )
             }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
@@ -841,7 +931,21 @@ impl Registry {
                 answer(first, &[200])?;
                 Ok(NetStep::Done(json!({"revoked": true})))
             }
-            Op::Publish { hash } => {
+            Op::Publish { hash, fallback } => {
+                if let (Some((ep, plain)), Some(Ok(resp))) = (fallback, first)
+                    && resp.status == 400
+                {
+                    // An older server: the lists without mileage.
+                    let req = ep.req(HttpMethod::Put, "/lists", Some(plain), 64 * 1024);
+                    return Ok(NetStep::Fetch(NetJob::many(
+                        NetOp::Capture(Op::Publish {
+                            hash,
+                            fallback: None,
+                        }),
+                        vec![req],
+                        c.fetcher.clone(),
+                    )));
+                }
                 answer(first, &[200])?;
                 Ok(NetStep::Done(json!({"published": true, "hash": hash})))
             }
@@ -863,6 +967,7 @@ impl Registry {
                     .lists_book_id
                     .as_deref()
                     .is_some_and(|b| !b.is_empty() && b != book_id);
+                let trips = inbox.trips;
                 let (already, items): (Vec<InboxItem>, Vec<InboxItem>) =
                     inbox.items.into_iter().partition(|i| done.contains(&i.id));
                 let already: Vec<String> = already.into_iter().map(|i| i.id).collect();
@@ -882,6 +987,7 @@ impl Registry {
                 let op = Op::Receipts {
                     ep,
                     items,
+                    trips,
                     already,
                     mismatch,
                 };
@@ -897,6 +1003,7 @@ impl Registry {
             Op::Receipts {
                 ep,
                 items,
+                trips,
                 already,
                 mismatch,
             } => {
@@ -919,16 +1026,17 @@ impl Registry {
                     .filter(|i| !failed.contains(&i.id))
                     .collect();
                 let today = mk_store::today_utc()?;
-                let mut result = if ready.is_empty() {
+                let mut result = if ready.is_empty() && trips.is_empty() {
                     json!({"expenses": 0, "ready": 0, "drafts": 0, "inbox_receipts": 0,
-                           "notes": [], "collected": []})
+                           "trips": 0, "trip_drafts": 0, "trips_refused": 0,
+                           "notes": [], "collected": [], "trip_acks": []})
                 } else {
                     let spec = self
                         .spec("capture.collect")
                         .ok_or_else(|| CommandError::UnknownCommand("capture.collect".into()))?;
-                    let audit = json!({"submissions": ready.len()});
+                    let audit = json!({"submissions": ready.len(), "trips": trips.len()});
                     self.execute(store, actor, spec, audit, None, &|ctx, _| {
-                        apply_collect(ctx, &ready, &bytes, today)
+                        apply_collect(ctx, &ready, &trips, &bytes, today)
                     })?
                 };
                 let lists = self.capture_read(store, actor, lists_doc)?;
@@ -954,9 +1062,32 @@ impl Registry {
                         )
                     })
                     .collect();
-                if let Ok(body) = serde_json::to_vec(&lists) {
-                    reqs.push(ep.req(HttpMethod::Put, "/lists", Some(body), 64 * 1024));
+                // Trips: taken (with the book's amount) or refused (with why).
+                let trip_acks: Vec<Value> = result
+                    .get_mut("trip_acks")
+                    .map(Value::take)
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default();
+                for a in &trip_acks {
+                    let Some(id) = a.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !api::is_receipt_id(id) {
+                        continue;
+                    }
+                    let body = api::TripAck {
+                        refused: a.get("refused").and_then(Value::as_str).map(str::to_owned),
+                        amount: a.get("amount").and_then(Value::as_str).map(str::to_owned),
+                    };
+                    reqs.push(ep.req(
+                        HttpMethod::Post,
+                        &format!("/trips/{id}/ack"),
+                        serde_json::to_vec(&body).ok(),
+                        64 * 1024,
+                    ));
                 }
+                let (full, plain) = lists_bodies(&lists)?;
+                reqs.push(ep.req(HttpMethod::Put, "/lists", Some(full), 64 * 1024));
                 if let Some(o) = result.as_object_mut() {
                     o.insert("failed".into(), json!(failed.len()));
                     o.insert("other_book".into(), json!(mismatch));
@@ -968,21 +1099,47 @@ impl Registry {
                     }
                     o.insert("lists_hash".into(), json!(lists_hash(&lists)));
                 }
-                let n = acks.len();
+                let n = reqs.len().saturating_sub(1);
                 Ok(NetStep::Fetch(NetJob::many(
-                    NetOp::Capture(Op::Ack { result, acks: n }),
+                    NetOp::Capture(Op::Ack {
+                        result,
+                        acks: n,
+                        fallback: plain.map(|p| (ep, p)),
+                    }),
                     reqs,
                     c.fetcher.clone(),
                 )))
             }
-            Op::Ack { mut result, acks } => {
+            Op::Ack {
+                mut result,
+                acks,
+                fallback,
+            } => {
                 let ok = |r: &Result<HttpResponse, FetchError>| matches!(r, Ok(resp) if resp.status == 200);
                 let acked = responses.iter().take(acks).filter(|r| ok(r)).count();
                 let published = responses.get(acks).is_some_and(ok);
+                let refused_lists =
+                    matches!(responses.get(acks), Some(Ok(resp)) if resp.status == 400);
                 if let Some(o) = result.as_object_mut() {
-                    o.insert("acknowledged".into(), json!(acked));
-                    o.insert("ack_failed".into(), json!(acks - acked.min(acks)));
+                    // A second round (the lists again) keeps the first counts.
+                    if acks > 0 || !o.contains_key("acknowledged") {
+                        o.insert("acknowledged".into(), json!(acked));
+                        o.insert("ack_failed".into(), json!(acks - acked.min(acks)));
+                    }
                     o.insert("lists_published".into(), json!(published));
+                }
+                if let Some((ep, plain)) = fallback.filter(|_| refused_lists) {
+                    // A server from before mileage: the lists without mileage.
+                    let req = ep.req(HttpMethod::Put, "/lists", Some(plain), 64 * 1024);
+                    return Ok(NetStep::Fetch(NetJob::many(
+                        NetOp::Capture(Op::Ack {
+                            result,
+                            acks: 0,
+                            fallback: None,
+                        }),
+                        vec![req],
+                        c.fetcher.clone(),
+                    )));
                 }
                 Ok(NetStep::Done(result))
             }
@@ -994,6 +1151,7 @@ impl Registry {
 fn apply_collect(
     ctx: &Ctx<'_>,
     items: &[InboxItem],
+    trips: &[TripInboxItem],
     bytes: &BTreeMap<String, Vec<u8>>,
     today: mk_core::Date,
 ) -> CommandResult<Value> {
@@ -1032,6 +1190,46 @@ fn apply_collect(
         done.push(item.id.clone());
         collected.push(item.id.clone());
     }
+    // Trips (mobile-capture.md revision 11): each becomes a trip with source phone
+    // (a resend of its client id makes nothing new); with the module off it is
+    // refused with the reason.
+    let (mut trip_n, mut trip_drafts, mut trips_refused) = (0usize, 0usize, 0usize);
+    let mut trip_acks: Vec<Value> = Vec::new();
+    let mileage_on = is_module_enabled(ctx.tx, crate::mileage::MODULE)?;
+    for t in trips {
+        if !mileage_on {
+            trips_refused += 1;
+            trip_acks.push(json!({"id": t.id, "refused": TRIPS_OFF}));
+            continue;
+        }
+        let f = &t.fields;
+        let some = |s: &str| (!s.trim().is_empty()).then(|| s.to_owned());
+        let p = crate::mileage::PhoneTrip {
+            client_id: t.client_id.clone(),
+            date: some(&f.date),
+            vehicle_id: some(&f.vehicle_id),
+            purpose_kind: some(&f.purpose_kind),
+            purpose: some(&f.purpose),
+            from_place: some(&f.from_place),
+            to_place: some(&f.to_place),
+            miles: some(&f.miles),
+            odometer_start: f.odometer_start.clone(),
+            odometer_end: f.odometer_end.clone(),
+            round_trip: f.round_trip,
+            reimbursable: f.reimbursable,
+            saved_trip_id: f.saved_trip_id.clone(),
+        };
+        let r = crate::mileage::create_from_phone(ctx, &p, today)?;
+        if !r.already_taken {
+            trip_n += 1;
+            if r.status == "draft" {
+                trip_drafts += 1;
+            }
+            notes.extend(r.notes);
+        }
+        let amount = crate::mileage::load_trip(ctx, &r.id)?.amount.round_dp(2);
+        trip_acks.push(json!({"id": t.id, "amount": format!("{amount:.2}")}));
+    }
     if done.len() > COLLECTED_KEPT {
         let cut = done.len() - COLLECTED_KEPT;
         done.drain(..cut);
@@ -1039,7 +1237,7 @@ fn apply_collect(
     ctx.save_setting(MODULE, COLLECTED_KEY, Some(&json!(done)))?;
     let st = CaptureState {
         last_collect_at: Some(mk_store::now_rfc3339()?),
-        last_count: collected.len(),
+        last_count: collected.len() + trip_n,
         last_collect_error: None,
     };
     ctx.save_setting(
@@ -1049,7 +1247,8 @@ fn apply_collect(
     )?;
     Ok(json!({
         "expenses": expenses, "ready": ready, "drafts": drafts, "inbox_receipts": inbox,
-        "notes": notes, "collected": collected,
+        "trips": trip_n, "trip_drafts": trip_drafts, "trips_refused": trips_refused,
+        "notes": notes, "collected": collected, "trip_acks": trip_acks,
     }))
 }
 

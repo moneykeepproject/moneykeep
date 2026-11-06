@@ -242,6 +242,7 @@ pub fn validate_lists(l: &Lists) -> Result<Lists, String> {
         }
         Ok(out)
     };
+    let mileage = crate::mileage::clean_lists(l)?;
     Ok(Lists {
         book_id: clean_text(&l.book_id, 100, "Book id")?.unwrap_or_default(),
         book_name: clean_text(&l.book_name, MAX_NAME, "Book name")?.unwrap_or_default(),
@@ -260,6 +261,7 @@ pub fn validate_lists(l: &Lists) -> Result<Lists, String> {
             fund: list(&l.tags.fund, MAX_LIST_ITEMS, MAX_TAG, "Funds")?,
         },
         published_at: None,
+        ..mileage
     })
 }
 

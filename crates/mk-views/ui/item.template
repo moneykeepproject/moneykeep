@@ -1535,6 +1535,7 @@ export component ItemView inherits VerticalLayout {
         caption: item.placeholder;
         symbol: item.value;
         amount: item.text;
+        suffix: item.desc;
         unset: item.tone == 1;
         name: name;
         aid: "button|" + item.id;

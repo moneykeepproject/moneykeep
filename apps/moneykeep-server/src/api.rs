@@ -7,7 +7,7 @@ use std::time::Instant;
 use mk_capture_api::{
     self as api, ApiError, ExpenseList, ExpensePatch, FieldError, Inbox, Lists, NewExpense,
     PAIRING_CODE_LEN, PAIRING_MAX_WRONG, PAIRING_TTL_SECS, PairRequest, PairResponse, PairingCode,
-    ReceiptCreated, SubmissionStatus, msg,
+    ReceiptCreated, SubmissionStatus, TripAck, TripList, TripStatus, msg,
 };
 use serde::Serialize;
 
@@ -85,6 +85,12 @@ enum Route {
     PatchExpense(String),
     DeleteExpense(String),
     DeleteReceipt(String),
+    // Trips (mobile-capture.md revision 11).
+    PostTrip,
+    GetTrips,
+    PatchTrip(String),
+    DeleteTrip(String),
+    DesktopTripAck(String),
     DesktopPutLists,
     DesktopInbox,
     DesktopReceipt(String),
@@ -111,6 +117,9 @@ impl Route {
             Route::PostExpense | Route::GetExpenses => "/api/v1/expenses",
             Route::PatchExpense(_) | Route::DeleteExpense(_) => "/api/v1/expenses/{id}",
             Route::DeleteReceipt(_) => "/api/v1/receipts/{id}",
+            Route::PostTrip | Route::GetTrips => "/api/v1/trips",
+            Route::PatchTrip(_) | Route::DeleteTrip(_) => "/api/v1/trips/{id}",
+            Route::DesktopTripAck(_) => "/api/v1/desktop/trips/{id}/ack",
             Route::DesktopPutLists => "/api/v1/desktop/lists",
             Route::DesktopInbox => "/api/v1/desktop/inbox",
             Route::DesktopReceipt(_) => "/api/v1/desktop/receipts/{id}",
@@ -135,6 +144,7 @@ impl Route {
                 | Route::DesktopInbox
                 | Route::DesktopReceipt(_)
                 | Route::DesktopAck(_)
+                | Route::DesktopTripAck(_)
                 | Route::DesktopPairingCode
                 | Route::DesktopDevices
                 | Route::DesktopRevoke(_)
@@ -174,6 +184,11 @@ fn route(method: &str, path: &str) -> Route {
         ("GET", ["expenses"]) => Some(Route::GetExpenses),
         ("PATCH", ["expenses", id]) => id_ok(id).map(Route::PatchExpense),
         ("DELETE", ["expenses", id]) => id_ok(id).map(Route::DeleteExpense),
+        ("POST", ["trips"]) => Some(Route::PostTrip),
+        ("GET", ["trips"]) => Some(Route::GetTrips),
+        ("PATCH", ["trips", id]) => id_ok(id).map(Route::PatchTrip),
+        ("DELETE", ["trips", id]) => id_ok(id).map(Route::DeleteTrip),
+        ("POST", ["desktop", "trips", id, "ack"]) => id_ok(id).map(Route::DesktopTripAck),
         ("PUT", ["desktop", "lists"]) => Some(Route::DesktopPutLists),
         ("GET", ["desktop", "inbox"]) => Some(Route::DesktopInbox),
         ("GET", ["desktop", "receipts", id]) => id_ok(id).map(Route::DesktopReceipt),
@@ -595,13 +610,18 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
     let content_type = header(req, "Content-Type").unwrap_or_default();
     match r {
         Route::Pair => pair(state, &body, now, via, || fail(state)),
-        Route::Lists => get_lists(state),
+        Route::Lists => get_lists(state, wants_mileage(req.url())),
         Route::PostReceipt => post_receipt(state, &device, &content_type, &body, now),
         Route::PostExpense => post_expense(state, &device, &body, now),
         Route::GetExpenses => get_expenses(state, &device),
         Route::PatchExpense(id) => patch_expense(state, &device, id, &body, now),
         Route::DeleteExpense(id) => delete_expense(state, &device, id),
         Route::DeleteReceipt(id) => delete_receipt(state, &device, id),
+        Route::PostTrip => post_trip(state, &device, &body, now),
+        Route::GetTrips => get_trips(state, &device),
+        Route::PatchTrip(id) => patch_trip(state, &device, id, &body, now),
+        Route::DeleteTrip(id) => delete_trip(state, &device, id),
+        Route::DesktopTripAck(id) => ack_trip(state, id, &body, now),
         Route::DesktopPutLists => put_lists(state, &body, now),
         Route::DesktopInbox => inbox(state),
         Route::DesktopReceipt(id) => desktop_receipt(state, id),
@@ -714,12 +734,22 @@ fn pair(state: &State, body: &[u8], now: i64, via: Via, fail: impl Fn()) -> Repl
     }
 }
 
-fn get_lists(state: &State) -> Reply {
+/// The phone asks for the mileage lists (`?mileage=1`, revision 11); an older
+/// phone app, which refuses fields it does not know, gets the lists without them.
+fn wants_mileage(url: &str) -> bool {
+    url.split_once('?')
+        .is_some_and(|(_, q)| q.split('&').any(|p| p == "mileage=1"))
+}
+
+fn get_lists(state: &State, mileage: bool) -> Reply {
     let s = store!(state);
     match tryr!(state, s.lists()) {
         Some((_, bytes, at)) => match serde_json::from_slice::<Lists>(&bytes) {
             Ok(mut l) => {
                 l.published_at = Some(at);
+                if !mileage {
+                    l = l.without_mileage();
+                }
                 json(200, &l)
             }
             Err(e) => internal(state, &e.to_string()),
@@ -954,6 +984,124 @@ fn delete_expense(state: &State, device: &str, id: &str) -> Reply {
     json(200, &serde_json::json!({"deleted": true}))
 }
 
+// ----- trips (mobile-capture.md revision 11) -------------------------------------------
+
+/// A refused trip: 400 with the reasons (mileage.md M12).
+fn trip_refused(errors: Vec<FieldError>) -> Reply {
+    let message = errors
+        .iter()
+        .map(|e| e.message.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut e = ApiError::new("invalid", &message);
+    e.error.fields = errors;
+    json(400, &e)
+}
+
+fn no_trip() -> Reply {
+    error(404, "trip_not_found", "No such trip.")
+}
+
+fn trip_done_reply() -> Reply {
+    error(
+        409,
+        "collected",
+        "Your computer already took this trip; change it there.",
+    )
+}
+
+fn post_trip(state: &State, device: &str, body: &[u8], now: i64) -> Reply {
+    let t: api::NewTrip = match parse(body) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if !api::is_uuid(&t.client_id) {
+        return trip_refused(vec![FieldError {
+            field: "client_id".into(),
+            message: "client_id must be a UUID.".into(),
+        }]);
+    }
+    let s = store!(state);
+    if let Some(existing) = tryr!(state, s.trip_by_client_id(device, &t.client_id)) {
+        return json(200, &existing);
+    }
+    let valid = match api::validate_trip(&t.fields, today(now)) {
+        Ok(v) => v,
+        Err(errors) => return trip_refused(errors),
+    };
+    let trip = tryr!(state, s.add_trip(device, &t.client_id, &valid, now));
+    json(201, &trip)
+}
+
+fn get_trips(state: &State, device: &str) -> Reply {
+    let s = store!(state);
+    let (waiting, done) = tryr!(state, s.trips_for_device(device));
+    json(200, &TripList { waiting, done })
+}
+
+fn patch_trip(state: &State, device: &str, id: &str, body: &[u8], now: i64) -> Reply {
+    let p: api::TripPatch = match parse(body) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let s = store!(state);
+    let Some(trip) = tryr!(state, s.trip(device, id)) else {
+        return no_trip();
+    };
+    if trip.status != TripStatus::Waiting {
+        return trip_done_reply();
+    }
+    let valid = match api::validate_trip(&p.fields, today(now)) {
+        Ok(v) => v,
+        Err(errors) => return trip_refused(errors),
+    };
+    tryr!(state, s.update_trip(id, &valid));
+    match tryr!(state, s.trip(device, id)) {
+        Some(t) => json(200, &t),
+        None => no_trip(),
+    }
+}
+
+fn delete_trip(state: &State, device: &str, id: &str) -> Reply {
+    let s = store!(state);
+    let Some(trip) = tryr!(state, s.trip(device, id)) else {
+        return no_trip();
+    };
+    if trip.status != TripStatus::Waiting {
+        return trip_done_reply();
+    }
+    tryr!(state, s.delete_trip(id));
+    json(200, &serde_json::json!({"deleted": true}))
+}
+
+fn ack_trip(state: &State, id: &str, body: &[u8], now: i64) -> Reply {
+    let a: TripAck = if body.iter().all(u8::is_ascii_whitespace) {
+        TripAck::default()
+    } else {
+        match parse(body) {
+            Ok(a) => a,
+            Err(r) => return r,
+        }
+    };
+    let clean = |v: &Option<String>, max: usize| {
+        v.as_deref()
+            .and_then(|t| api::clean_text(t, max, "").ok().flatten())
+    };
+    let ack = TripAck {
+        refused: a
+            .refused
+            .as_ref()
+            .map(|_| clean(&a.refused, 300).unwrap_or_else(|| "Refused".into())),
+        amount: clean(&a.amount, 30),
+    };
+    let s = store!(state);
+    if tryr!(state, s.ack_trip(id, &ack, now)) {
+        json(200, &serde_json::json!({"taken": ack.refused.is_none()}))
+    } else {
+        error(404, "not_found", "No such trip.")
+    }
+}
+
 fn delete_receipt(state: &State, device: &str, id: &str) -> Reply {
     let s = store!(state);
     let Some(r) = tryr!(state, s.receipt(id)).filter(|r| r.device_id == device) else {
@@ -989,11 +1137,13 @@ fn put_lists(state: &State, body: &[u8], now: i64) -> Reply {
 fn inbox(state: &State) -> Reply {
     let s = store!(state);
     let items = tryr!(state, s.inbox());
+    let trips = tryr!(state, s.trip_inbox());
     let lists_book_id = tryr!(state, s.lists()).map(|(b, _, _)| b);
     json(
         200,
         &Inbox {
             items,
+            trips,
             lists_book_id,
         },
     )
@@ -1152,6 +1302,14 @@ mod tests {
         assert_eq!(route("GET", "/other"), Route::Page("/other".into()));
         assert_eq!(route("POST", "/other"), Route::NotFound);
         assert_eq!(route("GET", "/api/v1/health"), Route::Health);
+        assert_eq!(route("POST", "/api/v1/trips"), Route::PostTrip);
+        assert_eq!(
+            route("DELETE", &format!("/api/v1/trips/{id}")),
+            Route::DeleteTrip(id.into())
+        );
+        assert!(route("POST", &format!("/api/v1/desktop/trips/{id}/ack")).desktop());
+        assert!(wants_mileage("/api/v1/lists?mileage=1"));
+        assert!(!wants_mileage("/api/v1/lists"));
         assert!(route("GET", "/api/v1/desktop/status").desktop());
         assert!(!route("GET", "/api/v1/lists").service_allowed());
         assert!(route("GET", "/api/v1/desktop/inbox").desktop());

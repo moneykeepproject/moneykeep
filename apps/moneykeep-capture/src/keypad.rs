@@ -269,6 +269,47 @@ pub fn done(expr: &str) -> Result<String, &'static str> {
     }
 }
 
+/// The message when Done has no usable miles (mobile-capture.md revision 11).
+pub const MILES_MORE_THAN_ZERO: &str = "Miles must be more than 0";
+/// The message when an odometer reading is below zero or has no value.
+pub const READING_NOT_BELOW_ZERO: &str = "The reading can't be below 0";
+
+/// Rounded to 1 decimal, half away from zero.
+fn round1(v: Fixed) -> Fixed {
+    let unit = SCALE / 10;
+    div_round(v, unit).map_or(v, |q| q.saturating_mul(unit))
+}
+
+/// With exactly 1 decimal ("12.4", "25.0") — miles and odometer readings.
+pub fn tenths(v: Fixed) -> String {
+    let r = round1(v);
+    let neg = r < 0;
+    let a = r.unsigned_abs();
+    let unit = (SCALE / 10).unsigned_abs();
+    let t = a / unit;
+    format!("{}{}.{}", if neg { "-" } else { "" }, t / 10, t % 10)
+}
+
+/// What Done puts in Miles (more than 0) or an odometer reading (`reading`: 0 or
+/// more), rounded to 1 decimal, or the message (the sheet stays open).
+pub fn done_tenths(expr: &str, reading: bool) -> Result<String, &'static str> {
+    match evaluate(expr) {
+        Ok(v) if reading && round1(v) >= 0 => Ok(tenths(v)),
+        Ok(v) if !reading && round1(v) > 0 => Ok(tenths(v)),
+        _ if reading => Err(READING_NOT_BELOW_ZERO),
+        _ => Err(MILES_MORE_THAN_ZERO),
+    }
+}
+
+/// The result line for miles: "= 12.4".
+pub fn result_line_tenths(expr: &str) -> String {
+    match evaluate(expr) {
+        Ok(v) => format!("= {}", tenths(v)),
+        Err(EvalError::DivideByZero) => "Can't divide by zero".to_owned(),
+        Err(EvalError::TooLarge) => "Too large".to_owned(),
+    }
+}
+
 /// The expression as shown: "12.50 + 4.25" (× ÷ − for * / -).
 pub fn show(expr: &str) -> String {
     let mut out = String::new();
@@ -323,6 +364,23 @@ pub fn from_key_name(name: &str) -> Option<Key> {
             Key::Digit(u8::try_from(d).ok()?)
         }
     })
+}
+
+#[cfg(test)]
+mod tests_tenths {
+    use super::*;
+
+    /// Revision 11: the keypad for miles and odometer readings.
+    #[test]
+    fn miles_and_readings() {
+        assert_eq!(done_tenths("12.4", false), Ok("12.4".into()));
+        assert_eq!(done_tenths("12.45", false), Ok("12.5".into()));
+        assert_eq!(done_tenths("10/3", false), Ok("3.3".into()));
+        assert_eq!(done_tenths("0", false), Err(MILES_MORE_THAN_ZERO));
+        assert_eq!(done_tenths("0", true), Ok("0.0".into()));
+        assert_eq!(done_tenths("1-2", true), Err(READING_NOT_BELOW_ZERO));
+        assert_eq!(result_line_tenths("12.4+0.6"), "= 13.0");
+    }
 }
 
 #[cfg(test)]

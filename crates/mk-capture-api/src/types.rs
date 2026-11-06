@@ -251,6 +251,58 @@ pub struct Lists {
     /// Unix seconds; set by the server when stored.
     #[serde(default)]
     pub published_at: Option<i64>,
+    // Mileage (mobile-capture.md revision 11). Left out of the document when the
+    // book's mileage module is off, so an older server still accepts it; the
+    // server sends them only to a phone that asks (`GET /lists?mileage=1`), so an
+    // older phone app still reads its lists.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mileage_enabled: bool,
+    /// The book's expenses module is on (trips can be reimbursable).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reimbursable_enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_purpose: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purpose_kinds: Vec<crate::PurposeKind>,
+    /// Active vehicles only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vehicles: Vec<crate::ListVehicle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_trips: Vec<crate::ListSavedTrip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mileage_rates: Vec<crate::ListRate>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Lists {
+    /// Whether any mileage part is filled in.
+    pub fn has_mileage(&self) -> bool {
+        self.mileage_enabled
+            || self.reimbursable_enabled
+            || !self.default_purpose.is_empty()
+            || !self.purpose_kinds.is_empty()
+            || !self.vehicles.is_empty()
+            || !self.saved_trips.is_empty()
+            || !self.mileage_rates.is_empty()
+    }
+
+    /// The document without its mileage parts (for an older server or phone).
+    pub fn without_mileage(&self) -> Lists {
+        Lists {
+            book_id: self.book_id.clone(),
+            book_name: self.book_name.clone(),
+            base_currency: self.base_currency.clone(),
+            categories: self.categories.clone(),
+            paid_with: self.paid_with.clone(),
+            merchants: self.merchants.clone(),
+            tags: self.tags.clone(),
+            published_at: self.published_at,
+            ..Lists::default()
+        }
+    }
 }
 
 /// A stored receipt in the desktop's inbox listing.
@@ -281,6 +333,10 @@ pub struct InboxItem {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Inbox {
     pub items: Vec<InboxItem>,
+    /// Waiting trips (mobile-capture.md revision 11); a desktop from before
+    /// mileage ignores them and they keep waiting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trips: Vec<crate::TripInboxItem>,
     /// The book id of the published lists, if any.
     #[serde(default)]
     pub lists_book_id: Option<String>,

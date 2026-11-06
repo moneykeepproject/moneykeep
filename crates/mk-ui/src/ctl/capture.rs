@@ -264,7 +264,8 @@ fn collected(app: &mut App, report: bool, v: &Value) {
     }
     let e = v.at("expenses").as_u64().unwrap_or(0);
     let r = v.at("inbox_receipts").as_u64().unwrap_or(0);
-    let n = e + r;
+    let trips = v.at("trips").as_u64().unwrap_or(0);
+    let n = e + r + trips;
     if n > 0 {
         app.generation += 1;
     }
@@ -288,6 +289,15 @@ fn collected(app: &mut App, report: bool, v: &Value) {
                 plural(r)
             ),
         };
+        if trips > 0 {
+            // Trips (mobile-capture.md revision 11).
+            let line = format!("{trips} trip{} from your phone taken.", plural(trips));
+            text = if e + r == 0 {
+                line
+            } else {
+                format!("{text} {line}")
+            };
+        }
         if !warning.is_empty() {
             text.push(' ');
             text.push_str(&warning);

@@ -11,7 +11,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use mk_capture_api::{
     ACK_RETENTION_SECS, COLLECTED_SHOWN, Device, ExpenseFields, InboxItem, ReceiptMeta, Submission,
-    SubmissionStatus,
+    SubmissionStatus, TripAck, TripFields, TripInboxItem, TripStatus, TripSubmission,
 };
 use mk_core::brand;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -245,6 +245,18 @@ CREATE TABLE IF NOT EXISTS submission (
     delete_after INTEGER,
     fields BLOB,
     receipt_ids TEXT NOT NULL,
+    UNIQUE (device_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS trip (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    done_at INTEGER,
+    delete_after INTEGER,
+    fields BLOB,
+    result BLOB,
     UNIQUE (device_id, client_id)
 );
 CREATE TABLE IF NOT EXISTS lists (
@@ -1019,6 +1031,24 @@ impl Store {
             params![now],
         )
         .map_err(db_err)?;
+        // Trips (revision 11): the fields go after the same 24 hours; the result
+        // (reason, the book's amount) stays with the last 50 per phone.
+        c.execute(
+            "UPDATE trip SET fields = NULL
+             WHERE status != 'waiting' AND delete_after <= ?1 AND fields IS NOT NULL",
+            params![now],
+        )
+        .map_err(db_err)?;
+        c.execute(
+            &format!(
+                "DELETE FROM trip WHERE status != 'waiting' AND fields IS NULL AND id NOT IN
+                   (SELECT id FROM (SELECT id, ROW_NUMBER() OVER
+                      (PARTITION BY device_id ORDER BY done_at DESC) AS n
+                    FROM trip WHERE status != 'waiting') WHERE n <= {COLLECTED_SHOWN})"
+            ),
+            [],
+        )
+        .map_err(db_err)?;
         c.execute(
             "DELETE FROM receipt WHERE submission_id IS NULL AND created_at <= ?1",
             params![now - ORPHAN_SECS],
@@ -1062,7 +1092,8 @@ impl Store {
         let waiting: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM submission WHERE status = 'waiting'",
+                "SELECT (SELECT COUNT(*) FROM submission WHERE status = 'waiting')
+                      + (SELECT COUNT(*) FROM trip WHERE status = 'waiting')",
                 [],
                 |r| r.get(0),
             )
@@ -1072,5 +1103,242 @@ impl Store {
             usize::try_from(waiting).unwrap_or(0),
             self.inbox_bytes()?,
         ))
+    }
+}
+
+// ----- trips (mobile-capture.md revision 11) ---------------------------------------------
+
+/// A trip row as read: id, client id, created, status, done, fields, result.
+type TripRow = (
+    String,
+    String,
+    i64,
+    String,
+    Option<i64>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
+
+const TRIP_COLS: &str = "id, client_id, created_at, status, done_at, fields, result";
+
+fn trip_status(s: &str) -> TripStatus {
+    match s {
+        "taken" => TripStatus::Taken,
+        "refused" => TripStatus::Refused,
+        _ => TripStatus::Waiting,
+    }
+}
+
+impl Store {
+    fn row_to_trip(&self, r: TripRow) -> StoreResult<TripSubmission> {
+        let (id, client_id, created_at, status, done_at, fields, result) = r;
+        let fields: TripFields = match fields {
+            Some(b) => serde_json::from_slice(&self.open_blob(&format!("trip:{id}"), &b)?)
+                .map_err(|e| e.to_string())?,
+            None => TripFields::default(),
+        };
+        let result: TripAck = match result {
+            Some(b) => serde_json::from_slice(&self.open_blob(&format!("trip-result:{id}"), &b)?)
+                .map_err(|e| e.to_string())?,
+            None => TripAck::default(),
+        };
+        Ok(TripSubmission {
+            id,
+            client_id,
+            status: trip_status(&status),
+            created_at,
+            done_at,
+            reason: result.refused,
+            amount: result.amount,
+            fields,
+        })
+    }
+
+    fn query_trips(&self, sql: &str, p: impl rusqlite::Params) -> StoreResult<Vec<TripSubmission>> {
+        let mut st = self.conn.prepare(sql).map_err(db_err)?;
+        let rows: Vec<TripRow> = st
+            .query_map(p, |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        rows.into_iter().map(|r| self.row_to_trip(r)).collect()
+    }
+
+    /// One of this phone's trips.
+    pub fn trip(&self, device: &str, id: &str) -> StoreResult<Option<TripSubmission>> {
+        Ok(self
+            .query_trips(
+                &format!("SELECT {TRIP_COLS} FROM trip WHERE id = ?1 AND device_id = ?2"),
+                params![id, device],
+            )?
+            .pop())
+    }
+
+    /// This phone's trip with `client_id` (a resend).
+    pub fn trip_by_client_id(
+        &self,
+        device: &str,
+        client_id: &str,
+    ) -> StoreResult<Option<TripSubmission>> {
+        Ok(self
+            .query_trips(
+                &format!("SELECT {TRIP_COLS} FROM trip WHERE client_id = ?1 AND device_id = ?2"),
+                params![client_id, device],
+            )?
+            .pop())
+    }
+
+    /// Store a new trip, its fields encrypted like an expense's.
+    pub fn add_trip(
+        &self,
+        device: &str,
+        client_id: &str,
+        fields: &TripFields,
+        now: i64,
+    ) -> StoreResult<TripSubmission> {
+        let id = new_id()?;
+        let plain = serde_json::to_vec(fields).map_err(|e| e.to_string())?;
+        let blob = self.seal(&format!("trip:{id}"), &plain)?;
+        self.conn
+            .execute(
+                "INSERT INTO trip (id, device_id, client_id, created_at, status, fields)
+                 VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)",
+                params![id, device, client_id, now, blob],
+            )
+            .map_err(db_err)?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_activity', ?1)",
+                params![now.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(TripSubmission {
+            id,
+            client_id: client_id.to_owned(),
+            status: TripStatus::Waiting,
+            created_at: now,
+            done_at: None,
+            reason: None,
+            amount: None,
+            fields: fields.clone(),
+        })
+    }
+
+    /// Replace a waiting trip's fields.
+    pub fn update_trip(&self, id: &str, fields: &TripFields) -> StoreResult<()> {
+        let plain = serde_json::to_vec(fields).map_err(|e| e.to_string())?;
+        let blob = self.seal(&format!("trip:{id}"), &plain)?;
+        self.conn
+            .execute(
+                "UPDATE trip SET fields = ?2 WHERE id = ?1 AND status = 'waiting'",
+                params![id, blob],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Delete a waiting trip.
+    pub fn delete_trip(&self, id: &str) -> StoreResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM trip WHERE id = ?1 AND status = 'waiting'",
+                params![id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// A phone's waiting trips and its last ones taken or refused.
+    pub fn trips_for_device(
+        &self,
+        device: &str,
+    ) -> StoreResult<(Vec<TripSubmission>, Vec<TripSubmission>)> {
+        let waiting = self.query_trips(
+            &format!(
+                "SELECT {TRIP_COLS} FROM trip WHERE device_id = ?1 AND status = 'waiting'
+                 ORDER BY created_at"
+            ),
+            params![device],
+        )?;
+        let done = self.query_trips(
+            &format!(
+                "SELECT {TRIP_COLS} FROM trip WHERE device_id = ?1 AND status != 'waiting'
+                 ORDER BY done_at DESC LIMIT {COLLECTED_SHOWN}"
+            ),
+            params![device],
+        )?;
+        Ok((waiting, done))
+    }
+
+    /// Every waiting trip, for the desktop.
+    pub fn trip_inbox(&self) -> StoreResult<Vec<TripInboxItem>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT t.id, t.device_id, COALESCE(k.name, '') FROM trip t
+                 LEFT JOIN token k ON k.id = t.device_id
+                 WHERE t.status = 'waiting' ORDER BY t.created_at",
+            )
+            .map_err(db_err)?;
+        let rows: Vec<(String, String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for (id, device_id, device_name) in rows {
+            if let Some(t) = self.trip(&device_id, &id)? {
+                out.push(TripInboxItem {
+                    id: t.id,
+                    client_id: t.client_id,
+                    device_id,
+                    device_name,
+                    submitted_at: t.created_at,
+                    fields: t.fields,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Mark a waiting trip taken (with the book's amount) or refused (with the
+    /// reason); false when there is no such trip. Acknowledging again is harmless.
+    pub fn ack_trip(&self, id: &str, ack: &TripAck, now: i64) -> StoreResult<bool> {
+        let plain = serde_json::to_vec(ack).map_err(|e| e.to_string())?;
+        let blob = self.seal(&format!("trip-result:{id}"), &plain)?;
+        let status = if ack.refused.is_some() {
+            "refused"
+        } else {
+            "taken"
+        };
+        let n = self
+            .conn
+            .execute(
+                "UPDATE trip SET status = ?2, done_at = ?3, delete_after = ?4, result = ?5
+                 WHERE id = ?1 AND status = 'waiting'",
+                params![id, status, now, now + ACK_RETENTION_SECS, blob],
+            )
+            .map_err(db_err)?;
+        if n > 0 {
+            return Ok(true);
+        }
+        let known: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM trip WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err)?;
+        Ok(known.is_some())
     }
 }

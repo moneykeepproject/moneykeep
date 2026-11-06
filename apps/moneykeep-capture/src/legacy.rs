@@ -79,6 +79,7 @@ mod tests {
             Item {
                 client_id: "c1".into(),
                 fields: mk_capture_api::ExpenseFields::default(),
+                trip: None,
                 photos: Vec::new(),
                 state: State::Queued,
                 server_id: None,

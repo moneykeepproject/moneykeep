@@ -9,11 +9,13 @@
 //! ISO 8601 calendar dates ("2026-10-23"), so no floating-point number is ever used.
 
 mod dates;
+mod mileage;
 mod text;
 mod types;
 mod validate;
 
 pub use dates::{civil_from_days, days_from_civil, format_date, parse_date, today_from_unix};
+pub use mileage::*;
 pub use text::clean_text;
 pub use types::*;
 pub use validate::{
@@ -200,6 +202,11 @@ pub mod msg {
     pub const SEND_ON_WIFI: &str = "Will send when you are on the same Wi-Fi as your computer";
     pub const STORAGE_KEPT: &str = "Storage: kept";
     pub const STORAGE_MAY_CLEAR: &str = "Storage: may be cleared by the browser";
+    /// A capture server from before mileage (mobile-capture.md revision 11): the
+    /// trip stays in the Outbox.
+    pub const NO_MILEAGE: &str = "This server does not accept mileage yet; update the server";
+    /// The one-time tip above the tab bar (revision 11).
+    pub const MILEAGE_TIP: &str = "Tap Expense again to log mileage";
 }
 
 /// A pairing code from eight random bytes (each byte picks one of 32 characters, so

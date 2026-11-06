@@ -2336,7 +2336,6 @@ pub(crate) fn vehicle_name(ctx: &Ctx<'_>, id: Option<&str>) -> CommandResult<Str
 /// A trip submitted from the phone (mobile-capture.md revision 11), as plain fields
 /// for the capture collector to fill from its own submission type.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub(crate) struct PhoneTrip {
     pub client_id: String,
     pub date: Option<String>,
@@ -2355,7 +2354,6 @@ pub(crate) struct PhoneTrip {
 
 /// What a phone trip became.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(crate) struct PhoneTripResult {
     pub id: String,
     pub status: String,
@@ -2367,7 +2365,6 @@ pub(crate) struct PhoneTripResult {
 /// Take a trip from the phone into the book: the book's rate table wins; an unknown
 /// or inactive vehicle leaves the trip a draft with "Choose a vehicle"; anything else
 /// the book cannot use is dropped with a note, so the trip is never refused.
-#[allow(dead_code)]
 pub(crate) fn create_from_phone(
     ctx: &Ctx<'_>,
     p: &PhoneTrip,
@@ -2486,7 +2483,6 @@ pub(crate) fn create_from_phone(
 }
 
 /// The mileage lists the phone receives (mobile-capture.md revision 11).
-#[allow(dead_code)]
 pub(crate) fn phone_lists(ctx: &Ctx<'_>) -> CommandResult<Value> {
     let enabled = is_module_enabled(ctx.tx, MODULE)?;
     if !enabled {

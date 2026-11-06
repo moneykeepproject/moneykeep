@@ -2113,6 +2113,20 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
             ));
         }
     }
+    // Trips from the phone that need a choice (a vehicle, a purpose or a
+    // destination; mileage.md "Capture server and API").
+    if is_module_enabled(ctx.tx, crate::mileage::MODULE)? {
+        let phone = arr(&call(ctx, "trip.list", json!({"status": "draft"}))?)
+            .iter()
+            .filter(|t| s(t, "source") == "phone")
+            .count() as u64;
+        if phone > 0 {
+            items.push(item(
+                format!("{} from your phone", plural(phone, "trip", "trips")),
+                json!({"screen": "mileage", "tab": "trips"}),
+            ));
+        }
+    }
     let feeds = is_module_enabled(ctx.tx, "bank-feeds")?
         || is_module_enabled(ctx.tx, "payment-processing")?
         || is_module_enabled(ctx.tx, "investments")?;

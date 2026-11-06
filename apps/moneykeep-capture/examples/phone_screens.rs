@@ -112,6 +112,39 @@ fn app() -> CaptureApp<Review> {
     a
 }
 
+/// Revision 11: a paired phone whose book has mileage (two vehicles, a saved trip,
+/// the 2026 rates), on the Mileage page.
+fn mileage_app() -> CaptureApp<Review> {
+    let lists = r#"{"book_name": "Household", "base_currency": "USD",
+        "categories": ["Expenses:Groceries"], "mileage_enabled": true,
+        "reimbursable_enabled": true, "default_purpose": "business",
+        "purpose_kinds": [{"kind": "business", "label": "Business"},
+            {"kind": "medical", "label": "Medical"}, {"kind": "charity", "label": "Charity"},
+            {"kind": "personal", "label": "Personal"}],
+        "vehicles": [{"id": "v1", "name": "2019 Honda CR-V"}, {"id": "v2", "name": "Church van"}],
+        "saved_trips": [{"id": "s1", "name": "Office to client", "from_place": "Office",
+            "to_place": "Client", "miles": "12.4", "round_trip": true,
+            "purpose_kind": "business", "purpose": "Client visit", "vehicle": "v1"}],
+        "mileage_rates": [{"kind": "business", "from": "2026-01-01", "cents": "72.5"},
+            {"kind": "business", "from": "2026-07-01", "cents": "76"},
+            {"kind": "charity", "from": "2026-01-01", "cents": "14"}]}"#;
+    let mut a = CaptureApp::new(Review {
+        store: Mem::default(),
+        loaded: Some(vec![
+            ("token".into(), "review-token".into()),
+            ("lists".into(), lists.into()),
+            ("page".into(), "mileage".into()),
+            ("mileage_tip_seen".into(), "1".into()),
+            ("places".into(), r#"["Client", "Office"]"#.into()),
+        ]),
+        wifi: false,
+        next: 0,
+        answers: Vec::new(),
+    });
+    a.tick();
+    a
+}
+
 /// A phone that has not been paired yet (the Pair screen).
 fn unpaired() -> CaptureApp<Review> {
     let mut a = CaptureApp::new(Review {
@@ -237,6 +270,40 @@ fn main() {
         }
         v.show().unwrap();
         views.push((v, out.join(format!("phone10-pin-{word}.png"))));
+    }
+    // Revision 11 (mileage.md M14): the Mileage page with miles and a round trip,
+    // and with odometer readings, light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        for shot in ["mileage", "odometer"] {
+            let v = PhoneView::new(mileage_app()).unwrap();
+            v.window().set_theme_choice(theme);
+            v.window()
+                .window()
+                .set_size(slint::LogicalSize::new(390.0, 844.0));
+            v.act("Vehicle", 5, "1");
+            if shot == "mileage" {
+                v.act("miles", 0, "");
+                for k in ["1", "2", "Decimal point", "4", "Done"] {
+                    v.act(&format!("dialog:keypad/{k}"), 0, "");
+                }
+                v.act("Round trip", 0, "");
+            } else {
+                v.act("Enter odometer readings", 0, "");
+                v.act("odo-start", 0, "");
+                for k in ["4", "5", "2", "1", "0", "Decimal point", "3", "Done"] {
+                    v.act(&format!("dialog:keypad/{k}"), 0, "");
+                }
+                v.act("odo-end", 0, "");
+                for k in ["4", "5", "2", "3", "6", "Done"] {
+                    v.act(&format!("dialog:keypad/{k}"), 0, "");
+                }
+            }
+            v.act("From", 1, "Office");
+            v.act("To", 1, "Client");
+            v.act("Purpose", 1, "Quarterly review with the client");
+            v.show().unwrap();
+            views.push((v, out.join(format!("phone11-{shot}-{word}.png"))));
+        }
     }
     slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {

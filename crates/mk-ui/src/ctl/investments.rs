@@ -560,20 +560,22 @@ fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 ui.strike(voided);
                 money(ui, r.str("balance"));
             });
-            // A click opens the edit form (revision 24).
-            // Options, bonds and crypto actions have no edit form (undo or delete
-            // them in the register).
+            // A click (or Enter) opens the edit form (revision 24); options, bonds
+            // and crypto open their own form (investments-options-bonds-crypto.md
+            // revision 2).
             if resp.clicked()
                 && !r.at("action").is_null()
-                && ACTIONS.iter().any(|(k, _)| *k == r.str("action"))
                 && !voided
                 && r.at("reconciled").as_bool() != Some(true)
             {
-                edit = Some(r.str("txn").to_owned());
+                edit = Some((r.str("txn").to_owned(), r.str("action").to_owned()));
             }
         }
     });
-    if let Some(t) = edit {
+    if let Some((t, action)) = edit
+        && !super::inv_more::open_edit(app, &t, account)
+        && ACTIONS.iter().any(|(k, _)| *k == action)
+    {
         open_edit(app, &t, account);
     }
 }

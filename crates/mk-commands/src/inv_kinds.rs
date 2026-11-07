@@ -10,7 +10,9 @@
 
 use mk_core::currency::format_amount;
 use mk_core::schedule::MonthDay;
-use mk_core::{AccountId, AccountSubtype, AccountType, Date, Decimal, Transaction};
+use mk_core::{
+    AccountId, AccountSubtype, AccountType, Date, Decimal, Transaction, TransactionId, TxnStatus,
+};
 use mk_ledger::lots::{self, Disposal, Event, Outcome, Portion};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -628,12 +630,28 @@ fn money_or_zero(v: Option<Decimal>, what: &str) -> CommandResult<Decimal> {
     Ok(v)
 }
 
-/// Contracts held in a security account on a date (posted; negative when written).
-fn held(ctx: &Ctx<'_>, acc: AccountId, date: Date) -> CommandResult<Decimal> {
-    Ok(held_on(ctx, &[acc], date)?
+/// Contracts held in a security account on a date (posted; negative when written),
+/// leaving out transaction `except` (the one an edit replaces, revision 2).
+fn held(
+    ctx: &Ctx<'_>,
+    acc: AccountId,
+    date: Date,
+    except: Option<TransactionId>,
+) -> CommandResult<Decimal> {
+    let mut h = held_on(ctx, &[acc], date)?
         .get(&acc)
         .copied()
-        .unwrap_or_default())
+        .unwrap_or_default();
+    if let Some(id) = except
+        && let Some(old) = ctx.tx.transaction(id)?
+        && old.status == TxnStatus::Posted
+        && old.date <= date
+    {
+        for sp in old.splits.iter().filter(|sp| sp.account == acc) {
+            h = minus(h, sp.quantity)?;
+        }
+    }
+    Ok(h)
 }
 
 fn insufficient(what: &str, held: Decimal, date: Date) -> CommandError {
@@ -700,7 +718,7 @@ pub(crate) fn build(
             let acc = sec_acc?;
             let q = match (action, a.units.or(a.quantity)) {
                 (Action::BondRedeem, None) => {
-                    let h = held(ctx, acc, date)?;
+                    let h = held(ctx, acc, date, Some(meta.txn))?;
                     if h <= Decimal::ZERO {
                         return Err(insufficient("units", h, date));
                     }
@@ -763,7 +781,7 @@ pub(crate) fn build(
         Action::OptionExpire => {
             option_terms(s)?;
             let acc = sec_acc?;
-            let h = held(ctx, acc, date)?;
+            let h = held(ctx, acc, date, Some(meta.txn))?;
             if h.is_zero() {
                 return Err(insufficient("contracts", h, date));
             }
@@ -787,7 +805,7 @@ pub(crate) fn build(
             let o = option_terms(s)?.clone();
             let acc = sec_acc?;
             let short = action == Action::OptionAssigned;
-            let h = held(ctx, acc, date)?;
+            let h = held(ctx, acc, date, Some(meta.txn))?;
             let open = if short { neg(h) } else { h };
             if open <= Decimal::ZERO {
                 return Err(insufficient(
@@ -1496,7 +1514,7 @@ fn bond_reminders(ctx: &Ctx<'_>, a: RemindersArgs) -> CommandResult<Value> {
         None => {
             let acc = sec_account_of(&chart, broker, &s.symbol)
                 .ok_or_else(|| invalid(format!("no {} is held in this account", s.symbol)))?;
-            let h = held(ctx, acc, today)?;
+            let h = held(ctx, acc, today, None)?;
             if h <= Decimal::ZERO {
                 return Err(invalid(format!("no {} is held in this account", s.symbol)));
             }

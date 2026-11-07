@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounts::Chart;
+use crate::inv_kinds::BondTax;
 use crate::investments::{
     Action, DividendKind, INVESTMENTS, all_metas, find_security, price_text, replay,
     sec_account_of, securities, valuations,
@@ -511,7 +512,7 @@ struct IncomeArgs {
     interval: Interval,
 }
 
-const INCOME_ROWS: [(&str, &str); 10] = [
+const INCOME_ROWS: [(&str, &str); 13] = [
     ("dividends_ordinary", "Ordinary dividends"),
     ("dividends_qualified", "Qualified dividends"),
     ("dividends_tax_exempt", "Tax-exempt dividends"),
@@ -523,12 +524,32 @@ const INCOME_ROWS: [(&str, &str); 10] = [
         "cap_gain_dist_short",
         "Capital gain distributions, short-term",
     ),
+    // investments-options-bonds-crypto.md revision 2: rewards, and interest split by
+    // the bond's tax (rows shown only when non-zero).
+    ("crypto_rewards", "Crypto rewards"),
     ("interest", "Interest"),
+    ("interest_tax_exempt", "Tax-exempt interest"),
+    ("interest_treasury", "US Treasury interest"),
     ("realized_short", "Realised gains, short-term"),
     ("realized_long", "Realised gains, long-term"),
     ("fees", "Fees"),
     ("total", "Total"),
 ];
+
+/// Rows of [`INCOME_ROWS`] left out of the report when they are zero in every period.
+const INCOME_OPTIONAL: [&str; 3] = ["crypto_rewards", "interest_tax_exempt", "interest_treasury"];
+
+/// The income row of a bond's interest (by its `tax`).
+fn interest_row(
+    bond_tax: &HashMap<String, BondTax>,
+    m: &crate::investments::InvMeta,
+) -> &'static str {
+    match m.security.as_ref().and_then(|s| bond_tax.get(s)) {
+        Some(BondTax::Municipal) => "interest_tax_exempt",
+        Some(BondTax::Treasury) => "interest_treasury",
+        _ => "interest",
+    }
+}
 
 fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
     let (from, to) = resolve(ctx, &a.dates)?;
@@ -549,6 +570,10 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
         }
     };
     let metas = all_metas(ctx)?;
+    let bond_tax: HashMap<String, BondTax> = securities(ctx)?
+        .into_iter()
+        .filter_map(|s| s.bond.as_ref().map(|b| (s.id.clone(), b.tax)))
+        .collect();
     for m in metas.values() {
         if !m.account.is_some_and(|b| wanted.contains(&b)) {
             continue;
@@ -572,8 +597,16 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
                 put(key, t.date, amt);
                 put("total", t.date, amt);
             }
-            Action::Interest | Action::BondInterest => {
+            Action::Interest => {
                 put("interest", t.date, amt);
+                put("total", t.date, amt);
+            }
+            Action::BondInterest => {
+                put(interest_row(&bond_tax, m), t.date, amt);
+                put("total", t.date, amt);
+            }
+            Action::CryptoReward => {
+                put("crypto_rewards", t.date, amt);
                 put("total", t.date, amt);
             }
             // Accrued interest paid offsets the year's interest; received adds to it.
@@ -584,7 +617,7 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
                 } else {
                     acc
                 };
-                put("interest", t.date, v);
+                put(interest_row(&bond_tax, m), t.date, v);
                 put("total", t.date, v);
             }
             Action::Fee => {
@@ -618,6 +651,10 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
     }
     let rows: Vec<Value> = INCOME_ROWS
         .iter()
+        .filter(|(k, _)| {
+            !INCOME_OPTIONAL.contains(k)
+                || grid.get(k).is_some_and(|v| v.iter().any(|x| !x.is_zero()))
+        })
         .map(|(k, label)| {
             let vals = grid.get(k).cloned().unwrap_or_default();
             let mut t = Decimal::ZERO;
@@ -822,4 +859,35 @@ pub(crate) fn export(
             (data.clone(), c.out)
         }
     }))
+}
+
+/// The Tax summary's investment income section (investments-options-bonds-crypto.md
+/// revision 2): crypto rewards and interest by kind, with the investment income
+/// report's row names, each only when non-zero. `None` when the investments module is
+/// off or every row is zero.
+pub(crate) fn tax_section(ctx: &Ctx<'_>, from: Date, to: Date) -> CommandResult<Option<Value>> {
+    if !crate::investments::is_enabled(ctx)? {
+        return Ok(None);
+    }
+    let data = investment_income(ctx, crate::parse_args(json!({"from": from, "to": to}))?)?;
+    let keys = [
+        "crypto_rewards",
+        "interest",
+        "interest_tax_exempt",
+        "interest_treasury",
+    ];
+    let rows: Vec<Value> = list(at(&data, "rows"))
+        .into_iter()
+        .filter(|r| keys.contains(&s(at(r, "key")).as_str()))
+        .filter(|r| {
+            s(at(r, "total"))
+                .parse::<Decimal>()
+                .is_ok_and(|v| !v.is_zero())
+        })
+        .map(|r| json!({"key": at(&r, "key"), "label": at(&r, "label"), "amount": at(&r, "total")}))
+        .collect();
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({"title": "Investment income", "rows": rows})))
 }

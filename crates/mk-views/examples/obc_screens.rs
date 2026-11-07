@@ -2,9 +2,12 @@
 //! investments-options-bonds-crypto.md for review, light, into `obc-*.png`: the
 //! Option… form writing a put (with its preview), the expired-option dialog, the
 //! Bond… form buying with accrued interest, the Crypto… swap form and the holdings of
-//! a brokerage account with a held and a written option, a bond and a coin. Run under
-//! a display (or Xvfb) with
-//! `SLINT_BACKEND=winit-software cargo run -p mk-views --example obc_screens -- <dir>`.
+//! a brokerage account with a held and a written option, a bond and a coin; and
+//! (revision 2, `obc2-*.png`) the Edit form of a written put opened from the Activity
+//! tab and the investment income report with crypto rewards and interest by kind.
+//! Run under a display (or Xvfb) with
+//! `SLINT_BACKEND=winit-software cargo run -p mk-views --example obc_screens -- <dir> [prefix]`
+//! (only the shots whose file starts with `prefix`).
 #![allow(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -52,7 +55,7 @@ impl Backend for Local {
 }
 
 /// (file, review spec or "" for the holdings, window height).
-const SHOTS: [(&str, &str, f32); 5] = [
+const SHOTS: [(&str, &str, f32); 7] = [
     (
         "obc-option-write-put",
         "form|option|Assets:Brokerage|sell|open|XYZ 261218 P50|1|2.00|0.65|||||",
@@ -74,6 +77,12 @@ const SHOTS: [(&str, &str, f32); 5] = [
         1000.0,
     ),
     ("obc-holdings", "", 800.0),
+    ("obc2-edit-written-put", "edit-put", 1000.0),
+    (
+        "obc2-investment-income",
+        "report|investment_income|2026-01-01|2026-12-31",
+        800.0,
+    ),
 ];
 
 fn app(dir: &std::path::Path, i: usize, spec: &str) -> App {
@@ -195,6 +204,61 @@ fn app(dir: &std::path::Path, i: usize, spec: &str) -> App {
             s.invoke(c, a).unwrap();
         }
     }
+    let mut spec = spec.to_owned();
+    if spec == "edit-put" {
+        let out = s
+            .invoke(
+                "inv.option_write",
+                json!({"account": "Assets:Brokerage", "security": "XYZ 261218 P50",
+                       "date": "2026-09-01", "quantity": "1", "price": "2.00", "commission": "0.65"}),
+            )
+            .unwrap();
+        let txn = out["transaction"]["id"].as_str().unwrap().to_owned();
+        spec = format!("edit|{txn}|Assets:Brokerage");
+    }
+    if spec.starts_with("report") {
+        for (c, a) in [
+            (
+                "security.create",
+                json!({"symbol": "ACME28", "name": "Acme 5% 2028", "kind": "bond",
+                       "coupon_rate": "5", "maturity": "2028-06-01"}),
+            ),
+            (
+                "security.create",
+                json!({"symbol": "CITY30", "name": "City 3% 2030", "kind": "bond",
+                       "coupon_rate": "3", "maturity": "2030-06-01", "tax": "municipal"}),
+            ),
+            (
+                "inv.crypto_reward",
+                json!({"account": "Assets:Brokerage", "security": "ETH", "date": "2026-02-01",
+                       "quantity": "0.1", "value": "300.00"}),
+            ),
+            (
+                "inv.bond_buy",
+                json!({"account": "Assets:Brokerage", "security": "ACME28", "date": "2026-03-02",
+                       "units": "5", "price": "98.50", "accrued_interest": "42.10",
+                       "commission": "5.00"}),
+            ),
+            (
+                "inv.bond_interest",
+                json!({"account": "Assets:Brokerage", "security": "ACME28", "date": "2026-06-01",
+                       "amount": "106.25"}),
+            ),
+            (
+                "inv.bond_interest",
+                json!({"account": "Assets:Brokerage", "security": "CITY30", "date": "2026-06-01",
+                       "amount": "45.00"}),
+            ),
+            (
+                "inv.bond_interest",
+                json!({"account": "Assets:Brokerage", "security": "T27", "date": "2026-08-15",
+                       "amount": "21.25"}),
+            ),
+        ] {
+            s.invoke(c, a).unwrap();
+        }
+    }
+    let spec = spec.as_str();
     let cfg = UserConfig {
         theme: mk_ui::Theme::Light,
         ..UserConfig::default()
@@ -225,7 +289,16 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "screens".into()));
     std::fs::create_dir_all(&out).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let jobs = Rc::new(RefCell::new(SHOTS.iter().copied().enumerate()));
+    let only = std::env::args().nth(2).unwrap_or_default();
+    let jobs = Rc::new(RefCell::new(
+        SHOTS
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(move |(_, (f, _, _))| f.starts_with(only.as_str()))
+            .collect::<Vec<_>>()
+            .into_iter(),
+    ));
     let dir_path = dir.path().to_owned();
     let next: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let next2 = next.clone();

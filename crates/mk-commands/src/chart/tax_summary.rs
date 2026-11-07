@@ -271,6 +271,9 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
         "excluded": excluded,
         // mileage.md: standard-rate mileage for the period, for the preparer.
         "mileage": crate::mileage::tax_section(ctx, from, to)?,
+        // investments-options-bonds-crypto.md revision 2: crypto rewards and interest
+        // by kind, named as in the investment income report.
+        "investment_income": crate::inv_reports::tax_section(ctx, from, to)?,
     }))
 }
 
@@ -358,6 +361,19 @@ pub(crate) fn csv(data: &Value) -> String {
             String::new(),
             st(at(u, "total")),
         ]);
+    }
+    let inc = at(data, "investment_income");
+    if !inc.is_null() {
+        let title = st(at(inc, "title"));
+        for r in list(at(inc, "rows")) {
+            c.row(&[
+                title.clone(),
+                String::new(),
+                st(at(&r, "label")),
+                String::new(),
+                st(at(&r, "amount")),
+            ]);
+        }
     }
     let m = at(data, "mileage");
     if !m.is_null() {
@@ -587,6 +603,21 @@ pub(crate) fn export_pdf(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
             &[money(st(at(u, "total")))],
             true,
         );
+        d.y -= 12;
+    }
+    let inc = at(&data, "investment_income");
+    if !inc.is_null() {
+        section(&mut d, &mut wr, &st(at(inc, "title")), &["Amount"]);
+        for r in list(at(inc, "rows")) {
+            row(
+                &mut d,
+                &mut wr,
+                "",
+                &st(at(&r, "label")),
+                &[money(st(at(&r, "amount")))],
+                false,
+            );
+        }
         d.y -= 12;
     }
     let m = at(&data, "mileage");

@@ -53,6 +53,9 @@ pub(crate) struct RegisterState {
     pub scheduled_selected: Option<usize>,
     pub popup: Option<popup::Popup>,
     pub pending_select: Option<String>,
+    /// Open the selected row's split view once it is selected (an investment
+    /// transaction changed by hand, investments-options-bonds-crypto.md revision 2).
+    pub pending_splits: bool,
     pub pending_new: bool,
     vendor_gen: u64,
     vendor_on: bool,
@@ -479,7 +482,16 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     }
     if let Some(txn) = app.register.pending_select.take() {
         select_txn(app, &txn);
+        if std::mem::take(&mut app.register.pending_splits)
+            && let Some(i) = app.register.selected
+            && let Some(r) = row(app, i)
+            && r.str("txn") == txn
+        {
+            popup::open(app, i, &r, 2);
+            popup::open_split_editor(app);
+        }
     }
+    app.register.pending_splits = false;
     if std::mem::take(&mut app.register.pending_new) {
         popup::open_new(app);
     }

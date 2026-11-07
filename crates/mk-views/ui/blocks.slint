@@ -356,7 +356,9 @@ component PeriodTable inherits HorizontalLayout {
     spacing: Theme.s3;
     VerticalLayout {
         horizontal-stretch: 1;
-        min-width: 120px;
+        // The name column's width (from its longest name, capped) so names stay on
+        // one line when the periods scroll.
+        min-width: n > 0 ? max(120px, section.columns[0].width) : 120px;
         alignment: start;
         if n > 0: PeriodHead { c: section.columns[0]; }
         for r in section.rows: Rectangle {

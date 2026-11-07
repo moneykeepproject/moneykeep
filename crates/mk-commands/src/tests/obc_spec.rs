@@ -1019,3 +1019,355 @@ fn opening_holdings_take_the_new_kinds() {
     assert_eq!(put["right"], "put");
     assert_eq!(put["days_left"], 42);
 }
+
+// ----- revision 2: editing the new actions; rewards and bond interest in income -----
+
+fn txn_of(out: &Value) -> String {
+    out["transaction"]["id"].as_str().unwrap().to_owned()
+}
+
+/// OP8. Write a put (OP3), edit it: the stored arguments are those of the form (1
+/// contract at 2.00, commission 0.65); a price of 2.50 → cash +249.35; Undo restores
+/// 199.35.
+#[test]
+fn op8_edit_a_written_put() {
+    let mut b = book();
+    let sym = option(&mut b, "XYZ", "put", "50", "2026-12-18");
+    let out = act(
+        &mut b,
+        "inv.option_write",
+        json!({"security": sym, "date": "2025-02-03", "quantity": "1", "price": "2.00",
+               "commission": "0.65"}),
+    );
+    let txn = txn_of(&out);
+    let m = b.run("inv.get", json!({"txn": txn}));
+    assert_eq!(m["action"], "option_write");
+    assert_eq!(m["args"]["quantity"], "1");
+    assert_eq!(m["args"]["price"], "2.00");
+    assert_eq!(m["args"]["commission"], "0.65");
+    // The preview of the edit shows the transaction as it will be.
+    let p = b.run(
+        "inv.preview",
+        json!({"txn": txn, "action": "option_write", "account": "Assets:Brokerage",
+               "security": sym, "date": "2025-02-03", "quantity": "1", "price": "2.50",
+               "commission": "0.65"}),
+    );
+    assert!(p.to_string().contains("249.35"), "{p}");
+    assert_eq!(b.shown("Assets:Brokerage", "USD"), "50199.35");
+    let n = b.txn_count();
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_write", "account": "Assets:Brokerage",
+               "security": sym, "date": "2025-02-03", "quantity": "1", "price": "2.50",
+               "commission": "0.65"}),
+    );
+    assert_eq!(b.txn_count(), n, "replaced, not added");
+    assert_eq!(b.shown("Assets:Brokerage", "USD"), "50249.35");
+    let lots = b.run(
+        "inv.lots",
+        json!({"account": "Assets:Brokerage", "security": sym, "as_of": "2025-03-01"}),
+    );
+    assert_eq!(lots["lots"][0]["premium"], "249.35");
+    b.run("history.undo", json!({}));
+    assert_eq!(b.shown("Assets:Brokerage", "USD"), "50199.35");
+    let lots = b.run(
+        "inv.lots",
+        json!({"account": "Assets:Brokerage", "security": sym, "as_of": "2025-03-01"}),
+    );
+    assert_eq!(lots["lots"][0]["premium"], "199.35");
+}
+
+/// Revision 2: an edit may change the action (Opening ↔ Closing, Buy ↔ Sell) in the
+/// same replace, and lots and gains are recomputed.
+#[test]
+fn edit_changes_the_option_action() {
+    let mut b = book();
+    let sym = option(&mut b, "XYZ", "put", "50", "2026-12-18");
+    let acct = format!("Assets:Brokerage:{sym}");
+    act(
+        &mut b,
+        "inv.option_write",
+        json!({"security": sym, "date": "2025-02-03", "quantity": "1", "price": "2.00",
+               "commission": "0.65"}),
+    );
+    // Recorded as a buy to open by mistake; it closed the written contract.
+    let out = act(
+        &mut b,
+        "inv.option_buy",
+        json!({"security": sym, "date": "2025-03-03", "quantity": "1", "price": "0.50",
+               "commission": "0.65"}),
+    );
+    let txn = txn_of(&out);
+    assert_eq!(b.shown(&acct, &sym), "0");
+    // Sell to open instead (Buy → Sell, still opening): two written contracts.
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_write", "account": "Assets:Brokerage",
+               "security": sym, "date": "2025-03-03", "quantity": "1", "price": "0.50",
+               "commission": "0.65"}),
+    );
+    assert_eq!(b.shown(&acct, &sym), "-2");
+    assert_eq!(b.shown("Realized Gains", "USD"), "0.00");
+    assert_eq!(
+        b.run("inv.get", json!({"txn": txn}))["action"],
+        "option_write"
+    );
+    // And back to a closing buy (Opening → Closing): gain 148.70 short-term.
+    let out = b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_cover", "account": "Assets:Brokerage",
+               "security": sym, "date": "2025-03-03", "quantity": "1", "price": "0.50",
+               "commission": "0.65"}),
+    );
+    assert_eq!(out["disposal"]["short_term_gain"], "148.70");
+    assert_eq!(b.shown(&acct, &sym), "0");
+    assert_eq!(b.shown("Realized Gains", "USD"), "148.70");
+}
+
+/// BD5. Edit BD1's buy so accrued interest is 40.00 → the interest account shows
+/// −40.00 and the coupon nets 66.25.
+#[test]
+fn bd5_edit_accrued_interest_of_a_bond_buy() {
+    let mut b = book();
+    bond(&mut b, "T27", "Treasury 4.25% 2027", "taxable");
+    let out = act(
+        &mut b,
+        "inv.bond_buy",
+        json!({"security": "T27", "date": "2026-03-02", "units": "5", "price": "98.50",
+               "accrued_interest": "42.10", "commission": "5.00"}),
+    );
+    let txn = txn_of(&out);
+    let m = b.run("inv.get", json!({"txn": txn}));
+    assert_eq!(m["args"]["units"], "5");
+    assert_eq!(m["args"]["accrued_interest"], "42.10");
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "bond_buy", "account": "Assets:Brokerage",
+               "security": "T27", "date": "2026-03-02", "units": "5", "price": "98.50",
+               "accrued_interest": "40.00", "commission": "5.00"}),
+    );
+    assert_eq!(b.shown("Interest", "USD"), "-40.00");
+    assert_eq!(value(&mut b, "Assets:Brokerage:T27"), "4930.00");
+    assert_eq!(b.shown("Assets:Brokerage", "USD"), "45030.00");
+    act(
+        &mut b,
+        "inv.bond_interest",
+        json!({"security": "T27", "date": "2026-08-15", "amount": "106.25"}),
+    );
+    assert_eq!(b.shown("Interest", "USD"), "66.25");
+}
+
+/// CR6. Edit CR2's swap so the SOL received is worth 3,200 → gain on ETH 1,200; SOL
+/// basis 3,200.
+#[test]
+fn cr6_edit_a_swap() {
+    let mut b = book();
+    coins(&mut b);
+    ex(
+        &mut b,
+        "inv.buy",
+        json!({"security": "ETH", "date": "2026-01-10", "quantity": "1", "amount": "2000.00"}),
+    );
+    let out = ex(
+        &mut b,
+        "inv.crypto_swap",
+        json!({"from": "ETH", "from_quantity": "1", "to": "SOL", "to_quantity": "50",
+               "value": "3000.00", "date": "2026-04-01"}),
+    );
+    let txn = txn_of(&out);
+    let out = b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "crypto_swap", "account": "Assets:Exchange",
+               "from": "ETH", "from_quantity": "1", "to": "SOL", "to_quantity": "50",
+               "value": "3200.00", "date": "2026-04-01"}),
+    );
+    assert_eq!(out["disposal"]["gain"], "1200.00");
+    assert_eq!(b.shown("Realized Gains", "USD"), "1200.00");
+    assert_eq!(value(&mut b, "Assets:Exchange:SOL"), "3200.00");
+    let lots = b.run(
+        "inv.lots",
+        json!({"account": "Assets:Exchange", "security": "SOL", "as_of": "2026-04-01"}),
+    );
+    assert_eq!(lots["lots"][0]["basis"], "3200.00");
+}
+
+fn income_row(r: &Value, key: &str) -> Option<String> {
+    r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == key)
+        .map(|x| x["total"].as_str().unwrap().to_owned())
+}
+
+/// CR7. Investment income for the year of CR3 and BD1 shows Crypto rewards 300.00
+/// and Interest 64.15 (106.25 coupon − 42.10 accrued), included in the total; the
+/// CSV and the Tax summary use the same row names; rows that are zero are left out.
+#[test]
+fn cr7_investment_income_rewards_and_interest() {
+    let mut b = book();
+    coins(&mut b);
+    ex(
+        &mut b,
+        "inv.crypto_reward",
+        json!({"security": "ETH", "date": "2026-02-01", "quantity": "0.1", "value": "300.00"}),
+    );
+    bond(&mut b, "T27", "Treasury 4.25% 2027", "taxable");
+    act(
+        &mut b,
+        "inv.bond_buy",
+        json!({"security": "T27", "date": "2026-03-02", "units": "5", "price": "98.50",
+               "accrued_interest": "42.10", "commission": "5.00"}),
+    );
+    act(
+        &mut b,
+        "inv.bond_interest",
+        json!({"security": "T27", "date": "2026-08-15", "amount": "106.25"}),
+    );
+    let args = json!({"from": "2026-01-01", "to": "2026-12-31", "interval": "year"});
+    let r = b.run("report.investment_income", args.clone());
+    assert_eq!(income_row(&r, "crypto_rewards").as_deref(), Some("300.00"));
+    assert_eq!(income_row(&r, "interest").as_deref(), Some("64.15"));
+    assert_eq!(income_row(&r, "total").as_deref(), Some("364.15"));
+    assert_eq!(
+        income_row(&r, "interest_tax_exempt"),
+        None,
+        "zero rows left out"
+    );
+    assert_eq!(income_row(&r, "interest_treasury"), None);
+    let labels: Vec<&str> = r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["label"].as_str().unwrap())
+        .collect();
+    let pos = |l: &str| labels.iter().position(|x| *x == l).unwrap();
+    assert!(pos("Crypto rewards") < pos("Interest"));
+    let csv = b.run(
+        "report.export",
+        json!({"report": "report.investment_income", "args": args}),
+    );
+    let csv = csv["content"].as_str().unwrap();
+    assert!(csv.contains("Crypto rewards,300.00,300.00"), "{csv}");
+    assert!(csv.contains("Interest,64.15,64.15"), "{csv}");
+    assert!(!csv.contains("Tax-exempt interest"), "{csv}");
+    let t = b.run(
+        "report.tax_summary",
+        json!({"from": "2026-01-01", "to": "2026-12-31"}),
+    );
+    let inc = &t["investment_income"];
+    assert_eq!(inc["title"], "Investment income");
+    let rows: Vec<(String, String)> = inc["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["label"].as_str().unwrap().to_owned(),
+                x["amount"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Crypto rewards".to_owned(), "300.00".to_owned()),
+            ("Interest".to_owned(), "64.15".to_owned()),
+        ]
+    );
+    let csv = b.run(
+        "report.export",
+        json!({"report": "report.tax_summary",
+               "args": {"from": "2026-01-01", "to": "2026-12-31"}}),
+    );
+    let csv = csv["content"].as_str().unwrap();
+    assert!(
+        csv.contains("Investment income,,Crypto rewards,,300.00"),
+        "{csv}"
+    );
+    // Nothing in another year: no section.
+    let t = b.run(
+        "report.tax_summary",
+        json!({"from": "2024-01-01", "to": "2024-12-31"}),
+    );
+    assert!(t["investment_income"].is_null());
+}
+
+/// Revision 2: municipal and Treasury bond interest (and accrued interest paid, as a
+/// negative within its row) have rows of their own.
+#[test]
+fn income_rows_split_bond_interest_by_tax() {
+    let mut b = book();
+    bond(&mut b, "M30", "City 3% 2030", "municipal");
+    bond(&mut b, "UST", "Treasury 4% 2029", "treasury");
+    act(
+        &mut b,
+        "inv.bond_buy",
+        json!({"security": "M30", "date": "2026-03-02", "units": "1", "price": "100",
+               "accrued_interest": "5.00"}),
+    );
+    act(
+        &mut b,
+        "inv.bond_interest",
+        json!({"security": "M30", "date": "2026-08-15", "amount": "15.00"}),
+    );
+    act(
+        &mut b,
+        "inv.bond_interest",
+        json!({"security": "UST", "date": "2026-08-15", "amount": "20.00"}),
+    );
+    let r = b.run(
+        "report.investment_income",
+        json!({"from": "2026-01-01", "to": "2026-12-31", "interval": "year"}),
+    );
+    assert_eq!(
+        income_row(&r, "interest_tax_exempt").as_deref(),
+        Some("10.00")
+    );
+    assert_eq!(
+        income_row(&r, "interest_treasury").as_deref(),
+        Some("20.00")
+    );
+    assert_eq!(income_row(&r, "interest").as_deref(), Some("0.00"));
+    assert_eq!(income_row(&r, "crypto_rewards"), None);
+    assert_eq!(income_row(&r, "total").as_deref(), Some("30.00"));
+    let labels = r.to_string();
+    assert!(labels.contains("Tax-exempt interest") && labels.contains("US Treasury interest"));
+}
+
+/// Revision 2: an assignment (and an expiry) can be edited in place; the contracts it
+/// closed count as held for the edit, and the stock side follows.
+#[test]
+fn edit_an_assignment_and_an_expiry() {
+    let mut b = book();
+    let sym = option(&mut b, "XYZ", "put", "50", "2026-12-18");
+    act(
+        &mut b,
+        "inv.option_write",
+        json!({"security": sym, "date": "2026-02-03", "quantity": "1", "price": "2.00",
+               "commission": "0.65"}),
+    );
+    let out = act(&mut b, "inv.option_assigned", json!({"security": sym}));
+    let txn = txn_of(&out);
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_assigned", "account": "Assets:Brokerage",
+               "security": sym, "date": "2026-12-18", "commission": "5.00"}),
+    );
+    assert_eq!(value(&mut b, "Assets:Brokerage:XYZ"), "4805.65");
+    assert_eq!(b.shown("Assets:Brokerage:XYZ", "XYZ"), "100");
+    // It expired worthless after all: the premium is a short-term gain.
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_expire", "account": "Assets:Brokerage",
+               "security": sym, "date": "2026-12-18"}),
+    );
+    assert_eq!(b.shown("Assets:Brokerage:XYZ", "XYZ"), "0");
+    assert_eq!(b.shown("Realized Gains", "USD"), "199.35");
+    b.run(
+        "inv.update",
+        json!({"txn": txn, "action": "option_expire", "account": "Assets:Brokerage",
+               "security": sym, "date": "2026-12-19"}),
+    );
+    assert_eq!(b.shown("Realized Gains", "USD"), "199.35");
+}

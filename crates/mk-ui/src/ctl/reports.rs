@@ -2111,6 +2111,31 @@ fn tax_summary(ui: &mut Ui, d: &Value) {
             });
         });
     }
+    // investments-options-bonds-crypto.md revision 2: crypto rewards and interest by
+    // kind, named as in the investment income report.
+    let inc = d.at("investment_income");
+    if !inc.is_null() {
+        let cols = vec![
+            Column {
+                weight: 2,
+                ..col("Item")
+            },
+            col_num("Amount"),
+        ];
+        ui.table(inc.str("title"), cols, |ui| {
+            for r in inc.list("rows") {
+                ui.table_row(
+                    &format!("inv-income#{}", r.str("key")),
+                    false,
+                    false,
+                    |ui| {
+                        ui.label(r.str("label"));
+                        num(ui, r.str("amount"), false);
+                    },
+                );
+            }
+        });
+    }
     // mileage.md: standard-rate mileage, for the preparer.
     let m = d.at("mileage");
     if !m.is_null() {

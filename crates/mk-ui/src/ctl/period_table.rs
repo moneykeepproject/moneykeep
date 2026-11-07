@@ -56,8 +56,20 @@ pub(crate) fn show_with_year(
     total_year: Option<&str>,
 ) -> Option<usize> {
     let heads = headers(labels);
+    // The name column: wide enough for the longest name on one line (body text,
+    // about 7.5 px a character, with the indent), at most 280 px.
+    let name_w = rows
+        .iter()
+        .map(|r| {
+            let n = i32::try_from(r.name.chars().count()).unwrap_or(40);
+            let indent = i32::try_from(r.indent).unwrap_or(0).saturating_mul(14);
+            n.saturating_mul(15) / 2 + 12 + indent
+        })
+        .fold(0, i32::max)
+        .min(280);
     let mut cols = vec![Column {
         title: first_title.to_owned(),
+        width: name_w,
         ..Column::default()
     }];
     for (k, (year, short)) in heads.iter().enumerate() {

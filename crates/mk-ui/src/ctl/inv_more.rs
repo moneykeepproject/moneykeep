@@ -54,6 +54,9 @@ const TAXES: [(&str, &str); 3] = [
 pub(crate) struct ObcForm {
     /// `option`, `bond` or `crypto`.
     pub group: &'static str,
+    /// The investment transaction being edited (revision 2), saved with `inv.update`.
+    pub editing: Option<String>,
+    pub confirm_delete: bool,
     pub what: String,
     /// Options bought or sold: `open` or `close`.
     pub open: String,
@@ -276,6 +279,9 @@ fn refresh(app: &mut App, f: &mut ObcForm) {
     }
     let mut a = args(f);
     set(&mut a, "action", json!(command(f)));
+    if let Some(t) = &f.editing {
+        set(&mut a, "txn", json!(t));
+    }
     let key = format!("{}|{a}", app.generation);
     if key == f.preview_key {
         return;
@@ -533,7 +539,13 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     let (mut save, mut create) = (false, false);
     let mut cancel = ui.dialog_closed("obc-form") || ui.key("escape");
     let cmd = command(&f);
-    ui.dialog("obc-form", title(f.group), 640, |ui| {
+    let heading = if f.editing.is_some() {
+        format!("Edit — {}", title(f.group))
+    } else {
+        title(f.group).to_owned()
+    };
+    let (mut delete, mut void) = (false, false);
+    ui.dialog("obc-form", &heading, 640, |ui| {
         ui.group(|ui| {
             ui.form("What happened?", |ui| {
                 let mut what = f.what.clone();
@@ -609,7 +621,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         "0.00",
                     );
                     field(ui, "Commission", &mut f.commission, "0.00");
-                    if cmd == "bond_buy" {
+                    if cmd == "bond_buy" && f.editing.is_none() {
                         ui.form("", |ui| ui.switch(&mut f.reminders, "Add coupon reminders"));
                     }
                 }
@@ -663,7 +675,27 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         if let Some(e) = &f.error {
             ui.error_text(e.clone());
         }
+        if f.confirm_delete {
+            ui.label("Delete this transaction? You can undo it afterwards.");
+            ui.row(|ui| {
+                if ui.button("Delete transaction").clicked() {
+                    delete = true;
+                }
+                if ui.button("Keep it").clicked() {
+                    f.confirm_delete = false;
+                }
+            });
+        }
         ui.actions(|ui| {
+            if f.editing.is_some() {
+                if ui.button("Delete…").clicked() {
+                    f.confirm_delete = true;
+                }
+                if ui.button("Void").clicked() {
+                    void = true;
+                }
+                ui.spacer();
+            }
             if ui.button("Cancel").clicked() {
                 cancel = true;
             }
@@ -679,8 +711,37 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
     if cancel {
         return;
     }
+    if let Some(t) = f.editing.clone()
+        && (delete || void)
+    {
+        let (c, done) = if delete {
+            ("txn.delete", "deleted")
+        } else {
+            ("txn.void", "voided")
+        };
+        match app.run(c, json!({"id": t})) {
+            Ok(_) => {
+                app.notify_with(format!("{} {done}.", title(f.group)), MessageAction::Undo);
+                return;
+            }
+            Err(e) => f.error = Some(plain(&e.display())),
+        }
+    }
     if save && f.preview.is_some() {
-        match app.run(&format!("inv.{cmd}"), args(&f)) {
+        let result = match &f.editing {
+            Some(t) => {
+                let mut a = args(&f);
+                set(&mut a, "txn", json!(t));
+                set(&mut a, "action", json!(cmd));
+                app.run("inv.update", a)
+            }
+            None => app.run(&format!("inv.{cmd}"), args(&f)),
+        };
+        match result {
+            Ok(_) if f.editing.is_some() => {
+                app.notify_with(format!("{} saved.", title(f.group)), MessageAction::Undo);
+                return;
+            }
             Ok(_) => {
                 let mut text = format!("{} recorded.", title(f.group));
                 if cmd == "bond_buy" && f.reminders {
@@ -703,6 +764,178 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
         }
     }
     app.inv.obc = Some(f);
+}
+
+// ----- editing from the Activity tab (revision 2) ---------------------------------------
+
+/// The form (group, what happened, opening or closing) that records `action`; crypto
+/// buys and sells are the core actions on a coin.
+fn form_of(action: &str, crypto: bool) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match action {
+        "option_buy" => ("option", "buy", "open"),
+        "option_cover" => ("option", "buy", "close"),
+        "option_write" => ("option", "sell", "open"),
+        "option_sell" => ("option", "sell", "close"),
+        "option_expire" => ("option", "expire", "open"),
+        "option_exercise" => ("option", "exercise", "open"),
+        "option_assigned" => ("option", "assigned", "open"),
+        "bond_buy" => ("bond", "buy", "open"),
+        "bond_sell" => ("bond", "sell", "open"),
+        "bond_interest" => ("bond", "interest", "open"),
+        "bond_redeem" => ("bond", "redeem", "open"),
+        "crypto_swap" => ("crypto", "swap", "open"),
+        "crypto_fee" => ("crypto", "fee", "open"),
+        "crypto_reward" => ("crypto", "reward", "open"),
+        "transfer_lots" => ("crypto", "transfer", "open"),
+        "buy" if crypto => ("crypto", "buy", "open"),
+        "sell" if crypto => ("crypto", "sell", "open"),
+        _ => return None,
+    })
+}
+
+const HAND_EDITED: &str = "This transaction was changed by hand, so it opens as splits.";
+
+/// The (account, value, quantity) of each split, sorted, for comparing transactions.
+fn split_key(t: &Value) -> Vec<(String, String, String)> {
+    let norm = |s: &str| {
+        s.parse::<mk_core::Decimal>()
+            .map(|d| d.normalize().to_string())
+            .unwrap_or_else(|_| s.to_owned())
+    };
+    let mut v: Vec<(String, String, String)> = t
+        .list("splits")
+        .iter()
+        .map(|s| {
+            (
+                s.str("account").to_owned(),
+                norm(s.str("value")),
+                norm(s.str("quantity")),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Activity row click (or Enter) on a transaction recorded by an option, bond or
+/// crypto action: open its form pre-filled, titled "Edit — …". Returns false when
+/// the row belongs to the core action forms (a stock's buy, or a coin sold from
+/// chosen lots, which only the Sell form can show).
+pub(crate) fn open_edit(app: &mut App, txn: &str, account: &str) -> bool {
+    let Some(m) = app.read("inv.get", json!({"txn": txn})) else {
+        return false;
+    };
+    let a = m.at("args").clone();
+    let action = m.str("action").to_owned();
+    let symbol_of = |app: &mut App, r: &str| -> (String, String) {
+        app.backend
+            .invoke("security.get", json!({"security": r}))
+            .map(|s| (s.str("symbol").to_owned(), s.str("kind").to_owned()))
+            .unwrap_or_else(|_| (r.to_owned(), String::new()))
+    };
+    let sec_ref = if a.str("from").is_empty() {
+        a.str("security").to_owned()
+    } else {
+        a.str("from").to_owned()
+    };
+    let (security, kind) = symbol_of(app, &sec_ref);
+    let Some((group, what, open)) = form_of(&action, kind == "crypto") else {
+        return false;
+    };
+    if matches!(action.as_str(), "buy" | "sell") && !a.list("lots").is_empty() {
+        return false;
+    }
+    let either = |k1: &str, k2: &str| -> String {
+        let v = a.str(k1);
+        if v.is_empty() {
+            m.str(k2).to_owned()
+        } else {
+            v.to_owned()
+        }
+    };
+    let to = if a.str("to").is_empty() {
+        String::new()
+    } else {
+        symbol_of(app, a.str("to")).0
+    };
+    let to_account = if a.str("to_account").is_empty() {
+        String::new()
+    } else {
+        app.backend
+            .invoke("account.get", json!({"account": a.str("to_account")}))
+            .map(|x| x.str("id").to_owned())
+            .unwrap_or_else(|_| a.str("to_account").to_owned())
+    };
+    let quantity = [a.str("quantity"), a.str("units"), a.str("from_quantity")]
+        .into_iter()
+        .find(|q| !q.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+    let date = if a.str("date").is_empty() {
+        m.str("date")
+    } else {
+        a.str("date")
+    };
+    let mut f = ObcForm {
+        group,
+        editing: Some(txn.to_owned()),
+        what: what.to_owned(),
+        open: open.to_owned(),
+        account: account.to_owned(),
+        date: fmt::date(date),
+        security,
+        quantity,
+        price: a.str("price").to_owned(),
+        commission: a.str("commission").to_owned(),
+        accrued: a.str("accrued_interest").to_owned(),
+        to,
+        to_quantity: a.str("to_quantity").to_owned(),
+        fee: a.str("fee").to_owned(),
+        fee_quantity: a.str("fee_quantity").to_owned(),
+        to_account,
+        n_right: "call".into(),
+        ..ObcForm::default()
+    };
+    match action.as_str() {
+        // The figures worked out when recorded, so the form shows what was posted.
+        "buy" | "sell" | "bond_interest" => f.amount = either("amount", "amount"),
+        "crypto_fee" | "crypto_reward" => f.value = either("value", "amount"),
+        "transfer_lots" => f.value = a.str("fee_value").to_owned(),
+        _ => f.value = a.str("value").to_owned(),
+    }
+    // A transaction the form cannot show as it is (changed by hand, or from choices
+    // the form does not offer) opens as splits instead.
+    let mut p = args(&f);
+    set(&mut p, "action", json!(command(&f)));
+    set(&mut p, "txn", json!(txn));
+    let now = app.read("txn.get", json!({"id": txn}));
+    let same = missing(&f).is_none()
+        && app
+            .backend
+            .invoke("inv.preview", p)
+            .ok()
+            .zip(now)
+            .is_some_and(|(p, t)| split_key(p.at("transaction")) == split_key(&t));
+    if same {
+        app.inv.obc = Some(f);
+    } else {
+        open_as_splits(app, txn, &m);
+    }
+    true
+}
+
+/// The register's split view of an investment transaction, with the note.
+fn open_as_splits(app: &mut App, txn: &str, m: &Value) {
+    let register = [m.str("sec_account"), m.str("other_account")]
+        .into_iter()
+        .find(|a| !a.is_empty())
+        .map(str::to_owned);
+    app.notify(HAND_EDITED);
+    if let Some(account) = register {
+        app.register.pending_select = Some(txn.to_owned());
+        app.register.pending_splits = true;
+        app.navigate(super::View::Register { account });
+    }
 }
 
 // ----- expired options and matured bonds ------------------------------------------------
@@ -910,14 +1143,22 @@ pub(crate) fn holding_details(row: &Value) -> String {
     }
 }
 
-/// Open a review state for screenshots: `form|<group>|<what>|<open>|<security>|…`
-/// or `expiry|<account>|<security>`.
+/// Open a review state for screenshots: `form|<group>|<what>|<open>|<security>|…`,
+/// `expiry|<account>|<security>`, `edit|<txn>|<account>` or
+/// `report|<name>|<from>|<to>`.
 impl App {
     pub fn open_obc_review(&mut self, spec: &str) {
         let parts: Vec<&str> = spec.split('|').collect();
         let get = |i: usize| parts.get(i).copied().unwrap_or("").to_owned();
         match parts.first().copied() {
             Some("expiry") => open_expiry(self, &get(1), &get(2)),
+            // `edit|<txn>|<account>`: the transaction's form, from the Activity tab.
+            Some("edit") => {
+                self.inv.tab = 1;
+                open_edit(self, &get(1), &get(2));
+            }
+            // `report|<name>|<from>|<to>`.
+            Some("report") => super::reports::open(self, &get(1), "custom", &get(2), &get(3)),
             Some("form") => {
                 open(self, &get(1), &get(2));
                 if let Some(f) = self.inv.obc.as_mut() {

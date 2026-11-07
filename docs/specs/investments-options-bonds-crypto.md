@@ -171,3 +171,33 @@ TX1. Form 8949 export lists OP1, OP2, OP3, BD2 and CR1 with correct dates, proce
 
 Written from MoneyKeep's own specs, IRS publications and the owner's decisions. No
 product's screens, wording or code were consulted.
+
+## Revision 2 (2026-11-06) — editing the new actions; rewards and bond interest in income (owner request)
+
+1. **Editing from the Activity tab.** Clicking (or Enter on) a transaction recorded by any
+   action in this spec opens the same form that recorded it (Option…, Bond… or Crypto…),
+   with the action chosen and every field filled from the transaction, titled "Edit …".
+   The preview shows the transaction as it will be after the change, and any gain.
+   **Save** replaces the action through `inv.update` (one undoable action), so lots and
+   gains are recomputed. Choices that would turn it into a different action (e.g.
+   Opening ↔ Closing, Buy ↔ Sell) are allowed and handled by the same replace. Options
+   created by exercise or assignment open the exercise/assignment form; the stock side
+   is not edited separately. A transaction the form cannot represent (edited by hand in
+   the register) opens the register's split view as today, with a note "This
+   transaction was changed by hand, so it opens as splits."
+2. **Investment income report.** `report.investment_income` adds rows, each only when
+   non-zero in the period: **Crypto rewards** (the Crypto Rewards account or the account
+   named on the action), and interest split as **Interest**, **Tax-exempt interest** and
+   **US Treasury interest** (the bond interest accounts; accrued interest paid shows as a
+   negative within its row). Totals include them. The report's CSV and the tax summary
+   use the same row names.
+
+Acceptance tests:
+OP8. Write a put (OP3), open it from Activity: the form shows Sold contracts / Opening,
+     1 contract at 2.00, commission 0.65; change the price to 2.50 and save → cash
+     +249.35; Undo restores 199.35.
+BD5. Open BD1's buy from Activity, change accrued interest to 40.00 → the interest
+     account shows −40.00 and the coupon nets 66.25.
+CR6. Edit CR2's swap so SOL received is worth 3,200 → gain on ETH 1,200; SOL basis 3,200.
+CR7. Investment income for the year of CR3 and BD1 shows Crypto rewards 300.00 and
+     Interest 64.15 (106.25 coupon − 42.10 accrued), included in the total.

@@ -93,7 +93,7 @@ pub(crate) fn register(r: &mut Registry) {
 // ----- stored shapes ---------------------------------------------------------------
 
 /// A transaction without id, date or status.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,9 +105,30 @@ pub(crate) struct Template {
     /// Defaults to the book's base currency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<CommodityCode>,
-    /// Splits as for `txn.create` (2 or more, summing to zero).
+    /// Splits as for `txn.create` (2 or more, summing to zero); none when the
+    /// schedule creates a bill.
+    #[serde(default)]
     pub splits: Vec<SplitInput>,
 }
+
+/// What a schedule with `creates: "bill"` enters (subscriptions.md revision 2):
+/// vendor, terms and bill lines instead of splits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BillTemplate {
+    /// Vendor id or name (stored as the id).
+    pub vendor: String,
+    /// Payment terms; default the vendor's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<Value>,
+    /// Bill lines as for `bill.create` (accounts stored as ids, amounts filled in).
+    pub lines: Vec<crate::purchases::BillLineArg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
+}
+
+/// The only value of `creates` this version knows.
+pub(crate) const CREATES_BILL: &str = "bill";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -141,6 +162,18 @@ pub(crate) struct Schedule {
     /// security}`; the amount comes from the template (or the entered splits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub investment: Option<Value>,
+    /// `"bill"`: entering opens a bill (created through `bill.create`) instead of
+    /// posting a transaction (subscriptions.md revision 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creates: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bill: Option<BillTemplate>,
+}
+
+impl Schedule {
+    pub(crate) fn creates_bill(&self) -> bool {
+        self.creates.as_deref() == Some(CREATES_BILL)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +191,9 @@ struct Occurrence {
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     txn: Option<TransactionId>,
+    /// The bill a bill schedule's occurrence created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bill: Option<String>,
 }
 
 fn occurrence_id(schedule: &str, nominal: Date) -> String {
@@ -326,6 +362,69 @@ fn amount_for(
     (target, total)
 }
 
+/// A bill schedule's total (the sum of its line amounts).
+fn bill_total(s: &Schedule) -> Decimal {
+    s.bill
+        .as_ref()
+        .map(|b| {
+            b.lines.iter().fold(Decimal::ZERO, |acc, l| {
+                acc.checked_add(l.amount.unwrap_or_default()).unwrap_or(acc)
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// A bill schedule as the front ends show it: vendor name, line account names, and
+/// an Account / Category / Amount view like `money_view` (Accounts Payable, the
+/// line account, minus the total).
+fn bill_view(ctx: &Ctx<'_>, chart: &Chart, s: &Schedule, dp: u32) -> CommandResult<Value> {
+    let Some(b) = &s.bill else {
+        return Ok(Value::Null);
+    };
+    let vendor = crate::sales::find_party(ctx, &b.vendor).ok();
+    let lines: Vec<Value> = b
+        .lines
+        .iter()
+        .map(|l| {
+            let account = l.account.as_deref().and_then(|a| chart.resolve(a).ok());
+            json!({
+                "account": l.account,
+                "account_name": account.map(|a| chart.full_name(a.id)),
+                "item": l.item,
+                "description": l.description,
+                "amount": l.amount.map(|x| format_amount(x, Some(dp))),
+            })
+        })
+        .collect();
+    let category = match b.lines.as_slice() {
+        [one] => one
+            .account
+            .as_deref()
+            .and_then(|a| chart.resolve(a).ok())
+            .map(|a| chart.full_name(a.id))
+            .unwrap_or_default(),
+        many => format!("Split ({})", many.len()),
+    };
+    let ap = crate::purchases::payable_id(ctx)?;
+    let total = bill_total(s);
+    Ok(json!({
+        "vendor": b.vendor,
+        "vendor_name": vendor.map(|v| v.name),
+        "terms": b.terms,
+        "memo": b.memo,
+        "lines": lines,
+        "total": format_amount(total, Some(dp)),
+        "money": {
+            "account": {
+                "id": ap,
+                "full_name": ap.map_or_else(|| "Accounts Payable".to_owned(), |a| chart.full_name(a)),
+            },
+            "amount": format_amount(-total, Some(dp)),
+            "category": category,
+        },
+    }))
+}
+
 fn template_json(chart: &Chart, t: &Template) -> CommandResult<Value> {
     let mut v = serde_json::to_value(t)?;
     if let Some(splits) = v.get_mut("splits").and_then(Value::as_array_mut) {
@@ -344,9 +443,25 @@ fn schedule_json(ctx: &Ctx<'_>, chart: &Chart, s: &Schedule) -> CommandResult<Va
     let currency = template_currency(ctx, &s.template)?;
     let dp = minor_units(currency.as_str());
     let (account, amount) = amount_for(chart, &s.template, None);
+    let bill = bill_view(ctx, chart, s, dp)?;
+    let (account, amount) = if s.creates_bill() {
+        (None, -bill_total(s))
+    } else {
+        (account, amount)
+    };
     let mut v = serde_json::to_value(s)?;
     if let Some(o) = v.as_object_mut() {
         o.insert("template".into(), template_json(chart, &s.template)?);
+        if s.creates_bill() {
+            o.insert(
+                "account".into(),
+                bill.get("money")
+                    .and_then(|m| m.get("account"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            o.insert("bill_view".into(), bill);
+        }
         o.insert(
             "next_due".into(),
             match next {
@@ -359,10 +474,12 @@ fn schedule_json(ctx: &Ctx<'_>, chart: &Chart, s: &Schedule) -> CommandResult<Va
             "summary".into(),
             json!(summary(&s.recurrence, s.start, s.end)),
         );
-        o.insert(
-            "account".into(),
-            json!(account.map(|a| json!({"id": a, "full_name": chart.full_name(a)}))),
-        );
+        if !s.creates_bill() {
+            o.insert(
+                "account".into(),
+                json!(account.map(|a| json!({"id": a, "full_name": chart.full_name(a)}))),
+            );
+        }
         o.insert("amount".into(), json!(format_amount(amount, Some(dp))));
         o.insert(
             "entered".into(),
@@ -398,6 +515,8 @@ struct CreateArgs {
     /// 1–100 characters; defaults to the template payee.
     #[serde(default)]
     name: Option<String>,
+    /// The transaction to enter; leave out (or give no splits) with `creates: "bill"`.
+    #[serde(default)]
     template: Template,
     recurrence: Recurrence,
     /// First nominal date (inclusive).
@@ -415,10 +534,88 @@ struct CreateArgs {
     remind_days: u32,
     #[serde(default)]
     status: Status,
+    /// `"bill"`: the schedule creates a bill when entered (needs the bills module;
+    /// `auto_enter` stays off).
+    #[serde(default)]
+    creates: Option<String>,
+    /// With `creates: "bill"`: vendor, terms and bill lines.
+    #[serde(default)]
+    bill: Option<BillTemplate>,
+}
+
+/// Validate a bill schedule's vendor, terms and lines; accounts become ids and
+/// every line gets its amount.
+fn check_bill(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
+    if !crate::is_module_enabled(ctx.tx, "bills")? {
+        return Err(CommandError::Rejected(
+            "schedules that create a bill need the bills feature on".into(),
+        ));
+    }
+    if !s.template.splits.is_empty() {
+        return Err(CommandError::InvalidArgs(
+            "a schedule that creates a bill has bill lines, not splits".into(),
+        ));
+    }
+    if s.auto_enter {
+        return Err(CommandError::InvalidArgs(
+            "a schedule that creates a bill is never entered automatically".into(),
+        ));
+    }
+    if s.investment.is_some() {
+        return Err(CommandError::InvalidArgs(
+            "a schedule creates a bill or an investment action, not both".into(),
+        ));
+    }
+    let b = s
+        .bill
+        .as_mut()
+        .ok_or_else(|| CommandError::InvalidArgs("give the bill (vendor and lines)".into()))?;
+    let vendor = crate::purchases::vendor_of(ctx, &b.vendor)?;
+    b.vendor = vendor.id.clone();
+    if let Some(t) = &b.terms {
+        b.terms = Some(crate::purchases::check_terms_value(t)?);
+    }
+    let (computed, total) = crate::purchases::compute_lines(ctx, &b.lines)?;
+    if total <= Decimal::ZERO {
+        return Err(CommandError::InvalidArgs(
+            "a bill's total must be more than zero".into(),
+        ));
+    }
+    for (l, c) in b.lines.iter_mut().zip(&computed) {
+        if l.item.is_none() {
+            l.account = Some(c.account.to_string());
+        }
+        l.amount = Some(c.amount);
+    }
+    b.memo = b
+        .memo
+        .take()
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty());
+    s.template.payee = Some(vendor.name);
+    Ok(())
 }
 
 /// Validate fields and resolve the template's accounts to ids.
 fn check(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
+    match s.creates.as_deref() {
+        None => {
+            if s.bill.is_some() {
+                return Err(CommandError::InvalidArgs(
+                    "bill lines need creates: \"bill\"".into(),
+                ));
+            }
+        }
+        Some(CREATES_BILL) => {}
+        Some(other) => {
+            return Err(CommandError::InvalidArgs(format!(
+                "creates is \"bill\" (not {other:?})"
+            )));
+        }
+    }
+    if s.creates_bill() {
+        check_bill(ctx, s)?;
+    }
     let chart = Chart::load(ctx)?;
     for (i, split) in s.template.splits.iter_mut().enumerate() {
         let acc = chart
@@ -435,6 +632,13 @@ fn check(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
     clean(&mut s.template.payee);
     clean(&mut s.template.memo);
     clean(&mut s.template.number);
+    if !s.creates_bill() {
+        check_template_input(ctx, s)?;
+    }
+    finish_check(s)
+}
+
+fn check_template_input(ctx: &Ctx<'_>, s: &Schedule) -> CommandResult<()> {
     check_template(
         ctx,
         TxnInput {
@@ -446,6 +650,10 @@ fn check(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
             splits: s.template.splits.clone(),
         },
     )?;
+    Ok(())
+}
+
+fn finish_check(s: &mut Schedule) -> CommandResult<()> {
     s.name = s.name.trim().to_owned();
     if s.name.is_empty() {
         s.name = s.template.payee.clone().unwrap_or_default();
@@ -490,10 +698,17 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         status: a.status,
         created_at: now_rfc3339()?,
         investment: None,
+        creates: a.creates,
+        bill: a.bill,
     };
     check(ctx, &mut s)?;
     save(ctx, &s)?;
     schedule_json(ctx, &Chart::load(ctx)?, &s)
+}
+
+/// `schedule.create` from JSON arguments (Make a bill on a subscription).
+pub(crate) fn create_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    create(ctx, crate::parse_args(args)?)
 }
 
 /// Create a schedule (arguments as `schedule.create`) that enters an investment
@@ -518,6 +733,8 @@ pub(crate) fn create_investment(
         status: a.status,
         created_at: now_rfc3339()?,
         investment: Some(investment),
+        creates: None,
+        bill: None,
     };
     check(ctx, &mut s)?;
     save(ctx, &s)?;
@@ -549,6 +766,9 @@ struct UpdateArgs {
     remind_days: Option<u32>,
     #[serde(default)]
     status: Option<Status>,
+    /// A bill schedule's vendor, terms and lines.
+    #[serde(default)]
+    bill: Option<BillTemplate>,
 }
 
 fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
@@ -583,6 +803,9 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if let Some(v) = a.status {
         s.status = v;
+    }
+    if let Some(v) = a.bill {
+        s.bill = Some(v);
     }
     check(ctx, &mut s)?;
     if s != old {
@@ -725,6 +948,8 @@ fn from_txn(ctx: &Ctx<'_>, a: FromTxnArgs) -> CommandResult<Value> {
                 class: s.tags.class.clone(),
                 location: s.tags.location.clone(),
                 fund: s.tags.fund.clone(),
+                project: s.tags.project.clone(),
+                billable: s.tags.project.as_ref().map(|_| s.tags.billable),
             })
             .collect(),
     };
@@ -741,6 +966,8 @@ fn from_txn(ctx: &Ctx<'_>, a: FromTxnArgs) -> CommandResult<Value> {
             auto_enter: a.auto_enter,
             remind_days: a.remind_days,
             status: Status::Active,
+            creates: None,
+            bill: None,
         },
     )
 }
@@ -806,6 +1033,15 @@ fn upcoming(ctx: &Ctx<'_>, a: UpcomingArgs) -> CommandResult<Value> {
         let currency = template_currency(ctx, &s.template)?;
         let dp = minor_units(currency.as_str());
         let (seen_from, amount) = amount_for(&chart, &s.template, account);
+        let bill = bill_view(ctx, &chart, &s, dp)?;
+        let (amount, money) = if s.creates_bill() {
+            (
+                -bill_total(&s),
+                bill.get("money").cloned().unwrap_or(Value::Null),
+            )
+        } else {
+            (amount, money_view(&chart, &s.template, dp))
+        };
         let soon = shift(today, i32::try_from(s.remind_days).unwrap_or(60))?;
         // A weekend move shifts a due date by at most two days.
         for (nominal, due) in pending(&s, &handled, Some(shift(to, 2)?)) {
@@ -836,7 +1072,8 @@ fn upcoming(ctx: &Ctx<'_>, a: UpcomingArgs) -> CommandResult<Value> {
                     "remind_days": s.remind_days,
                     "summary": summary(&s.recurrence, s.start, s.end),
                     "category": other_side(&chart, &s.template, seen_from),
-                    "money": money_view(&chart, &s.template, dp),
+                    "money": money,
+                    "creates": s.creates,
                 }),
             ));
         }
@@ -946,10 +1183,93 @@ fn pick(
     }
 }
 
+/// The arguments `bill.create` takes for a bill schedule's occurrence: the bill
+/// lines and vendor, dated `date`, linked back with `from_schedule`.
+pub(crate) fn bill_args_for(s: &Schedule, nominal: Date, date: Date) -> Value {
+    let Some(b) = &s.bill else {
+        return Value::Null;
+    };
+    let mut v = json!({
+        "vendor": b.vendor,
+        "date": date,
+        "lines": b.lines,
+        "from_schedule": {"schedule": s.id, "date": nominal},
+    });
+    if let Some(o) = v.as_object_mut() {
+        if let Some(t) = &b.terms {
+            o.insert("terms".into(), t.clone());
+        }
+        if let Some(m) = &b.memo {
+            o.insert("memo".into(), json!(m));
+        }
+    }
+    v
+}
+
+/// `bill.create` with `from_schedule`: the occurrence must be pending; returns the
+/// schedule id, nominal and due dates.
+pub(crate) fn pending_bill_occurrence(
+    ctx: &Ctx<'_>,
+    schedule: &str,
+    date: Option<Date>,
+) -> CommandResult<(String, Date, Date)> {
+    let s = find(ctx, schedule)?;
+    if !s.creates_bill() {
+        return Err(CommandError::InvalidArgs(format!(
+            "schedule {:?} does not create a bill",
+            s.name
+        )));
+    }
+    let handled = states(ctx, &s.id)?;
+    let nominal = pick(&s, &handled, date)?;
+    Ok((s.id, nominal, due_date(nominal, s.weekend)))
+}
+
+/// Record a bill schedule's occurrence as entered by the bill it created.
+pub(crate) fn mark_bill_entered(
+    ctx: &Ctx<'_>,
+    schedule: &str,
+    nominal: Date,
+    due: Date,
+    txn: Option<TransactionId>,
+    bill: &str,
+) -> CommandResult<()> {
+    save_occurrence(
+        ctx,
+        &Occurrence {
+            schedule: schedule.to_owned(),
+            nominal,
+            due,
+            state: State::Entered,
+            txn,
+            bill: Some(bill.to_owned()),
+        },
+    )
+}
+
 fn enter_one(ctx: &Ctx<'_>, s: &Schedule, a: EnterArgs) -> CommandResult<Value> {
     let handled = states(ctx, &s.id)?;
     let nominal = pick(s, &handled, a.date)?;
     let due = due_date(nominal, s.weekend);
+    if s.creates_bill() {
+        // Front ends open the bill editor (`bill_args` from `schedule.get`); entering
+        // directly creates the bill as scheduled.
+        if a.splits.is_some() {
+            return Err(CommandError::InvalidArgs(
+                "a bill schedule takes no splits; change the amounts with bill.create and from_schedule".into(),
+            ));
+        }
+        let mut args = bill_args_for(s, nominal, a.entry_date.unwrap_or(due));
+        if let (Some(o), Some(m)) = (args.as_object_mut(), a.memo) {
+            o.insert("memo".into(), json!(m));
+        }
+        let mut v = crate::purchases::create_bill_json(ctx, args)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("schedule".into(), json!(s.id));
+            o.insert("occurrence".into(), json!(nominal));
+        }
+        return Ok(v);
+    }
     let pick_text = |o: Option<String>, t: &Option<String>| o.or_else(|| t.clone());
     let t = if let Some(inv) = &s.investment {
         // The amount: the template's (or the entered splits') positive split.
@@ -987,6 +1307,7 @@ fn enter_one(ctx: &Ctx<'_>, s: &Schedule, a: EnterArgs) -> CommandResult<Value> 
             due,
             state: State::Entered,
             txn: Some(t.id),
+            bill: None,
         },
     )?;
     let chart = Chart::load(ctx)?;
@@ -1025,6 +1346,7 @@ fn skip(ctx: &Ctx<'_>, a: SkipArgs) -> CommandResult<Value> {
             due: due_date(nominal, s.weekend),
             state: State::Skipped,
             txn: None,
+            bill: None,
         },
     )?;
     Ok(json!({"schedule": s.id, "name": s.name, "skipped": nominal}))
@@ -1044,7 +1366,7 @@ fn run_due(ctx: &Ctx<'_>, a: RunDueArgs) -> CommandResult<Value> {
     ctx.quiet_noop.set(true);
     let mut due_list: Vec<(Date, String, Schedule, Date)> = Vec::new();
     for s in load_all(ctx)? {
-        if s.status != Status::Active || !s.auto_enter {
+        if s.status != Status::Active || !s.auto_enter || s.creates_bill() {
             continue;
         }
         let handled = states(ctx, &s.id)?;
@@ -1232,6 +1554,8 @@ fn preview(_ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         status: Status::Active,
         created_at: String::new(),
         investment: None,
+        creates: None,
+        bill: None,
     };
     let none = BTreeMap::new();
     let next: Vec<Value> = pending(&s, &none, None)

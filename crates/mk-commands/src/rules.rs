@@ -130,6 +130,14 @@ fn resolve_tag_actions(ctx: &Ctx<'_>, actions: &mut [Action]) -> CommandResult<(
                     .fund
                     .ok_or_else(|| CommandError::InvalidArgs("set_fund needs a fund".into()))?;
             }
+            Action::SetProject { project } => {
+                *project =
+                    crate::dimensions::resolve_tags_p(ctx, None, None, None, Some(project), None)?
+                        .project
+                        .ok_or_else(|| {
+                            CommandError::InvalidArgs("set_project needs a project".into())
+                        })?;
+            }
             _ => {}
         }
     }

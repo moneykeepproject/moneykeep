@@ -70,6 +70,8 @@ pub(crate) enum Kind {
     /// Subscription audit (migration v19).
     Subscription,
     SubscriptionAnswer,
+    /// Projects (migration v20).
+    Project,
 }
 
 impl Kind {
@@ -119,6 +121,7 @@ impl Kind {
             Kind::ImportForgotten => DocTable::ImportForgotten,
             Kind::Subscription => DocTable::Subscription,
             Kind::SubscriptionAnswer => DocTable::SubscriptionAnswer,
+            Kind::Project => DocTable::Project,
             Kind::Account | Kind::Transaction | Kind::Setting | Kind::Book | Kind::BookName => {
                 return None;
             }
@@ -170,6 +173,7 @@ impl Kind {
             DocTable::ImportForgotten => Kind::ImportForgotten,
             DocTable::Subscription => Kind::Subscription,
             DocTable::SubscriptionAnswer => Kind::SubscriptionAnswer,
+            DocTable::Project => Kind::Project,
         }
     }
 }

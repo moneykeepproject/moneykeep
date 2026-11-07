@@ -285,6 +285,12 @@ pub(crate) struct BillLineArg {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund: Option<String>,
+    /// Line project (overrides the document's; module projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// A billable project cost (default: the project's billable setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable: Option<bool>,
 }
 
 /// A line as computed.
@@ -487,6 +493,30 @@ pub(crate) fn payable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
         .map(|a| a.id))
 }
 
+/// A vendor by id or name (bill schedules).
+pub(crate) fn vendor_of(ctx: &Ctx<'_>, r: &str) -> CommandResult<Party> {
+    vendor(ctx, r)
+}
+
+/// Bill lines checked and computed as `bill.create` does (bill schedules).
+pub(crate) fn compute_lines(
+    ctx: &Ctx<'_>,
+    lines: &[BillLineArg],
+) -> CommandResult<(Vec<BillLine>, Decimal)> {
+    compute(ctx, lines)
+}
+
+/// Payment terms checked as `bill.create` does (bill schedules).
+pub(crate) fn check_terms_value(t: &Value) -> CommandResult<Value> {
+    check_terms(t)
+}
+
+/// `bill.create` from JSON arguments, for commands that create a bill as part of
+/// their own change (a bill schedule entered directly).
+pub(crate) fn create_bill_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
+    bill_create(ctx, crate::parse_args(args)?)
+}
+
 fn vendor(ctx: &Ctx<'_>, r: &str) -> CommandResult<Party> {
     let p = find_party(ctx, r)?;
     if !p.is("vendor") {
@@ -631,11 +661,13 @@ fn compute(ctx: &Ctx<'_>, lines: &[BillLineArg]) -> CommandResult<(Vec<BillLine>
         if l.amount.is_some_and(|x| decimals(x) > 2) {
             return Err(invalid(format!("line {n}: amount has at most 2 decimals")));
         }
-        let tags = crate::dimensions::resolve_tags(
+        let tags = crate::dimensions::resolve_tags_p(
             ctx,
             l.class.as_deref(),
             l.location.as_deref(),
             l.fund.as_deref(),
+            l.project.as_deref(),
+            l.billable,
         )
         .map_err(|e| invalid(format!("line {n}: {e}")))?;
         let line = match (&l.item, &l.account) {
@@ -763,6 +795,24 @@ pub(crate) struct BillArgs {
     pub location: Option<String>,
     #[serde(default)]
     pub fund: Option<String>,
+    /// Document project (lines may override; "" clears; module projects).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Bills: the schedule occurrence this bill enters (`{schedule, date}`; date
+    /// default the earliest pending), for schedules that create a bill.
+    #[serde(default)]
+    pub from_schedule: Option<FromSchedule>,
+}
+
+/// A bill schedule's occurrence (subscriptions.md revision 2).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FromSchedule {
+    /// Schedule id or name.
+    pub schedule: String,
+    /// Nominal date of the occurrence.
+    #[serde(default)]
+    pub date: Option<Date>,
 }
 
 fn vendor_terms(ctx: &Ctx<'_>, v: &Party) -> CommandResult<Value> {
@@ -938,11 +988,12 @@ fn build(
         created_at: base
             .as_ref()
             .map_or_else(now_rfc3339, |b| Ok(b.created_at.clone()))?,
-        tags: crate::dimensions::doc_tags(
+        tags: crate::dimensions::doc_tags_p(
             ctx,
             a.class.as_deref(),
             a.location.as_deref(),
             a.fund.as_deref(),
+            a.project.as_deref(),
             base.as_ref().map(|b| &b.tags),
         )?,
     })
@@ -975,6 +1026,8 @@ fn post(ctx: &Ctx<'_>, d: &mut BillDoc) -> CommandResult<()> {
     };
     let mut ap_split = cash(ap, mul(-d.total, sign)?, Some(label.clone()));
     ap_split.tags = d.tags.clone();
+    ap_split.tags.project = None;
+    ap_split.tags.billable = false;
     let mut splits = vec![ap_split];
     for l in &d.computed {
         let memo = Some(l.description.clone()).filter(|m| !m.is_empty());
@@ -1061,10 +1114,21 @@ fn doc_json(ctx: &Ctx<'_>, d: &BillDoc) -> CommandResult<Value> {
     Ok(out)
 }
 
-fn bill_create(ctx: &Ctx<'_>, a: BillArgs) -> CommandResult<Value> {
+fn bill_create(ctx: &Ctx<'_>, mut a: BillArgs) -> CommandResult<Value> {
+    let occurrence = match a.from_schedule.take() {
+        Some(f) => Some(crate::schedules::pending_bill_occurrence(
+            ctx,
+            &f.schedule,
+            f.date,
+        )?),
+        None => None,
+    };
     let mut d = build(ctx, "bill", a, None, true)?;
     post(ctx, &mut d)?;
     save_doc(ctx, &d)?;
+    if let Some((schedule, nominal, due)) = occurrence {
+        crate::schedules::mark_bill_entered(ctx, &schedule, nominal, due, d.txn, &d.id)?;
+    }
     doc_json(ctx, &d)
 }
 
@@ -1138,6 +1202,9 @@ fn bill_delete(ctx: &Ctx<'_>, a: BillRef) -> CommandResult<Value> {
         return Err(rejected(
             "payments or credits are applied; remove them first",
         ));
+    }
+    if let Some(t) = d.txn {
+        crate::schedules::unlink_txn(ctx, t)?;
     }
     remove_txn(ctx, d.txn)?;
     ctx.save_doc(DocTable::BillDoc, &d.id, None)?;
@@ -1252,6 +1319,7 @@ fn bill_duplicate(ctx: &Ctx<'_>, a: DuplicateArgs) -> CommandResult<Value> {
         class: src.tags.class.clone(),
         location: src.tags.location.clone(),
         fund: src.tags.fund.clone(),
+        project: src.tags.project.clone(),
         ..BillArgs::default()
     };
     let mut d = build(ctx, "bill", args, None, true)?;
@@ -2346,6 +2414,7 @@ fn po_receive(ctx: &Ctx<'_>, a: ReceiveArgs) -> CommandResult<Value> {
         class: po.tags.class.clone(),
         location: po.tags.location.clone(),
         fund: po.tags.fund.clone(),
+        project: po.tags.project.clone(),
         ..BillArgs::default()
     };
     let mut bill = build(ctx, "bill", args, None, true)?;

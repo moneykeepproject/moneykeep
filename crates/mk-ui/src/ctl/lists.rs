@@ -19,8 +19,11 @@ pub(crate) struct Lists {
     pub classes: Vec<Value>,
     pub locations: Vec<Value>,
     pub funds: Vec<Value>,
+    /// Projects (projects.md); `active` is false for completed and cancelled ones.
+    pub projects: Vec<Value>,
     pub class_required: bool,
     pub location_required: bool,
+    pub project_required: bool,
 }
 
 impl App {
@@ -77,6 +80,24 @@ impl App {
         } else {
             Vec::new()
         };
+        let projects = if on("projects") {
+            self.backend
+                .invoke("project.list", json!({}))
+                .ok()
+                .map(|v| v.list("projects").to_vec())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|mut p| {
+                    let open = p.at("open").as_bool() != Some(false);
+                    if let Some(o) = p.as_object_mut() {
+                        o.insert("active".into(), json!(open));
+                    }
+                    p
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let required = |app: &mut App, module: &str, key: &str| -> bool {
             on(module)
                 && app
@@ -91,6 +112,7 @@ impl App {
         };
         let class_required = required(self, "classes", "classes.required");
         let location_required = required(self, "locations", "locations.required");
+        let project_required = required(self, "projects", "projects.required");
         self.lists = Lists {
             generation: self.generation,
             modules,
@@ -102,8 +124,10 @@ impl App {
             classes,
             locations,
             funds,
+            projects,
             class_required,
             location_required,
+            project_required,
         };
     }
 }

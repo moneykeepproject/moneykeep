@@ -96,11 +96,17 @@ pub struct Tags {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund: Option<String>,
+    /// projects.md: the project (an open project's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl Tags {
     pub fn is_empty(&self) -> bool {
-        self.class.is_none() && self.location.is_none() && self.fund.is_none()
+        self.class.is_none()
+            && self.location.is_none()
+            && self.fund.is_none()
+            && self.project.is_none()
     }
 }
 
@@ -221,6 +227,9 @@ pub struct TagLists {
     pub location: Vec<String>,
     #[serde(default)]
     pub fund: Vec<String>,
+    /// projects.md: open projects (completed and cancelled ones are not offered).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project: Vec<String>,
 }
 
 /// The lists document the desktop publishes (`PUT /api/v1/desktop/lists`) and the

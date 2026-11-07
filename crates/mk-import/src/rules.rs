@@ -93,6 +93,10 @@ pub enum Action {
     SetFund {
         fund: String,
     },
+    /// Tag with a project (stored as the project id; projects.md).
+    SetProject {
+        project: String,
+    },
 }
 
 /// A stored rule.
@@ -134,6 +138,7 @@ pub struct RuleOutcome {
     pub class: Option<String>,
     pub location: Option<String>,
     pub fund: Option<String>,
+    pub project: Option<String>,
 }
 
 const MAX_REGEX_LEN: usize = 200;
@@ -388,6 +393,7 @@ pub fn evaluate_rules(
                 Action::SetClass { class } => out.class = Some(class.clone()),
                 Action::SetLocation { location } => out.location = Some(location.clone()),
                 Action::SetFund { fund } => out.fund = Some(fund.clone()),
+                Action::SetProject { project } => out.project = Some(project.clone()),
             }
         }
         if rule.stop {

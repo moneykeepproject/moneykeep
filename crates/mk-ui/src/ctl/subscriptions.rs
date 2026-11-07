@@ -693,18 +693,41 @@ fn detail(app: &mut App, ui: &mut Ui, id: &str) {
             super::scheduled::from_subscription(app, g.at("reminder"));
         }
         Some("bill") => {
-            super::purchases::new_bill_for(
-                app,
-                g.str("name"),
-                g.at("category_name").as_str().unwrap_or(""),
-                if is_sub {
-                    g.str("price")
-                } else {
-                    g.str("last_amount")
-                },
-                g.str("next_charge"),
-            );
-            app.navigate(View::Purchases);
+            // subscriptions.md revision 2: `make_bill_as` decides between a repeating
+            // bill in Scheduled and a bill now (the editor, as before).
+            match app.run(
+                "subscription.make_bill",
+                json!({"subscription": g.str("id")}),
+            ) {
+                Ok(r) if r.str("mode") == "bill_now" => {
+                    let line = r
+                        .at("draft")
+                        .list("lines")
+                        .first()
+                        .cloned()
+                        .unwrap_or_default();
+                    super::purchases::new_bill_for(
+                        app,
+                        g.str("name"),
+                        r.at("category_name").as_str().unwrap_or(""),
+                        if is_sub {
+                            line.str("amount")
+                        } else {
+                            g.str("last_amount")
+                        },
+                        g.str("next_charge"),
+                    );
+                    app.navigate(View::Purchases);
+                }
+                Ok(_) => app.notify_with(
+                    format!(
+                        "{} is a repeating bill in Scheduled; nothing posts until you enter it.",
+                        g.str("name")
+                    ),
+                    MessageAction::Undo,
+                ),
+                Err(e) => app.notify_error(&e),
+            }
         }
         Some("link") => app.subs.link = Some(g.str("link").to_owned()),
         _ => {}
@@ -1417,6 +1440,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     ui.card("Alerts", |ui| {
         super::settings::module_settings(app, ui, MODULE);
     });
+    make_bill_card(app, ui);
     let mut b = bands(app);
     let mut changed = false;
     let mut commit = false;
@@ -1577,5 +1601,41 @@ pub(crate) fn block(app: &mut App, ui: &mut Ui, data: &Value) {
     });
     if let Some(t) = open {
         self::open(app, &t);
+    }
+}
+
+/// Settings → Subscriptions → Make a bill (subscriptions.md revision 2).
+fn make_bill_card(app: &mut App, ui: &mut Ui) {
+    const CHOICES: [(&str, &str); 2] = [
+        (
+            "scheduled_bill",
+            "A repeating bill in Scheduled (posts when you enter it)",
+        ),
+        ("bill_now", "A bill now (posts to Accounts Payable)"),
+    ];
+    let current = app
+        .read("module.settings", json!({"module": MODULE}))
+        .and_then(|s| {
+            s.list("settings")
+                .iter()
+                .find(|d| d.str("key") == "subscriptions.make_bill_as")
+                .map(|d| d.str("value").to_owned())
+        })
+        .unwrap_or_else(|| "scheduled_bill".to_owned());
+    let mut chosen = current.clone();
+    ui.card("Make a bill", |ui| {
+        for (i, (value, label)) in CHOICES.into_iter().enumerate() {
+            ui.form(if i == 0 { "Make a bill creates" } else { "" }, |ui| {
+                ui.radio(&mut chosen, value.to_owned(), label);
+            });
+        }
+        if !app.module_on("bills") {
+            ui.caption("Make a bill appears on a subscription when Bills is on in Features.");
+        } else {
+            ui.caption("A repeating bill repeats on the subscription's cadence, is never entered automatically, and opens the bill editor when you enter it so you can correct the amount.");
+        }
+    });
+    if chosen != current {
+        super::settings::save_setting(app, "subscriptions.make_bill_as", json!(chosen));
     }
 }

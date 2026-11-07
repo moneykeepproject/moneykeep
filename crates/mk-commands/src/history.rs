@@ -256,7 +256,8 @@ fn apply(
         | Kind::MileageRate
         | Kind::ImportForgotten
         | Kind::Subscription
-        | Kind::SubscriptionAnswer => 0,
+        | Kind::SubscriptionAnswer
+        | Kind::Project => 0,
         Kind::Account if find(target, Kind::Account, id).is_some() => 1,
         Kind::Transaction => 2,
         Kind::Account => 3,
@@ -401,7 +402,8 @@ fn apply(
             | Kind::MileageRate
             | Kind::ImportForgotten
             | Kind::Subscription
-            | Kind::SubscriptionAnswer) => {
+            | Kind::SubscriptionAnswer
+            | Kind::Project) => {
                 let Some(table) = kind.doc_table() else {
                     continue;
                 };

@@ -538,6 +538,7 @@ pub(crate) fn lists_doc(ctx: &Ctx<'_>) -> CommandResult<Lists> {
                 .collect();
         }
     }
+    tags.project = crate::projects::open_names(ctx)?;
     let info = ctx.tx.info()?;
     let mut l = Lists {
         book_id: info.id,

@@ -65,6 +65,7 @@ struct On {
     classes: bool,
     locations: bool,
     funds: bool,
+    projects: bool,
 }
 
 impl On {
@@ -79,6 +80,7 @@ impl On {
             classes: app.module_on("classes"),
             locations: app.module_on("locations"),
             funds: app.module_on("funds"),
+            projects: app.module_on("projects"),
         }
     }
 }
@@ -96,11 +98,12 @@ pub(crate) fn open(app: &mut App, name: &str, preset: &str, from: &str, to: &str
 }
 
 /// Profit and loss column choices: (argument, title).
-const PL_COLUMNS: [(&str, &str); 7] = [
+const PL_COLUMNS: [(&str, &str); 8] = [
     ("total", "Total"),
     ("class", "Class"),
     ("location", "Location"),
     ("fund", "Fund"),
+    ("project", "Project"),
     ("month", "Month"),
     ("quarter", "Quarter"),
     ("year", "Year"),
@@ -114,6 +117,7 @@ fn pl_columns(on: On) -> Vec<(&'static str, &'static str)> {
             "class" => on.classes,
             "location" => on.locations,
             "fund" => on.funds,
+            "project" => on.projects,
             _ => true,
         })
         .collect()

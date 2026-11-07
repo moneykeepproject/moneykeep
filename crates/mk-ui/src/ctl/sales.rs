@@ -76,6 +76,8 @@ pub(crate) struct LineDraft {
     pub amount: String,
     pub taxable: Option<bool>,
     pub tags: Tags,
+    /// Billable project costs this line bills (projects.md).
+    pub billable_items: Vec<String>,
 }
 
 /// The invoice/estimate editor.
@@ -364,6 +366,11 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
                 amount: x.str("amount").to_owned(),
                 taxable: x.at("taxable").as_bool(),
                 tags: Tags::from_names(x),
+                billable_items: x
+                    .list("billable_items")
+                    .iter()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect(),
             }
         })
         .collect();
@@ -1089,6 +1096,13 @@ fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
                 set(&mut v, "taxable", json!(t));
             }
             l.tags.apply_given(&mut v, &tags_on);
+            // Income lines have no Billable flag; they may bill project costs.
+            if let Some(o) = v.as_object_mut() {
+                o.remove("billable");
+            }
+            if !l.billable_items.is_empty() {
+                set(&mut v, "billable_items", json!(l.billable_items));
+            }
             v
         })
         .collect();
@@ -1113,6 +1127,9 @@ fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
         set(&mut a, "memo", json!(e.memo));
         put(&mut a, "number", &e.number);
         e.tags.apply(&mut a, &tags_on);
+        if let Some(o) = a.as_object_mut() {
+            o.remove("billable");
+        }
     }
     a
 }
@@ -1280,6 +1297,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
             ..CustomerForm::default()
         });
     }
+    super::projects::invoice_bar(app, ui, &e);
     lines_grid(app, ui, &mut e);
     totals(ui, &e);
     ui.card("", |ui| {
@@ -1729,6 +1747,14 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     pay_tax_dialog(app, ui);
     refund_dialog(app, ui);
     super::statements::dialogs(app, ui);
+    super::projects::add_costs_dialog(app, ui);
+}
+
+/// A decimal as money text with two places (for totals the screen adds up).
+pub(crate) fn fmt_money(d: mk_core::Decimal) -> String {
+    let mut r = d.round_dp(2);
+    r.rescale(2);
+    r.to_string()
 }
 
 pub(crate) fn open_payment(app: &mut App, customer: &str) {

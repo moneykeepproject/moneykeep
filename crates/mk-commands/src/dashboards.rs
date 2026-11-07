@@ -765,7 +765,7 @@ pub(crate) fn check_settings(ctx: &Ctx<'_>, kind: &str, v: &Value) -> CommandRes
             }
             o.insert("text".into(), json!(text));
         }
-        "net_worth" | "attention" | "subscriptions" => {}
+        "net_worth" | "attention" | "subscriptions" | "projects" => {}
         _ => return Ok(v.clone()),
     }
     Ok(Value::Object(o))
@@ -1068,7 +1068,7 @@ fn reset_home(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
 struct AddBlockArgs {
     dashboard: String,
     /// Block type: account_transactions, scheduled, balances, net_worth, chart,
-    /// report_summary, shortcuts, attention, bills_due, subscriptions or note.
+    /// report_summary, shortcuts, attention, bills_due, subscriptions, projects or note.
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -1295,6 +1295,7 @@ fn block_data(ctx: &Ctx<'_>, a: DataArgs) -> CommandResult<Value> {
         "attention" => attention(ctx, today)?,
         "bills_due" => bills_due(ctx, st, today)?,
         "subscriptions" => subscriptions_block(ctx, today)?,
+        "projects" => projects_block(ctx)?,
         "note" => json!({"status": "ok", "text": s(st, "text")}),
         _ => status("unknown_type", "This block needs a newer MoneyKeep".into()),
     };
@@ -2189,8 +2190,21 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
         .unwrap_or(subs.len());
     let rest = subs.split_off(split);
     subs.extend(items);
+    // projects.md: budget alerts.
+    subs.extend(crate::projects::attention(ctx)?);
     subs.extend(rest);
     Ok(json!({"items": subs}))
+}
+
+/// The Projects block (projects.md "Alerts and Home").
+fn projects_block(ctx: &Ctx<'_>) -> CommandResult<Value> {
+    if !is_module_enabled(ctx.tx, crate::projects::MODULE)? {
+        return Ok(status(
+            "module_off",
+            "Turn on Projects in Settings → Features to show this".into(),
+        ));
+    }
+    crate::projects::block(ctx)
 }
 
 /// The Subscriptions block (subscriptions.md "Home block").

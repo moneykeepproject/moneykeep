@@ -530,6 +530,12 @@ struct ExpenseArgs {
     location: Option<String>,
     #[serde(default)]
     fund: Option<String>,
+    /// A project (module projects); "" clears.
+    #[serde(default)]
+    project: Option<String>,
+    /// A billable project cost (default: the project's setting).
+    #[serde(default)]
+    billable: Option<bool>,
     /// Receipts to attach (from the inbox), at most 10.
     #[serde(default)]
     receipts: Vec<String>,
@@ -567,11 +573,13 @@ fn expense_create(ctx: &Ctx<'_>, a: ExpenseArgs) -> CommandResult<Value> {
         },
         paid_with,
         purpose: clean_text(a.purpose, MAX_PURPOSE, "purpose")?,
-        tags: crate::dimensions::resolve_tags(
+        tags: crate::dimensions::resolve_tags_p(
             ctx,
             a.class.as_deref(),
             a.location.as_deref(),
             a.fund.as_deref(),
+            a.project.as_deref(),
+            a.billable,
         )?,
         status: String::new(),
         reported: false,
@@ -623,6 +631,12 @@ struct UpdateArgs {
     location: Option<String>,
     #[serde(default)]
     fund: Option<String>,
+    /// A project (module projects); "" clears.
+    #[serde(default)]
+    project: Option<String>,
+    /// A billable project cost (default: the project's setting).
+    #[serde(default)]
+    billable: Option<bool>,
 }
 
 fn expense_update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
@@ -653,13 +667,23 @@ fn expense_update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     if let Some(p) = a.purpose {
         e.purpose = clean_text(Some(p), MAX_PURPOSE, "purpose")?;
     }
-    if a.class.is_some() || a.location.is_some() || a.fund.is_some() {
+    if a.class.is_some()
+        || a.location.is_some()
+        || a.fund.is_some()
+        || a.project.is_some()
+        || a.billable.is_some()
+    {
         let pick = |given: Option<String>, cur: &Option<String>| given.or_else(|| cur.clone());
-        e.tags = crate::dimensions::resolve_tags(
+        let billable = a.billable.or_else(|| {
+            (a.project.is_none() && old.tags.project.is_some()).then_some(old.tags.billable)
+        });
+        e.tags = crate::dimensions::resolve_tags_p(
             ctx,
             pick(a.class, &old.tags.class).as_deref(),
             pick(a.location, &old.tags.location).as_deref(),
             pick(a.fund, &old.tags.fund).as_deref(),
+            pick(a.project, &old.tags.project).as_deref(),
+            billable,
         )?;
     }
     let closed = ctx.tx.closing_date()?;
@@ -1545,6 +1569,8 @@ pub(crate) fn phone_tags(
             "location" => {
                 crate::dimensions::resolve_tags(ctx, None, Some(&v), None).map(|t| t.location)
             }
+            "project" => crate::dimensions::resolve_tags_p(ctx, None, None, None, Some(&v), None)
+                .map(|t| t.project),
             _ => crate::dimensions::resolve_tags(ctx, None, None, Some(&v)).map(|t| t.fund),
         };
         match r {
@@ -1555,11 +1581,30 @@ pub(crate) fn phone_tags(
             }
         }
     };
-    mk_core::SplitTags {
+    let mut tags = mk_core::SplitTags {
         class: one("class", &t.class, notes),
         location: one("location", &t.location, notes),
         fund: one("fund", &t.fund, notes),
+        project: one("project", &t.project, notes),
+        billable: false,
+    };
+    // projects.md: the project's fund (when none came) and billable default.
+    if let Some(p) = tags
+        .project
+        .as_deref()
+        .and_then(|id| crate::projects::find(ctx, id).ok())
+    {
+        if !p.open() {
+            notes.push(format!("Project from phone is closed: {}", p.name));
+        }
+        tags.billable = p.billable;
+        if tags.fund.is_none()
+            && crate::is_module_enabled(ctx.tx, crate::dimensions::FUNDS).unwrap_or(false)
+        {
+            tags.fund = p.fund;
+        }
     }
+    tags
 }
 
 pub(crate) fn create_from_phone(

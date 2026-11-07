@@ -175,6 +175,8 @@ struct Form {
     class: String,
     location: String,
     fund: String,
+    /// projects.md: an open project of the book.
+    project: String,
     photos: Vec<Photo>,
     error: Option<String>,
     /// What the form held when it opened ([`CaptureApp::snapshot`]): leaving with
@@ -205,6 +207,7 @@ struct TripForm {
     class: String,
     location: String,
     fund: String,
+    project: String,
 }
 
 /// What a keypad sheet fills in.
@@ -1066,6 +1069,7 @@ impl<P: Platform> CaptureApp<P> {
             class: s(&f.tags.class),
             location: s(&f.tags.location),
             fund: s(&f.tags.fund),
+            project: s(&f.tags.project),
             photos: i.photos.clone(),
             error: None,
             baseline: None,
@@ -1104,6 +1108,7 @@ impl<P: Platform> CaptureApp<P> {
             class: s(&f.tags.class),
             location: s(&f.tags.location),
             fund: s(&f.tags.fund),
+            project: s(&f.tags.project),
             // Photos already on the server are kept by id.
             photos: sub
                 .receipt_ids
@@ -1136,6 +1141,7 @@ impl<P: Platform> CaptureApp<P> {
                 class: opt(&f.class),
                 location: opt(&f.location),
                 fund: opt(&f.fund),
+                project: opt(&f.project),
             },
         }
     }
@@ -2054,6 +2060,9 @@ impl<P: Platform> CaptureApp<P> {
             if !lists.tags.fund.is_empty() {
                 pick(ui, "Fund", &mut f.fund, &lists.tags.fund);
             }
+            if !lists.tags.project.is_empty() {
+                pick(ui, "Project", &mut f.project, &lists.tags.project);
+            }
             ui.caption("Purpose (optional)");
             ui.row(|ui| {
                 ui.next().grow();
@@ -2394,6 +2403,7 @@ impl<P: Platform> CaptureApp<P> {
                 ("Class", &mut t.class, &lists.tags.class),
                 ("Location", &mut t.location, &lists.tags.location),
                 ("Fund", &mut t.fund, &lists.tags.fund),
+                ("Project", &mut t.project, &lists.tags.project),
             ] {
                 if !choices.is_empty() {
                     pick(ui, label, value, choices);
@@ -2878,6 +2888,7 @@ fn trip_form_from(t: &TripFields) -> TripForm {
         class: t.tags.class.clone().unwrap_or_default(),
         location: t.tags.location.clone().unwrap_or_default(),
         fund: t.tags.fund.clone().unwrap_or_default(),
+        project: t.tags.project.clone().unwrap_or_default(),
     }
 }
 
@@ -2917,6 +2928,7 @@ fn trip_fields_of(f: &Form, t: &TripForm, reimbursable_on: bool) -> TripFields {
             class: opt(&t.class),
             location: opt(&t.location),
             fund: opt(&t.fund),
+            project: opt(&t.project),
         },
     }
 }

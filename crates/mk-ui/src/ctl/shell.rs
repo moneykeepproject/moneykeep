@@ -29,6 +29,9 @@ impl App {
         if self.module_on("subscriptions") {
             items.push(("Subscriptions", View::Subscriptions));
         }
+        if self.module_on("projects") {
+            items.push(("Projects", View::Projects));
+        }
         if self.module_on("invoicing") {
             items.push(("Sales", View::Sales));
         }
@@ -326,10 +329,15 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Expenses => super::expenses::view(app, ui),
         View::Mileage => super::mileage::view(app, ui),
         View::Subscriptions => super::subscriptions::view(app, ui),
+        View::Projects => super::projects::view(app, ui),
         View::Dashboard { id } => super::dashboard::view(app, ui, Some(id)),
     }
     if !matches!(app.view, View::Scheduled) {
         super::scheduled::dialogs(app, ui);
+    }
+    // Set project… opens from a register too (projects.md).
+    if !matches!(app.view, View::Projects) {
+        super::projects::dialogs(app, ui);
     }
     super::dashboard::dialogs(app, ui);
     super::receipts::dialogs(app, ui);

@@ -239,6 +239,7 @@ pub(crate) fn module_of(dim: &str) -> &'static str {
     match dim {
         "class" => CLASSES,
         "location" => LOCATIONS,
+        "project" => crate::projects::MODULE,
         _ => FUNDS,
     }
 }
@@ -389,6 +390,7 @@ pub(crate) fn tag_of<'a>(t: &'a SplitTags, dim: &str) -> Option<&'a str> {
     match dim {
         "class" => t.class.as_deref(),
         "location" => t.location.as_deref(),
+        "project" => t.project.as_deref(),
         _ => t.fund.as_deref(),
     }
 }
@@ -587,6 +589,11 @@ fn dimension_names(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Va
             .collect();
         out.insert(dim.into(), Value::Object(m));
     }
+    let m: serde_json::Map<String, Value> = crate::projects::all(ctx)?
+        .into_iter()
+        .map(|p| (p.id, json!(p.name)))
+        .collect();
+    out.insert("project".into(), Value::Object(m));
     Ok(Value::Object(out))
 }
 
@@ -617,7 +624,41 @@ pub(crate) fn resolve_tags(
         class: one("class", class)?,
         location: one("location", location)?,
         fund: one("fund", fund)?,
+        project: None,
+        billable: false,
     })
+}
+
+/// [`resolve_tags`] with the project tag (projects.md): a project name or id ("" for
+/// none; needs the projects module), and `billable` (default the project's
+/// `billable`). A split given a project and no fund at all (`fund` absent, not "")
+/// takes the project's fund when the funds module is on.
+pub(crate) fn resolve_tags_p(
+    ctx: &Ctx<'_>,
+    class: Option<&str>,
+    location: Option<&str>,
+    fund: Option<&str>,
+    project: Option<&str>,
+    billable: Option<bool>,
+) -> CommandResult<SplitTags> {
+    let mut t = resolve_tags(ctx, class, location, fund)?;
+    let Some(p) = project.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(t);
+    };
+    if !is_module_enabled(ctx.tx, crate::projects::MODULE)? {
+        return Err(invalid("project tags need the projects feature on"));
+    }
+    let rec = crate::projects::find(ctx, p)?;
+    t.project = Some(rec.id.clone());
+    t.billable = billable.unwrap_or(rec.billable);
+    if fund.is_none()
+        && t.fund.is_none()
+        && let Some(f) = &rec.fund
+        && is_module_enabled(ctx.tx, FUNDS)?
+    {
+        t.fund = Some(f.clone());
+    }
+    Ok(t)
 }
 
 /// Names for tag ids (for output).
@@ -633,10 +674,21 @@ pub(crate) fn tag_names(ctx: &Ctx<'_>, t: &SplitTags) -> CommandResult<Value> {
             None => Value::Null,
         })
     };
+    let project = match t.project.as_deref() {
+        Some(id) => json!(
+            crate::projects::all(ctx)?
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name)
+        ),
+        None => Value::Null,
+    };
     Ok(json!({
         "class": name("class", t.class.as_deref())?,
         "location": name("location", t.location.as_deref())?,
         "fund": name("fund", t.fund.as_deref())?,
+        "project": project,
+        "billable": t.billable,
     }))
 }
 
@@ -657,6 +709,7 @@ pub(crate) fn check_required(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<()
     for (dim, module, key) in [
         ("class", CLASSES, "classes.required"),
         ("location", LOCATIONS, "locations.required"),
+        ("project", crate::projects::MODULE, "projects.required"),
     ] {
         if !is_module_enabled(ctx.tx, module)? || !crate::module_settings::get_bool(ctx, key)? {
             continue;
@@ -853,8 +906,8 @@ fn sync(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<()> {
             memo.clone(),
             SplitTags {
                 class: class.clone(),
-                location: None,
                 fund: Some(fund.clone()),
+                ..SplitTags::default()
             },
         ));
         splits.push(split(
@@ -863,8 +916,8 @@ fn sync(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<()> {
             memo,
             SplitTags {
                 class: class.clone(),
-                location: None,
                 fund: Some(GENERAL.into()),
+                ..SplitTags::default()
             },
         ));
     }
@@ -1146,24 +1199,43 @@ fn fund_attention(ctx: &Ctx<'_>, a: AttentionArgs) -> CommandResult<Value> {
 
 /// A line's tags with the document's filling the gaps.
 pub(crate) fn merge(line: &SplitTags, doc: &SplitTags) -> SplitTags {
+    // A line with its own project keeps its billable flag; otherwise the document's
+    // project and flag apply.
+    let (project, billable) = match &line.project {
+        Some(p) => (Some(p.clone()), line.billable),
+        None => (doc.project.clone(), doc.billable),
+    };
     SplitTags {
         class: line.class.clone().or_else(|| doc.class.clone()),
         location: line.location.clone().or_else(|| doc.location.clone()),
         fund: line.fund.clone().or_else(|| doc.fund.clone()),
+        project,
+        billable,
     }
 }
 
-/// Document-level tags from arguments: given fields replace, others keep `base`.
-pub(crate) fn doc_tags(
+/// Document-level tags from arguments: given fields replace, others keep `base`;
+/// with the document's project (projects.md: a document-level default with per-line
+/// overrides).
+pub(crate) fn doc_tags_p(
     ctx: &Ctx<'_>,
     class: Option<&str>,
     location: Option<&str>,
     fund: Option<&str>,
+    project: Option<&str>,
     base: Option<&SplitTags>,
 ) -> CommandResult<SplitTags> {
-    let given = resolve_tags(ctx, class, location, fund)?;
+    let given = resolve_tags_p(ctx, class, location, fund, project, None)?;
     let keep = base.cloned().unwrap_or_default();
+    let has_project = given.project.is_some();
+    let (project, billable) = if project.is_some() {
+        (given.project, given.billable)
+    } else {
+        (keep.project, keep.billable)
+    };
     Ok(SplitTags {
+        project,
+        billable,
         class: if class.is_some() {
             given.class
         } else {
@@ -1174,7 +1246,7 @@ pub(crate) fn doc_tags(
         } else {
             keep.location
         },
-        fund: if fund.is_some() {
+        fund: if fund.is_some() || (keep.fund.is_none() && has_project) {
             given.fund
         } else {
             keep.fund

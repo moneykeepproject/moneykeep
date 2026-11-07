@@ -398,6 +398,17 @@ CREATE TABLE subscription (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL D
 CREATE TABLE subscription_answer (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
 "#,
     },
+    Migration {
+        version: 20,
+        name: "projects: project records and the project tag on splits",
+        fix: None,
+        sql: r#"
+-- projects.md: project records; a split may carry one project and be billable.
+CREATE TABLE project (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+ALTER TABLE split ADD COLUMN project_id TEXT;
+ALTER TABLE split ADD COLUMN billable INTEGER NOT NULL DEFAULT 0;
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

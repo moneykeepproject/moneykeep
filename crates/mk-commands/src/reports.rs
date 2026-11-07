@@ -1047,6 +1047,15 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
     if name == "tax_summary" && a.format == "pdf" {
         return crate::chart::tax_summary::export_pdf(ctx, a.args.unwrap_or_else(|| json!({})));
     }
+    if name == "project" && a.format == "pdf" {
+        if !crate::is_module_enabled(ctx.tx, crate::projects::MODULE)? {
+            return Err(CommandError::ModuleDisabled {
+                command: "report.project".into(),
+                module: crate::projects::MODULE.into(),
+            });
+        }
+        return crate::projects::export_pdf(ctx, a.args.unwrap_or_else(|| json!({})));
+    }
     if a.format != "csv" {
         return Err(invalid(format!("unknown format {:?}; use csv", a.format)));
     }
@@ -1057,7 +1066,10 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
             Some(x) => Some(x),
             None => match crate::purchase_reports::export(ctx, &name, args.clone())? {
                 Some(x) => Some(x),
-                None => crate::dimension_reports::export(ctx, &name, args.clone())?,
+                None => match crate::dimension_reports::export(ctx, &name, args.clone())? {
+                    Some(x) => Some(x),
+                    None => crate::projects::export(ctx, &name, args.clone())?,
+                },
             },
         },
     };

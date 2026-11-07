@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::form::set;
 use super::tags::{Tags, TagsOn};
-use super::ui::{Align, Column, Ui};
+use super::ui::{Align, Column, Tone, Ui};
 use super::util::{Json, array};
 use super::{App, MessageAction};
 use crate::fmt;
@@ -253,10 +253,20 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
     let due = fmt::date(o.str("due"));
     let label = format!("Scheduled {payee} due {due}, {amount}, {}", o.str("when"));
     let (mut enter_it, mut skip_it, mut edit_it) = (false, false, false);
+    let is_bill = o.str("creates") == "bill";
     ui.table_row(&label, false, false, |ui| {
         ui.label(due.clone());
-        ui.tip(payee.clone()).named(label.clone());
-        ui.label(payee.clone());
+        if is_bill {
+            ui.row(|ui| {
+                ui.tip(payee.clone()).named(label.clone()).grow();
+                ui.label(payee.clone());
+                ui.tip("Entering it opens the bill editor; the bill posts when you save it");
+                ui.badge("Bill", Tone::Accent);
+            });
+        } else {
+            ui.tip(payee.clone()).named(label.clone());
+            ui.label(payee.clone());
+        }
         ui.tip(money.at("account").str("full_name"));
         ui.label(money.at("account").str("full_name"));
         ui.tip(money.str("category"));
@@ -285,8 +295,12 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
 }
 
 /// Enter an occurrence: directly for a fixed amount, through the amount form for
-/// an estimate.
+/// an estimate, through the bill editor for a schedule that creates a bill.
 pub(crate) fn enter(app: &mut App, o: &Value) {
+    if o.str("creates") == "bill" {
+        enter_bill(app, o.str("schedule"), o.str("nominal"), o.str("due"));
+        return;
+    }
     if o.str("amount_kind") == "estimate" {
         enter_estimate(app, o);
         return;
@@ -302,6 +316,35 @@ pub(crate) fn enter(app: &mut App, o: &Value) {
         )),
         Err(e) => app.scheduled.error = Some(e.display()),
     }
+}
+
+/// A bill schedule's occurrence (subscriptions.md revision 2): the bill editor
+/// pre-filled for that due date; saving goes through `bill.create`.
+pub(crate) fn enter_bill(app: &mut App, schedule: &str, nominal: &str, due: &str) {
+    let Some(s) = app.read("schedule.get", json!({"schedule": schedule})) else {
+        return;
+    };
+    let b = s.at("bill_view");
+    let lines: Vec<(String, String, String)> = b
+        .list("lines")
+        .iter()
+        .map(|l| {
+            (
+                l.str("account_name").to_owned(),
+                l.str("description").to_owned(),
+                l.str("amount").to_owned(),
+            )
+        })
+        .collect();
+    super::purchases::new_bill_from_schedule(
+        app,
+        b.str("vendor_name"),
+        &lines,
+        due,
+        b.str("memo"),
+        (schedule.to_owned(), nominal.to_owned()),
+    );
+    app.navigate(super::View::Purchases);
 }
 
 /// The amount form for an estimate occurrence.
@@ -395,9 +438,18 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
             let name = s.str("name").to_owned();
             let id = s.str("id").to_owned();
             let paused = s.str("status") == "paused";
+            let is_bill = s.str("creates") == "bill";
             ui.table_row(&format!("schedule:{id}"), false, false, |ui| {
-                ui.tip(name.clone());
-                ui.label(name.clone());
+                ui.row(|ui| {
+                    ui.tip(name.clone()).grow();
+                    ui.label(name.clone());
+                    if is_bill {
+                        ui.tip(
+                            "Entering it opens the bill editor; the bill posts when you save it",
+                        );
+                        ui.badge("Bill", Tone::Accent);
+                    }
+                });
                 ui.tip(s.at("account").str("full_name"));
                 ui.label(s.at("account").str("full_name"));
                 ui.amount(fmt::group(s.str("amount")));

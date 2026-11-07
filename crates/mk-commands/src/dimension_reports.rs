@@ -23,7 +23,7 @@ use crate::{CommandError, CommandResult, Ctx, Registry};
 pub(crate) fn register(r: &mut Registry) {
     r.add(
         "report.profit_loss",
-        "Profit and loss, optionally by class, location, fund or period",
+        "Profit and loss, optionally by class, location, fund, project or period",
         false,
         profit_loss,
     );
@@ -121,7 +121,7 @@ type PlEntry<'a> = (&'a (u8, AccountId), &'a (Vec<Decimal>, Decimal));
 struct PlArgs {
     #[serde(flatten)]
     dates: Dates,
-    /// total (default), class, location, fund, month, quarter or year.
+    /// total (default), class, location, fund, project, month, quarter or year.
     #[serde(default)]
     columns: Option<String>,
     /// Keep this many levels of each account name (default: all).
@@ -158,6 +158,20 @@ fn profit_loss(ctx: &Ctx<'_>, a: PlArgs) -> CommandResult<Value> {
             }
             (c, Vec::new())
         }
+        "project" => {
+            if !crate::sales::module_on(ctx, crate::projects::MODULE)? {
+                return Err(CommandError::ModuleDisabled {
+                    command: "report.profit_loss".into(),
+                    module: crate::projects::MODULE.into(),
+                });
+            }
+            let mut c: Vec<(String, String)> = crate::projects::all(ctx)?
+                .into_iter()
+                .map(|p| (p.id, p.name))
+                .collect();
+            c.push((String::new(), "Not set".into()));
+            (c, Vec::new())
+        }
         "month" | "quarter" | "year" => {
             let interval = match mode.as_str() {
                 "month" => Interval::Month,
@@ -174,14 +188,14 @@ fn profit_loss(ctx: &Ctx<'_>, a: PlArgs) -> CommandResult<Value> {
         }
         _ => {
             return Err(CommandError::InvalidArgs(
-                "columns is total, class, location, fund, month, quarter or year".into(),
+                "columns is total, class, location, fund, project, month, quarter or year".into(),
             ));
         }
     };
     let col_of = |r: &SplitRow| -> Option<usize> {
         match mode.as_str() {
             "total" => None,
-            "class" | "location" => {
+            "class" | "location" | "project" => {
                 let k = tag_of(&r.tags, &mode).unwrap_or("");
                 cols.iter().position(|c| c.0 == k)
             }

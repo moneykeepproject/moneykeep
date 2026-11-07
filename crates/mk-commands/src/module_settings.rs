@@ -584,6 +584,40 @@ pub(crate) const SCHEMA: &[Def] = &[
         "3",
     ),
     d(
+        "subscriptions.make_bill_as",
+        "Make a bill creates",
+        "What Make a bill on a subscription does.",
+        Kind::Choice(&[
+            (
+                "scheduled_bill",
+                "A repeating bill in Scheduled (posts when you enter it)",
+            ),
+            ("bill_now", "A bill now (posts to Accounts Payable)"),
+        ]),
+        "\"scheduled_bill\"",
+    ),
+    d(
+        "projects.required",
+        "Project required",
+        "Income and expense lines cannot be saved without a project.",
+        Kind::Bool,
+        "false",
+    ),
+    d(
+        "projects.warn_percent",
+        "Budget warning at (%)",
+        "Home lists a project under Attention when it has used this share of its budget (and again when it goes over).",
+        Kind::Int { min: 1, max: 1000 },
+        "90",
+    ),
+    d(
+        "projects.billable_income_account",
+        "Billable costs post to",
+        "The income account invoice lines for billable project costs post to (created as Billable Expense Income on first use).",
+        Kind::Account(&[AccountSubtype::Income]),
+        "null",
+    ),
+    d(
         "capture.auto_collect",
         "Collect automatically",
         "Bring in expenses from your phone when the book opens and then regularly while it is open.",

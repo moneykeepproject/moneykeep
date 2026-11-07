@@ -68,7 +68,11 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Nonprofit fund accounting and restricted net assets",
         &[],
     ),
-    m("projects", "Projects and job costing", &[]),
+    m(
+        "projects",
+        "Projects: gather what a piece of work cost and brought in across accounts and documents, against its budget, with the miles driven for it",
+        &[],
+    ),
     m("time", "Time tracking", &[]),
     m(
         "mileage",

@@ -98,6 +98,13 @@ pub(crate) struct SplitInput {
     /// Fund (id or name; "" for none = General). Module funds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund: Option<String>,
+    /// Project (id or name; "" for none). Module projects. Without a fund the line
+    /// takes the project's fund.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// A billable project cost (default: the project's billable setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -167,11 +174,13 @@ pub(crate) fn build(
             memo: clean(s.memo),
             reconcile: Reconcile::New,
             fingerprint: None,
-            tags: crate::dimensions::resolve_tags(
+            tags: crate::dimensions::resolve_tags_p(
                 ctx,
                 s.class.as_deref(),
                 s.location.as_deref(),
                 s.fund.as_deref(),
+                s.project.as_deref(),
+                s.billable,
             )
             .map_err(|e| CommandError::InvalidArgs(format!("split {i}: {e}")))?,
         });
@@ -373,6 +382,12 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
             }
             if s.fund.is_none() {
                 s.fund.clone_from(&o.tags.fund);
+            }
+            if s.project.is_none() {
+                s.project.clone_from(&o.tags.project);
+                if s.billable.is_none() && o.tags.project.is_some() {
+                    s.billable = Some(o.tags.billable);
+                }
             }
         }
     }

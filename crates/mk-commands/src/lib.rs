@@ -46,6 +46,7 @@ pub mod capture_setup;
 pub mod capture_wifi;
 pub mod modules;
 mod profiles;
+mod projects;
 mod reconcile;
 mod register;
 mod reports;
@@ -396,6 +397,7 @@ impl Registry {
         expenses::register(&mut r);
         mileage::register(&mut r);
         subscriptions::register(&mut r);
+        projects::register(&mut r);
         capture::register(&mut r);
         capture_setup::register(&mut r);
         capture_wifi::register(&mut r);

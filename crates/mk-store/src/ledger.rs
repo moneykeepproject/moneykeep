@@ -137,7 +137,7 @@ pub(crate) fn read_accounts(conn: &Connection) -> StoreResult<Vec<Account>> {
 fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
     let mut stmt = conn.prepare(
         "SELECT account_id, value, quantity, memo, reconcile, import_fingerprint,
-                class_id, location_id, fund_id FROM split
+                class_id, location_id, fund_id, project_id, billable FROM split
          WHERE txn_id = ?1 ORDER BY idx",
     )?;
     let raws = stmt
@@ -153,6 +153,8 @@ fn read_splits(conn: &Connection, txn_id: &str) -> StoreResult<Vec<Split>> {
                     class: r.get::<_, Option<String>>(6)?,
                     location: r.get::<_, Option<String>>(7)?,
                     fund: r.get::<_, Option<String>>(8)?,
+                    project: r.get::<_, Option<String>>(9)?,
+                    billable: r.get::<_, bool>(10)?,
                 },
             ))
         })?
@@ -394,8 +396,9 @@ impl WriteTx<'_> {
             .execute("DELETE FROM split WHERE txn_id = ?1", params![id])?;
         let mut stmt = self.tx.prepare(
             "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile,
-                                import_fingerprint, class_id, location_id, fund_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                import_fingerprint, class_id, location_id, fund_id,
+                                project_id, billable)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         for (idx, s) in t.splits.iter().enumerate() {
             stmt.execute(params![
@@ -410,6 +413,8 @@ impl WriteTx<'_> {
                 s.tags.class,
                 s.tags.location,
                 s.tags.fund,
+                s.tags.project,
+                s.tags.billable,
             ])?;
         }
         Ok(())
@@ -470,7 +475,7 @@ impl WriteTx<'_> {
     pub fn posted_splits(&self, as_of: Option<Date>) -> StoreResult<Vec<SplitRow>> {
         let mut stmt = self.tx.prepare(
             "SELECT s.txn_id, s.account_id, t.date, t.status, t.currency, s.value, s.quantity,
-                    s.reconcile, s.class_id, s.location_id, s.fund_id
+                    s.reconcile, s.class_id, s.location_id, s.fund_id, s.project_id, s.billable
              FROM split s JOIN txn t ON t.id = s.txn_id
              WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1)
              ORDER BY t.date, t.entered_at, t.id, s.idx",
@@ -490,6 +495,8 @@ impl WriteTx<'_> {
                         class: r.get::<_, Option<String>>(8)?,
                         location: r.get::<_, Option<String>>(9)?,
                         fund: r.get::<_, Option<String>>(10)?,
+                        project: r.get::<_, Option<String>>(11)?,
+                        billable: r.get::<_, bool>(12)?,
                     },
                 ))
             })?
@@ -586,6 +593,8 @@ pub enum DocTable {
     /// the answers to suggestions (grp = account id).
     Subscription,
     SubscriptionAnswer,
+    /// Projects (migration v20): project records (projects.md).
+    Project,
 }
 
 impl DocTable {
@@ -634,6 +643,7 @@ impl DocTable {
             DocTable::ImportForgotten => "import_forgotten",
             DocTable::Subscription => "subscription",
             DocTable::SubscriptionAnswer => "subscription_answer",
+            DocTable::Project => "project",
         }
     }
 }

@@ -567,6 +567,90 @@ fn shots() -> Vec<Shot> {
                 a.navigate(mk_ui::View::Home);
             }),
         ),
+        // projects.md: the list, a detail (summary with budget by account), the
+        // Billable tab, the invoice's Add unbilled costs dialog, settings, Home.
+        ("proj-list", Box::new(proj_app)),
+        (
+            "proj-detail",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                let id = proj_id(a, "Roof repair");
+                a.open_view_spec(&format!("projects:{id}"));
+            }),
+        ),
+        (
+            "proj-billable",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                let id = proj_id(a, "Smith kitchen");
+                a.open_view_spec(&format!("projects:{id}"));
+                click_text(a, "Billable");
+            }),
+        ),
+        (
+            "proj-invoice-add",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                a.navigate(mk_ui::View::Sales);
+                click_text(a, "New invoice");
+                if let Some(id) = find_id(a, "Customer") {
+                    let idx = combo_index(a, &id, "Smith Family");
+                    a.act(&id, mk_ui::ctl::Ev::Select, &idx.to_string());
+                }
+                click_text(a, "Add unbilled costs for Smith kitchen");
+            }),
+        ),
+        (
+            "proj-settings",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                a.config.settings_section = "Projects".into();
+                a.navigate(mk_ui::View::Settings);
+            }),
+        ),
+        (
+            "proj-home",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                let _ = a.test_invoke(
+                    "dashboard.add_block",
+                    json!({"dashboard": "home", "type": "projects", "x": 0, "y": 0, "w": 4, "h": 3}),
+                );
+                a.navigate(mk_ui::View::Home);
+            }),
+        ),
+        (
+            "proj-set",
+            Box::new(|a: &mut App| {
+                proj_app(a);
+                let id = proj_id(a, "Roof repair");
+                a.open_view_spec(&format!("projects:{id}"));
+                click_text(a, "Set project on transactions…");
+            }),
+        ),
+        // subscriptions.md revision 2: Settings with the Make a bill choice, and
+        // Scheduled showing the Bill schedule.
+        (
+            "subs-makebill-settings",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                let _ = a.test_invoke("module.enable", json!({"module": "bills"}));
+                a.config.settings_section = "Subscriptions".into();
+                a.navigate(mk_ui::View::Settings);
+            }),
+        ),
+        (
+            "subs-makebill-scheduled",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                let _ = a.test_invoke("module.enable", json!({"module": "bills"}));
+                for n in ["Netflix", "Spotify"] {
+                    let id = sub_id(a, n);
+                    let _ = a.test_invoke("subscription.make_bill", json!({"subscription": id}));
+                }
+                a.navigate(mk_ui::View::Scheduled);
+            }),
+        ),
         // Settings → Connections: the connection's Review row.
         (
             "acctkind-connections",
@@ -576,6 +660,236 @@ fn shots() -> Vec<Shot> {
             }),
         ),
     ]
+}
+
+/// Every item of the current frame (page toolbar, sections and dialogs), nested
+/// items included.
+fn frame_items(a: &mut App) -> Vec<mk_ui::ctl::Item> {
+    fn walk(items: &[mk_ui::ctl::Item], out: &mut Vec<mk_ui::ctl::Item>) {
+        for i in items {
+            out.push(i.clone());
+            walk(&i.children, out);
+        }
+    }
+    let vm = a.vm();
+    let mut out = Vec::new();
+    walk(&vm.page.toolbar, &mut out);
+    for s in vm
+        .page
+        .sections
+        .iter()
+        .chain(vm.page.dialogs.iter().flat_map(|d| d.sections.iter()))
+    {
+        for r in &s.rows {
+            walk(&r.items, &mut out);
+        }
+    }
+    out
+}
+
+/// The action id of the item whose accessible name or text is `text`.
+fn find_id(a: &mut App, text: &str) -> Option<String> {
+    frame_items(a)
+        .into_iter()
+        .find(|i| i.label == text || (i.label.is_empty() && i.text == text))
+        .map(|i| i.id)
+}
+
+/// Click the item named `text` (screens only: the menus and dialogs to show).
+fn click_text(a: &mut App, text: &str) {
+    if let Some(id) = find_id(a, text) {
+        a.act(&id, mk_ui::ctl::Ev::Click, "");
+    } else {
+        println!("screens: no item {text:?}");
+    }
+}
+
+/// The index of `option` in the combo `id`.
+fn combo_index(a: &mut App, id: &str, option: &str) -> usize {
+    frame_items(a)
+        .into_iter()
+        .find(|i| i.id == id)
+        .and_then(|i| i.options.iter().position(|o| o == option))
+        .unwrap_or(0)
+}
+
+/// The id of the project named `name`.
+fn proj_id(a: &mut App, name: &str) -> String {
+    a.test_invoke("project.get", json!({"project": name}))
+        .ok()
+        .and_then(|v| v["id"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// projects.md: a church book's roof repair (budget by account, a trip, nearly
+/// over budget), a building fund drive with its fund, a client kitchen job with
+/// billable costs and markup, a completed job and two sub-projects; then the
+/// Projects screen.
+fn proj_app(a: &mut App) {
+    for m in ["projects", "invoicing", "mileage", "funds"] {
+        let _ = a.test_invoke("module.enable", json!({"module": m}));
+    }
+    for n in ["Materials", "Labour", "Hardware"] {
+        let _ = a.test_invoke(
+            "account.create",
+            json!({"name": n, "type": "expense", "parent": "Expenses"}),
+        );
+    }
+    let _ = a.test_invoke("account.create", json!({"name": "Gifts", "type": "income"}));
+    let _ = a.test_invoke(
+        "fund.create",
+        json!({"name": "Building Fund", "restriction": "with_donor_restrictions"}),
+    );
+    let _ = a.test_invoke(
+        "party.create",
+        json!({"name": "Smith Family", "roles": ["customer"]}),
+    );
+    let _ = a.test_invoke("vehicle.create", json!({"name": "Parish van"}));
+    for p in [
+        json!({"name": "Roof repair", "start": "2026-05-01", "end": "2026-12-31",
+               "budget_mode": "by_account", "budget_lines": [
+                   {"account": "Expenses:Materials", "amount": "3000.00"},
+                   {"account": "Expenses:Labour", "amount": "2000.00"}],
+               "notes": "Replace the north slope and flashing before winter."}),
+        json!({"name": "Building drive", "budget": "500.00", "income_budget": "25000.00",
+               "fund": "Building Fund"}),
+        json!({"name": "Smith kitchen", "customer": "Smith Family", "budget": "8000.00",
+               "billable": true, "markup_percent": "10"}),
+        json!({"name": "Hall painting", "budget": "1200.00", "status": "completed"}),
+        json!({"name": "Grounds"}),
+        json!({"name": "Grounds:Fence", "budget": "900.00"}),
+        json!({"name": "Grounds:Lighting", "budget": "600.00", "status": "planned"}),
+    ] {
+        let _ = a.test_invoke("project.create", p);
+    }
+    let mut spend =
+        |date: &str, payee: &str, amount: &str, cat: &str, project: &str, money: &str| {
+            let _ = a.test_invoke(
+                "txn.create",
+                json!({"date": date, "payee": payee, "splits": [
+                {"account": format!("Expenses:{cat}"), "value": amount, "project": project},
+                {"account": money, "value": format!("-{amount}")}]}),
+            );
+        };
+    let chk = "Assets:Checking";
+    let visa = "Liabilities:Visa";
+    spend(
+        "2026-05-04",
+        "Home Depot",
+        "1200.00",
+        "Materials",
+        "Roof repair",
+        visa,
+    );
+    spend(
+        "2026-05-18",
+        "A1 Roofing",
+        "2100.00",
+        "Labour",
+        "Roof repair",
+        chk,
+    );
+    spend(
+        "2026-06-02",
+        "Lowes",
+        "1340.00",
+        "Materials",
+        "Roof repair",
+        visa,
+    );
+    spend(
+        "2026-06-09",
+        "Home Depot",
+        "-150.00",
+        "Materials",
+        "Roof repair",
+        visa,
+    );
+    spend(
+        "2026-09-14",
+        "Lumber Yard",
+        "2400.00",
+        "Materials",
+        "Smith kitchen",
+        chk,
+    );
+    spend(
+        "2026-09-20",
+        "Tile World",
+        "860.00",
+        "Materials",
+        "Smith kitchen",
+        visa,
+    );
+    spend(
+        "2026-10-02",
+        "Electric Co-op",
+        "640.00",
+        "Labour",
+        "Smith kitchen",
+        chk,
+    );
+    spend(
+        "2026-03-10",
+        "Paint Store",
+        "1080.00",
+        "Materials",
+        "Hall painting",
+        chk,
+    );
+    spend(
+        "2026-08-12",
+        "Fence Supply",
+        "780.00",
+        "Materials",
+        "Grounds:Fence",
+        chk,
+    );
+    spend(
+        "2026-08-30",
+        "Print Shop",
+        "180.00",
+        "Hardware",
+        "Building drive",
+        chk,
+    );
+    let _ = a.test_invoke(
+        "txn.create",
+        json!({"date": "2026-10-04", "payee": "Pledges", "splits": [
+            {"account": "Gifts", "value": "-6250.00", "project": "Building drive"},
+            {"account": chk, "value": "6250.00"}]}),
+    );
+    let _ = a.test_invoke(
+        "trip.create",
+        json!({"date": "2026-06-02", "purpose_kind": "charity", "purpose": "Roof supplies",
+               "from_place": "St. Mark's", "to_place": "Lowes", "miles": "18", "round_trip": true,
+               "vehicle": "Parish van", "project": "Roof repair"}),
+    );
+    let _ = a.test_invoke(
+        "trip.create",
+        json!({"date": "2026-09-14", "purpose_kind": "business", "purpose": "Site visit",
+               "from_place": "Office", "to_place": "Smith home", "miles": "40",
+               "vehicle": "Parish van", "project": "Smith kitchen"}),
+    );
+    // One billed invoice for the kitchen job.
+    let u = a
+        .test_invoke("project.unbilled", json!({"project": "Smith kitchen"}))
+        .unwrap_or(Value::Null);
+    let first: Vec<Value> = u["projects"][0]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(1)
+        .map(|i| i["key"].clone())
+        .collect();
+    if let Ok(l) = a.test_invoke("project.billable_lines", json!({"items": first})) {
+        let _ = a.test_invoke(
+            "invoice.create",
+            json!({"customer": "Smith Family", "date": "2026-09-30", "lines": l["lines"]}),
+        );
+    }
+    a.set_today("2026-11-02");
+    a.navigate(mk_ui::View::Projects);
 }
 
 /// The id of the subscription named `name`.
@@ -901,6 +1215,7 @@ fn main() {
                 || name == "mileage-settings"
                 || name == "mileage-trip-form"
                 || name.starts_with("subs-")
+                || name.starts_with("proj-")
             {
                 1800.0
             } else {

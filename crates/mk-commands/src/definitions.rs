@@ -201,6 +201,12 @@ fn rule_canonical(
             Action::SetFund { fund } => Action::SetFund {
                 fund: tag_names.get(fund).cloned().unwrap_or_else(|| fund.clone()),
             },
+            Action::SetProject { project } => Action::SetProject {
+                project: tag_names
+                    .get(project)
+                    .cloned()
+                    .unwrap_or_else(|| project.clone()),
+            },
             other => other.clone(),
         });
     }
@@ -257,6 +263,9 @@ impl Book {
             for r in crate::dimensions::records(ctx, dim)? {
                 tag_names.insert(r.id, r.name);
             }
+        }
+        for p in crate::projects::all(ctx)? {
+            tag_names.insert(p.id, p.name);
         }
         let mut dashboards = Vec::new();
         for d in crate::dashboards::load_all(ctx)? {
@@ -1133,12 +1142,21 @@ fn apply(
                         Some("set_class") => ("class", "class"),
                         Some("set_location") => ("location", "location"),
                         Some("set_fund") => ("fund", "fund"),
+                        Some("set_project") => ("project", "project"),
                         _ => return true,
                     };
                     let name = x.get(key).and_then(Value::as_str).unwrap_or_default();
                     let ok = match dim {
                         "class" => crate::dimensions::resolve_tags(ctx, Some(name), None, None),
                         "location" => crate::dimensions::resolve_tags(ctx, None, Some(name), None),
+                        "project" => crate::dimensions::resolve_tags_p(
+                            ctx,
+                            None,
+                            None,
+                            None,
+                            Some(name),
+                            None,
+                        ),
                         _ => crate::dimensions::resolve_tags(ctx, None, None, Some(name)),
                     }
                     .is_ok();

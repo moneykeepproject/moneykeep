@@ -76,6 +76,8 @@ pub(crate) struct Editor {
     pub error: Option<String>,
     pub confirm: Option<&'static str>,
     pub tags: Tags,
+    /// The bill schedule occurrence this new bill enters: (schedule, nominal date).
+    pub from_schedule: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -273,6 +275,35 @@ pub(crate) fn new_bill_for(app: &mut App, vendor: &str, account: &str, amount: &
             amount: amount.to_owned(),
             ..LineDraft::default()
         }];
+    }
+}
+
+/// Enter a schedule that creates a bill (subscriptions.md revision 2): a new bill
+/// filled from the schedule for its due date; saving enters the occurrence.
+pub(crate) fn new_bill_from_schedule(
+    app: &mut App,
+    vendor: &str,
+    lines: &[(String, String, String)],
+    date: &str,
+    memo: &str,
+    occurrence: (String, String),
+) {
+    new_editor(app, "bill", vendor);
+    if let Some(e) = app.purchases.editor.as_mut() {
+        if !date.is_empty() {
+            e.date = fmt::date(date);
+        }
+        e.memo = memo.to_owned();
+        e.lines = lines
+            .iter()
+            .map(|(account, description, amount)| LineDraft {
+                what: account.clone(),
+                description: description.clone(),
+                amount: amount.clone(),
+                ..LineDraft::default()
+            })
+            .collect();
+        e.from_schedule = Some(occurrence);
     }
 }
 
@@ -1048,6 +1079,10 @@ fn doc_args(app: &mut App, e: &Editor, full: bool) -> Value {
             set(&mut a, "message", json!(e.message));
         }
         e.tags.apply(&mut a, &tags_on);
+        // A bill's Billable flag is per line (projects.md).
+        if let Some(o) = a.as_object_mut() {
+            o.remove("billable");
+        }
     }
     a
 }
@@ -1105,6 +1140,11 @@ fn editor(app: &mut App, ui: &mut Ui) {
             chip(ui, &e.status);
         }
     });
+    if e.id.is_none() && e.from_schedule.is_some() {
+        ui.banner(Tone::Accent, |ui| {
+            ui.label("Entering a scheduled bill: check the amount, then Save to post it to Accounts Payable.");
+        });
+    }
     let vendors = vendor_names(app);
     let mut new_vendor = false;
     let mut status_pick = None;
@@ -1384,7 +1424,16 @@ fn act(app: &mut App, e: &mut Editor, action: &'static str) {
                     set(&mut a, "bill", json!(id));
                     format!("{key}.update")
                 }
-                None => format!("{key}.create"),
+                None => {
+                    if let Some((schedule, nominal)) = &e.from_schedule {
+                        set(
+                            &mut a,
+                            "from_schedule",
+                            json!({"schedule": schedule, "date": nominal}),
+                        );
+                    }
+                    format!("{key}.create")
+                }
             };
             match app.run(&cmd, a) {
                 Ok(v) => {

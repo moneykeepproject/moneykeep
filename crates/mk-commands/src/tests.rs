@@ -32,6 +32,7 @@ mod ofx_spec;
 mod opening_spec;
 mod phase0;
 mod processors_spec;
+mod projects_spec;
 mod props;
 mod purchases_spec;
 mod reconcile_spec;

@@ -36,6 +36,7 @@ mod opening;
 mod period_table;
 mod popup;
 mod presets;
+mod projects;
 mod purchases;
 mod rail;
 mod receipts;
@@ -196,6 +197,7 @@ pub struct App {
     pub(crate) expenses: expenses::ExpensesState,
     pub(crate) mileage: mileage::MileageState,
     pub(crate) subs: subscriptions::SubsState,
+    pub(crate) projects: projects::ProjectsState,
     pub(crate) receipts: receipts::ReceiptsState,
     pub(crate) statements: statements::StatementsState,
     pub(crate) inv: investments::InvState,
@@ -299,6 +301,7 @@ impl App {
             expenses: expenses::ExpensesState::default(),
             mileage: mileage::MileageState::default(),
             subs: subscriptions::SubsState::default(),
+            projects: projects::ProjectsState::default(),
             receipts: receipts::ReceiptsState::default(),
             statements: statements::StatementsState::default(),
             inv: investments::InvState::default(),
@@ -527,6 +530,10 @@ impl App {
             "subscriptions" => {
                 self.subs.detail = (!arg.is_empty()).then(|| arg.to_owned());
                 View::Subscriptions
+            }
+            "projects" => {
+                self.projects.detail = (!arg.is_empty()).then(|| arg.to_owned());
+                View::Projects
             }
             "dashboard" => View::Dashboard { id: arg.to_owned() },
             "register" => View::Register { account },

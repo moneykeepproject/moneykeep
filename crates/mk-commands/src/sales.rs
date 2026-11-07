@@ -909,6 +909,43 @@ pub(crate) fn party_create_json(ctx: &Ctx<'_>, args: Value) -> CommandResult<Val
     party_create(ctx, crate::parse_args(args)?)
 }
 
+/// The vendor named `name`: an existing vendor, an existing party given the vendor
+/// role, or a new vendor (Make a bill on a subscription). Returns the party id.
+pub(crate) fn ensure_vendor(ctx: &Ctx<'_>, name: &str) -> CommandResult<String> {
+    match find_party(ctx, name) {
+        Ok(p) if p.is("vendor") => Ok(p.id),
+        Ok(mut p) => {
+            let mut roles = p.roles.clone();
+            roles.push("vendor".into());
+            apply_party(
+                ctx,
+                &mut p,
+                PartyArgs {
+                    roles: Some(roles),
+                    ..PartyArgs::default()
+                },
+            )?;
+            save_party(ctx, &p)?;
+            Ok(p.id)
+        }
+        Err(CommandError::NotFound(_)) => {
+            let v = party_create(
+                ctx,
+                PartyArgs {
+                    name: Some(name.to_owned()),
+                    roles: Some(vec!["vendor".into()]),
+                    ..PartyArgs::default()
+                },
+            )?;
+            v.get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| CommandError::Integrity("party without id".into()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn party_update(ctx: &Ctx<'_>, mut a: PartyArgs) -> CommandResult<Value> {
     let r = a.party.take().ok_or_else(|| invalid("give the party"))?;
     let mut p = find_party(ctx, &r)?;
@@ -1576,6 +1613,13 @@ pub(crate) struct LineArg {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund: Option<String>,
+    /// Line project (overrides the document's; module projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Invoices: the billable project costs this line bills (keys from
+    /// `project.unbilled`); they show as billed while the line exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub billable_items: Vec<String>,
 }
 
 /// A line as computed.
@@ -1738,11 +1782,13 @@ pub(crate) fn compute(
                 return Err(invalid(format!("line {n}: {what} has at most 4 decimals")));
             }
         }
-        let tags = crate::dimensions::resolve_tags(
+        let tags = crate::dimensions::resolve_tags_p(
             ctx,
             l.class.as_deref(),
             l.location.as_deref(),
             l.fund.as_deref(),
+            l.project.as_deref(),
+            Some(false),
         )
         .map_err(|e| invalid(format!("line {n}: {e}")))?;
         let (kind, item, account, desc, rate, taxable, percent) = match (&l.item, &l.account) {
@@ -2121,6 +2167,9 @@ pub(crate) struct DocArgs {
     pub location: Option<String>,
     #[serde(default)]
     pub fund: Option<String>,
+    /// Document project (lines may override; "" clears; module projects).
+    #[serde(default)]
+    pub project: Option<String>,
     /// The template to print with (id or name; "" for the default).
     #[serde(default)]
     pub template: Option<String>,
@@ -2282,7 +2331,7 @@ fn build(
         },
         None => take_number(ctx, kind, a.number.clone(), advance)?,
     };
-    Ok(SalesDoc {
+    let doc = SalesDoc {
         id: base.as_ref().map_or_else(new_id, |b| b.id.clone()),
         kind: kind.into(),
         number,
@@ -2307,13 +2356,19 @@ fn build(
         created_at: base
             .as_ref()
             .map_or_else(now_rfc3339, |b| Ok(b.created_at.clone()))?,
-        tags: crate::dimensions::doc_tags(
-            ctx,
-            a.class.as_deref(),
-            a.location.as_deref(),
-            a.fund.as_deref(),
-            base.as_ref().map(|b| &b.tags),
-        )?,
+        tags: {
+            let mut t = crate::dimensions::doc_tags_p(
+                ctx,
+                a.class.as_deref(),
+                a.location.as_deref(),
+                a.fund.as_deref(),
+                a.project.as_deref(),
+                base.as_ref().map(|b| &b.tags),
+            )?;
+            // Income lines are never billable costs.
+            t.billable = false;
+            t
+        },
         template: match &a.template {
             Some(t) if t.trim().is_empty() => None,
             Some(t) => Some(crate::templates::find(ctx, t)?.id),
@@ -2323,7 +2378,20 @@ fn build(
             .as_ref()
             .map(|b| b.late_fee_for.clone())
             .unwrap_or_default(),
-    })
+    };
+    // projects.md: billable costs go on invoice lines, once each.
+    let keys: Vec<String> = doc
+        .lines
+        .iter()
+        .flat_map(|l| l.billable_items.iter().cloned())
+        .collect();
+    if !keys.is_empty() {
+        if kind != "invoice" {
+            return Err(invalid("billable project costs go on invoices only"));
+        }
+        crate::projects::check_billable(ctx, &doc.id, &keys)?;
+    }
+    Ok(doc)
 }
 
 /// Post an invoice (or credit memo, reversed) as one transaction.
@@ -2348,9 +2416,14 @@ pub(crate) fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
         s.tags = t.clone();
         s
     };
+    // The receivable and tax lines carry no project (projects.md: only income and
+    // expense lines count).
+    let mut doc_tags = d.tags.clone();
+    doc_tags.project = None;
+    doc_tags.billable = false;
     let mut splits = vec![tagged(
         cash(ar, mul(d.totals.total, sign)?, Some(d.number.clone())),
-        &d.tags,
+        &doc_tags,
     )];
     for ((acc, tags), amt) in by_account {
         splits.push(tagged(cash(acc, mul(-amt, sign)?, None), &tags));
@@ -2364,7 +2437,7 @@ pub(crate) fn post_doc(ctx: &Ctx<'_>, d: &mut SalesDoc) -> CommandResult<()> {
                     mul(-t.amount, sign)?,
                     Some(format!("Sales tax: {}", t.name)),
                 ),
-                &d.tags,
+                &doc_tags,
             ));
         }
     }
@@ -2603,8 +2676,16 @@ fn duplicate(ctx: &Ctx<'_>, kind: &str, a: DuplicateArgs) -> CommandResult<Value
         class: src.tags.class.clone(),
         location: src.tags.location.clone(),
         fund: src.tags.fund.clone(),
+        project: src.tags.project.clone(),
         ..DocArgs::default()
     };
+    // A copy does not bill the same costs again.
+    let mut args = args;
+    if let Some(lines) = args.lines.as_mut() {
+        for l in lines {
+            l.billable_items.clear();
+        }
+    }
     let d = build_doc(ctx, kind, args, None)?;
     save_doc(ctx, &d)?;
     doc_json(ctx, &d)
@@ -3950,6 +4031,7 @@ fn estimate_convert(ctx: &Ctx<'_>, a: ConvertArgs) -> CommandResult<Value> {
         class: est.tags.class.clone(),
         location: est.tags.location.clone(),
         fund: est.tags.fund.clone(),
+        project: est.tags.project.clone(),
         ..DocArgs::default()
     };
     let mut inv = build_doc(ctx, "invoice", args, None)?;

@@ -109,6 +109,7 @@ pub(crate) fn clean_tags(t: &Tags, errors: &mut Vec<FieldError>) -> Tags {
         class: opt_text(&t.class, MAX_TAG, "class", "Class", errors),
         location: opt_text(&t.location, MAX_TAG, "location", "Location", errors),
         fund: opt_text(&t.fund, MAX_TAG, "fund", "Fund", errors),
+        project: opt_text(&t.project, MAX_TAG, "project", "Project", errors),
     }
 }
 
@@ -258,6 +259,7 @@ pub fn validate_lists(l: &Lists) -> Result<Lists, String> {
             class: list(&l.tags.class, MAX_LIST_ITEMS, MAX_TAG, "Classes")?,
             location: list(&l.tags.location, MAX_LIST_ITEMS, MAX_TAG, "Locations")?,
             fund: list(&l.tags.fund, MAX_LIST_ITEMS, MAX_TAG, "Funds")?,
+            project: list(&l.tags.project, MAX_LIST_ITEMS, MAX_TAG, "Projects")?,
         },
         published_at: None,
         ..mileage

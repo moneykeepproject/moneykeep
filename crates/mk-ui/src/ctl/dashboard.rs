@@ -360,6 +360,7 @@ fn go(app: &mut App, t: &Value) {
             app.navigate(View::Accounts);
         }
         (_, "subscriptions") => super::subscriptions::open(app, t),
+        (_, "projects") => super::projects::open(app, t),
         (_, "mileage") => {
             // Trips from the phone to finish (mileage.md).
             app.mileage.tab = super::mileage::Tab::Trips;
@@ -967,6 +968,7 @@ fn body(app: &mut App, ui: &mut Ui, b: &Value, data: &Value, width: i32, height:
         "attention" => attention(app, ui, data),
         "bills_due" => bills(app, ui, data),
         "subscriptions" => super::subscriptions::block(app, ui, data),
+        "projects" => super::projects::block(app, ui, data),
         "note" => ui.label(data.str("text")),
         _ => ui.secondary("This block needs a newer MoneyKeep"),
     }
@@ -1942,7 +1944,10 @@ fn picker(app: &mut App, ui: &mut Ui) {
                 ui.table_row(t.name, false, false, |ui| {
                     if ui.button(t.title).clicked() {
                         close = true;
-                        if matches!(t.name, "net_worth" | "attention" | "subscriptions") {
+                        if matches!(
+                            t.name,
+                            "net_worth" | "attention" | "subscriptions" | "projects"
+                        ) {
                             if let Err(e) = app.run(
                                 "dashboard.add_block",
                                 json!({"dashboard": dash, "type": t.name}),

@@ -244,9 +244,10 @@ pub fn detect(dates: &[Date]) -> Option<Detected> {
     None
 }
 
-/// Whether the amounts (oldest first) look like a subscription: equal, or changing
-/// only by price steps (every run of equal amounts repeats at least twice, except
-/// the last, which may be a single new price). Otherwise a recurring bill.
+/// Whether the amounts (oldest first) look like a subscription (subscriptions.md
+/// revision 2): runs of equal amounts in which every run except the first and the
+/// last has at least 2 charges, so a single price step (139.00 then 149.00) counts.
+/// Otherwise (amounts vary from charge to charge) a recurring bill.
 pub fn is_subscription_like(amounts: &[Decimal]) -> bool {
     let mut runs: Vec<usize> = Vec::new();
     let mut prev: Option<Decimal> = None;
@@ -257,10 +258,11 @@ pub fn is_subscription_like(amounts: &[Decimal]) -> bool {
         }
         prev = Some(*a);
     }
-    let Some((_, before)) = runs.split_last() else {
-        return false;
-    };
-    before.iter().all(|n| *n >= 2) && (runs.len() > 1 || runs.first() >= Some(&2))
+    match runs.as_slice() {
+        [] => false,
+        [one] => *one >= 2,
+        [_, middle @ .., _] => middle.iter().all(|n| *n >= 2),
+    }
 }
 
 /// Round money to cents, halves away from zero.
@@ -464,6 +466,13 @@ mod tests {
         assert!(is_subscription_like(&x(&["9.99", "9.99", "12.99"])));
         assert!(!is_subscription_like(&x(&["82.10", "95.40", "120.55"])));
         assert!(is_subscription_like(&x(&["139.00", "139.00"])));
+        // Revision 2: a single step, also at the start of the run.
+        assert!(is_subscription_like(&x(&["139.00", "149.00"])));
+        assert!(is_subscription_like(&x(&["9.99", "12.99", "12.99"])));
+        assert!(is_subscription_like(&x(&[
+            "9.99", "12.99", "12.99", "14.99"
+        ])));
+        assert!(!is_subscription_like(&x(&["9.99", "12.99", "14.99"])));
     }
 
     #[test]

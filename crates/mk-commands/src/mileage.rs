@@ -1241,6 +1241,12 @@ struct TripArgs {
     location: Option<String>,
     #[serde(default)]
     fund: Option<String>,
+    /// A project (module projects); "" clears.
+    #[serde(default)]
+    project: Option<String>,
+    /// A billable trip (projects.md; default the project's setting).
+    #[serde(default)]
+    billable: Option<bool>,
     /// trip.create: fill the fields not given from this saved trip.
     #[serde(default)]
     saved_trip: Option<String>,
@@ -1360,14 +1366,24 @@ fn apply(ctx: &Ctx<'_>, t: &mut TripDoc, a: TripArgs, old: Option<&TripDoc>) -> 
             c => Some(category_ref(&chart, c)?),
         };
     }
-    if a.class.is_some() || a.location.is_some() || a.fund.is_some() {
+    if a.class.is_some()
+        || a.location.is_some()
+        || a.fund.is_some()
+        || a.project.is_some()
+        || a.billable.is_some()
+    {
         let pick = |given: Option<String>, cur: &Option<String>| given.or_else(|| cur.clone());
         let cur = t.tags.clone();
-        t.tags = crate::dimensions::resolve_tags(
+        let billable = a
+            .billable
+            .or_else(|| (a.project.is_none() && cur.project.is_some()).then_some(cur.billable));
+        t.tags = crate::dimensions::resolve_tags_p(
             ctx,
             pick(a.class, &cur.class).as_deref(),
             pick(a.location, &cur.location).as_deref(),
             pick(a.fund, &cur.fund).as_deref(),
+            pick(a.project, &cur.project).as_deref(),
+            billable,
         )?;
     }
     // Required fields (a phone trip without a vehicle stays a draft).

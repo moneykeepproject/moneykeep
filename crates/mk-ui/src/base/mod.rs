@@ -62,6 +62,8 @@ pub enum View {
     Mileage,
     /// Subscriptions and recurring bills (subscriptions module, subscriptions.md).
     Subscriptions,
+    /// Projects (projects module, projects.md).
+    Projects,
 }
 
 /// Start screen or the main window.
@@ -427,6 +429,12 @@ fn is_mutating(command: &str) -> bool {
             | "subscription.alerts"
             | "subscription.review"
             | "subscription.summary"
+            | "project.list"
+            | "project.get"
+            | "project.unbilled"
+            | "project.alerts"
+            | "report.project"
+            | "report.projects_summary"
             | "dashboard.list"
             | "dashboard.get"
             | "dashboard.block_data"
@@ -587,6 +595,15 @@ pub(crate) fn describe_command(command: &str) -> String {
         "subscription.set_reason" => "price change reason",
         "subscription.dismiss_alert" => "alert dismissed",
         "subscription.review_answer" => "review answer",
+        "subscription.make_bill" => "repeating bill",
+        "project.create" => "new project",
+        "project.update" => "project edit",
+        "project.set_status" => "project status",
+        "project.delete" => "project delete",
+        "project.set_fund_on_tagged" => "fund on tagged lines",
+        "txn.set_project" => "project on transactions",
+        "project.billable_lines" => "billable income account",
+        "project.dismiss_alert" => "alert dismissed",
         "dashboard.create" => "new dashboard",
         "dashboard.update" => "dashboard rename",
         "dashboard.delete" => "dashboard delete",

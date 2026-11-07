@@ -46,6 +46,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         m,
+        "subscription.make_bill",
+        "Make a bill from a subscription: a repeating bill in Scheduled (make_bill_as scheduled_bill, the default) or the bill to open in the bill editor (bill_now)",
+        true,
+        make_bill,
+    );
+    r.add_in(
+        m,
         "subscription.suggestions",
         "Repeating payments found in the money accounts that are not answered yet",
         false,
@@ -1004,6 +1011,73 @@ fn get(ctx: &Ctx<'_>, a: SubArgs) -> CommandResult<Value> {
         o.insert("unlinked".into(), json!(candidates));
     }
     Ok(out)
+}
+
+/// Make a bill (subscriptions.md revision 2). With `make_bill_as` `scheduled_bill`
+/// a schedule that creates a bill is made (repeating on the cadence, never entered
+/// automatically, the price as a fixed amount or the average as an estimate); with
+/// `bill_now` nothing changes and `draft` holds the `bill.create` arguments the
+/// front end opens in the bill editor.
+fn make_bill(ctx: &Ctx<'_>, a: SubArgs) -> CommandResult<Value> {
+    if !crate::is_module_enabled(ctx.tx, "bills")? {
+        return Err(CommandError::Rejected(
+            "Make a bill needs the bills feature on".into(),
+        ));
+    }
+    let s = find_sub(ctx, &a.subscription)?;
+    let chart = Chart::load(ctx)?;
+    let subs = load_subs(ctx)?;
+    let all = charges(ctx)?;
+    let views = all_views(&subs, &all);
+    let v = views
+        .iter()
+        .find(|v| v.s.id == s.id)
+        .ok_or_else(|| CommandError::NotFound(format!("subscription {:?}", a.subscription)))?;
+    let row = row_json(v, &chart, &cfg(ctx)?);
+    let category = category_of(v).ok_or_else(|| {
+        CommandError::Rejected(format!(
+            "{} has no category yet; set one (or link a charge) first",
+            s.name
+        ))
+    })?;
+    let amount = if s.is_sub() {
+        row.get("price").and_then(Value::as_str).unwrap_or("0")
+    } else {
+        row.get("average").and_then(Value::as_str).unwrap_or("0")
+    }
+    .to_owned();
+    let today = mk_store::today_utc()?;
+    let start = v.next.unwrap_or(today);
+    let line = json!({"account": category, "description": s.name, "amount": amount});
+    let mode = crate::module_settings::get_str(ctx, "subscriptions.make_bill_as")?;
+    if mode == "bill_now" {
+        return Ok(json!({
+            "mode": mode,
+            "draft": {"vendor": s.name, "date": start, "lines": [line]},
+            "category_name": chart.resolve(&category).ok().map(|a| chart.full_name(a.id)),
+        }));
+    }
+    let vendor = crate::sales::ensure_vendor(ctx, &s.name)?;
+    let (frequency, interval) = s.cadence.recurrence();
+    let mut recurrence = json!({"frequency": frequency});
+    if interval != 1
+        && let Some(o) = recurrence.as_object_mut()
+    {
+        o.insert("interval".into(), json!(interval));
+    }
+    let schedule = crate::schedules::create_json(
+        ctx,
+        json!({
+            "name": s.name,
+            "recurrence": recurrence,
+            "start": start,
+            "auto_enter": false,
+            "amount_kind": if s.is_sub() { "fixed" } else { "estimate" },
+            "creates": "bill",
+            "bill": {"vendor": vendor, "lines": [line]},
+        }),
+    )?;
+    Ok(json!({"mode": mode, "schedule": schedule}))
 }
 
 // ----- suggestions -----------------------------------------------------------------------

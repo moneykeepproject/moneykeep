@@ -700,3 +700,198 @@ fn subscriptions_off_by_default() {
         .clone();
     assert_eq!(s["enabled"], false);
 }
+
+// ----- revision 2 ---------------------------------------------------------------------
+
+#[test]
+fn subscriptions_sa12_single_step_yearly() {
+    let mut b = book();
+    pay(
+        &mut b,
+        "2025-03-01",
+        "Club Pass",
+        "139.00",
+        "Visa",
+        "Software",
+    );
+    pay(
+        &mut b,
+        "2026-03-01",
+        "Club Pass",
+        "149.00",
+        "Visa",
+        "Software",
+    );
+    let s = suggestion(&mut b, "Club Pass").unwrap();
+    assert_eq!(s["cadence"], "yearly");
+    assert_eq!(s["kind"], "subscription");
+    let id = confirm(&mut b, "Club Pass", "subscription");
+    let g = b.run("subscription.get", json!({"subscription": id}));
+    assert_eq!(g["price"], "149.00");
+    let h = g["history"].as_array().unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0]["change"], "10.00");
+    assert_eq!(h[0]["percent_text"], "+7.2%");
+}
+
+/// Netflix as in SA1 (17.99 since July), confirmed as a subscription.
+fn netflix(b: &mut Book) -> String {
+    for (m, a) in [
+        (3, "15.49"),
+        (4, "15.49"),
+        (5, "15.49"),
+        (6, "15.49"),
+        (7, "17.99"),
+        (8, "17.99"),
+    ] {
+        pay(
+            b,
+            &format!("2026-{m:02}-05"),
+            "Netflix",
+            a,
+            "Checking",
+            "Streaming",
+        );
+    }
+    confirm(b, "Netflix", "subscription")
+}
+
+#[test]
+fn subscriptions_sa13_make_bill_scheduled() {
+    let mut b = book();
+    let id = netflix(&mut b);
+    // Without the bills module the action is refused.
+    assert_eq!(
+        b.err("subscription.make_bill", json!({"subscription": id}))
+            .code(),
+        "rejected"
+    );
+    b.run("module.enable", json!({"module": "bills"}));
+    let s = b.run("module.settings", json!({"module": "subscriptions"}));
+    let mb = s["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == "subscriptions.make_bill_as")
+        .unwrap()
+        .clone();
+    assert_eq!(mb["value"], "scheduled_bill");
+    let txns = b.txn_count();
+    let r = b.run("subscription.make_bill", json!({"subscription": id}));
+    assert_eq!(r["mode"], "scheduled_bill");
+    let sch = r["schedule"].clone();
+    assert_eq!(sch["creates"], "bill");
+    assert_eq!(sch["auto_enter"], false);
+    assert_eq!(sch["recurrence"]["frequency"], "monthly");
+    assert_eq!(sch["amount"], "-17.99");
+    assert_eq!(sch["bill_view"]["total"], "17.99");
+    assert_eq!(sch["bill_view"]["vendor_name"], "Netflix");
+    assert_eq!(sch["next_due"]["nominal"], "2026-09-05");
+    // Nothing posted, no bill.
+    assert_eq!(b.txn_count(), txns);
+    assert!(b.run("bill.list", json!({})).as_array().unwrap().is_empty());
+    // It is listed in Scheduled marked as a bill.
+    let up = b.run(
+        "schedule.upcoming",
+        json!({"today": "2026-09-01", "to": "2026-09-30"}),
+    );
+    let occ = up["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["schedule"] == sch["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(occ["creates"], "bill");
+    assert_eq!(occ["amount"], "-17.99");
+    assert_eq!(occ["money"]["category"], "Expenses:Streaming");
+    // Entering: the editor gets the bill arguments; saving goes through bill.create
+    // with from_schedule (an estimate corrected to 18.49).
+    let args = json!({
+        "vendor": sch["bill_view"]["vendor"],
+        "date": "2026-09-05",
+        "lines": [{"account": "Expenses:Streaming", "description": "Netflix", "amount": "18.49"}],
+        "from_schedule": {"schedule": sch["id"], "date": "2026-09-05"},
+    });
+    let bill = b.run("bill.create", args.clone());
+    assert_eq!(bill["total"], "18.49");
+    assert_eq!(b.txn_count(), txns + 1);
+    let g = b.run("schedule.get", json!({"schedule": sch["id"]}));
+    assert_eq!(g["entered"], 1);
+    assert_eq!(g["next_due"]["nominal"], "2026-10-05");
+    // The same occurrence cannot be entered twice.
+    assert_eq!(b.err("bill.create", args.clone()).code(), "conflict");
+    // Deleting the bill makes the occurrence pending again.
+    b.run("bill.delete", json!({"bill": bill["id"]}));
+    let g = b.run("schedule.get", json!({"schedule": sch["id"]}));
+    assert_eq!(g["entered"], 0);
+    // Entering directly (CLI) creates the bill as scheduled; Skip works as usual.
+    let e = b.run("schedule.enter", json!({"schedule": sch["id"]}));
+    assert_eq!(e["total"], "17.99");
+    assert_eq!(e["occurrence"], "2026-09-05");
+    b.run("schedule.skip", json!({"schedule": sch["id"]}));
+    let g = b.run("schedule.get", json!({"schedule": sch["id"]}));
+    assert_eq!(g["skipped"], 1);
+    assert_eq!(g["next_due"]["nominal"], "2026-11-05");
+    // A bill schedule is never auto-entered.
+    let r = b.run("schedule.run_due", json!({"today": "2027-01-10"}));
+    assert!(r["entered"].as_array().unwrap().is_empty());
+    assert_eq!(
+        b.err(
+            "schedule.update",
+            json!({"schedule": sch["id"], "auto_enter": true})
+        )
+        .code(),
+        "invalid_args"
+    );
+    assert_eq!(
+        b.run("schedule.list", json!({})).as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn subscriptions_sa13_make_bill_now() {
+    let mut b = book();
+    let id = netflix(&mut b);
+    b.run("module.enable", json!({"module": "bills"}));
+    b.run(
+        "module.set_setting",
+        json!({"key": "subscriptions.make_bill_as", "value": "bill_now"}),
+    );
+    let r = b.run("subscription.make_bill", json!({"subscription": id}));
+    assert_eq!(r["mode"], "bill_now");
+    assert_eq!(r["draft"]["vendor"], "Netflix");
+    assert_eq!(r["draft"]["lines"][0]["amount"], "17.99");
+    assert_eq!(r["category_name"], "Expenses:Streaming");
+    // Nothing is created until the editor saves.
+    assert!(
+        b.run("schedule.list", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // A recurring bill makes an estimate with its average.
+    for (d, a) in [
+        ("2026-08-12", "82.10"),
+        ("2026-09-12", "95.40"),
+        ("2026-10-12", "120.55"),
+    ] {
+        pay(&mut b, d, "City Electric", a, "Checking", "Utilities");
+    }
+    let e = confirm(&mut b, "City Electric", "bill");
+    b.run(
+        "module.set_setting",
+        json!({"key": "subscriptions.make_bill_as", "value": "scheduled_bill"}),
+    );
+    let r = b.run("subscription.make_bill", json!({"subscription": e}));
+    assert_eq!(r["schedule"]["amount_kind"], "estimate");
+    assert_eq!(r["schedule"]["bill_view"]["total"], "99.35");
+    b.run("history.undo", json!({}));
+    assert!(
+        b.run("schedule.list", json!({}))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

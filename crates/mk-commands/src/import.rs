@@ -839,6 +839,9 @@ struct Env<'c> {
     account_map: HashMap<String, AccountId>,
     /// IIF class text (lower-cased) → class id.
     class_map: HashMap<String, String>,
+    /// Projects (a rule's set_project brings the project's fund and billable flag).
+    projects: Vec<crate::projects::Project>,
+    funds_on: bool,
     /// Fingerprint → the date its transaction was given when last imported (built on
     /// first use).
     imported: std::cell::RefCell<Option<HashMap<String, Date>>>,
@@ -924,6 +927,8 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
         ctx,
         account_map: crate::iif::account_map(batch),
         class_map: crate::iif::class_map(batch),
+        projects: crate::projects::all(ctx)?,
+        funds_on: crate::is_module_enabled(ctx.tx, crate::dimensions::FUNDS)?,
         imported: std::cell::RefCell::new(None),
     };
     let mut rows = load_rows(ctx, &batch.id)?;
@@ -1312,8 +1317,7 @@ fn file_tags(env: &Env<'_>, row: &RowDoc) -> mk_core::SplitTags {
         .and_then(|c| env.class_map.get(&c.trim().to_lowercase()).cloned());
     mk_core::SplitTags {
         class,
-        location: None,
-        fund: None,
+        ..mk_core::SplitTags::default()
     }
 }
 
@@ -1421,9 +1425,23 @@ fn propose_other(
             (&mut row.tags.class, &out.class),
             (&mut row.tags.location, &out.location),
             (&mut row.tags.fund, &out.fund),
+            (&mut row.tags.project, &out.project),
         ] {
             if v.is_some() {
                 slot.clone_from(v);
+            }
+        }
+        // projects.md: a rule setting the project also brings the project's fund
+        // (when the row has none) and its billable default.
+        if out.project.is_some()
+            && let Some(p) = out
+                .project
+                .as_deref()
+                .and_then(|id| env.projects.iter().find(|p| p.id == id))
+        {
+            row.tags.billable = p.billable;
+            if row.tags.fund.is_none() && env.funds_on {
+                row.tags.fund.clone_from(&p.fund);
             }
         }
         if row.overrides.payee.is_none()
@@ -2320,6 +2338,8 @@ fn commit(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
                         class: None,
                         location: row.tags.location.clone(),
                         fund: row.tags.fund.clone(),
+                        project: None,
+                        billable: false,
                     },
                 }];
                 for p in &others {

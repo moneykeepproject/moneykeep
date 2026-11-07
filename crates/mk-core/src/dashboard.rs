@@ -64,7 +64,7 @@ pub struct BlockType {
 }
 
 /// The block types this version knows, in the order the Add block picker lists them.
-pub const BLOCK_TYPES: [BlockType; 11] = [
+pub const BLOCK_TYPES: [BlockType; 12] = [
     BlockType {
         name: "account_transactions",
         title: "Account transactions",
@@ -150,6 +150,15 @@ pub const BLOCK_TYPES: [BlockType; 11] = [
         name: "subscriptions",
         title: "Subscriptions",
         description: "The monthly total of subscriptions, the next three charges and open alerts",
+        min_w: 3,
+        min_h: 2,
+        default_w: 4,
+        default_h: 3,
+    },
+    BlockType {
+        name: "projects",
+        title: "Projects",
+        description: "Active projects with a budget bar each",
         min_w: 3,
         min_h: 2,
         default_w: 4,

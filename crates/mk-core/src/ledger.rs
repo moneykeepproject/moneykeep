@@ -253,12 +253,14 @@ pub struct Split {
     /// Import fingerprint of the downloaded row this split came from or was matched to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    /// Class, location and fund tags (business-dimensions.md), as record ids.
+    /// Class, location, fund and project tags (business-dimensions.md, projects.md),
+    /// as record ids.
     #[serde(default, skip_serializing_if = "SplitTags::is_empty")]
     pub tags: SplitTags,
 }
 
-/// The dimension tags of a split: ids of a class, a location and a fund.
+/// The dimension tags of a split: ids of a class, a location, a fund and a project,
+/// and whether a project cost is billable to the customer (projects.md).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SplitTags {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,11 +269,20 @@ pub struct SplitTags {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// A project cost to put on the customer's invoice (projects.md "Billable costs").
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub billable: bool,
 }
 
 impl SplitTags {
     pub fn is_empty(&self) -> bool {
-        self.class.is_none() && self.location.is_none() && self.fund.is_none()
+        self.class.is_none()
+            && self.location.is_none()
+            && self.fund.is_none()
+            && self.project.is_none()
+            && !self.billable
     }
 }
 

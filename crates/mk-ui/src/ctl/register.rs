@@ -503,6 +503,8 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     ui.no_scroll();
     let mut new_clicked = false;
     let mut opening_for: Option<String> = None;
+    let projects_on = app.module_on("projects");
+    let mut set_project = false;
     ui.toolbar(|ui| {
         ui.hint("Filter").width(180);
         if app.register.focus_filter {
@@ -532,12 +534,20 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
             }
         }
         // opening-balances.md: the account's ⋯ menu (left of + New, which stays
-        // rightmost).
-        if let Some(e) = super::opening::menu_entry(header.at("account")) {
-            let entries = vec![e.to_owned()];
+        // rightmost); projects.md: Set project… on chosen transactions.
+        let opening = super::opening::menu_entry(header.at("account"));
+        let mut entries: Vec<String> = opening.iter().map(|e| (*e).to_owned()).collect();
+        if projects_on {
+            entries.push("Set project…".to_owned());
+        }
+        if !entries.is_empty() {
             ui.named("Account actions");
-            if ui.menu("…", &entries).chosen.is_some() {
-                opening_for = Some(id.clone());
+            if let Some(i) = ui.menu("…", &entries).chosen {
+                if entries.get(i).map(String::as_str) == Some("Set project…") {
+                    set_project = true;
+                } else {
+                    opening_for = Some(id.clone());
+                }
             }
         }
         ui.tip("Add a transaction (Ctrl+N)");
@@ -545,6 +555,17 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     });
     if let Some(a) = opening_for {
         super::opening::open_for(app, &a);
+    }
+    if set_project {
+        // The selected row starts ticked; the dialog searches this register.
+        let ticked: Vec<String> = app
+            .register
+            .selected
+            .and_then(|i| row(app, i))
+            .map(|r| vec![r.str("txn").to_owned()])
+            .unwrap_or_default();
+        let account = header.at("account").str("id").to_owned();
+        super::projects::open_set(app, "", &account, &ticked);
     }
     if new_clicked {
         popup::open_new(app);

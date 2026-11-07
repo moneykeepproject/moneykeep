@@ -1492,7 +1492,8 @@ export component ItemView inherits VerticalLayout {
                 x: 0;
                 width: parent.width * min(100, max(0, item.number)) / 100;
                 border-radius: 4px;
-                background: item.tone == 6 ? Theme.tone(6) : Theme.accent;
+                // projects.md: a budget bar is amber at the warning percentage, red over budget.
+                background: (item.tone == 6 || item.tone == 4 || item.tone == 2) ? Theme.tone(item.tone) : Theme.accent;
                 animate width { duration: Theme.normal; }
             }
         }

@@ -2285,6 +2285,12 @@ treatment by the spec writer (each file's source page in `ATTRIBUTION.md` and
 (revision 26); WCAG 2.2 SC 1.4.3, 1.1.1. The engraving effect below is MoneyKeep's own
 description; no other program's code was read.
 
+Files supplied by the spec writer: the launcher's card screenshot as a visual reference
+(`docs/reference/keep-launcher-cards.png`), the three fonts with their OFL texts
+(`crates/mk-views/assets/fonts/`, copied from the owner's keep-launcher), and the 24 preset
+pictures (`crates/mk-views/assets/book-pictures/`, 256 × 256 PNGs with transparency, sources
+in `ATTRIBUTION.md`).
+
 Owner decisions: the start screen takes the launcher's full look; books gain a tagline;
 24 preset pictures of people and work made from free-licence photos; MoneyKeep only.
 Replaces the tile design of revision 26 (profile, cache and commands stay, extended below).
@@ -2385,6 +2391,24 @@ dialog:
   brushes**. Strokes are shown as a light tint while a brush is selected and stored with
   the slider values (as a 256 × 256 mask: keep / remove / automatic), so Edit picture…
   brings them back.
+- **Tips for a good picture** (owner request): shown under **Choose picture…** in Settings
+  → Book and as a collapsible panel in the Picture editor (open the first time, then
+  remembered). Text:
+  > **Tips for a good picture**
+  > - **Who:** one person, or a small group, from the chest or waist up. Something that
+  >   shows what the book is about helps: a tool, an instrument, a building.
+  > - **Background:** plain, and different from the clothes: a light wall behind dark
+  >   clothes, or a darker wall behind light clothes. Busy rooms, trees and patterns are
+  >   hard to remove.
+  > - **Light:** soft and even, from the front: daylight from a window beside the camera,
+  >   or outdoors in shade or on a cloudy day. Avoid light from behind the person (a
+  >   window or the sun behind them) and harsh midday sun, which makes deep shadows.
+  > - **Framing:** the person fills most of the square, with a little space above the head.
+  > - **Quality:** sharp, no filters, at least 800 pixels on the short side.
+  > - **Permission:** use photos you took or have the right to use, and ask people before
+  >   using a picture of them.
+  > If the background isn't fully removed, lower or raise **Background**, then paint with
+  > **Keep** or **Remove**.
 - **Ink:** Black (#16181B) / Navy (#1B2340) / Sepia (#3B2A1E). **Paper:** White /
   Cream (#F6F1E4).
 - **Styles** (set the sliders at once): **Fine**, **Classic** (defaults), **Bold**;

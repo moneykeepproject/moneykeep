@@ -3,7 +3,7 @@
 - **Area / module:** `projects` (new optional module, off by default; Features list)
 - **Spec writer:** spec-writer session (Claude), with the owner
 - **Date:** 2026-11-07
-- **Status:** draft — open questions at the end for the owner
+- **Status:** reviewed — approved by the owner 2026-11-07 (answers to the open questions below)
 
 ## Sources
 
@@ -32,8 +32,12 @@ across accounts, cards and documents, without new accounts in the chart.
 | `status` | `planned`, `active` (default), `on_hold`, `completed`, `cancelled` |
 | `customer` | optional party (business books: who the work is for) |
 | `start`, `end` | optional dates (planned or actual); used as the report's default period |
-| `budget` | optional total budget amount, and optional budget lines {expense account, amount} |
+| `budget_mode` | `total` (default) or `by_account` — selector in the project form |
+| `budget` | `total`: one amount; `by_account`: budget lines {expense account, amount}, the total being their sum (switching from lines to total keeps the sum; from total to lines starts with one line "Other" holding the total) |
 | `income_budget` | optional expected income (business jobs, fund drives) |
+| `fund` | optional fund (module `funds` on) — see Funds below |
+| `billable` | default for new tagged expense splits (false); business books only (module `invoicing` on) |
+| `markup_percent` | optional, applied to billable costs when invoiced (default 0) |
 | `notes` | free text ≤ 2,000 |
 
 Commands: `project.create|update|list|get|set_status|delete` (delete only if never
@@ -53,6 +57,34 @@ hidden from tag pickers (a "Show closed" toggle brings them back) but remain in 
 - **Bulk tag:** in a register, select transactions → ⋯ → **Set project…** (one undoable
   command). Useful after the fact, e.g. tagging three months of hardware-store charges.
 - Setting `projects.required` (default false), as for classes.
+
+### Funds (owner decision 3)
+
+- A project may name a **fund**. When a split is tagged with that project and has no fund
+  yet, the fund is set to the project's fund (in the form as a pre-filled value the user
+  can change, and by rules and the phone when they set the project). Existing tagged
+  splits are not changed when the project's fund is changed later; the project form
+  offers "Also set the fund on N tagged splits without a fund" as one undoable command.
+- The project report shows the fund in its heading; the fund activity report is unchanged.
+
+### Billable costs (owner decision 1; module `invoicing` on)
+
+- An expense split tagged with a project has a **Billable** checkbox (default from the
+  project's `billable`). Mileage trips tagged with a project have it too (value = miles
+  × the trip purpose's rate, or a per-project `mileage_bill_rate` when set).
+- A billable item is **unbilled** until it is on an invoice line, then **billed** (linked
+  to that line). Deleting the line or the invoice makes it unbilled again.
+- Invoice editor, customer = the project's customer: a bar "N unbilled costs for Roof
+  repair (1,240.00) — **Add…**" opens a list with checkboxes (date, payee, account, memo,
+  amount, amount with markup). Adding creates one line per item (description = date,
+  payee and memo; amount with markup; project tag set), or one summary line per expense
+  account (choice in the dialog). Lines post to the income account in setting
+  `projects.billable_income_account` (default **Billable Expense Income**, income type,
+  created on first use).
+- The project detail gets a **Billable** tab: unbilled and billed items with their
+  invoice numbers; the project list shows "Unbilled" when the module is on.
+- The expense itself is unchanged (still an expense of the project); the invoice adds the
+  income, so the project's net shows the recovery.
 
 ### Project screen (Features → Projects)
 
@@ -87,11 +119,13 @@ hidden from tag pickers (a "Show closed" toggle brings them back) but remain in 
 ## Ledger effect
 
 Non-posting. Project records, tags and settings are book documents, audited and
-undoable. Tags change no amounts.
+undoable. Tags change no amounts. Billable costs post only through the invoice they are
+added to (normal invoice posting).
 
 ## Settings
 
-Module `projects`: `required` (false), `warn_percent` (90).
+Module `projects`: `required` (false), `warn_percent` (90), `billable_income_account`
+(Billable Expense Income).
 
 ## Edge cases
 
@@ -119,14 +153,21 @@ PJ7. Phone expense with project "Roof repair" arrives tagged; a completed projec
      offered on the phone.
 PJ8. Deleting a used project is rejected with the count of tagged splits.
 
-## Open questions for the owner
+PJ9. Budget by account: lines Materials 3,000.00 and Labour 2,000.00 → total 5,000.00;
+     the report shows budget vs actual per line; switching to Total keeps 5,000.00.
+PJ10. Project "Building drive" with fund Building Fund: a gift tagged with the project
+      gets fund Building Fund; changing it to General by hand is kept.
+PJ11. Billable: two tagged expenses 200.00 and 50.00 (billable) and one not billable;
+      markup 10 % → the invoice bar offers 2 items, 275.00; adding them creates two lines
+      to Billable Expense Income; both show billed with the invoice number; deleting the
+      invoice makes them unbilled again. A billable 40-mile trip at 76¢ offers 30.40.
 
-1. **Billable costs:** for business jobs, mark tagged expenses "billable" and offer them
-   on the next invoice to the project's customer? (Adds work; useful for contractors.)
-2. **Mileage as cost:** off by default in the report (shown separately) — or on?
-3. **Church use:** should a project be able to link to a fund (e.g. Building Fund) so its
-   income defaults to that fund?
-4. **Budget detail:** total only, or also per expense account (as written)?
+## Owner decisions (2026-11-07)
+
+1. Billable costs: yes (section above).
+2. Mileage: shown separately, counted as a cost only when ticked (as written).
+3. A project can link to a fund (section above).
+4. Budget: both, with a selector (`budget_mode`).
 
 ## Clean-room check
 

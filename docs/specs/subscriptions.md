@@ -142,7 +142,7 @@ audited and undoable. "Make a reminder/bill" uses the existing commands.
 
 Module `subscriptions`: `alert_percent` (1), `alert_amount` (0.50), `bands`
 ([{percent: 20, color: "#F2C94C"}, {percent: 40, color: "#D64545"}]), `renewal_days`
-(14), `trial_days` (3).
+(14), `trial_days` (3), `make_bill_as` (`scheduled_bill`; revision 2).
 
 ## Acceptance tests
 
@@ -174,3 +174,40 @@ SA11. Weekly charges of 5.00 on the same weekday for 3 weeks are suggested weekl
 
 Written from MoneyKeep's own specs and the owner's decisions. No product's screens,
 wording or code were consulted.
+
+## Revision 2 (2026-11-07) — owner decisions on the implementer's questions
+
+### Make a bill: a setting
+
+- Module setting `make_bill_as`:
+  - **`scheduled_bill`** (default) — **Make a bill** creates a schedule
+    (`scheduled-transactions.md`) that, when entered, creates the bill. Nothing posts
+    until then. The schedule repeats on the subscription's cadence, `auto_enter` is off
+    and the amount is the subscription's price (bills: `amount_kind` `estimate` with the
+    average). It needs the bills module; without it the action is hidden, as before.
+  - **`bill_now`** — today's behaviour: opens the bill editor pre-filled; saving posts a
+    bill to Accounts Payable.
+- Settings → Subscriptions shows it as "Make a bill creates: **A repeating bill in
+  Scheduled (posts when you enter it)** / **A bill now (posts to Accounts Payable)**".
+- **Schedules that create a bill** (addition to `scheduled-transactions.md`): a schedule
+  may have `creates: "bill"` with vendor, terms and bill lines instead of splits. It
+  appears in Scheduled and Coming up like any schedule, marked "Bill". Entering it opens
+  the bill editor pre-filled for that due date, so an estimated amount can be corrected;
+  saving goes through `bill.create`. Skip and the reminder days work as for other
+  schedules. Definition files may not carry `creates: "bill"` in this version.
+
+### Single-step price changes count as a subscription
+
+- Kind (replaces the second sentence of the Kind rule): a group is a **subscription
+  candidate** when its qualifying charges form runs of equal amounts in which every run
+  except the first and the last has at least 2 charges. Two charges with different
+  amounts (139.00 then 149.00 yearly) are therefore a subscription with one price change.
+  Otherwise (amounts vary from charge to charge) it is a **recurring bill candidate**.
+
+### Tests
+
+SA12. 139.00 then 149.00 a year apart → suggested as a yearly subscription with one
+      history row +10.00 (+7.2%).
+SA13. `make_bill_as` default: Make a bill on Netflix creates a monthly schedule marked
+      Bill for 17.99, nothing posted; entering it opens the bill editor and saving
+      creates the bill. With `bill_now`, Make a bill opens the bill editor directly.

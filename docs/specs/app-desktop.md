@@ -2277,15 +2277,16 @@ Tests:
 
 Sources: the owner's own keep-launcher (`C:\dev\keep-launcher`, app cards in
 `docs/screenshots/keep-launcher-grid.png`), whose card design MoneyKeep's family shares;
-the visual style of the template project's launcher icons (the owner's reference) (engraved black-and-white subjects on a flat
-colour), observed as pictures only; public-domain engravings from Wikimedia Commons for
-the preset pictures (each file's source and licence in `ATTRIBUTION.md` and
+the visual style of the template project's launcher icons, the owner's reference
+(engraved black-and-white subjects on a flat colour), observed as pictures only; photos from Pexels, Pixabay and Unsplash
+(their licences allow use and changes in an app) for the preset pictures, given the
+treatment by the spec writer (each file's source page in `ATTRIBUTION.md` and
 `docs/specs/data/book-pictures.csv`); the PNG/JPEG decoders already used for book icons
 (revision 26); WCAG 2.2 SC 1.4.3, 1.1.1. The engraving effect below is MoneyKeep's own
 description; no other program's code was read.
 
 Owner decisions: the start screen takes the launcher's full look; books gain a tagline;
-24 preset pictures of people and work from public-domain engravings; MoneyKeep only.
+24 preset pictures of people and work made from free-licence photos; MoneyKeep only.
 Replaces the tile design of revision 26 (profile, cache and commands stay, extended below).
 
 ### Start screen

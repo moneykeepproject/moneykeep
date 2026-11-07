@@ -3,7 +3,7 @@
 - **Area / module:** build tooling (xtask), installer, desktop capture settings
 - **Spec writer:** spec-writer session (Claude), with the owner
 - **Date:** 2026-11-07
-- **Status:** draft — for owner review
+- **Status:** reviewed — owner decisions 2026-11-07: NSIS installer (zlib licence) approved; unsigned for now
 
 ## Sources
 

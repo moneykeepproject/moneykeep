@@ -99,6 +99,11 @@ const RULES: &[(&str, &[&str])] = &[
 /// build for wasm32 and do no IO).
 const PURE: &[(&str, &[&str])] = &[("mk-capture-api", &["serde"])];
 
+/// Build-script dependencies a pure crate may have (they run on the build machine
+/// only and are never linked into the crate): mk-capture-api's capture version
+/// (release-packaging.md) hashes the sources found through `cargo metadata`.
+const PURE_BUILD: &[(&str, &[&str])] = &[("mk-capture-api", &["serde_json", "sha2"])];
+
 /// External crates restricted to specific workspace crates.
 const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     // Only the storage layer talks to SQLite (the capture server's inbox is its own
@@ -413,8 +418,18 @@ pub fn check() -> Result<(), String> {
         for dep in deps {
             let dep_name = field(dep, "name").as_str().unwrap_or("?");
             let is_dev = field(dep, "kind").as_str() == Some("dev");
+            let is_build = field(dep, "kind").as_str() == Some("build");
+            let build_ok = PURE_BUILD
+                .iter()
+                .any(|(n, a)| *n == name && a.contains(&dep_name));
+            if is_build && pure.is_some() && !build_ok {
+                errors.push(format!(
+                    "{name} must stay pure: {dep_name} is not an allowed build dependency"
+                ));
+            }
             if let Some(allowed) = pure
                 && !is_dev
+                && !is_build
                 && !allowed.contains(&dep_name)
             {
                 errors.push(format!(
@@ -517,6 +532,10 @@ mod tests {
                 .any(|(c, owners)| *c == "tiny_http" && owners == &["moneykeep-server"])
         );
         assert_eq!(PURE, &[("mk-capture-api", &["serde"][..])]);
+        assert_eq!(
+            PURE_BUILD,
+            &[("mk-capture-api", &["serde_json", "sha2"][..])]
+        );
         assert!(GUARDED_SOURCES.contains(&"crates/mk-capture-api/src"));
     }
 

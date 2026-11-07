@@ -99,6 +99,9 @@ enum Cmd {
         #[command(subcommand)]
         action: ServicesCmd,
     },
+    /// This program's versions as JSON: {"version", "capture_version", "has_app"}
+    /// (release-packaging.md: `cargo xtask release` checks them).
+    Version,
     /// Wi-Fi capture (MoneyKeep's Wi-Fi setup, mobile-capture.md revision 10).
     Wifi {
         #[command(subcommand)]
@@ -470,6 +473,10 @@ fn main() -> ExitCode {
             }
             ServicesCmd::Apply { plan, report } => apply_plan(&plan, &report),
         },
+        Cmd::Version => {
+            println!("{}", moneykeep_server::version_json());
+            Ok(())
+        }
         Cmd::Wifi { action } => match action {
             WifiCmd::Addresses => serde_json::to_string(&services::local_addresses())
                 .map(|s| println!("{s}"))

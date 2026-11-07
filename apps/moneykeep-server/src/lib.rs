@@ -38,6 +38,19 @@ pub use phone_app::PhoneApp;
 /// This program's version with its build's commit (reported by `/api/v1/health`,
 /// mobile-capture.md revision 4).
 pub const VERSION: &str = mk_capture_api::BUILD_VERSION;
+/// The sources this program and its phone app were built from (release-packaging.md,
+/// reported by `/api/v1/health` and `services status`).
+pub const CAPTURE_VERSION: &str = mk_capture_api::CAPTURE_VERSION;
+
+/// `moneykeep-server version`: the build version, the capture version and whether
+/// the phone app is built in.
+pub fn version_json() -> serde_json::Value {
+    serde_json::json!({
+        "version": VERSION,
+        "capture_version": CAPTURE_VERSION,
+        "has_app": PhoneApp::embedded().is_some(),
+    })
+}
 pub use store::{KeyHome, Store};
 
 /// Where log lines go (standard error by default).

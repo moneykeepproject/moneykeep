@@ -772,6 +772,8 @@ pub(crate) fn tooltip(v: &Value) -> String {
     }
     if v.at("can_update").as_bool() == Some(true) {
         lines.push("Update server: Settings > Phone capture".into());
+    } else if v.at("update_ready").as_bool() == Some(true) {
+        lines.push("Update now: Settings > Phone capture".into());
     }
     lines.join("\n")
 }

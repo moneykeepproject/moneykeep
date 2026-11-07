@@ -47,5 +47,6 @@ mod common;
 mod dashboards_charts;
 mod opening_balances;
 mod options_bonds_crypto;
+mod release_packaging;
 mod table_columns;
 mod ui_slint;

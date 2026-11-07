@@ -28,6 +28,20 @@ pub use validate::{
 /// it in `/api/v1/health`; the desktop compares it with its own.
 pub const BUILD_VERSION: &str = env!("MK_BUILD_VERSION");
 
+/// The capture version (release-packaging.md): `<server package version>+<12 hex>`
+/// over the sources the capture server and the phone app are built from, and
+/// `Cargo.lock`. The server reports it in `/api/v1/health`; the desktop compares it
+/// with its own, so a desktop-only change asks for no server update.
+pub const CAPTURE_VERSION: &str = env!("MK_CAPTURE_VERSION");
+
+/// The paths (relative to the workspace, `;`-separated) the capture version covers.
+pub const CAPTURE_PATHS: &str = env!("MK_CAPTURE_PATHS");
+
+/// The package version of a build or capture version (`0.9.3` of `0.9.3+…`).
+pub fn package_version(v: &str) -> &str {
+    v.split_once('+').map_or(v, |(p, _)| p)
+}
+
 /// Which of two build versions is newer: the package versions first; then a version
 /// with build information is newer than one without (servers built before revision
 /// 4 report none, revision 4a); then the commit times. `None` when they cannot be

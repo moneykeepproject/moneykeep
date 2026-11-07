@@ -11,3 +11,6 @@
 
 # Trunk output of the phone client
 /apps/moneykeep-capture/dist/
+
+# cargo xtask release and installer output
+/dist/

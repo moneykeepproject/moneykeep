@@ -159,6 +159,110 @@ pub fn app_icon_on(side: u32, inner: u32, background: [u8; 3]) -> Vec<u8> {
     out
 }
 
+/// The sizes in [`app_icon_ico`]: what Windows shows in Explorer, the Start menu,
+/// the taskbar, shortcuts, "Installed apps" and the setup's own window.
+pub const ICO_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+
+/// The icon as a Windows `.ico` file (release-packaging.md: the setup's, the
+/// uninstaller's and the shortcuts' icon), built from the same drawing. The ICO
+/// container (an ICONDIR header, one ICONDIRENTRY per image, then the images) holds
+/// 32-bit BMP images (BITMAPINFOHEADER, bottom-up BGRA rows and a 1-bit mask) up to
+/// 64 pixels, and a PNG image at 256 pixels, as Windows Vista and later read them.
+pub fn app_icon_ico() -> Vec<u8> {
+    let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
+        .iter()
+        .map(|&side| {
+            let rgba = app_icon_rgba(side);
+            let data = if side >= 256 {
+                png_bytes(side, &rgba).unwrap_or_else(|| bmp_dib(side, &rgba))
+            } else {
+                bmp_dib(side, &rgba)
+            };
+            (side, data)
+        })
+        .collect();
+    let le16 = |v: usize| u16::try_from(v).unwrap_or(u16::MAX).to_le_bytes();
+    let le32 = |v: usize| u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes();
+    let mut out = Vec::new();
+    // ICONDIR: reserved, type 1 (icon), image count.
+    out.extend_from_slice(&le16(0));
+    out.extend_from_slice(&le16(1));
+    out.extend_from_slice(&le16(images.len()));
+    let mut offset = 6 + 16 * images.len();
+    for (side, data) in &images {
+        // Width and height 0 mean 256.
+        let dim = u8::try_from(*side).unwrap_or(0);
+        out.extend_from_slice(&[dim, dim, 0, 0]);
+        out.extend_from_slice(&le16(1)); // colour planes
+        out.extend_from_slice(&le16(32)); // bits per pixel
+        out.extend_from_slice(&le32(data.len()));
+        out.extend_from_slice(&le32(offset));
+        offset += data.len();
+    }
+    for (_, data) in &images {
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+fn png_bytes(side: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, side, side);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().ok()?;
+        w.write_image_data(rgba).ok()?;
+    }
+    Some(out)
+}
+
+/// A 32-bit device-independent bitmap as an icon image: the header gives twice the
+/// height (colour rows, then the AND mask), rows run bottom to top.
+fn bmp_dib(side: u32, rgba: &[u8]) -> Vec<u8> {
+    let n = side as usize;
+    let mask_row = n.div_ceil(32) * 4;
+    let mut out = Vec::with_capacity(40 + n * n * 4 + mask_row * n);
+    let le16 = |v: u16| v.to_le_bytes();
+    let le32 = |v: u32| v.to_le_bytes();
+    out.extend_from_slice(&le32(40)); // BITMAPINFOHEADER size
+    out.extend_from_slice(&le32(side)); // width
+    out.extend_from_slice(&le32(side.saturating_mul(2))); // height: colour + mask
+    out.extend_from_slice(&le16(1)); // planes
+    out.extend_from_slice(&le16(32)); // bits per pixel
+    out.extend_from_slice(&le32(0)); // no compression
+    out.extend_from_slice(&le32(0)); // image size (may be 0 uncompressed)
+    out.extend_from_slice(&[0; 16]); // resolution and palette: unused
+    for y in (0..n).rev() {
+        for x in 0..n {
+            let i = (y * n + x) * 4;
+            let p = rgba.get(i..i + 4).unwrap_or(&[0, 0, 0, 0]);
+            let (r, g, b, a) = (
+                p.first().copied().unwrap_or(0),
+                p.get(1).copied().unwrap_or(0),
+                p.get(2).copied().unwrap_or(0),
+                p.get(3).copied().unwrap_or(0),
+            );
+            out.extend_from_slice(&[b, g, r, a]);
+        }
+    }
+    // The AND mask: 1 where fully transparent (older readers), rows padded to 32
+    // bits, bottom to top.
+    for y in (0..n).rev() {
+        let mut row = vec![0_u8; mask_row];
+        for x in 0..n {
+            let a = rgba.get((y * n + x) * 4 + 3).copied().unwrap_or(0);
+            if a == 0
+                && let Some(byte) = row.get_mut(x / 8)
+            {
+                *byte |= 0x80 >> (x % 8);
+            }
+        }
+        out.extend_from_slice(&row);
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {

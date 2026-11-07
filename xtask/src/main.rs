@@ -7,24 +7,35 @@
 //! - `capture-icons` regenerate the phone app's icons from the calculator drawing
 //! - `dist-capture` build the phone app with Trunk and the capture server with it
 //!   embedded (mobile-capture.md revision 2, section D)
+//! - `release`      the phone app, the server with it, the desktop app, the CLI and
+//!   keep-mcp in release mode, into `dist/MoneyKeep-<version>/` with the licences
+//!   and `version.json`; `--dry-run` lists the steps (release-packaging.md)
+//! - `installer`    (Windows) `release`, then the setup with NSIS's `makensis`:
+//!   `dist/MoneyKeep-Setup-<version>.exe`
 
 #![allow(clippy::print_stdout)]
 
 mod layering;
 mod names;
+mod release;
 
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
     let task = std::env::args().nth(1).unwrap_or_default();
+    let rest: Vec<String> = std::env::args().skip(2).collect();
     let result = match task.as_str() {
         "ci" => ci(),
         "layering" => step("layering", layering::check),
         "names" => step("names", names::check),
         "dist-capture" => dist_capture(),
         "capture-icons" => capture_icons(),
+        "release" => release::release(&rest),
+        "installer" => release::installer(&rest),
         _ => {
-            eprintln!("usage: cargo xtask <ci|layering|names|dist-capture|capture-icons>");
+            eprintln!(
+                "usage: cargo xtask <ci|layering|names|dist-capture|capture-icons|release [--dry-run] [--out DIR]|installer [--skip-release]>"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -71,6 +82,7 @@ fn ci() -> Result<(), String> {
     step("layering", layering::check)?;
     wasm_build()?;
     service_worker_test()?;
+    installer_script_note();
     licence_policy()?;
     println!("\nxtask ci: all checks passed");
     Ok(())
@@ -134,6 +146,18 @@ fn capture_icons() -> Result<(), String> {
     }
 }
 
+/// release-packaging.md RP6 runs in `cargo test` (xtask's tests) when makensis is
+/// installed; say so when it is not.
+fn installer_script_note() {
+    if release::find_makensis().is_none() {
+        println!(
+            "==> installer script: SKIPPED (makensis is not installed; installer/moneykeep.nsi was not compiled)"
+        );
+    } else {
+        println!("==> installer script: compiled by xtask's test rp6_installer_script_compiles");
+    }
+}
+
 fn tool_runs(program: &str, arg: &str) -> bool {
     Command::new(program)
         .arg(arg)
@@ -147,10 +171,14 @@ fn tool_runs(program: &str, arg: &str) -> bool {
 /// `moneykeep-server` (release) with `MK_CAPTURE_DIST` pointing at it so the app is
 /// embedded. Each step that cannot run says why and what to do.
 fn dist_capture() -> Result<(), String> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("xtask has no parent folder")?
-        .to_path_buf();
+    let root = release::workspace_root()?;
+    let dist = phone_app(&root)?;
+    dist_capture_server(&root, &dist)
+}
+
+/// The phone app built with Trunk into `apps/moneykeep-capture/dist` (installing the
+/// wasm32 target and Trunk when missing); returns that folder.
+pub(crate) fn phone_app(root: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let app_dir = root.join("apps/moneykeep-capture");
     let dist = app_dir.join("dist");
     println!("==> wasm32 target");
@@ -164,7 +192,7 @@ fn dist_capture() -> Result<(), String> {
             return Err(format!(
                 "the {WASM} target is not installed and `rustup target add {WASM}` failed. \
                  Install it (rustup target add {WASM}) on a computer with internet access and run \
-                 `cargo xtask dist-capture` again. The server built without the phone app serves a \
+                 `cargo xtask dist-capture` (or `release`) again. The server built without the phone app serves a \
                  page that says so."
             ));
         }
@@ -180,7 +208,7 @@ fn dist_capture() -> Result<(), String> {
         if !ok || !tool_runs("trunk", "--version") {
             return Err(
                 "Trunk could not be installed (`cargo install trunk --locked` failed). Install it \
-                 from https://trunkrs.dev and run `cargo xtask dist-capture` again."
+                 from https://trunkrs.dev and run `cargo xtask dist-capture` (or `release`) again."
                     .into(),
             );
         }
@@ -198,6 +226,10 @@ fn dist_capture() -> Result<(), String> {
             app_dir.display()
         ));
     }
+    Ok(dist)
+}
+
+fn dist_capture_server(root: &std::path::Path, dist: &std::path::Path) -> Result<(), String> {
     println!("==> moneykeep-server with the phone app embedded");
     // Built in its own target folder (revision 4): a service still running the
     // program in target/release keeps that file locked on Windows, so the build
@@ -212,8 +244,8 @@ fn dist_capture() -> Result<(), String> {
             "--target-dir",
         ])
         .arg(&build_dir)
-        .env("MK_CAPTURE_DIST", &dist)
-        .current_dir(&root)
+        .env("MK_CAPTURE_DIST", dist)
+        .current_dir(root)
         .status()
         .map_err(|e| format!("failed to start cargo: {e}"))?;
     if !status.success() {
@@ -291,7 +323,7 @@ fn place_server(
         let aside = release.join(format!("{name}.old-{secs}"));
         std::fs::rename(&dest, &aside).map_err(|e| {
             format!(
-                "{} is in use and could not be set aside ({e}). Press Update server in MoneyKeep, or restart the computer, then run cargo xtask dist-capture again.",
+                "{} is in use and could not be set aside ({e}). Press Update now in MoneyKeep, or restart the computer, then run cargo xtask dist-capture again.",
                 dest.display()
             )
         })?;
@@ -310,11 +342,11 @@ fn update_guidance(service_path: Option<&str>, target: &std::path::Path) -> Stri
     });
     if in_build {
         format!(
-            "Built — open MoneyKeep and press Update server. The capture service still runs the program in the build folder ({}); Update server moves it to its own copy in the install folder, so later builds never touch the running program.",
+            "Built — open MoneyKeep and press Update now (Settings > Phone capture). The capture service still runs the program in the build folder ({}); Update now moves it to its own copy in the install folder, so later builds never touch the running program.",
             service_path.unwrap_or_default()
         )
     } else {
-        "Built — open MoneyKeep and press Update server.".to_owned()
+        "Built — open MoneyKeep and press Update now (Settings > Phone capture).".to_owned()
     }
 }
 
@@ -421,7 +453,9 @@ mod tests {
         let in_build = target.join("release").join("moneykeep-server");
         let g = update_guidance(Some(&in_build.display().to_string()), &target);
         assert!(
-            g.starts_with("Built — open MoneyKeep and press Update server."),
+            g.starts_with(
+                "Built — open MoneyKeep and press Update now (Settings > Phone capture)."
+            ),
             "{g}"
         );
         assert!(
@@ -429,7 +463,10 @@ mod tests {
             "{g}"
         );
         let g = update_guidance(Some("/opt/elsewhere/moneykeep-server"), &target);
-        assert_eq!(g, "Built — open MoneyKeep and press Update server.");
+        assert_eq!(
+            g,
+            "Built — open MoneyKeep and press Update now (Settings > Phone capture)."
+        );
         assert_eq!(update_guidance(None, &target), g);
         let _ = std::fs::remove_dir_all(&d);
     }

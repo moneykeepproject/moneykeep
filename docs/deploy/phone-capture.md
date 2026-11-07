@@ -55,10 +55,12 @@ Then: Advanced: phone capture over Cloudflare.
   on each phone.
 - **For an iPhone or iPad: a passcode** on the phone. iOS asks for it to install the
   certificate.
-- **The capture server program.** If MoneyKeep says the capture server program
-  (`moneykeep-server`) is missing, build it once from the MoneyKeep source folder
-  with `cargo xtask dist-capture` (see "Build the server with the phone app" in the
-  Advanced part below).
+- **MoneyKeep installed with its setup** (`MoneyKeep-Setup-<version>.exe` on
+  Windows). The setup puts the capture server program (`moneykeep-server`) next to
+  MoneyKeep, built together with it, so you never build anything. If MoneyKeep says
+  the program is missing, or that this copy "was built without its capture server",
+  install MoneyKeep with its setup (developers: build with `cargo xtask release`;
+  see "Building MoneyKeep with its capture server" in the Advanced part below).
 - In MoneyKeep, **Features > Expenses** must be turned on.
 
 ## 2. Give the computer a fixed address
@@ -337,6 +339,36 @@ Then set up a DHCP reservation (section 2) so it does not happen again.
   certificates and their keys, and disconnects the phones paired over Wi-Fi (after a
   warning). Phone capture over Cloudflare, if set up, keeps working.
 
+### Updating MoneyKeep
+
+Run the new setup: it updates MoneyKeep in place ("MoneyKeep 0.9.2 will be updated to
+0.9.3. Your books and settings are kept."). When the capture service runs from
+MoneyKeep's folder, the setup stops it, replaces it with the new one and starts it
+again, so nothing more is needed. If MoneyKeep is open, the setup asks you to close it.
+
+If the capture server still runs an older version after an update (for example it
+was installed from another folder), MoneyKeep says so: Home > Attention shows **A
+newer capture server is ready.**, and Settings > Phone capture shows **The capture
+server needs an update** with **Update now** and **Later**. Update now replaces the
+server with the one that came with MoneyKeep and restarts it; it takes a few seconds,
+phones keep their pairing, and anything in a phone's Outbox is sent afterwards.
+Windows asks for permission first, because the capture server runs in the background
+for all users of the computer. If you say No, nothing changes ("Not updated — Windows
+permission was not given …"); press Update now when ready. Later hides the Home
+reminder until MoneyKeep is opened again. MoneyKeep never updates the server unless
+you press Update now.
+
+The server only counts as older when the parts it is built from changed (the server,
+the phone app and the code they share): an update that changes only the desktop
+program asks for nothing.
+
+### Uninstalling MoneyKeep
+
+Settings > Apps > Installed apps > MoneyKeep > Uninstall. The uninstaller removes the
+programs, the shortcuts and the capture service with Wi-Fi capture's firewall rule,
+then asks "Also remove the capture server's data (certificates and paired phones)?"
+(No keeps it, for a later reinstall). Your books are never touched.
+
 ## 9. Troubleshooting
 
 **"This site can't be reached" / "Safari can't connect to the server"**
@@ -463,15 +495,29 @@ You need: a domain on Cloudflare, Cloudflare Zero Trust turned on once (choose a
 name; the free plan is enough for one person), and the computer MoneyKeep runs on
 staying on while you want the phone to send.
 
-## 0. Build the server with the phone app (once)
+## 0. Building MoneyKeep with its capture server (developers)
 
-From the MoneyKeep source folder run:
+Users install MoneyKeep with its setup, which already contains the capture server
+with the phone app; skip this section. Developers build everything from one checkout
+with:
 
 ```sh
-cargo xtask dist-capture
+cargo xtask release              # dist/MoneyKeep-<version>/: the programs, licences, version.json
+cargo xtask release --dry-run    # only lists the steps and files
+cargo xtask installer            # Windows: then dist/MoneyKeep-Setup-<version>.exe (needs NSIS)
 ```
 
-It installs the `wasm32-unknown-unknown` target and Trunk when they are missing,
+`release` builds the phone app, the server with the phone app inside, the desktop
+app, the CLI and `keep-mcp` in release mode, and writes `version.json` with the
+**capture version**: a short hash of exactly the sources the server and the phone app
+are built from. The desktop compares its own capture version with the running
+server's (the server reports it in `/api/v1/health`), so it offers **Update now**
+only when the server really changed, and only when the server program beside it came
+from the same build. A desktop built on its own (`cargo build -p moneykeep-app`)
+says "This copy of MoneyKeep was built without its capture server" instead.
+
+The older two-step way still works: `cargo xtask dist-capture` builds only the phone
+app and the server. It installs the `wasm32-unknown-unknown` target and Trunk when they are missing,
 builds the phone app, builds the server with the app inside (in its own
 `target/capture-build` folder) and puts `moneykeep-server`
 (`moneykeep-server.exe` on Windows) next to the MoneyKeep program in
@@ -484,15 +530,14 @@ own **install folder** (Windows: `%ProgramFiles%\MoneyKeep\capture`; Linux:
 `~/.local/share/moneykeep/capture`; macOS: `~/Library/Application
 Support/MoneyKeep/capture`), so rebuilding never touches the running server.
 
-**Updating after a rebuild.** Run `cargo xtask dist-capture` again; it ends with
-"Built — open MoneyKeep and press Update server". The status light turns yellow
-("The capture server is older than this app") and Settings > Advanced shows
-**Update server**: Windows asks for permission once, then MoneyKeep stops the
-service, copies the new program into the install folder (keeping the old one until
-the new one answers), starts it and checks it; if the new one does not start, the
-old one is put back. You never need to type service commands. Installs made before
+**Updating after a rebuild.** Run `cargo xtask release` (or `dist-capture`) again.
+When the capture version changed, Settings > Phone capture shows **The capture server
+needs an update** with **Update now**: Windows asks for permission once, then
+MoneyKeep stops the service, copies the new program into the install folder (keeping
+the old one until the new one answers), starts it and checks it; if the new one does
+not start, the old one is put back. You never need to type service commands. Installs made before
 the install folder existed (their service runs the program in `target\release`) are
-moved by the first Update server; until then `dist-capture` sets the locked old file
+moved by the first Update now (or Update server); until then `dist-capture` sets the locked old file
 aside instead of failing.
 
 If the command says the wasm32 target or Trunk could not be installed, install them
@@ -730,7 +775,8 @@ be lost; the phone keeps whatever it had not sent.
 - Phone says "The capture server did not accept this Cloudflare sign-in": the
   server's Access settings (usually `access_aud` in `server.toml`) do not match the
   Access application. In MoneyKeep, Settings → Phone capture shows the reason;
-  press **Check**, which fixes `server.toml` and restarts the server
+  press **Check**, which fixes `server.toml` and restarts the server (it does not
+  replace the server program)
   (`moneykeep-server set-aud --data DIR --aud TAG` does the same by hand; restart
   the service after it).
 - Phone says "This phone was disconnected — pair again to send": it was revoked;

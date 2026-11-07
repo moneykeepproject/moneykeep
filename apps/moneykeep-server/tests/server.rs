@@ -927,7 +927,8 @@ fn at28_service_token_identity() {
         )
     };
     let svc = service("status-id.access");
-    // Health: only ok and version.
+    // Health: only ok, version and (release-packaging.md) the capture version, which
+    // is the one the desktop was built with.
     let (s, _, body) = get_full(
         &t.base(),
         "/api/v1/health",
@@ -935,7 +936,15 @@ fn at28_service_token_identity() {
     );
     assert_eq!(s, 200);
     let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v, json!({"ok": true, "version": moneykeep_server::VERSION}));
+    assert_eq!(
+        v,
+        json!({"ok": true, "version": moneykeep_server::VERSION,
+               "capture_version": mk_capture_api::CAPTURE_VERSION})
+    );
+    assert_eq!(
+        moneykeep_server::CAPTURE_VERSION,
+        mk_capture_api::CAPTURE_VERSION
+    );
     // Health on the local address needs nothing.
     assert_eq!(get_full(&t.base(), "/api/v1/health", &[]).0, 200);
     // The desktop API with the desktop token.

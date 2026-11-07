@@ -14,8 +14,8 @@
 use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
-    CaptureHost, HostReport, InstallOutcome, InstallRequest, LocalAddress, UninstallRequest,
-    UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
+    CaptureHost, HostReport, InstallOutcome, InstallRequest, LocalAddress, PERMISSION_DECLINED,
+    UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
@@ -73,16 +73,21 @@ pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// The PowerShell command that runs `exe args…` elevated and returns its exit code.
-/// Each argument is wrapped in double quotes because `Start-Process` joins
-/// `-ArgumentList` with spaces.
+/// The exit code [`elevation_script`] gives when the permission prompt was declined
+/// (Windows' `ERROR_CANCELLED`).
+pub const ERROR_CANCELLED: i32 = 1223;
+
+/// The PowerShell command that runs `exe args…` elevated and returns its exit code;
+/// [`ERROR_CANCELLED`] when the user declined the permission prompt (Start-Process
+/// then fails before the program runs). Each argument is wrapped in double quotes
+/// because `Start-Process` joins `-ArgumentList` with spaces.
 pub fn elevation_script(exe: &Path, args: &[String]) -> String {
     let list: Vec<String> = args
         .iter()
         .map(|a| ps_quote(&format!("\"{}\"", a.replace('"', ""))))
         .collect();
     format!(
-        "$p = Start-Process -FilePath {} -ArgumentList @({}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
+        "try {{ $p = Start-Process -FilePath {} -ArgumentList @({}) -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop }} catch {{ exit {ERROR_CANCELLED} }}; exit $p.ExitCode",
         ps_quote(&exe.display().to_string()),
         list.join(",")
     )
@@ -142,7 +147,7 @@ impl SystemHost {
 
     fn exe(&self) -> Result<&Path, String> {
         self.exe.as_deref().ok_or_else(|| {
-            "the capture server program (moneykeep-server) is missing: run cargo xtask dist-capture"
+            "the capture server program (moneykeep-server) is missing: install MoneyKeep with its installer, or (developers) build with cargo xtask release"
                 .to_owned()
         })
     }
@@ -211,6 +216,9 @@ impl SystemHost {
                 .map_err(|e| format!("cannot run PowerShell: {e}"))?;
             if out.status.success() {
                 Ok(())
+            } else if out.status.code() == Some(ERROR_CANCELLED) {
+                // The user answered No to Windows' permission prompt.
+                Err(PERMISSION_DECLINED.into())
             } else {
                 Err("Windows did not give permission, or the installation stopped".into())
             }
@@ -387,7 +395,15 @@ impl CaptureHost for SystemHost {
             return Ok((false, Vec::new()));
         }
         let mut done = vec![format!("server.toml access_aud set to {aud}")];
-        done.extend(self.update_server(update)?);
+        // Restart the service so it reads server.toml again. Its program is not
+        // replaced: only Update now does that (release-packaging.md).
+        let dir = self.active_dir()?.to_path_buf();
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "restart_server": true,
+            "allow_lan": update.allow_lan,
+        }))?;
+        done.extend(actions_of(&report));
         Ok((true, done))
     }
 
@@ -576,8 +592,13 @@ mod tests {
             ],
         );
         assert!(s.starts_with(
-            "$p = Start-Process -FilePath 'C:\\Program Files\\MoneyKeep\\moneykeep-server.exe'"
+            "try { $p = Start-Process -FilePath 'C:\\Program Files\\MoneyKeep\\moneykeep-server.exe'"
         ));
+        // release-packaging.md: a declined permission prompt gives its own exit code.
+        assert!(
+            s.contains("-ErrorAction Stop } catch { exit 1223 }; exit $p.ExitCode"),
+            "{s}"
+        );
         assert!(
             s.contains("@('\"services\"','\"--plan\"','\"C:\\Users\\O''Neil\\plan.json\"')"),
             "{s}"
@@ -612,6 +633,6 @@ mod tests {
         assert!(!r.server_program);
         assert!(r.notes[0].contains("moneykeep-server"));
         let e = h.install(&InstallRequest::default()).unwrap_err();
-        assert!(e.contains("cargo xtask dist-capture"), "{e}");
+        assert!(e.contains("cargo xtask release"), "{e}");
     }
 }

@@ -532,6 +532,7 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
             &api::Health {
                 ok: true,
                 version: crate::VERSION.to_owned(),
+                capture_version: Some(crate::CAPTURE_VERSION.to_owned()),
             },
         );
     }

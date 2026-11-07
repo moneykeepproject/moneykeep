@@ -348,23 +348,27 @@ fn repair_from_settings() {
     );
 }
 
-/// mobile-capture.md AT38 in the app: an older server shows the yellow update text
-/// and Update server, which replaces it.
+/// mobile-capture.md AT38 in the app: an older server (one without a capture
+/// version) shows the yellow update text and, since release-packaging.md, the
+/// update notice whose Update now replaces it.
 #[test]
 fn update_server_from_settings() {
     let mut t = start(true);
-    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    t.cf.with(|s| {
+        s.server_version = "0.0.0+100.aaaaaaaaaaaa".into();
+        s.server_capture_version = None;
+    });
     open_phone_capture(&mut t.h);
     press(&mut t.h, "Check now");
     wait_for(
         &mut t.h,
         "Phone capture status: The capture server is older than this app",
     );
-    wait_for(&mut t.h, "Update server");
-    t.h.get_by_role_and_label(mk_views::testing::Role::Button, "Update server")
+    wait_for(&mut t.h, "Update now");
+    t.h.get_by_role_and_label(mk_views::testing::Role::Button, "Update now")
         .click();
     t.h.run_steps(2);
-    wait_for(&mut t.h, "The capture server was updated.");
+    wait_for(&mut t.h, "Capture server updated to ");
     assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
 }
 
@@ -373,18 +377,21 @@ fn update_server_from_settings() {
 #[test]
 fn update_anyway_confirmation() {
     let mut t = start(true);
-    t.cf.with(|s| s.server_version = "0.0.1+100.aaaaaaaaaaaa".into());
+    t.cf.with(|s| {
+        s.server_version = "0.0.1+100.aaaaaaaaaaaa".into();
+        s.server_capture_version = None;
+    });
     t.host
         .with(|s| s.report.program_version = "0.0.1+100.bbbbbbbbbbbb".into());
     open_phone_capture(&mut t.h);
     press(&mut t.h, "Check now");
-    wait_for(&mut t.h, "Update server");
-    t.h.get_by_role_and_label(mk_views::testing::Role::Button, "Update server")
+    wait_for(&mut t.h, "Update now");
+    t.h.get_by_role_and_label(mk_views::testing::Role::Button, "Update now")
         .click();
     t.h.run_steps(2);
     wait_for(&mut t.h, "Update anyway?");
     press(&mut t.h, "Update");
-    wait_for(&mut t.h, "The capture server was updated.");
+    wait_for(&mut t.h, "Capture server updated to ");
     assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
 }
 

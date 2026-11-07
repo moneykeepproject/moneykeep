@@ -157,6 +157,19 @@ fn get(app: &mut App, id: &str) -> Option<Value> {
     Some(v)
 }
 
+/// A block's data as shown: the Attention block adds the app's own items
+/// (release-packaging.md: "A newer capture server is ready.") first.
+fn shown_data(app: &mut App, dash: &str, b: &Value) -> Value {
+    let mut v = block_data(app, dash, b.str("id"));
+    if b.str("type") == "attention"
+        && let Some(item) = super::capture::attention_item(app)
+        && let Some(Value::Array(items)) = v.get_mut("items")
+    {
+        items.insert(0, item);
+    }
+    v
+}
+
 fn block_data(app: &mut App, dash: &str, block: &str) -> Value {
     let key = (dash.to_owned(), block.to_owned());
     let stamp = format!("{}|{}", app.generation, app.today());
@@ -619,7 +632,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
         };
         let cols = if narrow { BOARD_COLUMNS } else { to_i(c.w) };
         let body_w = cols * colw + (cols - 1) * GAP - 24;
-        let data = block_data(app, &dash_id, &bid);
+        let data = shown_data(app, &dash_id, &b);
         if let Some(need) = chart_rows(&b, &data, body_w)
             && c.h < need
         {
@@ -651,7 +664,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
                 .find(|x| x.str("id") == bid)
                 .cloned();
             let fit = b.and_then(|b| {
-                let data = block_data(app, &dash, bid);
+                let data = shown_data(app, &dash, &b);
                 content_rows(&b, &data)
             });
             let mut c = *c;
@@ -695,7 +708,7 @@ fn blocks(app: &mut App, ui: &mut Ui, d: &Value, id: &str) {
             continue;
         };
         let title = b.str("display_title").to_owned();
-        let data = block_data(app, &dash, &bid);
+        let data = shown_data(app, &dash, &b);
         let link = !edit && opens_something(&b, &data);
         let body_h = body_height(cell.3);
         let body_w = cell.2 * colw + (cell.2 - 1) * GAP - 24;

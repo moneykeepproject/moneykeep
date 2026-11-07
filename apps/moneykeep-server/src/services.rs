@@ -78,6 +78,10 @@ pub struct Status {
     /// This program has the phone app built in.
     #[serde(default)]
     pub program_has_app: bool,
+    /// This program's capture version (release-packaging.md): the desktop offers
+    /// Update now only when it equals its own.
+    #[serde(default)]
+    pub program_capture_version: String,
     /// The program the server's service runs, when installed.
     #[serde(default)]
     pub server_path: Option<String>,
@@ -924,6 +928,7 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
         old_name: old.is_some_and(|o| o.server_state() != State::NotInstalled),
         program_version: crate::VERSION.to_owned(),
         program_has_app: crate::PhoneApp::embedded().is_some(),
+        program_capture_version: crate::CAPTURE_VERSION.to_owned(),
         server_path: sm.server_path().map(|p| p.display().to_string()),
         os: std::env::consts::OS.to_owned(),
         server_program: true,

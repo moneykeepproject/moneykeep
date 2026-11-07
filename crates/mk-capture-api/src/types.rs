@@ -379,6 +379,10 @@ pub struct Devices {
 pub struct Health {
     pub ok: bool,
     pub version: String,
+    /// The capture version (release-packaging.md); absent from servers built
+    /// before it, which the desktop compares by `version` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_version: Option<String>,
 }
 
 /// `GET /api/v1/desktop/status` (desktop token): what the status light's tooltip

@@ -178,6 +178,9 @@ pub struct App {
     pub(crate) config_dirty_since: Option<f64>,
     pub(crate) fonts: settings::FontState,
     pub(crate) schedule_failures: Vec<String>,
+    /// Later on the capture server update notice (release-packaging.md): the Home
+    /// Attention item stays hidden until the app is opened again (not per book).
+    pub(crate) capture_update_later: bool,
     pub(crate) calc: calculator::CalcState,
     pub(crate) register: register::RegisterState,
     pub(crate) reconcile: reconcile::ReconcileState,
@@ -279,6 +282,7 @@ impl App {
             config_dirty_since: None,
             fonts: settings::FontState::default(),
             schedule_failures: Vec::new(),
+            capture_update_later: false,
             calc,
             register: register::RegisterState::default(),
             reconcile: reconcile::ReconcileState::default(),

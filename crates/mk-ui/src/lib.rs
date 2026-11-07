@@ -17,7 +17,7 @@ pub mod fmt;
 mod layout;
 pub mod theme;
 
-pub use app_icon::{APP_ICON_SIZE, app_icon_on, app_icon_rgba};
+pub use app_icon::{APP_ICON_SIZE, ICO_SIZES, app_icon_ico, app_icon_on, app_icon_rgba};
 pub use base::{
     AccountsPaneConfig, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
     MESSAGE_SECONDS, MessagePrefs, PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG,

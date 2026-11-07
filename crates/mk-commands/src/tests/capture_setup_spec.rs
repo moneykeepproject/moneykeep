@@ -464,14 +464,20 @@ fn at27_status_light() {
         format!("Phone capture status: {}", text::TUNNEL)
     );
     t.cf.with(|s| s.public_health = true);
-    // Version differs: yellow.
-    t.cf.with(|s| s.server_version = "9.9.9".into());
+    // Version differs (a server without a capture version): yellow.
+    t.cf.with(|s| {
+        s.server_version = "9.9.9".into();
+        s.server_capture_version = None;
+    });
     let v = status(&mut t);
     assert_eq!(
         (v["state"].as_str(), v["text"].as_str()),
         (Some("yellow"), Some(text::NEWER))
     );
-    t.cf.with(|s| s.server_version = mk_capture_api::BUILD_VERSION.into());
+    t.cf.with(|s| {
+        s.server_version = mk_capture_api::BUILD_VERSION.into();
+        s.server_capture_version = Some(mk_capture_api::CAPTURE_VERSION.into());
+    });
     // Local fails: red, with Start server when the service exists but is stopped.
     t.cf.with(|s| s.local_health = false);
     t.host.with(|s| s.report.server = ServiceState::Stopped);
@@ -711,11 +717,18 @@ fn at38_older_server_and_update() {
     let mut t = setup_book();
     check(&mut t);
     apply(&mut t, new_tunnel_args());
-    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    t.cf.with(|s| {
+        s.server_version = "0.0.0+100.aaaaaaaaaaaa".into();
+        s.server_capture_version = None;
+    });
     let v = status(&mut t);
     assert_eq!(v["state"], "yellow");
     assert_eq!(v["text"], text::OLDER);
-    assert_eq!(v["can_update"], true);
+    // release-packaging.md: the update notice with Update now (the program beside
+    // the app is this build's).
+    assert_eq!(v["update_needed"], true);
+    assert_eq!(v["update_ready"], true);
+    assert_eq!(v["can_update"], false);
     let out = t.b.run("capture.update_server", json!({}));
     assert_eq!(out["updated"], true);
     assert_eq!(out["version"], mk_capture_api::BUILD_VERSION);
@@ -723,12 +736,19 @@ fn at38_older_server_and_update() {
     let s = t.b.run("capture.settings", json!({}));
     assert!(s["setup"]["details"].to_string().contains("UPDATE"));
     // The new server answers with this build's version.
-    t.cf.with(|s| s.server_version = mk_capture_api::BUILD_VERSION.into());
+    t.cf.with(|s| {
+        s.server_version = mk_capture_api::BUILD_VERSION.into();
+        s.server_capture_version = Some(mk_capture_api::CAPTURE_VERSION.into());
+    });
     let v = status(&mut t);
     assert_eq!(v["state"], "green");
-    assert_eq!(v["can_update"], false);
+    assert_eq!(v["update_needed"], false);
+    assert_eq!(v["update_ready"], false);
     // A failed update (the old program was restored by the host) is reported.
-    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    t.cf.with(|s| {
+        s.server_version = "0.0.0+100.aaaaaaaaaaaa".into();
+        s.server_capture_version = None;
+    });
     t.host.with(|s| {
         s.fail_update =
             Some("The new server did not answer its health check. The previous server program was restored.".into())
@@ -748,7 +768,10 @@ fn at39_update_refuses_without_a_new_build() {
     let mut t = setup_book();
     check(&mut t);
     apply(&mut t, new_tunnel_args());
-    t.cf.with(|s| s.server_version = "0.0.0+100.aaaaaaaaaaaa".into());
+    t.cf.with(|s| {
+        s.server_version = "0.0.0+100.aaaaaaaaaaaa".into();
+        s.server_capture_version = None;
+    });
     type Change = Box<dyn Fn(&mut crate::capture_setup::HostReport)>;
     let changes: [(&str, Change); 2] = [
         ("missing", Box::new(|r| r.server_program = false)),
@@ -759,11 +782,7 @@ fn at39_update_refuses_without_a_new_build() {
         t.host.with(|s| f(&mut s.report));
         let e = t.b.err("capture.update_server", json!({}));
         assert_eq!(e.code(), "build_first", "{what}");
-        assert!(
-            e.to_string()
-                .contains("Build it first: cargo xtask dist-capture"),
-            "{what}: {e}"
-        );
+        assert!(e.to_string().contains(text::BUILD_FIRST), "{what}: {e}");
         t.host.with(|s| s.report = saved);
     }
     assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
@@ -779,7 +798,12 @@ fn at41_version_rules_for_update() {
     check(&mut t);
     apply(&mut t, new_tunnel_args());
     let built = |t: &T, v: &str| t.host.with(|s| s.report.program_version = v.to_owned());
-    let running = |t: &T, v: &str| t.cf.with(|s| s.server_version = v.to_owned());
+    let running = |t: &T, v: &str| {
+        t.cf.with(|s| {
+            s.server_version = v.to_owned();
+            s.server_capture_version = None;
+        })
+    };
     // The owner's case: a server from before revision 4 reports "0.0.1".
     running(&t, "0.0.1");
     built(&t, "0.0.1+1793216209.59ebe798226f");
@@ -905,10 +929,10 @@ fn at58_check_access_application() {
         config()
     );
     assert_eq!(t.host.with(|s| s.aud_restarts).unwrap(), 1, "restarted");
-    assert_eq!(
-        t.host.with(|s| s.updates.len()).unwrap(),
-        1,
-        "the update path"
+    // release-packaging.md: restarted, never replaced (no update without Update now).
+    assert!(
+        t.host.with(|s| s.updates.is_empty()).unwrap(),
+        "not the update path"
     );
     let changes = out["changes"].to_string();
     assert!(
@@ -976,4 +1000,121 @@ fn at58_check_access_application() {
         fresh.b.err("capture.check_access", json!({})).code(),
         "not_set_up"
     );
+}
+
+// ----- release-packaging.md --------------------------------------------------------
+
+/// A server reporting this capture version (`cv`) and build version.
+fn running_capture(t: &T, cv: &str, version: &str) {
+    t.cf.with(|s| {
+        s.server_capture_version = Some(cv.to_owned());
+        s.server_version = version.to_owned();
+    });
+}
+
+/// RP3: a running server with another capture version and this build's program
+/// beside the app: the update notice with Update now; equal capture versions: none,
+/// even when the build versions differ (a desktop-only change).
+#[test]
+fn rp3_capture_version_decides_the_notice() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    running_capture(&t, "0.0.1+000000000000", mk_capture_api::BUILD_VERSION);
+    let v = status(&mut t);
+    assert_eq!(v["state"], "yellow");
+    assert_eq!(v["update_needed"], true);
+    assert_eq!(v["update_ready"], true);
+    assert_eq!(v["server_capture_version"], "0.0.1+000000000000");
+    assert_eq!(v["app_capture_version"], mk_capture_api::CAPTURE_VERSION);
+    // Equal capture versions, other build version: green, no notice.
+    running_capture(
+        &t,
+        mk_capture_api::CAPTURE_VERSION,
+        "0.0.0+100.aaaaaaaaaaaa",
+    );
+    let v = status(&mut t);
+    assert_eq!(v["state"], "green");
+    assert_eq!(v["update_needed"], false);
+    assert_eq!(v["update_ready"], false);
+}
+
+/// RP4: the program beside the app is not this build's (another capture version,
+/// none, or no phone app): the notice without Update now.
+#[test]
+fn rp4_program_not_from_this_build() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    running_capture(&t, "0.0.1+000000000000", mk_capture_api::BUILD_VERSION);
+    type Change = Box<dyn Fn(&mut crate::capture_setup::HostReport)>;
+    let changes: [(&str, Change); 4] = [
+        (
+            "older program",
+            Box::new(|r| r.program_capture_version = "0.0.1+000000000000".into()),
+        ),
+        (
+            "no capture version",
+            Box::new(|r| r.program_capture_version.clear()),
+        ),
+        ("no app", Box::new(|r| r.program_has_app = false)),
+        ("missing", Box::new(|r| r.server_program = false)),
+    ];
+    for (what, f) in changes {
+        let saved = t.host.with(|s| s.report.clone()).unwrap();
+        t.host.with(|s| f(&mut s.report));
+        let v = status(&mut t);
+        assert_eq!(v["update_needed"], true, "{what}");
+        assert_eq!(v["update_ready"], false, "{what}");
+        t.host.with(|s| s.report = saved);
+    }
+}
+
+/// RP5: Update now with the permission declined says so and changes nothing;
+/// accepted, it says "Capture server updated to <version>."; the same capture
+/// version already running is refused.
+#[test]
+fn rp5_update_now_answers() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    running_capture(&t, "0.0.1+000000000000", mk_capture_api::BUILD_VERSION);
+    t.host
+        .with(|s| s.fail_update = Some(crate::capture_setup::PERMISSION_DECLINED.into()));
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "permission_declined");
+    assert_eq!(e.to_string(), text::NOT_UPDATED);
+    assert_eq!(
+        text::NOT_UPDATED,
+        "Not updated — Windows permission was not given. Phones can keep sending to the current server; press Update now when ready."
+    );
+    assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
+    t.host.with(|s| s.fail_update = None);
+    let out = t.b.run("capture.update_server", json!({}));
+    assert_eq!(out["updated"], true);
+    let short = mk_capture_api::package_version(mk_capture_api::BUILD_VERSION);
+    assert_eq!(out["text"], format!("Capture server updated to {short}."));
+    assert_eq!(t.host.with(|s| s.updates.len()).unwrap(), 1);
+    running_capture(
+        &t,
+        mk_capture_api::CAPTURE_VERSION,
+        mk_capture_api::BUILD_VERSION,
+    );
+    let e = t.b.err("capture.update_server", json!({}));
+    assert_eq!(e.code(), "already_this_build");
+}
+
+/// The update never starts by itself: status checks, Check (a changed Access tag)
+/// and collecting only restart the server, never replace it.
+#[test]
+fn no_update_without_update_now() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    running_capture(&t, "0.0.1+000000000000", mk_capture_api::BUILD_VERSION);
+    for _ in 0..3 {
+        let _ = status(&mut t);
+    }
+    let _ = t.b.try_run("capture.collect", json!({}));
+    assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
 }

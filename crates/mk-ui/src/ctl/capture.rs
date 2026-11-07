@@ -44,6 +44,31 @@ pub(crate) enum Kind {
     WifiRemove,
 }
 
+/// Why the last Update now did not update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateOutcome {
+    /// The Windows permission prompt was declined.
+    Declined,
+    /// It failed: the message in plain words, and the details.
+    Failed { message: String, details: String },
+}
+
+/// The capture server update notice (release-packaging.md "Update notice and
+/// Update now").
+pub(crate) mod update_text {
+    pub const TITLE: &str = "The capture server needs an update";
+    pub const BODY: &str = "This MoneyKeep was updated, and the capture server that phones send to is still the older version. Updating replaces it with the version that came with this MoneyKeep and restarts it. It takes a few seconds; phones keep their pairing, and anything in a phone's Outbox is sent afterwards.";
+    pub const PERMISSION: &str = "Windows will ask for permission, because the capture server runs in the background for this computer (it is installed for all users).";
+    pub const NOT_BUILT: &str = "This copy of MoneyKeep was built without its capture server. Install MoneyKeep with its installer, or (developers) build with cargo xtask release.";
+    pub const ATTENTION: &str = "A newer capture server is ready.";
+    pub const LATER: &str = "The reminder on Home is hidden until MoneyKeep is opened again.";
+    pub const UPDATE_NOW: &str = "Update now";
+    pub const NOT_UPDATED: &str = "The capture server was not updated";
+    /// The command's answer when the permission prompt was declined (the same
+    /// words as mk-commands' `capture_setup::text::NOT_UPDATED`).
+    pub const DECLINED: &str = "Not updated — Windows permission was not given. Phones can keep sending to the current server; press Update now when ready.";
+}
+
 /// How often the status light checks while the app is open (seconds).
 const STATUS_EVERY: f64 = 60.0;
 
@@ -90,6 +115,10 @@ pub(crate) struct CaptureState {
     confirm_remove: Option<(Vec<String>, bool)>,
     /// Update server asked "Update anyway?" (revision 4a).
     confirm_update: bool,
+    /// The last Update now that did not update (release-packaging.md).
+    update_outcome: Option<UpdateOutcome>,
+    /// Its Details are open.
+    update_details: bool,
     remove_token: String,
     /// The last Check answer (revision 8): its text, and whether the Access
     /// application is gone (Create it again is offered).
@@ -180,10 +209,28 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         (Kind::Update, Err(e)) if e.code == "confirm_needed" => {
             app.capture.confirm_update = true;
         }
-        (Kind::Update, Ok(_)) => {
-            app.notify("The capture server was updated.");
+        (Kind::Update, Ok(v)) => {
+            // release-packaging.md: "Capture server updated to 0.9.3."
+            let text = match v.at("text").as_str() {
+                Some(t) if !t.is_empty() => t.to_owned(),
+                _ => "The capture server was updated.".to_owned(),
+            };
+            app.notify(text);
+            app.capture.update_outcome = None;
             app.capture.last_status = None;
             app.generation += 1;
+        }
+        (Kind::Update, Err(e)) if e.code == "permission_declined" => {
+            app.capture.update_outcome = Some(UpdateOutcome::Declined);
+        }
+        (Kind::Update, Err(e)) => {
+            let details = e.display();
+            let message = details
+                .strip_prefix("Updating the capture server failed: ")
+                .unwrap_or(&details)
+                .to_owned();
+            app.capture.update_outcome = Some(UpdateOutcome::Failed { message, details });
+            app.capture.update_details = false;
         }
         (Kind::Access, Ok(v)) => {
             let missing = v.at("app_missing").as_bool() == Some(true);
@@ -404,6 +451,7 @@ pub(crate) const CLOUDFLARE_HEADING: &str = "Advanced: phone capture over Cloudf
 /// collecting, then the Cloudflare part (mobile-capture.md revision 12).
 pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     let s = settings_json(app);
+    update_card(app, ui);
     super::capture_wifi::settings_card(app, ui);
     ui.card("Status", |ui| {
         ui.secondary(
@@ -663,7 +711,9 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
                 ui.progress("Checking", -1);
             }
         }
-        if status.at("can_update").as_bool() == Some(true) {
+        // Update server stays for moving an installation under the old name
+        // (branding.md step 6); a version update uses the notice's Update now.
+        if status.at("can_update").as_bool() == Some(true) && !update_needed(app) {
             let updating = busy(app, Kind::Update);
             ui.enabled(!updating)
                 .tip("Replace the capture server with the newly built one (Windows asks for permission once)");
@@ -685,6 +735,98 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
     if app.capture.set_up {
         ui.secondary(super::capture_setup::tooltip(&status));
     }
+}
+
+/// The last status says the running server is not this build's (release-packaging.md).
+fn update_needed(app: &App) -> bool {
+    app.capture.set_up
+        && app
+            .capture
+            .light
+            .as_ref()
+            .is_some_and(|l| l.at("update_needed").as_bool() == Some(true))
+}
+
+/// … and the program beside the app is this build's, so Update now can replace it.
+fn update_ready(app: &App) -> bool {
+    update_needed(app)
+        && app
+            .capture
+            .light
+            .as_ref()
+            .is_some_and(|l| l.at("update_ready").as_bool() == Some(true))
+}
+
+/// Home → Attention: "A newer capture server is ready." (opens Settings → Phone
+/// capture), until Later is pressed; never when Update now is not offered.
+pub(crate) fn attention_item(app: &App) -> Option<Value> {
+    (update_ready(app) && !app.capture_update_later).then(|| {
+        json!({
+            "label": update_text::ATTENTION,
+            "target": {"screen": "settings", "section": "Phone capture"},
+        })
+    })
+}
+
+/// Settings → Phone capture: the update notice card. Update now is the only way the
+/// update starts.
+fn update_card(app: &mut App, ui: &mut Ui) {
+    if !update_needed(app) {
+        return;
+    }
+    let ready = update_ready(app);
+    let windows = app
+        .capture
+        .light
+        .as_ref()
+        .is_some_and(|l| l.str("os") == "windows");
+    ui.card(update_text::TITLE, |ui| {
+        if !ready {
+            ui.label(update_text::NOT_BUILT);
+            return;
+        }
+        ui.label(update_text::BODY);
+        if windows {
+            ui.label(update_text::PERMISSION);
+        }
+        let updating = busy(app, Kind::Update);
+        let mut now = false;
+        let mut later = false;
+        ui.row(|ui| {
+            ui.enabled(!updating);
+            now = ui.primary(update_text::UPDATE_NOW).clicked();
+            ui.enabled(!updating);
+            later = ui.button("Later").clicked();
+            if updating {
+                ui.progress("Updating", -1);
+                ui.label("Updating…");
+            }
+        });
+        if app.capture_update_later {
+            ui.secondary(update_text::LATER);
+        }
+        match app.capture.update_outcome.clone() {
+            Some(UpdateOutcome::Declined) => {
+                ui.error_text(update_text::DECLINED);
+            }
+            Some(UpdateOutcome::Failed { message, details }) => {
+                ui.error_text(format!("{}: {message}", update_text::NOT_UPDATED));
+                let mut open = app.capture.update_details;
+                ui.collapsing("Details", &mut open, |ui| {
+                    ui.secondary(details.clone());
+                });
+                app.capture.update_details = open;
+            }
+            None => {}
+        }
+        if now {
+            app.capture.update_outcome = None;
+            start(app, "capture.update_server", json!({}), Kind::Update);
+        }
+        if later {
+            app.capture_update_later = true;
+        }
+    });
 }
 
 /// Cloudflare's setup buttons (Settings > Advanced).

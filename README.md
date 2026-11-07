@@ -12,6 +12,18 @@ the desktop app are in). Not yet ready for real books: back up anything you try 
 MoneyKeep is an independent project and is not affiliated with or endorsed by any
 other software vendor. See [NOTICE](NOTICE).
 
+## Install
+
+On Windows, run `MoneyKeep-Setup-<version>.exe`. It installs MoneyKeep for all users
+in `C:\Program Files\MoneyKeep` (Windows asks for administrator permission), with a
+Start menu shortcut and, if you choose, a desktop shortcut. The setup includes the
+phone capture server built together with the app, so there is nothing to build. Run a
+newer setup to update in place; your books and settings are kept. Uninstall from
+Settings > Apps > Installed apps; your books are never touched. The setup is not
+signed yet, so Windows SmartScreen may warn: choose More info > Run anyway.
+
+Phone capture is described in [docs/deploy/phone-capture.md](docs/deploy/phone-capture.md).
+
 ## Build
 
 ```sh
@@ -26,6 +38,23 @@ cargo xtask ci
 ```sh
 cargo run --release -p moneykeep-app
 ```
+
+## Release build and the Windows setup
+
+```sh
+cargo xtask release            # dist/MoneyKeep-<version>/ (all programs, licences, version.json)
+cargo xtask release --dry-run  # list the steps and files only
+cargo xtask installer          # Windows: dist/MoneyKeep-Setup-<version>.exe
+```
+
+`release` builds the phone app (wasm, with Trunk; both installed when missing), the
+capture server with the phone app inside, the desktop app, the CLI and `keep-mcp`,
+all in release mode from the same checkout, so the server beside the app is always
+the right one. `installer` needs NSIS 3 (`winget install NSIS.NSIS`, or
+https://nsis.sourceforge.io/Download); the script is `installer/moneykeep.nsi`. The
+setup is unsigned unless `MK_SIGN_CERT` (a `.pfx` file) and `MK_SIGN_PASSWORD` are
+set, in which case the programs and the setup are signed with `signtool` and a
+timestamp (`MK_SIGN_TIMESTAMP` overrides the timestamp server).
 
 The start screen creates a new book or opens an existing one. Drop a bank file
 (`.ofx`, `.qfx`, `.qbo`, `.qif`, `.csv`) on the window, or use **Import…**, to review

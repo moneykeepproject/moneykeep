@@ -1,0 +1,409 @@
+; MoneyKeep's Windows setup (release-packaging.md, "Windows installer").
+;
+; Built by `cargo xtask installer`, which first runs `cargo xtask release` and then
+; calls makensis with:
+;   -DVERSION=0.9.3          the version (version.json's "version")
+;   -DVERSION_QUAD=0.9.3.0   the same as four numbers (Windows file versions)
+;   -DSOURCE_DIR=<folder>    dist\MoneyKeep-<version>: the programs, the documents,
+;                            licence.txt (NOTICE with Windows line ends) and
+;                            moneykeep.ico (the calculator drawing, made at build time)
+;   -DOUT_FILE=<file>        dist\MoneyKeep-Setup-<version>.exe
+;
+; Written from the NSIS documentation (https://nsis.sourceforge.io/Docs/): the script
+; language, Modern UI 2, LogicLib, x64.nsh and FileFunc.nsh, all shipped with NSIS.
+;
+; What it does:
+; - per-machine install in C:\Program Files\MoneyKeep, with administrator permission
+;   (the capture server runs as a service);
+; - pages: welcome (says it needs administrator permission, or which version is
+;   updated), licence, options (Start menu shortcut on, Desktop shortcut off), folder
+;   (skipped when updating in place), progress, finish;
+; - registers in Windows "Installed apps" with name, version, publisher, icon, size
+;   and the uninstaller;
+; - updating: stops the capture service when it runs from this folder, replaces the
+;   files (and the service's own copy in capture\), starts it again;
+; - asks to close MoneyKeep when it is open;
+; - the uninstaller removes the program files, shortcuts and registration, stops and
+;   removes the capture service and Wi-Fi capture's firewall rule, and asks whether to
+;   remove the capture server's data (default No). Books are never touched: only the
+;   files Setup installed are deleted.
+
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+
+!macro REQUIRE name
+  !ifndef ${name}
+    !error "${name} is not set: run cargo xtask installer (it passes VERSION, VERSION_QUAD, SOURCE_DIR and OUT_FILE)."
+  !endif
+!macroend
+!insertmacro REQUIRE VERSION
+!insertmacro REQUIRE VERSION_QUAD
+!insertmacro REQUIRE SOURCE_DIR
+!insertmacro REQUIRE OUT_FILE
+
+; ----- names shared with MoneyKeep's code ---------------------------------------------
+
+!define PRODUCT "MoneyKeep"
+!define PUBLISHER "MoneyKeep"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MoneyKeep"
+; The capture server's Windows service (apps/moneykeep-server/src/services.rs,
+; SERVER_SERVICE) and Wi-Fi capture's firewall rule (crates/mk-capture-api,
+; FIREWALL_RULE), as MoneyKeep's phone capture setup installs them.
+!define SERVICE "MoneyKeepCapture"
+!define FIREWALL_RULE "MoneyKeep capture (Wi-Fi)"
+; The capture server's data folder under %LOCALAPPDATA% (crates/mk-connect/src/host.rs:
+; the "MoneyKeep" project's local data folder, then capture-server).
+!define CAPTURE_DATA "MoneyKeep\data\capture-server"
+; The folder Update server copies the service's program into
+; (services.rs install_dir: %ProgramFiles%\MoneyKeep\capture).
+!define CAPTURE_COPY_DIR "$PROGRAMFILES64\MoneyKeep\capture"
+!define APP_EXE "moneykeep-app.exe"
+!define SERVER_EXE "moneykeep-server.exe"
+!define CLI_EXE "moneykeep.exe"
+!define MCP_EXE "keep-mcp.exe"
+!define ICON_FILE "moneykeep.ico"
+
+; ----- the setup program --------------------------------------------------------------
+
+Name "${PRODUCT}"
+OutFile "${OUT_FILE}"
+InstallDir "$PROGRAMFILES64\${PRODUCT}"
+RequestExecutionLevel admin
+BrandingText "${PRODUCT} ${VERSION}"
+
+VIProductVersion "${VERSION_QUAD}"
+VIFileVersion "${VERSION_QUAD}"
+VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "CompanyName" "${PUBLISHER}"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 The MoneyKeep contributors (MIT OR Apache-2.0)"
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include Sections.nsh
+!include x64.nsh
+!include FileFunc.nsh
+
+Var OldVersion      ; the installed version, "" when none
+Var WelcomeText     ; the first page's text
+Var ServiceProgram  ; the program the capture service runs, "" when not installed
+Var ServiceHere     ; 1 when that program is inside the install folder
+Var ServiceWasRunning
+Var Haystack        ; Contains: is $Needle in $Haystack? -> $Found (1 or 0)
+Var Needle
+Var Found
+
+; The calculator is the setup's and the uninstaller's icon.
+!define MUI_ICON "${SOURCE_DIR}\${ICON_FILE}"
+!define MUI_UNICON "${SOURCE_DIR}\${ICON_FILE}"
+!define MUI_ABORTWARNING
+
+; ----- pages --------------------------------------------------------------------------
+
+!define MUI_WELCOMEPAGE_TITLE "${PRODUCT} ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeText"
+!insertmacro MUI_PAGE_WELCOME
+
+; The licence (NOTICE: MIT OR Apache-2.0); nothing to agree to, so the button is Next.
+!define MUI_LICENSEPAGE_TEXT_TOP "MoneyKeep is free software: use it under the MIT or the Apache 2.0 licence, at your option."
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "The full licences are installed with MoneyKeep (LICENSE-MIT, LICENSE-APACHE)."
+!define MUI_LICENSEPAGE_BUTTON "$(^NextBtn)"
+!insertmacro MUI_PAGE_LICENSE "${SOURCE_DIR}\licence.txt"
+
+; Start menu shortcut (on), Desktop shortcut (off). Leaving the page checks that
+; MoneyKeep is closed.
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckAppClosed
+!insertmacro MUI_PAGE_COMPONENTS
+
+; The folder; skipped when updating (the update goes where MoneyKeep is).
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipFolderOnUpdate
+!insertmacro MUI_PAGE_DIRECTORY
+
+!insertmacro MUI_PAGE_INSTFILES
+
+; No "Open MoneyKeep" box: Setup runs as administrator, and MoneyKeep should not.
+!define MUI_FINISHPAGE_TEXT "${PRODUCT} ${VERSION} is installed. Open it from the Start menu."
+!insertmacro MUI_PAGE_FINISH
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "English"
+
+; ----- helpers (each for Setup and, with the un. prefix, for the uninstaller) ---------
+
+; $Found = 1 when $Needle occurs in $Haystack (letter case ignored), else 0.
+!macro CONTAINS_FN un
+Function ${un}Contains
+  StrCpy $Found 0
+  StrLen $R1 $Needle
+  StrCpy $R2 0
+  ${Do}
+    StrCpy $R3 $Haystack $R1 $R2
+    ${If} $R3 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $R3 == $Needle
+      StrCpy $Found 1
+      ${Break}
+    ${EndIf}
+    IntOp $R2 $R2 + 1
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro CONTAINS_FN ""
+!insertmacro CONTAINS_FN "un."
+
+; MoneyKeep open? Ask to close it: Retry checks again, Cancel stops here (on a page:
+; stays on it; while installing or uninstalling: stops).
+!macro APP_CLOSED_FN un
+Function ${un}CheckAppClosed
+  ${Do}
+    nsExec::ExecToStack `"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${APP_EXE}" /FO CSV /NH`
+    Pop $0 ; exit code
+    Pop $Haystack
+    StrCpy $Needle "${APP_EXE}"
+    Call ${un}Contains
+    ${If} $Found != 1
+      ${Break}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "MoneyKeep is open. Close it (your books are saved as you work), then press Retry." /SD IDCANCEL IDRETRY retry
+    Abort
+    retry:
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro APP_CLOSED_FN ""
+!insertmacro APP_CLOSED_FN "un."
+
+; $ServiceProgram = the program the capture service runs (from its ImagePath:
+; "C:\...\moneykeep-server.exe" service-run --data ...), or "" when not installed.
+!macro SERVICE_PROGRAM_FN un
+Function ${un}ServiceProgram
+  StrCpy $ServiceProgram ""
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\${SERVICE}" "ImagePath"
+  ${If} $0 != ""
+    StrCpy $1 $0 1
+    StrCpy $2 " "         ; not quoted: up to the first space
+    ${If} $1 == '"'
+      StrCpy $0 $0 "" 1   ; quoted: up to the closing quote
+      StrCpy $2 '"'
+    ${EndIf}
+    StrCpy $3 0
+    ${Do}
+      StrCpy $1 $0 1 $3
+      ${If} $1 == ""
+      ${OrIf} $1 == $2
+        ${Break}
+      ${EndIf}
+      IntOp $3 $3 + 1
+    ${Loop}
+    StrCpy $ServiceProgram $0 $3
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro SERVICE_PROGRAM_FN ""
+!insertmacro SERVICE_PROGRAM_FN "un."
+
+; ----- Setup --------------------------------------------------------------------------
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "MoneyKeep needs 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
+  ; The 64-bit registry and System32 (sc.exe, net.exe, tasklist.exe, PowerShell).
+  SetRegView 64
+  ${DisableX64FSRedirection}
+  ReadRegStr $OldVersion HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+  ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
+  StrCpy $1 "Setup needs administrator permission: MoneyKeep is installed for all users, and its capture server runs as a service."
+  ${If} $OldVersion == ""
+    StrCpy $WelcomeText "Setup will install ${PRODUCT} ${VERSION} on this computer.$\r$\n$\r$\n$1"
+  ${ElseIf} $OldVersion == "${VERSION}"
+    StrCpy $WelcomeText "${PRODUCT} ${VERSION} is already installed; Setup will install it again. Your books and settings are kept.$\r$\n$\r$\n$1"
+  ${Else}
+    StrCpy $WelcomeText "${PRODUCT} $OldVersion will be updated to ${VERSION}. Your books and settings are kept.$\r$\n$\r$\n$1"
+  ${EndIf}
+FunctionEnd
+
+Function SkipFolderOnUpdate
+  ${If} $OldVersion != ""
+    Abort ; skips the page
+  ${EndIf}
+FunctionEnd
+
+; Before files are replaced: stop the capture service when its program is in the
+; install folder (MoneyKeep's Update server puts it in capture\ there).
+Function StopCaptureService
+  StrCpy $ServiceHere 0
+  StrCpy $ServiceWasRunning 0
+  Call ServiceProgram
+  ${If} $ServiceProgram != ""
+    StrLen $0 "$INSTDIR\"
+    StrCpy $1 $ServiceProgram $0
+    ${If} $1 == "$INSTDIR\"
+      StrCpy $ServiceHere 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $ServiceHere == 1
+    nsExec::ExecToStack `"$SYSDIR\sc.exe" query ${SERVICE}`
+    Pop $0 ; exit code
+    Pop $Haystack
+    StrCpy $Needle "RUNNING"
+    Call Contains
+    ${If} $Found == 1
+      DetailPrint "Stopping the capture server ($ServiceProgram)"
+      nsExec::ExecToLog `"$SYSDIR\net.exe" stop ${SERVICE}`
+      Pop $0
+      StrCpy $ServiceWasRunning 1
+      Sleep 1000 ; the process lets go of its program file
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; After the files: the service's own copy gets the new server too (so the running
+; server has this build's capture version and MoneyKeep asks for no update), then the
+; service starts again if it was running.
+Function StartCaptureService
+  ${If} $ServiceHere == 1
+  ${AndIf} $ServiceProgram != "$INSTDIR\${SERVER_EXE}"
+    ${GetFileName} $ServiceProgram $0
+    ${If} $0 == "${SERVER_EXE}"
+      DetailPrint "Updating the capture server's copy: $ServiceProgram"
+      File "/oname=$ServiceProgram" "${SOURCE_DIR}\${SERVER_EXE}"
+    ${EndIf}
+  ${EndIf}
+  ${If} $ServiceWasRunning == 1
+    DetailPrint "Starting the capture server"
+    nsExec::ExecToLog `"$SYSDIR\net.exe" start ${SERVICE}`
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
+Section "MoneyKeep (required)" SecMain
+  SectionIn RO
+  Call CheckAppClosed
+  Call StopCaptureService
+
+  SetOutPath "$INSTDIR"
+  File "${SOURCE_DIR}\${APP_EXE}"
+  File "${SOURCE_DIR}\${SERVER_EXE}"
+  File "${SOURCE_DIR}\${CLI_EXE}"
+  File "${SOURCE_DIR}\${MCP_EXE}"
+  File "${SOURCE_DIR}\LICENSE-APACHE"
+  File "${SOURCE_DIR}\LICENSE-MIT"
+  File "${SOURCE_DIR}\NOTICE"
+  File "${SOURCE_DIR}\ATTRIBUTION.md"
+  File "${SOURCE_DIR}\version.json"
+  File "${SOURCE_DIR}\${ICON_FILE}"
+
+  Call StartCaptureService
+
+  ; Windows "Installed apps".
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${ICON_FILE}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKLM "${UNINSTALL_KEY}" "EstimatedSize" "$0"
+SectionEnd
+
+Section "Start menu shortcut" SecStartMenu
+  SetShellVarContext all
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${ICON_FILE}" 0
+SectionEnd
+
+Section /o "Desktop shortcut" SecDesktop
+  SetShellVarContext all
+  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${ICON_FILE}" 0
+SectionEnd
+
+; An update with a shortcut turned off removes the one an earlier version made.
+Section "-Shortcuts turned off"
+  SetShellVarContext all
+  ${IfNot} ${SectionIsSelected} ${SecStartMenu}
+    Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  ${EndIf}
+  ${IfNot} ${SectionIsSelected} ${SecDesktop}
+    Delete "$DESKTOP\${PRODUCT}.lnk"
+  ${EndIf}
+SectionEnd
+
+; ----- the uninstaller ----------------------------------------------------------------
+
+Function un.onInit
+  SetRegView 64
+  ${DisableX64FSRedirection}
+FunctionEnd
+
+; The capture server's program copy in `dir` (Update server's), and the folder if empty.
+!macro REMOVE_CAPTURE_COPY dir
+  Delete "${dir}\${SERVER_EXE}"
+  Delete "${dir}\${SERVER_EXE}.old"
+  RMDir "${dir}"
+!macroend
+
+Section "Uninstall"
+  Call un.CheckAppClosed
+
+  ; The capture service, when MoneyKeep's phone capture setup installed it.
+  Call un.ServiceProgram
+  ${If} $ServiceProgram != ""
+    DetailPrint "Removing the capture server service"
+    nsExec::ExecToLog `"$SYSDIR\net.exe" stop ${SERVICE}`
+    Pop $0
+    nsExec::ExecToLog `"$SYSDIR\sc.exe" delete ${SERVICE}`
+    Pop $0
+    Sleep 1000
+  ${EndIf}
+  ; Wi-Fi capture's firewall rule (nothing happens when there is none).
+  DetailPrint "Removing the firewall rule ${FIREWALL_RULE}"
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Remove-NetFirewallRule -DisplayName '${FIREWALL_RULE}' -ErrorAction SilentlyContinue"`
+  Pop $0
+
+  ; Only the files Setup installed (books are never in this list), and the capture
+  ; server's copies.
+  Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\${SERVER_EXE}"
+  Delete "$INSTDIR\${CLI_EXE}"
+  Delete "$INSTDIR\${MCP_EXE}"
+  Delete "$INSTDIR\LICENSE-APACHE"
+  Delete "$INSTDIR\LICENSE-MIT"
+  Delete "$INSTDIR\NOTICE"
+  Delete "$INSTDIR\ATTRIBUTION.md"
+  Delete "$INSTDIR\version.json"
+  Delete "$INSTDIR\${ICON_FILE}"
+  !insertmacro REMOVE_CAPTURE_COPY "$INSTDIR\capture"
+  !insertmacro REMOVE_CAPTURE_COPY "${CAPTURE_COPY_DIR}"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+
+  SetShellVarContext all
+  Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  Delete "$DESKTOP\${PRODUCT}.lnk"
+  DeleteRegKey HKLM "${UNINSTALL_KEY}"
+
+  ; The capture server's data (certificates, paired phones, the inbox): kept unless
+  ; the user says Yes.
+  SetShellVarContext current
+  ${If} ${FileExists} "$LOCALAPPDATA\${CAPTURE_DATA}\*.*"
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove the capture server's data (certificates and paired phones)?" /SD IDNO IDNO keep_data
+    RMDir /r "$LOCALAPPDATA\${CAPTURE_DATA}"
+    keep_data:
+  ${EndIf}
+SectionEnd

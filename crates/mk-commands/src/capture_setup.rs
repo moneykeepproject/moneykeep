@@ -89,7 +89,17 @@ pub mod text {
     pub const VERSION: &str = "Server version differs from the app";
     pub const OLDER: &str = "The capture server is older than this app";
     pub const NEWER: &str = "The capture server is newer than this app";
-    pub const BUILD_FIRST: &str = "Build it first: cargo xtask dist-capture";
+    pub const BUILD_FIRST: &str =
+        "Install MoneyKeep with its installer, or (developers) build with cargo xtask release.";
+    /// release-packaging.md: Update now's answers.
+    pub fn updated_to(version: &str) -> String {
+        format!(
+            "Capture server updated to {}.",
+            mk_capture_api::package_version(version)
+        )
+    }
+    pub const NOT_UPDATED: &str = "Not updated — Windows permission was not given. Phones can keep sending to the current server; press Update now when ready.";
+    pub const UPDATE_FAILED: &str = "The capture server was not updated";
     /// branding.md step 6.
     pub const OLD_NAME: &str = "The capture server uses the old name — press Update server";
     pub const ALREADY_THIS_BUILD: &str = "The running server is already this build.";
@@ -150,6 +160,10 @@ pub struct HostReport {
     /// The found server program has the phone app built in.
     #[serde(default)]
     pub program_has_app: bool,
+    /// The found server program's capture version (release-packaging.md; empty
+    /// for programs built before it).
+    #[serde(default)]
+    pub program_capture_version: String,
     /// The program the server's service runs, when installed.
     #[serde(default)]
     pub server_path: Option<String>,
@@ -158,6 +172,11 @@ pub struct HostReport {
     #[serde(default)]
     pub old_name: bool,
 }
+
+/// The error a [`CaptureHost`] returns when the user declined the operating
+/// system's permission prompt (release-packaging.md: "Not updated — Windows
+/// permission was not given …").
+pub const PERMISSION_DECLINED: &str = "Windows permission was not given";
 
 /// Update server (revision 4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +356,8 @@ pub trait CaptureHost: Send + Sync {
     fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String>;
     /// Make `access_aud` in the server's `server.toml` this AUD tag (revision 8,
     /// Check). Returns whether it changed and what was done; when it changed, the
-    /// server is restarted through Update server's path.
+    /// server's service is restarted (its program is never replaced here: only
+    /// Update now replaces it, release-packaging.md).
     fn set_access_aud(
         &self,
         aud: &str,
@@ -2172,18 +2192,40 @@ impl Registry {
                 }
                 let running = match responses.first() {
                     Some(Ok(r)) if r.status == 200 => {
-                        serde_json::from_slice::<api::Health>(&r.body)
-                            .ok()
-                            .map(|h| h.version)
+                        serde_json::from_slice::<api::Health>(&r.body).ok()
                     }
                     _ => None,
                 };
                 // An installation under the old name is always moved (branding.md
                 // step 6), whichever build it runs.
                 let running = running.filter(|_| !host.old_name);
-                if let Some(v) = &running {
-                    // Revision 4a: newer goes ahead; equal or older is refused;
-                    // undecidable asks first.
+                let by_capture = running.as_ref().and_then(|h| {
+                    h.capture_version
+                        .as_deref()
+                        .filter(|_| !host.program_capture_version.is_empty())
+                });
+                if let (Some(h), Some(rc)) = (&running, by_capture) {
+                    // release-packaging.md: the same sources are already running;
+                    // different sources go ahead unless the running build is newer.
+                    if rc == host.program_capture_version {
+                        return Err(coded("already_this_build", text::ALREADY_THIS_BUILD));
+                    }
+                    if api::compare_versions(&host.program_version, &h.version)
+                        == Some(std::cmp::Ordering::Less)
+                    {
+                        return Err(coded(
+                            "running_is_newer",
+                            format!(
+                                "{} (running {}, built {})",
+                                text::RUNNING_IS_NEWER,
+                                h.version,
+                                host.program_version
+                            ),
+                        ));
+                    }
+                } else if let Some(v) = running.as_ref().map(|h| &h.version) {
+                    // Revision 4a (servers without a capture version): newer goes
+                    // ahead; equal or older is refused; undecidable asks first.
                     match api::compare_versions(&host.program_version, v) {
                         Some(std::cmp::Ordering::Greater) => {}
                         Some(std::cmp::Ordering::Equal) => {
@@ -2241,7 +2283,13 @@ impl Registry {
                     },
                 )?;
                 match result {
-                    Ok(()) => Ok(NetStep::Done(json!({"updated": true, "version": version}))),
+                    Ok(()) => Ok(NetStep::Done(
+                        json!({"updated": true, "version": version, "text": text::updated_to(&version)}),
+                    )),
+                    // release-packaging.md: the permission prompt was declined.
+                    Err(e) if e == PERMISSION_DECLINED => {
+                        Err(coded("permission_declined", text::NOT_UPDATED))
+                    }
                     Err(e) => Err(coded(
                         "update_failed",
                         format!("Updating the capture server failed: {e}"),
@@ -2438,6 +2486,15 @@ impl Registry {
                 let host = host_report(host_out);
                 let mut v = partial;
                 if let Some(o) = v.as_object_mut() {
+                    // release-packaging.md: Update now only when the program beside
+                    // the app came from the same build (its capture version is the
+                    // desktop's, with the phone app built in).
+                    let ready = o.get("update_needed").and_then(Value::as_bool) == Some(true)
+                        && host.server_program
+                        && host.program_has_app
+                        && host.program_capture_version == api::CAPTURE_VERSION;
+                    o.insert("update_ready".into(), json!(ready));
+                    o.insert("os".into(), json!(host.os));
                     o.insert(
                         "can_start".into(),
                         json!(host.server == ServiceState::Stopped && !host.old_name),
@@ -3020,6 +3077,8 @@ impl Registry {
             "public_ok": public_ok,
             "server_version": local.as_ref().map(|h| h.version.clone()),
             "app_version": api::BUILD_VERSION,
+            "server_capture_version": local.as_ref().and_then(|h| h.capture_version.clone()),
+            "app_capture_version": api::CAPTURE_VERSION,
             "waiting": desktop.as_ref().map(|d| d.waiting),
             "last_activity": desktop.as_ref().and_then(|d| d.last_activity),
             "access_problem": desktop.as_ref().and_then(|d| d.access_problem.clone()),
@@ -3057,7 +3116,12 @@ impl Registry {
         if let Some(e) = &plan.collect_error {
             problems.push(format!("{}: {e}", text::COLLECT));
         }
-        let differs = local.version != api::BUILD_VERSION;
+        // release-packaging.md: the capture versions decide; a server without one
+        // (built before it) is compared by build version.
+        let differs = match &local.capture_version {
+            Some(cv) => cv != api::CAPTURE_VERSION,
+            None => local.version != api::BUILD_VERSION,
+        };
         if differs {
             problems.push(
                 match api::compare_versions(&local.version, api::BUILD_VERSION) {
@@ -3070,7 +3134,11 @@ impl Registry {
         }
         let mut extra = extra;
         if let Some(o) = extra.as_object_mut() {
-            o.insert("can_update".into(), json!(differs));
+            // The update notice (release-packaging.md); whether Update now is
+            // offered is decided once this computer's server program is known.
+            o.insert("update_needed".into(), json!(differs));
+            o.insert("update_ready".into(), json!(false));
+            o.insert("can_update".into(), json!(false));
         }
         let v = match problems.first() {
             None => status_json("green", text::GREEN, problems.clone(), extra),
@@ -3189,7 +3257,7 @@ fn plan_of(
     let host = mem.host.clone();
     if !host.server_program {
         problems.push(
-            "The capture server program (moneykeep-server) is missing: run cargo xtask dist-capture once, then try again."
+            "The capture server program (moneykeep-server) is missing: install MoneyKeep with its installer, or (developers) build with cargo xtask release, then try again."
                 .into(),
         );
     }
@@ -3477,6 +3545,9 @@ pub mod testing {
         pub local_health: bool,
         pub public_health: bool,
         pub server_version: String,
+        /// The health answer's capture version (release-packaging.md); `None`
+        /// for a server built before it.
+        pub server_capture_version: Option<String>,
         pub waiting: usize,
         pub pairing_code: String,
         /// `GET /accounts` answers an empty list (a token without account-settings
@@ -3525,6 +3596,7 @@ pub mod testing {
                     local_health: true,
                     public_health: true,
                     server_version: api::BUILD_VERSION.into(),
+                    server_capture_version: Some(api::CAPTURE_VERSION.into()),
                     waiting: 0,
                     pairing_code: "ABCD2345".into(),
                     hide_accounts: false,
@@ -3827,7 +3899,10 @@ pub mod testing {
         body: Option<&Value>,
     ) -> Result<HttpResponse, FetchError> {
         let local = authority.starts_with("127.0.0.1") || authority.starts_with("192.168.");
-        let health = json!({"ok": true, "version": s.server_version});
+        let mut health = json!({"ok": true, "version": s.server_version});
+        if let (Some(cv), Some(o)) = (&s.server_capture_version, health.as_object_mut()) {
+            o.insert("capture_version".into(), json!(cv));
+        }
         match (method, path) {
             ("GET", api::HEALTH_PATH) if local => {
                 if s.local_health {
@@ -3945,6 +4020,7 @@ pub mod testing {
                     server_program: true,
                     program_has_app: true,
                     program_version: api::BUILD_VERSION.into(),
+                    program_capture_version: api::CAPTURE_VERSION.into(),
                     can_download_cloudflared: true,
                     lan_addresses: vec!["192.168.1.20".into()],
                     ..HostReport::default()
@@ -4044,9 +4120,9 @@ pub mod testing {
                 }
                 s.config_text = lines.join("\n") + "\n";
                 s.aud_restarts += 1;
-                s.updates.push(*update);
+                let _ = update;
                 s.report.server = ServiceState::Running;
-                Ok((true, vec!["capture server updated and running".to_owned()]))
+                Ok((true, vec!["capture server restarted".to_owned()]))
             })
             .unwrap_or_else(|| Err("fake poisoned".into()))
         }

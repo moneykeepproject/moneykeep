@@ -2277,7 +2277,7 @@ Tests:
 
 Sources: the owner's own keep-launcher (`C:\dev\keep-launcher`, app cards in
 `docs/screenshots/keep-launcher-grid.png`), whose card design MoneyKeep's family shares;
-the visual style of ArtCraft's launcher icons (engraved black-and-white subjects on a flat
+the visual style of the template project's launcher icons (the owner's reference) (engraved black-and-white subjects on a flat
 colour), observed as pictures only; public-domain engravings from Wikimedia Commons for
 the preset pictures (each file's source and licence in `ATTRIBUTION.md` and
 `docs/specs/data/book-pictures.csv`); the PNG/JPEG decoders already used for book icons
@@ -2377,6 +2377,13 @@ dialog:
 | **Curve** | 0–100 (30) | how much lines bend with the picture's tones (0 = straight hatching; higher = flowing, banknote-like lines) |
 | **Background** | 0–100 (0) | removes the background: 0 keeps it; higher removes more of the area that joins the picture's edges and is close in colour to them; removed area shows the book's colour |
 
+- **Touch-up brushes** (owner decision): **Keep** and **Remove** brush buttons over the
+  large preview, with a **Brush size** slider (2–20 % of the picture). Painting with Keep
+  marks area that is always part of the subject; Remove marks area that is always
+  background; both override the Background slider. **Undo stroke** and **Clear
+  brushes**. Strokes are shown as a light tint while a brush is selected and stored with
+  the slider values (as a 256 × 256 mask: keep / remove / automatic), so Edit picture…
+  brings them back.
 - **Ink:** Black (#16181B) / Navy (#1B2340) / Sepia (#3B2A1E). **Paper:** White /
   Cream (#F6F1E4).
 - **Styles** (set the sliders at once): **Fine**, **Classic** (defaults), **Bold**;
@@ -2437,5 +2444,9 @@ the treatment in the command so every front end gets the same result) and
      (deterministic).
 227. Fonts: the start screen uses Archivo, Inter and Geist Mono (bundled); the About
      dialog lists them under Third-party licences.
-228. Screenshots, light and dark: `start-cards`, `book-settings-presets`,
+228. Brushes: on the test photo with Background 60, a Remove stroke across part of the
+     figure makes that part transparent; a Keep stroke over a removed corner restores
+     it; Undo stroke reverts the last one; after Use picture and Edit picture… the
+     strokes are still there.
+229. Screenshots, light and dark: `start-cards`, `book-settings-presets`,
      `picture-editor`.

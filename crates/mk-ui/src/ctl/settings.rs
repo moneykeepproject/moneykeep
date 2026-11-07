@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::App;
 use super::ui::{Item, Kind, Ui};
 use super::util::{Json, array, display_name, png_picture, tile_color};
-use crate::base::about::MAX_DESCRIPTION;
+use crate::base::about::{MAX_DESCRIPTION, MAX_TAGLINE};
 use crate::base::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
-use crate::base::recent::{COLORS, SYMBOLS, TileIcon, tile_from_info};
+use crate::base::recent::{COLORS, PRESETS, SYMBOLS, TileIcon, tile_from_info};
 use crate::theme::{self, Density, Theme};
 use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
@@ -865,17 +865,19 @@ fn save(app: &mut App, field: &'static str, command: &str, args: Value) -> bool 
     }
 }
 
-/// Set the book's icon picture from an image file.
-pub(crate) fn set_picture(app: &mut App, bytes: &[u8]) {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    if save(
-        app,
-        "picture",
-        "book.set_icon_image",
-        json!({"content_base64": b64}),
-    ) {
-        app.settings.profile.mode = None;
+/// A chosen picture file (Settings → Book → Your picture): open the Picture editor
+/// on it, or show why it cannot be used.
+pub(crate) fn choose_picture(app: &mut App, bytes: &[u8]) {
+    app.settings.profile.errors.retain(|(f, _)| *f != "picture");
+    if let Err(e) = super::picture::open_photo(app, bytes) {
+        app.settings.profile.errors.push(("picture", e.display()));
     }
+}
+
+/// Use picture saved the treated picture.
+pub(crate) fn picture_saved(app: &mut App) {
+    app.settings.profile.mode = None;
+    app.settings.profile.errors.retain(|(f, _)| *f != "picture");
 }
 
 /// A profile text field that saves on Enter or leaving it; returns the text to
@@ -934,6 +936,29 @@ fn book(app: &mut App, ui: &mut Ui) {
         if let Some(e) = error_of(app, "name") {
             ui.error_text(e);
         }
+        ui.form("Tagline", |ui| {
+            // Longer text can be typed; the command refuses it with the count
+            // (acceptance test 222).
+            if let Some(t) = text_field(app, ui, "tagline", "Tagline", &tile.tagline, false, 120) {
+                save(
+                    app,
+                    "tagline",
+                    "book.update_profile",
+                    json!({ "tagline": t }),
+                );
+            }
+        });
+        let typed = pdraft(app, "tagline").unwrap_or_else(|| tile.tagline.clone());
+        let n = typed.chars().count();
+        ui.next().tone(if n > MAX_TAGLINE {
+            super::ui::Tone::Error
+        } else {
+            super::ui::Tone::Secondary
+        });
+        ui.caption(format!("{n} / {MAX_TAGLINE}"));
+        if let Some(e) = error_of(app, "tagline") {
+            ui.error_text(e);
+        }
         ui.form("Description", |ui| {
             if let Some(d) = text_field(
                 app,
@@ -967,7 +992,7 @@ fn book(app: &mut App, ui: &mut Ui) {
             });
         });
     }
-    ui.card("Icon", |ui| icon_fields(app, ui, &info, &tile));
+    ui.card("Picture", |ui| icon_fields(app, ui, &info, &tile));
     ui.card("Colour", |ui| {
         ui.wrap(|ui| {
             for c in COLORS {
@@ -997,21 +1022,46 @@ fn book(app: &mut App, ui: &mut Ui) {
     ui.heading("Preview");
     {
         let locked = app.backend.protection().0;
-        let mut item = super::start::book_tile_item(
-            app,
-            None,
-            &tile,
-            locked,
-            &format!("Preview of {}", tile.name),
-        );
-        if tile.icon == TileIcon::Image {
-            item.picture = info
-                .at("icon")
-                .get("image_png_base64")
-                .and_then(Value::as_str)
-                .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-                .and_then(|png| png_picture(&png, 512));
+        // The preview follows the typed name, tagline and description.
+        let mut shown = tile.clone();
+        for (field, slot) in [
+            ("name", &mut shown.name),
+            ("tagline", &mut shown.tagline),
+            ("description", &mut shown.description),
+        ] {
+            if let Some(d) = pdraft(app, field) {
+                *slot = d;
+            }
         }
+        let picture = (tile.icon == TileIcon::Image)
+            .then(|| {
+                info.at("icon")
+                    .get("image_png_base64")
+                    .and_then(Value::as_str)
+                    .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+                    .and_then(|png| png_picture(&png, 512))
+            })
+            .flatten();
+        let path = app.security.book_path.clone();
+        let last_opened = app
+            .config
+            .recent
+            .iter()
+            .find(|r| Some(&r.path) == path.as_ref())
+            .and_then(|r| r.last_opened.clone());
+        let item = super::start::book_card_item(
+            app,
+            &shown,
+            super::start::CardExtras {
+                number: 1,
+                locked,
+                failure: None,
+                last_opened,
+                path: None,
+                label: format!("Preview of {}", shown.name),
+            },
+            picture,
+        );
         ui.tiles("Preview", |ui| {
             ui.item(item, false);
         });
@@ -1022,6 +1072,7 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::rec
     let current = match tile.icon {
         TileIcon::Letter { .. } => "letter",
         TileIcon::Symbol { .. } => "symbol",
+        TileIcon::Preset { .. } => "preset",
         TileIcon::Image => "picture",
     };
     let mut mode = app.settings.profile.mode.unwrap_or(current);
@@ -1039,7 +1090,8 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::rec
         for (kind, label) in [
             ("letter", "Letter"),
             ("symbol", "Symbol"),
-            ("picture", "Picture"),
+            ("preset", "People and work"),
+            ("picture", "Your picture"),
         ] {
             let before = mode;
             if ui.radio(&mut mode, kind, label).clicked() && before != kind {
@@ -1095,14 +1147,59 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::rec
                 }
             });
         }
+        "preset" => {
+            let chosen = match &tile.icon {
+                TileIcon::Preset { preset } => preset.clone(),
+                _ => String::new(),
+            };
+            let color = tile_color(&tile.color);
+            ui.wrap(|ui| {
+                for p in PRESETS {
+                    let on = chosen == p;
+                    let name = p.replace('-', " ");
+                    ui.tip(name.clone());
+                    let resp = ui.item(
+                        Item {
+                            kind: Kind::PictureChoice,
+                            label: name,
+                            icon: format!("preset-{p}"),
+                            color: Some(color),
+                            checked: on,
+                            width: 64,
+                            ..Item::default()
+                        },
+                        true,
+                    );
+                    if resp.clicked()
+                        && !on
+                        && save(
+                            app,
+                            "icon",
+                            "book.update_profile",
+                            json!({"icon": {"kind": "preset", "preset": p}}),
+                        )
+                    {
+                        app.settings.profile.mode = None;
+                    }
+                }
+            });
+        }
         _ => {
+            let kind = info.at("icon").str("kind").to_owned();
+            let editable = kind == "image" && info.at("icon").get("editable") == Some(&json!(true));
             ui.row(|ui| {
                 if ui.button("Choose picture…").clicked() {
                     app.settings.profile.errors.retain(|(f, _)| *f != "picture");
                     app.emit(AppEvent::ChooseBookIconFile);
                 }
-                let has_image = info.at("icon").str("kind") == "image";
-                ui.enabled(has_image);
+                ui.enabled(editable);
+                if ui.button("Edit picture…").clicked() {
+                    app.settings.profile.errors.retain(|(f, _)| *f != "picture");
+                    if let Err(e) = super::picture::open_stored(app) {
+                        app.settings.profile.errors.push(("picture", e.display()));
+                    }
+                }
+                ui.enabled(kind == "image");
                 if ui.button("Remove picture").clicked()
                     && save(app, "picture", "book.clear_icon_image", json!({}))
                 {
@@ -1113,6 +1210,9 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::rec
             if let Some(e) = error_of(app, "picture") {
                 ui.error_text(e);
             }
+            ui.next().bold();
+            ui.label(super::picture::TIPS_TITLE);
+            super::picture::tips(ui);
         }
     }
     if let Some(e) = error_of(app, "icon") {

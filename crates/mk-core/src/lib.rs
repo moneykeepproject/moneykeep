@@ -13,6 +13,7 @@ mod error;
 mod id;
 pub mod ledger;
 pub mod legacy;
+pub mod mask;
 mod money;
 pub mod schedule;
 pub mod schema;

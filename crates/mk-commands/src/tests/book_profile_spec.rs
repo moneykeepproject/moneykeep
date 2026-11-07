@@ -76,7 +76,11 @@ fn app_desktop_at163_icon_picture() {
         .decode(info["icon"]["image_png_base64"].as_str().unwrap())
         .unwrap();
     let rgb = mk_import::image::decode_logo(&stored).unwrap();
-    assert_eq!((rgb.width, rgb.height), (128, 128));
+    assert_eq!(
+        (rgb.width, rgb.height),
+        (256, 256),
+        "256 × 256 since revision 40"
+    );
     assert_eq!(&rgb.data[..3], &[0x6A, 0x1B, 0x9A]);
     // The audit entry records the size, not the picture.
     let log = b.s.audit_entries(1).unwrap();
@@ -120,7 +124,11 @@ fn app_desktop_at163_phone_photo_and_too_wide_picture() {
         .decode(info["icon"]["image_png_base64"].as_str().unwrap())
         .unwrap();
     let rgb = mk_import::image::decode_logo(&stored).unwrap();
-    assert_eq!((rgb.width, rgb.height), (128, 128));
+    assert_eq!(
+        (rgb.width, rgb.height),
+        (256, 256),
+        "256 × 256 since revision 40"
+    );
     // 7,000 pixels wide is refused with the same message (checked from the header).
     let wide = mk_import::image::solid_png(7000, 4, [1, 2, 3]);
     assert!(wide.len() < 2 * 1024 * 1024);

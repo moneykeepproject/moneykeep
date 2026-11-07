@@ -96,7 +96,39 @@ pub enum Kind {
     /// A tab of the phone's bottom tab bar (mobile-capture.md revision 9): `icon`
     /// over `text`; `checked` the current tab; a count badge from `number`.
     BottomTab = 40,
+    /// A book card (the start screen and the Settings preview, app-desktop.md
+    /// revision 40): `text` the name, `label` the accessible name, `desc` the
+    /// accessible description, `placeholder` the tooltip, `value` the letter (or "+"
+    /// for the Create card), `icon` a symbol (`sym-…`) or preset picture
+    /// (`preset-…`), `picture` a stored picture, `color` the book's colour,
+    /// `checked` a failed book, `options` the … menu. `children` hold the texts, by
+    /// position: [`CARD_BADGE`], [`CARD_CURRENCY`], [`CARD_TAGLINE`],
+    /// [`CARD_STATUS`] (tone Error red, else blue), [`CARD_DESCRIPTION`],
+    /// [`CARD_LAST_OPENED`], [`CARD_BUTTON`], [`CARD_LINK`]. A click carries the
+    /// value "" (the card), "open", "remove" or "folder".
+    BookCard = 41,
+    /// A square picture choice: `icon` a preset picture (`preset-…`) on `color`;
+    /// `checked` chosen.
+    PictureChoice = 42,
+    /// The Picture editor's crop frame (`width` square): `picture` the photo and
+    /// the crop square in its pixels — `number` x, `minimum` y, `maximum` side. A
+    /// drag sends Edit with "dx,dy" in frame pixels.
+    CropFrame = 43,
+    /// A picture on `color` (`width` square) that a brush paints on while
+    /// `checked`: `number` the brush radius in 1/256 of the side; a stroke sends
+    /// Edit with "x,y;x,y;…" in 0–255.
+    PaintCanvas = 44,
 }
+
+/// The positions of a [`Kind::BookCard`]'s texts in its `children`.
+pub const CARD_BADGE: usize = 0;
+pub const CARD_CURRENCY: usize = 1;
+pub const CARD_TAGLINE: usize = 2;
+pub const CARD_STATUS: usize = 3;
+pub const CARD_DESCRIPTION: usize = 4;
+pub const CARD_LAST_OPENED: usize = 5;
+pub const CARD_BUTTON: usize = 6;
+pub const CARD_LINK: usize = 7;
 
 /// Text colour / emphasis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -591,7 +623,7 @@ pub struct Resp {
     pub chosen_text: Option<String>,
     /// A key pressed while focused.
     pub key: Option<String>,
-    /// The value sent with a click (a table row: the column clicked).
+    /// The value sent with a click (a table row: the column clicked) or an edit.
     pub value: String,
 }
 
@@ -1407,7 +1439,10 @@ impl Ui {
                 r.clicked = true;
                 r.value = a.value.clone();
             }
-            Ev::Edit => r.changed = true,
+            Ev::Edit => {
+                r.changed = true;
+                r.value = a.value.clone();
+            }
             Ev::Enter => r.submitted = true,
             Ev::Focus => r.focused = true,
             Ev::Blur => r.blurred = true,

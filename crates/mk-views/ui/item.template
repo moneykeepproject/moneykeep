@@ -6,6 +6,7 @@
 import { Button, LineEdit, TextEdit, CheckBox, Switch, Slider, ProgressIndicator, Spinner, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
+import { BookPictures } from "pictures.slint";
 import { ItemVm, CellVm, ChartVm, K, E, Act, Keys } from "vm.slint";
 import { Card, Icon, IconButton, IconTab, Chip, ChipTab, ChipCheck, LinkText, Overlay, PrimaryButton, TouchButton, CheckMark, TouchSwitch, KeyButton, DayButton, AmountCard, FieldButton, ThumbView } from "widgets.slint";
 // @leaf-import
@@ -1148,6 +1149,171 @@ export component Tile inherits Rectangle {
     }
 }
 
+// A square picture choice (Settings → Book → People and work, revision 40): a
+// preset picture on the book's colour; `checked` chosen.
+component PictureChoice inherits Rectangle {
+    in property <ItemVm> item;
+    property <length> side: item.width > 0 ? item.width : 64px;
+    width: side;
+    height: side;
+    border-radius: 8px;
+    background: item.color;
+    clip: true;
+    accessible-role: button;
+    accessible-label: item.label;
+    accessible-description: item.desc;
+    accessible-id: "picture|" + item.id;
+    accessible-checkable: true;
+    accessible-checked: item.checked;
+    accessible-action-default => { Act.act(item.id, E.click, ""); }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: BookPictures.get(item.icon);
+        image-fit: contain;
+        accessible-role: none;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Act.act(item.id, E.click, ""); }
+        changed has-hover => {
+            if item.desc == "" { return; }
+            if self.has-hover {
+                Act.tip = item.desc;
+                Act.tip-x = root.absolute-position.x;
+                Act.tip-y = root.absolute-position.y + root.height + 4px;
+            } else if Act.tip == item.desc {
+                Act.tip = "";
+            }
+        }
+    }
+    fs := FocusScope {
+        // Keys only: a click is the touch area's (revision 32).
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { Act.act(item.id, E.click, ""); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        border-radius: 8px;
+        border-width: item.checked ? 3px : fs.has-focus || ta.has-hover ? 2px : 0px;
+        border-color: item.checked || fs.has-focus ? Theme.focus : Theme.border;
+    }
+}
+
+// The Picture editor's crop frame (revision 40): the photo moves under a square
+// frame; a drag sends "dx,dy" (frame pixels) when the button is released.
+component CropFrame inherits Rectangle {
+    in property <ItemVm> item;
+    property <length> side: item.width > 0 ? item.width : 256px;
+    // Frame pixels per photo pixel.
+    property <float> scale: side / 1px / max(1, item.maximum);
+    property <length> dx;
+    property <length> dy;
+    width: side;
+    height: side;
+    clip: true;
+    background: Theme.surface-alt;
+    accessible-role: image;
+    accessible-label: item.label;
+    accessible-description: item.desc;
+    accessible-id: "crop|" + item.id;
+    Image {
+        x: -item.number * scale * 1px + dx;
+        y: -item.minimum * scale * 1px + dy;
+        width: item.picture.width * scale * 1px;
+        height: item.picture.height * scale * 1px;
+        source: item.picture;
+        image-fit: fill;
+        accessible-role: none;
+    }
+    TouchArea {
+        mouse-cursor: move;
+        moved => {
+            if self.pressed {
+                dx = self.mouse-x - self.pressed-x;
+                dy = self.mouse-y - self.pressed-y;
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && (dx != 0px || dy != 0px) {
+                Act.act(item.id, E.edit, Math.round(dx / 1px) + "," + Math.round(dy / 1px));
+                dx = 0px;
+                dy = 0px;
+            }
+        }
+    }
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+}
+
+// A picture on the book's colour that the Keep and Remove brushes paint on while
+// `checked` (revision 40): a stroke sends "x,y;x,y;…" in 0–255 when released.
+component PaintCanvas inherits Rectangle {
+    in property <ItemVm> item;
+    property <length> side: item.width > 0 ? item.width : 256px;
+    property <string> points;
+    width: side;
+    height: side;
+    border-radius: side < 100px ? 10px : 12px;
+    background: item.color;
+    clip: true;
+    accessible-role: image;
+    accessible-label: item.label;
+    accessible-description: item.desc;
+    accessible-id: "canvas|" + item.id;
+    pure function at(x: length, y: length) -> string {
+        Math.round(max(0, min(255, x / side * 256))) + "," + Math.round(max(0, min(255, y / side * 256)))
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: item.picture;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    if item.checked: TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                points = at(self.mouse-x, self.mouse-y);
+            }
+            if e.kind == PointerEventKind.up && points != "" {
+                Act.act(item.id, E.edit, points + ";" + at(self.mouse-x, self.mouse-y));
+                points = "";
+            }
+        }
+        moved => {
+            if self.pressed && points != "" {
+                points = points + ";" + at(self.mouse-x, self.mouse-y);
+            }
+        }
+        // The brush under the pointer.
+        if self.has-hover: Rectangle {
+            property <length> r: item.number / 256 * side;
+            x: parent.mouse-x - r;
+            y: parent.mouse-y - r;
+            width: 2 * r;
+            height: 2 * r;
+            border-radius: r;
+            border-width: 1px;
+            border-color: #ffffff;
+            Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 1px;
+                border-color: #000000;
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+            }
+        }
+    }
+}
+
 // One item.
 export component ItemView inherits VerticalLayout {
     in property <ItemVm> item;
@@ -1530,6 +1696,9 @@ export component ItemView inherits VerticalLayout {
     }
     if item.kind == K.chart: ChartView { chart: item.chart; name: name; id: item.id; }
     if item.kind == K.tile: Tile { item: item; }
+    if item.kind == K.picture-choice: PictureChoice { item: item; }
+    if item.kind == K.crop-frame: CropFrame { item: item; }
+    if item.kind == K.paint-canvas: PaintCanvas { item: item; }
     if item.kind == K.light: Light { item: item; }
     // The phone's touch controls (mobile-capture.md revision 7).
     if item.kind == K.key: KeyButton {

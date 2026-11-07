@@ -85,7 +85,8 @@ fn app_desktop_at160_new_book_tile_and_create_tile() {
     assert_eq!(cache.icon, TileIcon::Letter { text: "H".into() });
     assert_eq!(cache.color, default_color("Household"));
     assert_eq!(cache.name, "Household");
-    // The name is drawn under the coloured square, and the H inside it.
+    // The name is drawn beside the coloured square (revision 40's card), and the H
+    // inside it.
     let texts = drawn_texts(&h);
     let name = texts.iter().find(|(t, ..)| t == "Household").unwrap();
     assert!(
@@ -93,7 +94,7 @@ fn app_desktop_at160_new_book_tile_and_create_tile() {
         "{name:?} in {tile:?}"
     );
     let letter = texts.iter().find(|(t, ..)| t == "H").unwrap();
-    assert!(letter.2.bottom() < name.2.top(), "letter above the name");
+    assert!(letter.2.right() <= name.2.left(), "letter beside the name");
     // The last tile is Create a New Book, after the book's.
     let create = h.get_by_label("Create a New Book").rect();
     assert!(create.left() >= tile.right(), "{create:?} after {tile:?}");
@@ -242,20 +243,22 @@ fn app_desktop_at163_icon_picture() {
     let mut h = harness(app);
     h.run();
     open_book_settings(&mut h);
-    click(&mut h, "Picture");
+    click(&mut h, "Your picture");
     click(&mut h, "Choose picture…");
     assert!(events(&mut h).contains(&AppEvent::ChooseBookIconFile));
     let png = mk_import::image::solid_png(400, 300, [0x20, 0x60, 0xA0]);
+    // Revision 40: the picture goes through the Picture editor.
     h.state_mut().set_book_icon(&png);
     h.run();
+    click(&mut h, "Use picture");
     let info = cmd(&mut h, "book.info", json!({}));
     assert_eq!(info["icon"]["kind"], "image");
-    // The tile cache keeps the 128 × 128 PNG.
+    // The tile cache keeps the PNG (256 × 256 since revision 40).
     let cached = TILE_IMAGES
         .with(|m| m.borrow().get(&path).cloned())
         .unwrap();
     let rgb = mk_import::image::decode_logo(&cached).unwrap();
-    assert_eq!((rgb.width, rgb.height), (128, 128));
+    assert_eq!((rgb.width, rgb.height), (256, 256));
     assert_eq!(tile_of(&h, &path).icon, TileIcon::Image);
     // Refusals show the message under the field.
     let refused = "Choose a PNG or JPEG picture up to 2 MB.";
@@ -385,7 +388,10 @@ fn app_desktop_at166_missing_file_tile_and_remove() {
                 description: "Gone away".into(),
                 icon: TileIcon::Image,
                 color: "slate".into(),
+                tagline: String::new(),
+                currency: String::new(),
             }),
+            last_opened: None,
         },
         other.clone().into(),
     ];
@@ -449,7 +455,13 @@ fn app_desktop_at168_keyboard_tiles() {
     for name in ["Alpha", "Bravo", "Charlie"] {
         assert!(has(&h, &format!("Open {name}")), "{name}");
     }
-    key(&mut h, Key::Tab);
+    // Revision 40: the toolbar (Open a book…, Sort, Search books) comes first.
+    for _ in 0..6 {
+        if h.get_by_label("Open Alpha").is_focused() {
+            break;
+        }
+        key(&mut h, Key::Tab);
+    }
     assert!(
         h.get_by_label("Open Alpha").is_focused(),
         "Tab reaches the first tile"
@@ -491,7 +503,10 @@ fn app_desktop_at169_tiles_wrap_at_200_percent() {
                     text: n[..1].into(),
                 },
                 color: "blue".into(),
+                tagline: String::new(),
+                currency: String::new(),
             }),
+            last_opened: None,
         })
         .collect();
     let app = App::new(
@@ -514,35 +529,41 @@ fn app_desktop_at169_tiles_wrap_at_200_percent() {
     h.run();
     assert!((h.zoom() - 2.0).abs() < 1e-6);
     let window = h.window_rect();
-    let mut rects: Vec<mk_views::testing::Rect> = names
-        .iter()
-        .map(|n| h.get_by_label(&format!("Open {n}")).rect())
-        .collect();
-    rects.push(h.get_by_label("Create a New Book").rect());
-    let rows: std::collections::BTreeSet<i64> =
-        rects.iter().map(|r| r.top().round() as i64).collect();
-    assert!(
-        rows.len() > 1,
-        "the tiles wrap: {rects:?} {window:?} {}",
-        h.zoom()
-    );
-    for (i, a) in rects.iter().enumerate() {
+    // Revision 40's cards are 374 × 312: one column fits at 200 %, so the cards wrap
+    // onto a line each and the page scrolls. Each card is checked when shown (finding
+    // one by name scrolls to it), with the card after it when that shows too.
+    let mut labels: Vec<String> = names.iter().map(|n| format!("Open {n}")).collect();
+    labels.push("Create a New Book".into());
+    let mut tops = std::collections::BTreeSet::new();
+    for (i, label) in labels.iter().enumerate() {
+        let a = h.get_by_label(label).rect();
         assert!(
             a.left() >= window.left() && a.right() <= window.right(),
             "{a:?} inside {window:?}"
         );
-        for b in rects.iter().skip(i + 1) {
-            assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
+        assert!(a.width() * 2.0 > window.width(), "one card a line: {a:?}");
+        // The next card, when it shows in the same view, is below and apart.
+        let nodes = h.nodes();
+        if let Some(next) = labels.get(i + 1)
+            && let Some(b) = nodes
+                .iter()
+                .find(|n| n.label().as_deref() == Some(next.as_str()))
+        {
+            let b = b.rect();
+            assert!(
+                !a.intersects(b) && b.top() >= a.bottom() - 0.5,
+                "{a:?} overlaps {b:?}"
+            );
+        }
+        drop(nodes);
+        tops.insert(a.top().round() as i64);
+        // The name is drawn inside its card (one line; revision 40 cuts a long one
+        // with "…").
+        if let Some(n) = names.get(i) {
+            let t = h.get_by_label(n).rect();
+            let a = h.get_by_label(label).rect();
+            assert!(a.contains_rect(t), "{n}: {t:?} in {a:?}");
         }
     }
-    // Every name is drawn inside its tile, and these names are not cut.
-    let texts = drawn_texts(&h);
-    for (n, r) in names.iter().zip(&rects) {
-        let t = texts
-            .iter()
-            .find(|(t, ..)| t == n)
-            .unwrap_or_else(|| panic!("{n} drawn"));
-        assert!(!t.1, "{n} was cut");
-        assert!(r.contains_rect(t.2), "{n}: {:?} in {r:?}", t.2);
-    }
+    assert!(tops.len() > 1, "the cards wrap");
 }

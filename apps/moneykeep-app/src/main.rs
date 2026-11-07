@@ -350,6 +350,13 @@ impl DesktopApp {
                     c.disconnect(&client);
                 }
             }
+            AppEvent::ShowInFolder { path } => {
+                if let Err(e) = show_in_folder(std::path::Path::new(&path)) {
+                    self.views
+                        .app_mut()
+                        .watch_reported(&format!("Couldn't show the folder of {path}: {e}"));
+                }
+            }
             AppEvent::OpenLink { url } => {
                 if let Err(e) = open_link(&url) {
                     self.views
@@ -762,6 +769,41 @@ fn main() -> Result<(), slint::PlatformError> {
 /// Open a Cloudflare page in the default browser (phone capture setup,
 /// app-desktop.md revision 29). Only Cloudflare's dashboard and documentation
 /// addresses are opened.
+/// Show a book's folder in the system's file manager (the start screen's SHOW IN
+/// FOLDER, app-desktop.md revision 40): Explorer selects the file; elsewhere the
+/// folder opens. The path goes to the program as one argument, never through a
+/// shell.
+fn show_in_folder(path: &std::path::Path) -> Result<(), String> {
+    let folder = path
+        .parent()
+        .filter(|f| f.is_dir())
+        .ok_or_else(|| "the folder can't be found".to_owned())?;
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("explorer");
+        if path.is_file() {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(path.as_os_str());
+            c.arg(arg);
+        } else {
+            c.arg(folder);
+        }
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        if path.is_file() {
+            c.arg("-R").arg(path);
+        } else {
+            c.arg(folder);
+        }
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(folder);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn open_link(url: &str) -> Result<(), String> {
     let allowed = [
         "https://dash.cloudflare.com/",

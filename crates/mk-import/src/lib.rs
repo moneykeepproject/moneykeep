@@ -8,6 +8,7 @@ mod amount;
 mod csv;
 mod decode;
 pub mod definition;
+pub mod engrave;
 mod error;
 mod fingerprint;
 mod iif;

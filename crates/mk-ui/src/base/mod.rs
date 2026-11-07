@@ -110,9 +110,13 @@ pub enum AppEvent {
     /// Show an "open image" dialog (PNG or JPEG) for a document template's logo; the
     /// app calls [`crate::ctl::App::set_template_logo`] with the template and the file.
     ChooseLogoFile { template: String },
-    /// Show an "open image" dialog (PNG or JPEG) for the open book's icon picture
-    /// (Settings → Book, revision 26); the app calls [`crate::ctl::App::set_book_icon`].
+    /// Show an "open image" dialog (PNG or JPEG) for the open book's picture
+    /// (Settings → Book, revision 26); the app calls [`crate::ctl::App::set_book_icon`],
+    /// which opens the Picture editor (revision 40).
     ChooseBookIconFile,
+    /// Show the folder holding a book's file in the system's file manager (the
+    /// start screen's SHOW IN FOLDER, revision 40).
+    ShowInFolder { path: String },
     /// Show an "open files" dialog for receipts (PNG, JPEG or PDF; several at
     /// once, revision 28); the app calls [`crate::ctl::App::add_receipt_files`] with `target`.
     ChooseReceiptFiles { target: ReceiptTarget },
@@ -207,6 +211,14 @@ pub struct UserConfig {
     /// Status messages (revision 37): `ui.message_autoclose`, `ui.message_seconds`.
     #[serde(default)]
     pub ui: MessagePrefs,
+    /// The start screen's card order (revision 40): `last_opened` (default) or
+    /// `name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_sort: String,
+    /// The Picture editor's tips panel is open (revision 40: open the first time,
+    /// then as the user left it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_tips_open: Option<bool>,
 }
 
 /// The seconds Settings → Operation offers for closing status messages.
@@ -294,6 +306,8 @@ impl Default for UserConfig {
             date_order: DateOrder::default(),
             scroll_bar_width: theme::SCROLL_WIDTH_DEFAULT,
             ui: MessagePrefs::default(),
+            start_sort: String::new(),
+            picture_tips_open: None,
         }
     }
 }
@@ -303,6 +317,8 @@ fn is_mutating(command: &str) -> bool {
     !matches!(
         command,
         "book.info"
+            | "book.preview_picture"
+            | "book.picture_source"
             | "module.list"
             | "setting.get"
             | "account.get"

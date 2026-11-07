@@ -34,11 +34,16 @@ Every entry needs: file path, origin, licence, and the clean-room provenance che
 | Book picture `grandparents` (`crates/mk-views/assets/book-pictures/grandparents.png`) | photo by Vlada Karpovich on Pexels (https://www.pexels.com/photo/5790838/), given MoneyKeep's engraving treatment | Pexels License | n/a |
 | Book picture `piggy-bank` (`crates/mk-views/assets/book-pictures/piggy-bank.png`) | photo by Alexas Fotos on Pixabay (https://pixabay.com/photos/id-2822890/), given MoneyKeep's engraving treatment | Pixabay Content License | n/a |
 | Preset-picture production (spec writer, not shipped) | The cut-outs were made offline with rembg (MIT) and its isnet-general-use / u2net_human_seg models (Apache-2.0); only the finished PNGs are in the repository | n/a | General-purpose image tools; no target product involved |
+| Archivo font (`crates/mk-views/assets/fonts/Archivo-Variable.ttf`, licence text `OFL-Archivo.txt` beside it) | The Archivo project (Omnibus-Type), copied from the owner's keep-launcher; bundled for the start screen's book names (app-desktop.md revision 40) | SIL Open Font License 1.1 | n/a (a general-purpose font, not from any target product); listed under Third-party licences in About MoneyKeep |
+| Inter font (`crates/mk-views/assets/fonts/Inter-Variable.ttf`, licence text `OFL-Inter.txt` beside it) | The Inter project (Rasmus Andersson), copied from the owner's keep-launcher; bundled for the start screen's body text (app-desktop.md revision 40) | SIL Open Font License 1.1 | n/a (a general-purpose font, not from any target product); listed under Third-party licences in About MoneyKeep |
+| Geist Mono font (`crates/mk-views/assets/fonts/GeistMono-Variable.ttf`, licence text `OFL-GeistMono.txt` beside it) | The Geist project (Vercel), copied from the owner's keep-launcher; bundled for the start screen's labels, chips and buttons (app-desktop.md revision 40) | SIL Open Font License 1.1 | n/a (a general-purpose font, not from any target product); listed under Third-party licences in About MoneyKeep |
 | Inter font, embedded by `i-slint-common` in the phone app's wasm build | The Inter project (Rasmus Andersson), shipped inside Slint | SIL Open Font License 1.1 (inside a Slint crate) | n/a (a general-purpose font, not from any target product); listed under Third-party licences in About MoneyKeep |
 
 The font licence allows bundling with software; modified fonts must be renamed.
-MoneyKeep does not modify it. The desktop app uses the fonts installed on the
-computer and bundles none. Icons are to be drawn in code or made
+MoneyKeep does not modify the fonts. The desktop app bundles Archivo, Inter and
+Geist Mono for the start screen only (app-desktop.md revision 40), each with its
+OFL text beside it; everywhere else it uses the fonts installed on the computer (or
+the one chosen in Settings → Display). Icons are to be drawn in code or made
 for the project, never taken from any target product. The 24 book pictures come from
 free-licence stock photos (Pexels, Pixabay and Unsplash licences allow use and changes in
 an app without credit; credit is given here anyway); each source is listed above and in

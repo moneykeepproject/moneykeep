@@ -34,6 +34,7 @@ mod lists;
 mod mileage;
 mod opening;
 mod period_table;
+mod picture;
 mod popup;
 mod presets;
 mod projects;
@@ -167,6 +168,8 @@ pub struct App {
     budgets_on: (u64, bool),
     /// Tile pictures read from the app's cache, by book path.
     pub(crate) tile_pictures: HashMap<String, Option<Rc<Picture>>>,
+    /// The Picture editor, while open (revision 40).
+    pub(crate) picture: Option<picture::Editor>,
     /// The item with keyboard focus (as the views report it).
     pub(crate) focused: Option<String>,
     focus_want: Option<(String, i32)>,
@@ -276,6 +279,7 @@ impl App {
             watching: false,
             budgets_on: (0, false),
             tile_pictures: HashMap::new(),
+            picture: None,
             focused: None,
             focus_want: None,
             select_want: None,
@@ -693,12 +697,21 @@ impl App {
     }
 
     fn set_new_description(&mut self, description: &str) {
-        if description.trim().is_empty() {
+        let tagline = self.start.new_tagline.take();
+        let mut args = serde_json::Map::new();
+        if !description.trim().is_empty() {
+            args.insert("description".into(), json!(description));
+        }
+        if let Some(t) = tagline {
+            args.insert("tagline".into(), json!(t));
+        }
+        self.start.tagline.clear();
+        if args.is_empty() {
             return;
         }
         if let Err(e) = self
             .backend
-            .invoke("book.update_profile", json!({"description": description}))
+            .invoke("book.update_profile", Value::Object(args))
         {
             self.notify_error(&e);
         }
@@ -746,6 +759,7 @@ impl App {
         self.security.book_path = None;
         self.profile_name = None;
         self.settings.profile = settings::ProfileState::default();
+        self.picture = None;
         self.screen = Screen::Start;
         self.view = View::Home;
         self.back.clear();
@@ -769,6 +783,7 @@ impl App {
             RecentBook {
                 path: path.to_owned(),
                 tile,
+                last_opened: Some(self.today()),
             },
         );
         for gone in self
@@ -821,10 +836,23 @@ impl App {
         self.emit(AppEvent::ConfigChanged);
     }
 
-    /// Set the open book's icon picture from an image file (after
-    /// [`AppEvent::ChooseBookIconFile`]).
+    /// Open the Picture editor on an image file (after
+    /// [`AppEvent::ChooseBookIconFile`], revision 40); a file that is not a usable
+    /// picture shows its error in Settings → Book.
     pub fn set_book_icon(&mut self, bytes: &[u8]) {
-        settings::set_picture(self, bytes);
+        settings::choose_picture(self, bytes);
+    }
+
+    /// The open Picture editor's treated preview (RGBA, without the brush tint) and
+    /// its settings, as `book.set_picture` would take them (tests and review).
+    pub fn picture_editor_preview(&self) -> Option<(Option<Rc<Picture>>, Value)> {
+        picture::snapshot(self)
+    }
+
+    /// Open the Picture editor on the book's stored picture, as Edit picture… does
+    /// (review aid and screenshots).
+    pub fn edit_book_picture(&mut self) -> Result<(), UiError> {
+        picture::open_stored(self)
     }
 
     fn after_open(&mut self) {
@@ -1119,6 +1147,9 @@ impl App {
                 Screen::Main => shell::main_view(app, ui),
             }
             security::dialogs(app, ui);
+            if app.screen == Screen::Main {
+                picture::dialog(app, ui);
+            }
             about::dialog(app, ui);
         });
         used |= u;

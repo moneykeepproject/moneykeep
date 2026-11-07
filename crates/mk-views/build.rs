@@ -28,6 +28,9 @@ const RENAMED: &[&str] = &[
     "ChartView",
     "Tile",
     "ActionTile",
+    "PictureChoice",
+    "CropFrame",
+    "PaintCanvas",
 ];
 
 fn is_ident(c: char) -> bool {
@@ -104,6 +107,7 @@ fn main() {
         Err(e) => fail("ui/item.template", e),
     };
     println!("cargo:rerun-if-changed=ui");
+    println!("cargo:rerun-if-changed=assets");
     // Everything is compiled from one copy of ui/ in the build folder, with the
     // generated item.slint and leaf.slint beside the files they import, so every
     // import (and every @image-url) is relative to that one folder. Absolute paths
@@ -113,6 +117,16 @@ fn main() {
     let ui = out.join("ui");
     if let Err(e) = copy_tree(Path::new("ui"), &ui) {
         fail("copying ui into the build folder", e);
+    }
+    // The start screen's fonts and the preset book pictures (app-desktop.md
+    // revision 40), beside the views so their paths stay relative.
+    for folder in ["fonts", "book-pictures"] {
+        if let Err(e) = copy_tree(
+            &Path::new("assets").join(folder),
+            &ui.join("assets").join(folder),
+        ) {
+            fail("copying assets into the build folder", e);
+        }
     }
     let item = template
         .replace("// @leaf-import", "import { LeafView } from \"leaf.slint\";")

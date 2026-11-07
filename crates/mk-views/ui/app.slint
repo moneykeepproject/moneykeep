@@ -9,6 +9,7 @@ import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm
 import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble, VBar } from "widgets.slint";
 import { RowView, SectionView, Sections, PageView, DialogView } from "blocks.slint";
 import { ItemView, Tile } from "item.slint";
+import { StartTopBar, Launcher } from "cards.slint";
 import { CalculatorView, CalcVm } from "calculator.slint";
 
 export { PhoneWindow } from "phone.slint";
@@ -201,7 +202,9 @@ export component AppWindow inherits Window {
         Theme.choice = theme-choice;
         Palette.color-scheme = theme-choice == 1 ? ColorScheme.light : theme-choice == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
-    default-font-family: ui-font;
+    // The start screen uses the bundled Inter (revision 40); the rest the user's
+    // choice (or the built-in font).
+    default-font-family: screen == 0 ? Launcher.body-font : ui-font;
 
     keys := FocusScope {
         // A click on empty space gives the window its keys back.
@@ -216,39 +219,41 @@ export component AppWindow inherits Window {
             reject
         }
 
-        // ---- start screen -----------------------------------------------------
+        // ---- start screen (revision 40: the launcher's look) ------------------
         if screen == 0: Rectangle {
-            sv := ScrollView {
-                width: parent.width - startbar.width;
-                x: 0;
-                vertical-scrollbar-policy: always-off;
-                content-width: sv.visible-width;
-                content-height: max(startcol.preferred-height, sv.visible-height);
-                startcol := VerticalLayout {
-                    width: sv.visible-width;
-                    padding-top: Theme.s6 + Theme.s4;
-                    padding-bottom: Theme.s5;
-                    padding-left: Theme.s5;
-                    padding-right: Theme.s5;
-                    spacing: Theme.s5;
-                    alignment: start;
-                    HorizontalLayout {
-                        alignment: center;
-                        Sections {
-                            width: min(sv.visible-width - 2 * Theme.s5, 960px);
-                            spacing: Theme.s5;
-                            sections: page.sections;
+            background: Launcher.page;
+            VerticalLayout {
+                StartTopBar { items: page.toolbar; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    sv := ScrollView {
+                        width: parent.width - startbar.width;
+                        x: 0;
+                        vertical-scrollbar-policy: always-off;
+                        content-width: sv.visible-width;
+                        content-height: max(startcol.preferred-height, sv.visible-height);
+                        startcol := VerticalLayout {
+                            width: sv.visible-width;
+                            padding-top: 20px;
+                            padding-bottom: Theme.s5;
+                            padding-left: Theme.narrow ? 12px : 28px;
+                            padding-right: Theme.narrow ? 12px : 28px;
+                            alignment: start;
+                            Sections {
+                                spacing: 20px;
+                                sections: page.sections;
+                            }
                         }
                     }
+                    startbar := VBar {
+                        x: parent.width - self.width;
+                        height: parent.height;
+                        offset <=> sv.content-y;
+                        total: sv.content-height;
+                        view: sv.visible-height;
+                        aid: "start";
+                    }
                 }
-            }
-            startbar := VBar {
-                x: parent.width - self.width;
-                height: parent.height;
-                offset <=> sv.content-y;
-                total: sv.content-height;
-                view: sv.visible-height;
-                aid: "start";
             }
         }
 

@@ -303,6 +303,7 @@ fn wrap_estimate(r: &Row) -> (f32, f32) {
         #[allow(clippy::float_arithmetic)]
         let w = match it.kind {
             Kind::IconButton | Kind::Icon => 32.0,
+            Kind::PictureChoice => 0.0,
             Kind::Button | Kind::Primary | Kind::Menu | Kind::Tab | Kind::Toggle => chars + 34.0,
             Kind::Check | Kind::Radio | Kind::Switch => chars + 34.0,
             Kind::Field | Kind::Combo | Kind::Suggest | Kind::Password => 160.0,

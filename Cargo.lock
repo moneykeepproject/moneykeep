@@ -3400,6 +3400,7 @@ dependencies = [
  "mk-import",
  "mk-ledger",
  "mk-store",
+ "png",
  "proptest",
  "schemars",
  "serde",

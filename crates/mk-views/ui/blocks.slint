@@ -8,6 +8,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, BlockVm, K, E, Act, Keys } from "vm.slint";
 import { ItemView, ChartView, Tile, ActionTile } from "item.slint";
+import { BookCard } from "cards.slint";
 import { Card, Icon, IconButton, Chip, ChipTab, ChipCheck, LinkText, Overlay, VBar, HBar } from "widgets.slint";
 
 
@@ -134,7 +135,8 @@ export component RowView inherits Rectangle {
             property <bool> one-line: line.wrap-total <= self.width;
             property <length> cell: min(self.width, line.wrap-cell);
             property <int> cols: max(1, Math.floor((self.width + Theme.s2) / (cell + Theme.s2)));
-            property <length> rowh: Theme.control-height;
+            // Picture choices (revision 40) are taller than a control.
+            property <length> rowh: line.items.length > 0 && line.items[0].kind == K.picture-choice ? max(Theme.control-height, line.items[0].width) : Theme.control-height;
             min-height: one-line ? wl.min-height : Math.ceil(line.items.length / cols) * (rowh + Theme.s2) - Theme.s2;
             preferred-height: self.min-height;
             wl := HorizontalLayout {
@@ -569,7 +571,31 @@ export component SectionView inherits VerticalLayout {
             }
         }
     }
-    if section.kind == 3 && !square: Rectangle {
+    // Book cards (app-desktop.md revision 40): 374 × 312 (narrower in a narrow
+    // window), sharing 1 px rules, as many columns as fit, centred.
+    property <bool> cards: section.kind == 3 && section.rows.length > 0 && section.rows[0].items.length > 0 && section.rows[0].items[0].kind == K.book-card;
+    if section.kind == 3 && cards: Rectangle {
+        property <int> count: section.rows[0].items.length;
+        property <length> cw: min(374px, self.width);
+        property <length> ch: 312px;
+        property <int> cols: max(1, Math.floor((self.width + 0.5px) / cw));
+        property <int> used: min(cols, count);
+        property <length> offset: section.center ? max(0px, (self.width - used * cw) / 2) : 0px;
+        min-width: 240px;
+        min-height: Math.ceil(count / cols) * ch;
+        accessible-role: list;
+        accessible-label: section.title;
+        for t[i] in section.rows[0].items: BookCard {
+            x: offset + Math.mod(i, cols) * cw;
+            y: Math.floor(i / cols) * ch;
+            width: cw;
+            height: ch;
+            item: t;
+            edge-right: Math.mod(i, cols) == cols - 1 || i == count - 1;
+            edge-bottom: i + cols >= count;
+        }
+    }
+    if section.kind == 3 && !square && !cards: Rectangle {
         property <length> tile-w: Theme.narrow ? 140px : 168px;
         property <length> tile-h: Theme.narrow ? 152px : 176px;
         property <length> gap: Theme.narrow ? Theme.s2 : Theme.s4;

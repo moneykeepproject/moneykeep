@@ -124,8 +124,9 @@ fn ui_slint_at4_no_egui_in_the_lock_file() {
     }
 }
 
-/// Revision 2 AT9: book tile labels are centred under their tile, tiles sit on
-/// the 8 px grid with equal gaps.
+/// Revision 2 AT9, as app-desktop.md revision 40 changed the tiles into cards: the
+/// cards are all the same size and share their 1 px rules (no gap between cards on
+/// a line).
 #[test]
 fn ui_slint_r2_at9_tiles_are_cards_with_centred_labels() {
     let dir = tempfile::tempdir().unwrap();
@@ -145,7 +146,9 @@ fn ui_slint_r2_at9_tiles_are_cards_with_centred_labels() {
             ..mk_ui::UserConfig::default()
         },
     );
-    let h = harness(app);
+    let mut h = harness(app);
+    h.set_size(mk_views::testing::vec2(1600.0, 900.0));
+    h.run();
     let tiles: Vec<_> = [
         "Open Household",
         "Open Church",
@@ -157,16 +160,10 @@ fn ui_slint_r2_at9_tiles_are_cards_with_centred_labels() {
     .collect();
     for w in tiles.windows(2) {
         assert_eq!(w[0].top(), w[1].top(), "one row");
-        let gap = w[1].left() - w[0].right();
-        assert_eq!(gap, 16.0, "16 px gaps");
+        assert_eq!(w[1].left(), w[0].right(), "shared rules: {w:?}");
     }
     for t in &tiles {
-        assert_eq!(t.width(), 168.0);
-        assert_eq!(
-            (t.left() - tiles[0].left()) % 8.0,
-            0.0,
-            "on the 8 px grid: {t:?}"
-        );
+        assert_eq!((t.width(), t.height()), (374.0, 312.0));
     }
 }
 

@@ -2272,3 +2272,170 @@ Tests:
   The choice opens that setup's QR flow. With only one setup, the question is skipped.
 - Test: with both set up, Pair a phone… shows the choice with both explanations; each
   opens its own QR flow; with Wi-Fi only, the QR flow opens directly.
+
+## Revision 40 — book cards and book pictures (2026-11-07, owner request)
+
+Sources: the owner's own keep-launcher (`C:\dev\keep-launcher`, app cards in
+`docs/screenshots/keep-launcher-grid.png`), whose card design MoneyKeep's family shares;
+the visual style of ArtCraft's launcher icons (engraved black-and-white subjects on a flat
+colour), observed as pictures only; public-domain engravings from Wikimedia Commons for
+the preset pictures (each file's source and licence in `ATTRIBUTION.md` and
+`docs/specs/data/book-pictures.csv`); the PNG/JPEG decoders already used for book icons
+(revision 26); WCAG 2.2 SC 1.4.3, 1.1.1. The engraving effect below is MoneyKeep's own
+description; no other program's code was read.
+
+Owner decisions: the start screen takes the launcher's full look; books gain a tagline;
+24 preset pictures of people and work from public-domain engravings; MoneyKeep only.
+Replaces the tile design of revision 26 (profile, cache and commands stay, extended below).
+
+### Start screen
+
+- **Top bar** (as the launcher): the MoneyKeep mark and wordmark at the left, a divider,
+  the label **MONEYKEEP BOOKS** (mono, uppercase, letter-spaced), and the theme button at
+  the right. Square corners, 1 px rules.
+- **Toolbar row:** **Open a book…** (outlined), then at the right **SORT** with
+  *Last opened* (default) / *Name (A–Z)*, and **Search books** (filters by name, tagline
+  and description). The choice of sort is remembered.
+- **Cards** in a grid, same size as the launcher's cards (374 × 312 logical pixels at
+  100 % text size, scaled with it), sharing 1 px borders, as many columns as fit (at
+  least one; the card narrows to the window on a narrow window), centred.
+- **Fonts** (bundled, SIL Open Font License 1.1, already the licence of Inter in
+  `ATTRIBUTION.md`): Archivo for book names, Inter for body text, Geist Mono for labels,
+  chips and buttons. Used on the start screen only; the rest of the app is unchanged.
+- Light and dark follow the app's theme; colours as the launcher's (near-black page
+  #111214 and card rules #2A2C30 in dark; white page and #D9D9D6 rules in light).
+
+### A book card
+
+From top to bottom:
+1. **Top strip** (40 px, rule below): a square **number badge** (`01`, `02`… in list
+   order) in the book's colour with its contrasting text; at the right **SHOW IN
+   FOLDER ↗** (opens the file's folder).
+2. **Picture** 56 × 56, rounded 10 px: the book's colour behind the letter, symbol or
+   picture. Beside it the **name** (Archivo semibold 22, one line, "…") with a small
+   outlined chip showing the base currency (`USD`), and under it the **tagline**
+   (secondary text, one line, "…").
+3. A **status chip** (mono, uppercase, outlined) only when there is something to say:
+   **PASSWORD PROTECTED** (blue), **COULDN'T OPEN** (red, with the error as the
+   description), **FILE NOT FOUND** (red).
+4. The **description** (up to 3 lines, "…"), then **Last opened: Nov 7, 2026**
+   (secondary).
+5. Bottom row: **OPEN** (primary: filled, mono uppercase; full width less the menu)
+   and **…** (menu: Open, Show in folder, Remove from list). A failed book shows
+   **REMOVE FROM LIST** instead of OPEN.
+- Hover lifts the card's rule to the book's colour; clicking anywhere on the card
+  except the links opens the book; tooltip shows the full name, tagline, description and
+  path. Keyboard and accessible names as revision 26 ("Open <name>").
+- **Create card** (last): the same size, the top strip reads **NEW BOOK**, a 56 px
+  outlined square with a drawn **+**, the name **Create a New Book**, the tagline
+  "Household, business, church or club", and the primary button **CREATE**, which opens
+  the existing Create a new book dialog (now with a Tagline field too).
+
+### Profile additions
+
+| Field | Rules | Default |
+|---|---|---|
+| `tagline` | plain text, 0–60 characters, one line; cleaned like other user text | empty |
+| `icon` | adds `preset` with `preset` = one of the 24 ids below, and `image` (now 256 × 256) | as before |
+
+- `book.update_profile` accepts `tagline` and `icon {kind: "preset", preset}`;
+  `book.info` returns them; the tile cache stores the tagline and the preset id (preset
+  pictures are drawn from the app, so no file is cached for them).
+- **Preset ids** (owner list): `farmer`, `pastor`, `teacher`, `nurse`, `doctor`,
+  `carpenter`, `builder`, `mechanic`, `shopkeeper`, `baker`, `cook`, `bookkeeper`,
+  `lawyer`, `artist`, `musician`, `gardener`, `fisherman`, `seamstress`, `scholar`,
+  `student`, `family`, `couple`, `grandparents`, `piggy-bank`. Plain names for screen
+  readers ("piggy bank", "grandparents").
+- Preset pictures ship as 256 × 256 PNGs with transparency
+  (`crates/mk-views/assets/book-pictures/<id>.png`, supplied by the spec writer, already
+  given the treatment below): white paper and dark ink for the subject, transparent
+  background, so the book's colour shows behind them.
+
+### Settings → Book
+
+- Fields: **Name**, **Tagline** (live "n / 60"), **Description** (as before), then
+  **Picture** with four choices: **Letter**, **Symbol**, **People and work** (a grid of
+  the 24 preset pictures, each on the book's colour, as toggle buttons) and **Your
+  picture**; **Colour** swatches as before. The live preview is now a full **book card**.
+
+### Your picture — the engraving treatment
+
+**Choose picture…** (PNG or JPEG, limits as revision 26) opens the **Picture editor**
+dialog:
+- **Crop:** the picture in a square frame; drag to move, **Zoom** slider (100–400 %).
+- **Preview:** large (256 px) and at card size (56 px), on the book's colour; **Before /
+  After** switch.
+- **Sliders** (each updates the preview while dragging; under 150 ms at preview size):
+
+| Slider | Range (default) | Effect |
+|---|---|---|
+| **Detail** | 0–100 (50) | line spacing: 0 = wide (about 9 px at 512), 100 = fine (about 3 px) |
+| **Line weight** | 0–100 (50) | how thick lines grow in dark areas |
+| **Contrast** | −50–50 (10) | tone contrast before engraving |
+| **Brightness** | −50–50 (0) | tone brightness before engraving |
+| **Outline** | 0–100 (40) | strength of drawn edges (contours of the face, clothes) |
+| **Curve** | 0–100 (30) | how much lines bend with the picture's tones (0 = straight hatching; higher = flowing, banknote-like lines) |
+| **Background** | 0–100 (0) | removes the background: 0 keeps it; higher removes more of the area that joins the picture's edges and is close in colour to them; removed area shows the book's colour |
+
+- **Ink:** Black (#16181B) / Navy (#1B2340) / Sepia (#3B2A1E). **Paper:** White /
+  Cream (#F6F1E4).
+- **Styles** (set the sliders at once): **Fine**, **Classic** (defaults), **Bold**;
+  **Reset**.
+- **Use picture** saves; **Cancel** leaves the book unchanged.
+
+**How the treatment works** (the implementer may refine values, keeping the behaviour):
+1. Crop to the square and scale to 512 × 512 (working size; 256 for the live preview).
+2. Tone = luminance, adjusted by Contrast and Brightness, lightly sharpened.
+3. **Hatching:** up to three line layers at 45°, −45° and 0°. Each layer's lines have
+   the Detail spacing; a pixel is ink when it lies within half a line width of a line,
+   the width growing with darkness (scaled by Line weight). The second layer appears
+   only where the tone is darker than about 55 %, the third darker than about 30 %
+   (cross-hatching in the shadows). Light areas stay paper. With Curve above 0, each
+   line is shifted across its direction by an amount that follows the local tone, so
+   lines flow around shapes.
+4. **Outline:** strong tone edges (a gradient filter) are added as ink, by Outline.
+5. **Background:** a fill from every edge pixel through neighbours whose colour is within
+   a tolerance set by the slider of the edge colours; the filled area becomes
+   transparent; the border is smoothed by one pixel. Small holes inside the subject are
+   not filled.
+6. Render ink and paper at 512 with smooth (anti-aliased) edges, scale to 256 × 256, and
+   store as PNG with transparency. Pure Rust, exact integer or fixed-point arithmetic
+   where `float_arithmetic` is denied (or a module-level allowance with a comment, as
+   for image scaling).
+
+**Storage:** the book stores the result (256 × 256 PNG) for the cards and, so the
+sliders can be changed later, the cropped source (512 × 512 PNG, colour, no metadata) and
+the slider values. **Edit picture…** reopens the editor with them. **Remove picture**
+deletes all three. The cache keeps only the result.
+
+New commands: `book.set_picture {source_png_base64, crop {x, y, size}, settings}` (runs
+the treatment in the command so every front end gets the same result) and
+`book.preview_picture {…}` → `{png_base64}` (not audited, no change).
+`book.set_icon_image` stays for importing a finished picture without treatment.
+
+### Acceptance tests
+
+219. Start screen with two books (one protected) shows the top bar label MONEYKEEP
+     BOOKS, two cards and the Create card, each 374 × 312 at 100 % text size; the
+     protected card shows PASSWORD PROTECTED; badges read 01 and 02.
+220. A card shows name, currency chip, tagline, description (cut after 3 lines with
+     "…") and "Last opened: …"; OPEN opens the book; … → Remove from list removes it.
+221. Search "church" shows only books whose name, tagline or description contains it;
+     Sort by Name orders A–Z and is remembered after restart.
+222. Settings → Book: tagline over 60 characters is refused with the count shown; the
+     preview card updates as fields change; each change is one undo step.
+223. People and work shows 24 pictures with accessible names; choosing "baker" shows it
+     on the book's colour in the preview and, after reopening the start screen, on the
+     card; changing the colour changes the colour behind it.
+224. Picture editor on a test photo (a dark figure on a plain light background): with
+     Background 0 the result has no transparent pixels; at 60 the corners are
+     transparent and the figure is not; Detail 100 gives more ink lines across a fixed
+     row than Detail 0; Before/After switches the preview; Cancel changes nothing.
+225. Use picture stores result, source and settings; Edit picture… reopens with the same
+     slider values; Remove picture deletes them and returns to the letter.
+226. `book.set_picture` gives the same PNG bytes for the same input and settings
+     (deterministic).
+227. Fonts: the start screen uses Archivo, Inter and Geist Mono (bundled); the About
+     dialog lists them under Third-party licences.
+228. Screenshots, light and dark: `start-cards`, `book-settings-presets`,
+     `picture-editor`.

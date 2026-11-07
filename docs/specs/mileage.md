@@ -260,3 +260,11 @@ M14. Screenshots at 390×844 light and dark: `phone11-mileage`, `phone11-odomete
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-11-07) — tags on the phone (owner request)
+
+The phone's Mileage form shows the trip **tags** (class, location, fund, project — each
+only when its module is on and it has entries), as the phone's Expense form does, below
+Purpose. The lists come with the mileage lists (`GET /lists?mileage=1`); the trip carries
+the chosen tags to the book. Test: with projects on, a trip sent with project "Roof
+repair" arrives as a draft trip tagged with that project.

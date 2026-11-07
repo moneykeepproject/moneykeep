@@ -2256,3 +2256,19 @@ Tests:
   "SimpleFIN: 3 new transactions to review" line has no ×.
 - Settings → Phone capture with Wi-Fi set up: there is exactly one "Pair a phone…"
   button and it opens the QR flow showing the QR code and the code under "Can't scan?".
+
+## Revision 39 — pairing: one button, a clear choice (2026-11-07, owner decision)
+
+- The Wi-Fi card's own **Pair a phone over Wi-Fi…** button is removed; Paired phones'
+  **Pair a phone…** (revision 38) is the only pairing button.
+- When both Wi-Fi capture and Cloudflare capture are set up, **Pair a phone…** first asks
+  "How will this phone send expenses?" with two choices, each with one line explaining
+  it:
+  - **Wi-Fi at home (recommended)** — "Sends when the phone is on the same network as
+    this computer. Faster, and works without the internet."
+  - **From anywhere (Cloudflare)** — "Sends from any network through your Cloudflare
+    address. Use this if the phone is often away from home."
+  and a note: "A phone pairs with one of them. You can pair it again later to switch."
+  The choice opens that setup's QR flow. With only one setup, the question is skipped.
+- Test: with both set up, Pair a phone… shows the choice with both explanations; each
+  opens its own QR flow; with Wi-Fi only, the QR flow opens directly.

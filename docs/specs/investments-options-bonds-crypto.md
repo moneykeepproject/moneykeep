@@ -201,3 +201,9 @@ BD5. Open BD1's buy from Activity, change accrued interest to 40.00 → the inte
 CR6. Edit CR2's swap so SOL received is worth 3,200 → gain on ETH 1,200; SOL basis 3,200.
 CR7. Investment income for the year of CR3 and BD1 shows Crypto rewards 300.00 and
      Interest 64.15 (106.25 coupon − 42.10 accrued), included in the total.
+
+## Revision 3 (2026-11-07) — coin fees in the Fees row
+
+Investment Fees posted by `inv.crypto_fee`, by a swap's fee and by a transfer's network
+fee are included in `report.investment_income`'s **Fees** row (and the Tax summary
+section). Test CR8: CR5's fee of 6.00 shows in Fees for its month.

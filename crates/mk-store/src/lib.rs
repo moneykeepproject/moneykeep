@@ -392,6 +392,16 @@ impl WriteTx<'_> {
         read_audit(self.tx, limit)
     }
 
+    /// A stamp that changes whenever the book changes: the newest audit sequence
+    /// number and the number of transactions (caches of derived data compare it).
+    pub fn change_stamp(&self) -> StoreResult<(i64, i64)> {
+        Ok(self.tx.query_row(
+            "SELECT (SELECT COALESCE(MAX(seq), 0) FROM audit_log), (SELECT COUNT(*) FROM txn)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     /// Store a credential (encrypted books only; the caller checks). Not audited.
     pub fn put_secret(&self, id: &str, value: &str) -> StoreResult<()> {
         self.tx.execute(

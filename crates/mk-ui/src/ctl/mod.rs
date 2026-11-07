@@ -50,6 +50,7 @@ mod settings;
 mod shell;
 mod start;
 mod statements;
+mod subscriptions;
 mod tags;
 mod templates;
 pub(crate) mod util;
@@ -194,6 +195,7 @@ pub struct App {
     pub(crate) purchases: purchases::PurchasesState,
     pub(crate) expenses: expenses::ExpensesState,
     pub(crate) mileage: mileage::MileageState,
+    pub(crate) subs: subscriptions::SubsState,
     pub(crate) receipts: receipts::ReceiptsState,
     pub(crate) statements: statements::StatementsState,
     pub(crate) inv: investments::InvState,
@@ -296,6 +298,7 @@ impl App {
             purchases: purchases::PurchasesState::default(),
             expenses: expenses::ExpensesState::default(),
             mileage: mileage::MileageState::default(),
+            subs: subscriptions::SubsState::default(),
             receipts: receipts::ReceiptsState::default(),
             statements: statements::StatementsState::default(),
             inv: investments::InvState::default(),
@@ -521,6 +524,10 @@ impl App {
             "purchases" => View::Purchases,
             "expenses" => View::Expenses,
             "mileage" => View::Mileage,
+            "subscriptions" => {
+                self.subs.detail = (!arg.is_empty()).then(|| arg.to_owned());
+                View::Subscriptions
+            }
             "dashboard" => View::Dashboard { id: arg.to_owned() },
             "register" => View::Register { account },
             "reconcile" => View::Reconcile { account },

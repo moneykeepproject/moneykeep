@@ -259,6 +259,23 @@ pub(crate) fn new_editor(app: &mut App, kind: &'static str, vendor: &str) {
     });
 }
 
+/// Make a bill (subscriptions.md): a new bill filled from a subscription, opened in
+/// the bill editor for the user to check and save.
+pub(crate) fn new_bill_for(app: &mut App, vendor: &str, account: &str, amount: &str, date: &str) {
+    new_editor(app, "bill", vendor);
+    if let Some(e) = app.purchases.editor.as_mut() {
+        if !date.is_empty() {
+            e.date = fmt::date(date);
+        }
+        e.lines = vec![LineDraft {
+            what: account.to_owned(),
+            description: vendor.to_owned(),
+            amount: amount.to_owned(),
+            ..LineDraft::default()
+        }];
+    }
+}
+
 pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
     let (cmd, key) = if kind == "po" {
         ("po.get", "po")

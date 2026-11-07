@@ -582,6 +582,10 @@ pub enum DocTable {
     /// Feed rows removed by an opening balance's statement start (migration v18):
     /// the import treats them as duplicates so the feed does not bring them back.
     ImportForgotten,
+    /// Subscription audit (migration v19): subscriptions and recurring bills, and
+    /// the answers to suggestions (grp = account id).
+    Subscription,
+    SubscriptionAnswer,
 }
 
 impl DocTable {
@@ -628,6 +632,8 @@ impl DocTable {
             DocTable::SavedTrip => "saved_trip",
             DocTable::MileageRate => "mileage_rate",
             DocTable::ImportForgotten => "import_forgotten",
+            DocTable::Subscription => "subscription",
+            DocTable::SubscriptionAnswer => "subscription_answer",
         }
     }
 }

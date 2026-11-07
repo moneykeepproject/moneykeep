@@ -53,6 +53,7 @@ mod rules;
 mod schedules;
 mod session;
 mod statements;
+mod subscriptions;
 mod templates;
 mod txns;
 
@@ -394,6 +395,7 @@ impl Registry {
         ofx_conn::register(&mut r);
         expenses::register(&mut r);
         mileage::register(&mut r);
+        subscriptions::register(&mut r);
         capture::register(&mut r);
         capture_setup::register(&mut r);
         capture_wifi::register(&mut r);

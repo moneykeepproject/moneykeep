@@ -1678,6 +1678,16 @@ impl Ui {
         self.text_item(Kind::Badge, text);
     }
 
+    /// A small label on a colour of its own (`color` 0xRRGGBB) with dark or light
+    /// text (`dark`), chosen by the caller for enough contrast (subscriptions.md).
+    pub fn color_badge(&mut self, text: impl Into<String>, color: u32, dark: bool) {
+        self.text_item(Kind::Badge, text);
+        if let Some(it) = self.last() {
+            it.color = Some(color);
+            it.value = if dark { "chip-dark" } else { "chip-light" }.into();
+        }
+    }
+
     /// A button.
     pub fn button(&mut self, text: impl Into<String>) -> Resp {
         self.push(

@@ -386,6 +386,18 @@ CREATE TABLE import_forgotten (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NU
 CREATE INDEX import_forgotten_grp ON import_forgotten (grp, ord);
 "#,
     },
+    Migration {
+        version: 19,
+        name: "subscription audit: subscriptions, recurring bills and suggestion answers",
+        fix: None,
+        sql: r#"
+-- subscriptions.md: subscriptions and recurring bills (their charges are the matching
+-- transactions, linked, not copied).
+CREATE TABLE subscription (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+-- Answers to suggestions per normalised payee and account (grp = account id).
+CREATE TABLE subscription_answer (id TEXT PRIMARY KEY, grp TEXT, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL);
+"#,
+    },
 ];
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or

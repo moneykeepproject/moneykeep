@@ -60,6 +60,8 @@ pub enum View {
     Expenses,
     /// Trips and vehicles (mileage module, revision 36).
     Mileage,
+    /// Subscriptions and recurring bills (subscriptions module, subscriptions.md).
+    Subscriptions,
 }
 
 /// Start screen or the main window.
@@ -418,6 +420,13 @@ fn is_mutating(command: &str) -> bool {
             | "mileage_rate.list"
             | "mileage.report"
             | "mileage.summary"
+            | "subscription.list"
+            | "subscription.get"
+            | "subscription.suggestions"
+            | "subscription.dismissed"
+            | "subscription.alerts"
+            | "subscription.review"
+            | "subscription.summary"
             | "dashboard.list"
             | "dashboard.get"
             | "dashboard.block_data"
@@ -566,6 +575,18 @@ pub(crate) fn describe_command(command: &str) -> String {
         "mileage_rate.set" => "mileage rate",
         "mileage_rate.delete" => "mileage rate delete",
         "mileage.reapply_rates" => "rates applied again",
+        "subscription.answer" => "suggestion answer",
+        "subscription.restore_suggestion" => "suggestion back",
+        "subscription.create" => "new subscription",
+        "subscription.update" => "subscription edit",
+        "subscription.delete" => "subscription delete",
+        "subscription.set_status" => "subscription status",
+        "subscription.still_active" => "still active",
+        "subscription.add_charge" => "charge added",
+        "subscription.remove_charge" => "charge removed",
+        "subscription.set_reason" => "price change reason",
+        "subscription.dismiss_alert" => "alert dismissed",
+        "subscription.review_answer" => "review answer",
         "dashboard.create" => "new dashboard",
         "dashboard.update" => "dashboard rename",
         "dashboard.delete" => "dashboard delete",

@@ -1222,18 +1222,21 @@ export component ItemView inherits VerticalLayout {
             anchor-y: parent.absolute-position.y + parent.height + 4px;
         }
     }
+    // A chip on a colour of its own (subscriptions.md): `value` "chip-dark" or
+    // "chip-light" names the text colour chosen for 4.5:1 contrast.
     if item.kind == K.badge: Rectangle {
+        property <bool> own: item.value == "chip-dark" || item.value == "chip-light";
         min-width: bt.preferred-width + 2 * Theme.s2;
         height: bt.preferred-height + 4px;
         border-radius: self.height / 2;
-        background: Theme.tone-bg(item.tone);
+        background: own ? item.color : Theme.tone-bg(item.tone);
         accessible-role: text;
         accessible-label: name;
         accessible-id: "label|" + item.id;
         accessible-value: item.label != "" && item.label != item.text ? item.text : "";
         bt := Text {
             text: item.text;
-            color: Theme.tone(item.tone);
+            color: item.value == "chip-dark" ? #000000 : item.value == "chip-light" ? #ffffff : Theme.tone(item.tone);
             font-size: Theme.caption-size;
             font-weight: 600;
             accessible-role: none;

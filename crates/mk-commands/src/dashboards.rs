@@ -765,7 +765,7 @@ pub(crate) fn check_settings(ctx: &Ctx<'_>, kind: &str, v: &Value) -> CommandRes
             }
             o.insert("text".into(), json!(text));
         }
-        "net_worth" | "attention" => {}
+        "net_worth" | "attention" | "subscriptions" => {}
         _ => return Ok(v.clone()),
     }
     Ok(Value::Object(o))
@@ -1068,7 +1068,7 @@ fn reset_home(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
 struct AddBlockArgs {
     dashboard: String,
     /// Block type: account_transactions, scheduled, balances, net_worth, chart,
-    /// report_summary, shortcuts, attention, bills_due or note.
+    /// report_summary, shortcuts, attention, bills_due, subscriptions or note.
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -1294,6 +1294,7 @@ fn block_data(ctx: &Ctx<'_>, a: DataArgs) -> CommandResult<Value> {
         "shortcuts" => shortcuts(ctx, st)?,
         "attention" => attention(ctx, today)?,
         "bills_due" => bills_due(ctx, st, today)?,
+        "subscriptions" => subscriptions_block(ctx, today)?,
         "note" => json!({"status": "ok", "text": s(st, "text")}),
         _ => status("unknown_type", "This block needs a newer MoneyKeep".into()),
     };
@@ -2180,7 +2181,27 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
             items.push(v);
         }
     }
-    Ok(json!({"items": items}))
+    // subscriptions.md: "charged after cancelling" first, the other alerts last.
+    let mut subs = crate::subscriptions::attention(ctx, today)?;
+    let split = subs
+        .iter()
+        .position(|a| a.get("kind").and_then(Value::as_str) != Some("charged_after_cancel"))
+        .unwrap_or(subs.len());
+    let rest = subs.split_off(split);
+    subs.extend(items);
+    subs.extend(rest);
+    Ok(json!({"items": subs}))
+}
+
+/// The Subscriptions block (subscriptions.md "Home block").
+fn subscriptions_block(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
+    if !is_module_enabled(ctx.tx, crate::subscriptions::MODULE)? {
+        return Ok(status(
+            "module_off",
+            "Turn on Subscriptions in Settings → Features to show this".into(),
+        ));
+    }
+    call(ctx, "subscription.summary", json!({"today": today}))
 }
 
 fn bills_due(ctx: &Ctx<'_>, st: &Value, today: Date) -> CommandResult<Value> {

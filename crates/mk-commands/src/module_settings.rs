@@ -66,6 +66,12 @@ pub(crate) enum Kind {
     PaidWith,
     /// Cents per mile with up to one decimal (0–999.9), or null (mileage.md).
     Cents,
+    /// A decimal of zero or more, at most `max` (subscriptions.md).
+    NonNeg {
+        max: i64,
+    },
+    /// Colour bands `[{"percent": "20", "color": "#F2C94C"}, …]` (subscriptions.md).
+    Bands,
 }
 
 /// One setting of a module's schema.
@@ -543,6 +549,41 @@ pub(crate) const SCHEMA: &[Def] = &[
         "\"mi\"",
     ),
     d(
+        "subscriptions.alert_percent",
+        "Alert on price changes of at least (%)",
+        "A price change alerts when it is at or over this percentage or the amount below; smaller changes are recorded as small.",
+        Kind::NonNeg { max: 1000 },
+        "\"1\"",
+    ),
+    d(
+        "subscriptions.alert_amount",
+        "Or at least (amount)",
+        "A price change alerts when it is at or over this amount or the percentage above.",
+        Kind::NonNeg { max: 1_000_000 },
+        "\"0.50\"",
+    ),
+    d(
+        "subscriptions.bands",
+        "Colour bands",
+        "Price increases take the colour of the highest band they reach; smaller increases use the normal text colour and decreases are green.",
+        Kind::Bands,
+        "[{\"percent\":\"20\",\"color\":\"#F2C94C\"},{\"percent\":\"40\",\"color\":\"#D64545\"}]",
+    ),
+    d(
+        "subscriptions.renewal_days",
+        "Renewal alert (days before)",
+        "Yearly and six-monthly subscriptions are listed under Attention this many days before they renew.",
+        Kind::Int { min: 0, max: 90 },
+        "14",
+    ),
+    d(
+        "subscriptions.trial_days",
+        "Trial ending alert (days before)",
+        "Free trials are listed under Attention this many days before they end.",
+        Kind::Int { min: 0, max: 30 },
+        "3",
+    ),
+    d(
         "capture.auto_collect",
         "Collect automatically",
         "Bring in expenses from your phone when the book opens and then regularly while it is open.",
@@ -650,6 +691,8 @@ fn kind_json(k: &Kind) -> Value {
         Kind::Template => json!({"type": "template"}),
         Kind::PaidWith => json!({"type": "paid_with"}),
         Kind::Cents => json!({"type": "cents"}),
+        Kind::NonNeg { .. } => json!({"type": "decimal"}),
+        Kind::Bands => json!({"type": "bands"}),
     }
 }
 
@@ -868,6 +911,23 @@ fn validate(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
                     .to_string()
             )
         }
+        Kind::NonNeg { max } => {
+            let s = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            let n: Decimal = s
+                .trim()
+                .trim_end_matches('%')
+                .trim()
+                .parse()
+                .map_err(|_| invalid("must be a number".into()))?;
+            if n.is_sign_negative() || n > Decimal::from(max) {
+                return Err(invalid(format!("must be from 0 to {max}")));
+            }
+            json!(n.normalize().to_string())
+        }
+        Kind::Bands => crate::subscriptions::check_bands(v).map_err(invalid)?,
         Kind::Thresholds => {
             let o = v
                 .as_object()

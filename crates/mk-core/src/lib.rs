@@ -16,6 +16,7 @@ pub mod legacy;
 mod money;
 pub mod schedule;
 pub mod schema;
+pub mod subscription;
 pub mod text;
 
 pub use commodity::CommodityCode;

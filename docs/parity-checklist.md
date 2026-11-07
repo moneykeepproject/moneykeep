@@ -34,6 +34,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Duplicate detection and match review | core | done (Phase 2a) |
 | Statement reconciliation | core | done (Phase 2a) |
 | Scheduled and recurring transactions, reminders | core | done (Phase 2b: `schedule.*`, run_due, forecast; Scheduled view, register scheduled rows, Home reminders) |
+| Subscription audit: repeating payments, price history with reasons, price-rise and charged-after-cancel alerts, reviews | subscriptions | done (2026-11-07, `subscriptions.md`: detection by normalised payee and account with six cadences, Suggested list with remembered answers and Dismissed suggestions, add by hand, linked charges, price history with colour bands, six Attention alerts, totals and year-ago comparison, Review mode, Subscriptions dashboard block) |
 | Budgets by category and period | budgets | done (Phase 2b: monthly budgets with overrides and rollover, suggestions, report; Budget view) |
 | Loans and amortisation | core | — |
 | Net worth, spending, cash-flow reports | core | done (Phase 2b: spending, income & expenses, net worth, cash flow, payees, CSV export; Reports view with charts) |

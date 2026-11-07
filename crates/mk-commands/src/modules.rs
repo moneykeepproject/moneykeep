@@ -75,6 +75,11 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Mileage: log trips by vehicle and purpose, apply standard mileage rates, and include reimbursable trips in expense reports",
         &[],
     ),
+    m(
+        "subscriptions",
+        "Subscription audit: find repeating payments, keep their price history and catch price rises, charges after cancelling and forgotten trials",
+        &[],
+    ),
     m("1099", "Vendor 1099 tracking", &["bills"]),
     m(
         "multi-currency",

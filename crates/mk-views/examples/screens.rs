@@ -496,6 +496,77 @@ fn shots() -> Vec<Shot> {
                 a.navigate(mk_ui::View::Settings);
             }),
         ),
+        // subscriptions.md: the screen, its tabs, a detail, settings, review and Home.
+        ("subs-list", Box::new(subs_app)),
+        (
+            "subs-suggested",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                a.act("Suggested (3)", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "subs-bills",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                a.act("Recurring bills", mk_ui::ctl::Ev::Click, "");
+            }),
+        ),
+        (
+            "subs-detail",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                let id = sub_id(a, "Spotify");
+                a.open_view_spec(&format!("subscriptions:{id}"));
+            }),
+        ),
+        (
+            "subs-bill-detail",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                let id = sub_id(a, "City Power");
+                a.open_view_spec(&format!("subscriptions:{id}"));
+            }),
+        ),
+        (
+            "subs-settings",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                a.config.settings_section = "Subscriptions".into();
+                a.navigate(mk_ui::View::Settings);
+            }),
+        ),
+        (
+            "subs-review",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                a.act("Review…", mk_ui::ctl::Ev::Click, "");
+                a.act("dialog:review/Keep", mk_ui::ctl::Ev::Click, "");
+                a.act(
+                    "dialog:review/Cancel subscription",
+                    mk_ui::ctl::Ev::Click,
+                    "",
+                );
+            }),
+        ),
+        (
+            "subs-home",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                a.navigate(mk_ui::View::Home);
+            }),
+        ),
+        (
+            "subs-block",
+            Box::new(|a: &mut App| {
+                subs_app(a);
+                let _ = a.test_invoke(
+                    "dashboard.add_block",
+                    json!({"dashboard": "home", "type": "subscriptions", "x": 0, "y": 0, "w": 4, "h": 3}),
+                );
+                a.navigate(mk_ui::View::Home);
+            }),
+        ),
         // Settings → Connections: the connection's Review row.
         (
             "acctkind-connections",
@@ -505,6 +576,147 @@ fn shots() -> Vec<Shot> {
             }),
         ),
     ]
+}
+
+/// The id of the subscription named `name`.
+fn sub_id(a: &mut App, name: &str) -> String {
+    let l = a
+        .test_invoke("subscription.list", json!({"today": "2026-11-05"}))
+        .unwrap_or(Value::Null);
+    l["subscriptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(l["bills"].as_array().into_iter().flatten())
+        .find(|s| s["name"] == name)
+        .and_then(|s| s["id"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// subscriptions.md: a year of streaming, software and utility payments, some
+/// confirmed as subscriptions (with price rises in each colour band, a cancelled
+/// one charged again and a yearly renewal), two recurring bills and three
+/// suggestions left to answer; then the Subscriptions screen.
+fn subs_app(a: &mut App) {
+    let _ = a.test_invoke("module.enable", json!({"module": "subscriptions"}));
+    for n in ["Streaming", "Software", "Fitness", "Phone"] {
+        let _ = a.test_invoke(
+            "account.create",
+            json!({"name": n, "type": "expense", "parent": "Expenses"}),
+        );
+    }
+    let mut pay = |date: String, payee: &str, amount: &str, account: &str, cat: &str| {
+        let _ = a.test_invoke(
+            "txn.create",
+            json!({"date": date, "payee": payee, "splits": [
+                {"account": format!("Expenses:{cat}"), "value": amount},
+                {"account": account, "value": format!("-{amount}")}]}),
+        );
+    };
+    let chk = "Assets:Checking";
+    let visa = "Liabilities:Visa";
+    for m in 4..=10 {
+        let p = if m < 8 { "15.49" } else { "17.99" };
+        pay(format!("2026-{m:02}-05"), "Netflix", p, chk, "Streaming");
+    }
+    for m in 1..=10 {
+        let p = if m < 8 { "9.99" } else { "12.99" };
+        pay(format!("2026-{m:02}-08"), "Spotify", p, visa, "Streaming");
+    }
+    for m in 6..=10 {
+        let p = if m < 9 { "2.99" } else { "4.49" };
+        pay(
+            format!("2026-{m:02}-12"),
+            "Cloud Storage",
+            p,
+            visa,
+            "Software",
+        );
+    }
+    for m in 3..=9 {
+        pay(format!("2026-{m:02}-20"), "Hulu", "7.99", chk, "Streaming");
+    }
+    for d in ["2024-11-20", "2025-11-20"] {
+        pay(d.into(), "Amazon Prime", "139.00", visa, "Streaming");
+    }
+    for m in 5..=10 {
+        pay(
+            format!("2026-{m:02}-01"),
+            "City Gym",
+            "40.00",
+            visa,
+            "Fitness",
+        );
+    }
+    pay("2026-08-18".into(), "City Power", "72.30", chk, "Utilities");
+    pay("2026-09-18".into(), "City Power", "95.10", chk, "Utilities");
+    pay(
+        "2026-08-28".into(),
+        "Water Works",
+        "39.50",
+        chk,
+        "Utilities",
+    );
+    pay(
+        "2026-09-28".into(),
+        "Water Works",
+        "41.20",
+        chk,
+        "Utilities",
+    );
+    for (d, x) in [
+        ("2026-08-15", "55.20"),
+        ("2026-09-15", "61.80"),
+        ("2026-10-15", "58.40"),
+    ] {
+        pay(d.into(), "Mobile Phone Co", x, visa, "Phone");
+    }
+    for d in ["2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02"] {
+        pay(d.into(), "Daily Paper", "5.00", chk, "Groceries");
+    }
+    a.set_today("2026-11-05");
+    let sugg = a
+        .test_invoke("subscription.suggestions", json!({}))
+        .unwrap_or(Value::Null);
+    for s in sugg.as_array().into_iter().flatten() {
+        let answer = match s["payee"].as_str().unwrap_or("") {
+            "Netflix" | "Spotify" | "Cloud Storage" | "Hulu" | "Amazon Prime" | "City Gym" => {
+                "subscription"
+            }
+            "City Power" => "bill",
+            _ => continue,
+        };
+        let _ = a.test_invoke(
+            "subscription.answer",
+            json!({"key": s["key"], "answer": answer, "today": "2026-11-05"}),
+        );
+    }
+    let hulu = sub_id(a, "Hulu");
+    let _ = a.test_invoke(
+        "subscription.set_status",
+        json!({"subscription": hulu, "status": "cancelled", "on": "2026-10-20"}),
+    );
+    let _ = a.test_invoke(
+        "txn.create",
+        json!({"date": "2026-11-03", "payee": "Hulu", "splits": [
+            {"account": "Expenses:Streaming", "value": "7.99"},
+            {"account": chk, "value": "-7.99"}]}),
+    );
+    let spotify = sub_id(a, "Spotify");
+    if let Ok(g) = a.test_invoke("subscription.get", json!({"subscription": spotify})) {
+        let row = g["history"][0]["key"].clone();
+        let _ = a.test_invoke(
+            "subscription.set_reason",
+            json!({"subscription": spotify, "row": row, "reason": "Family plan price rise"}),
+        );
+    }
+    let gym = sub_id(a, "City Gym");
+    let _ = a.test_invoke(
+        "subscription.update",
+        json!({"subscription": gym, "used_by": "Sam", "reviewed_on": "2026-06-01"}),
+    );
+    a.navigate(mk_ui::View::Subscriptions);
 }
 
 /// mileage.md: two vehicles, odometer readings and a mix of trips (log only,
@@ -688,6 +900,7 @@ fn main() {
                 || name == "chart-hover"
                 || name == "mileage-settings"
                 || name == "mileage-trip-form"
+                || name.starts_with("subs-")
             {
                 1800.0
             } else {

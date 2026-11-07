@@ -18,7 +18,7 @@ use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
 /// chosen yet).
-const SECTIONS: [&str; 12] = [
+const SECTIONS: [&str; 13] = [
     "Book",
     "Display",
     "Operation",
@@ -27,6 +27,7 @@ const SECTIONS: [&str; 12] = [
     "Connections",
     "Phone capture",
     "Mileage",
+    "Subscriptions",
     "Definitions",
     "Templates",
     "Features",
@@ -168,6 +169,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         || app.module_on("investments");
     let expenses = app.module_on("expenses");
     let mileage = app.module_on("mileage");
+    let subscriptions = app.module_on("subscriptions");
     let sections: Vec<&str> = SECTIONS
         .iter()
         .copied()
@@ -176,6 +178,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 && (*s != "Connections" || feeds)
                 && (*s != "Phone capture" || expenses)
                 && (*s != "Mileage" || mileage)
+                && (*s != "Subscriptions" || subscriptions)
                 && (*s != "Advanced" || expenses)
         })
         .collect();
@@ -211,6 +214,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "Connections" => super::connections::settings_section(app, ui),
         "Phone capture" => super::capture::settings_section(app, ui),
         "Mileage" => super::mileage::settings_section(app, ui),
+        "Subscriptions" => super::subscriptions::settings_section(app, ui),
         "Advanced" => super::capture::advanced_section(app, ui),
         _ => display(app, ui),
     });
@@ -544,6 +548,10 @@ pub(crate) fn module_settings(app: &mut App, ui: &mut Ui, module: &str) {
         Vec::new()
     };
     for d in s.list("settings") {
+        // Colour bands have their own editor (Settings → Subscriptions).
+        if d.str("type") == "bands" {
+            continue;
+        }
         let key = d.str("key").to_owned();
         let label = d.str("label").to_owned();
         ui.form(&label, |ui| {

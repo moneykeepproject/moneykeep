@@ -510,6 +510,22 @@ pub(crate) fn repeat_txn(app: &mut App, txn: &str) {
     app.scheduled.form = Some(f);
 }
 
+/// Make a reminder (subscriptions.md): the schedule form filled from the
+/// `schedule.create` arguments a subscription gives, never entered automatically.
+pub(crate) fn from_subscription(app: &mut App, args: &Value) {
+    if args.is_null() {
+        return;
+    }
+    let mut f = new_form(app);
+    f.name = args.str("name").to_owned();
+    fill_template(app, &mut f, args.at("template"));
+    fill_recurrence(&mut f, args.at("recurrence"));
+    f.start = fmt::date(args.str("start"));
+    f.auto = false;
+    f.estimate = args.str("amount_kind") == "estimate";
+    app.scheduled.form = Some(f);
+}
+
 fn is_money_type(t: &str) -> bool {
     matches!(t, "asset" | "liability")
 }

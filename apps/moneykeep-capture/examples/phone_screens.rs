@@ -113,8 +113,9 @@ fn app() -> CaptureApp<Review> {
 }
 
 /// Revision 11: a paired phone whose book has mileage (two vehicles, a saved trip,
-/// the 2026 rates), on the Mileage page.
-fn mileage_app() -> CaptureApp<Review> {
+/// the 2026 rates), on the Mileage page; with `tags`, classes and funds too (mileage.md
+/// revision 2).
+fn mileage_app(tags: bool) -> CaptureApp<Review> {
     let lists = r#"{"book_name": "Household", "base_currency": "USD",
         "categories": ["Expenses:Groceries"], "mileage_enabled": true,
         "reimbursable_enabled": true, "default_purpose": "business",
@@ -128,11 +129,21 @@ fn mileage_app() -> CaptureApp<Review> {
         "mileage_rates": [{"kind": "business", "from": "2026-01-01", "cents": "72.5"},
             {"kind": "business", "from": "2026-07-01", "cents": "76"},
             {"kind": "charity", "from": "2026-01-01", "cents": "14"}]}"#;
+    let lists = if tags {
+        lists.replacen(
+            r#""base_currency": "USD","#,
+            r#""base_currency": "USD", "tags": {"class": ["Roof repair", "Youth"],
+                "fund": ["General", "Building"]},"#,
+            1,
+        )
+    } else {
+        lists.to_owned()
+    };
     let mut a = CaptureApp::new(Review {
         store: Mem::default(),
         loaded: Some(vec![
             ("token".into(), "review-token".into()),
-            ("lists".into(), lists.into()),
+            ("lists".into(), lists),
             ("page".into(), "mileage".into()),
             ("mileage_tip_seen".into(), "1".into()),
             ("places".into(), r#"["Client", "Office"]"#.into()),
@@ -275,7 +286,7 @@ fn main() {
     // and with odometer readings, light and dark.
     for (theme, word) in [(1, "light"), (2, "dark")] {
         for shot in ["mileage", "odometer"] {
-            let v = PhoneView::new(mileage_app()).unwrap();
+            let v = PhoneView::new(mileage_app(false)).unwrap();
             v.window().set_theme_choice(theme);
             v.window()
                 .window()
@@ -304,6 +315,22 @@ fn main() {
             v.show().unwrap();
             views.push((v, out.join(format!("phone11-{shot}-{word}.png"))));
         }
+    }
+    // mileage.md revision 2: the tags below Purpose (a tall window shows the whole
+    // form), light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        let v = PhoneView::new(mileage_app(true)).unwrap();
+        v.window().set_theme_choice(theme);
+        v.window()
+            .window()
+            .set_size(slint::LogicalSize::new(390.0, 1400.0));
+        v.act("Vehicle", 5, "1");
+        v.act("To", 1, "Church");
+        v.act("Purpose", 1, "Roof inspection");
+        v.act("Class (optional)", 5, "1");
+        v.act("Fund (optional)", 5, "2");
+        v.show().unwrap();
+        views.push((v, out.join(format!("phone-mileage-r2-tags-{word}.png"))));
     }
     slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {

@@ -624,6 +624,18 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
                 put("fees", t.date, amt);
                 put("total", t.date, -amt);
             }
+            // Revision 3: fees paid in coin post Investment Fees at their value (a swap's
+            // cash fee is added to the received coin's basis, so it posts no fee).
+            Action::CryptoFee => {
+                put("fees", t.date, amt);
+                put("total", t.date, -amt);
+            }
+            Action::TransferLots => {
+                if let Some(fv) = m.extra.as_ref().and_then(|e| e.fee_value) {
+                    put("fees", t.date, fv);
+                    put("total", t.date, -fv);
+                }
+            }
             _ => {}
         }
     }
@@ -862,8 +874,8 @@ pub(crate) fn export(
 }
 
 /// The Tax summary's investment income section (investments-options-bonds-crypto.md
-/// revision 2): crypto rewards and interest by kind, with the investment income
-/// report's row names, each only when non-zero. `None` when the investments module is
+/// revision 2): crypto rewards and interest by kind, and (revision 3) fees, with the
+/// investment income report's row names, each only when non-zero. `None` when the investments module is
 /// off or every row is zero.
 pub(crate) fn tax_section(ctx: &Ctx<'_>, from: Date, to: Date) -> CommandResult<Option<Value>> {
     if !crate::investments::is_enabled(ctx)? {
@@ -875,6 +887,7 @@ pub(crate) fn tax_section(ctx: &Ctx<'_>, from: Date, to: Date) -> CommandResult<
         "interest",
         "interest_tax_exempt",
         "interest_treasury",
+        "fees",
     ];
     let rows: Vec<Value> = list(at(&data, "rows"))
         .into_iter()

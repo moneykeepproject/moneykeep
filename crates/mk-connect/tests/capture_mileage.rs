@@ -261,3 +261,77 @@ fn m13_lists_hold_active_vehicles_and_saved_trips() {
     let l: mk_capture_api::Lists = serde_json::from_value(l).unwrap();
     assert!(!l.has_mileage());
 }
+
+/// mileage.md revision 2 (desktop part): with classes and funds on, the lists the
+/// phone receives with the mileage lists (`GET /lists?mileage=1`) carry their names;
+/// a trip sent with a class and a fund arrives tagged with them (a draft when it
+/// still needs its vehicle); a tag the book does not know is dropped with a note.
+/// (The revision's example names a project; this book has no project entries, so the
+/// test uses the dimensions it has.)
+#[test]
+fn mileage_r2_trips_arrive_tagged() {
+    let mut t = setup();
+    for m in ["classes", "funds"] {
+        t.s.invoke("module.enable", json!({"module": m})).unwrap();
+    }
+    t.s.invoke("class.create", json!({"name": "Roof repair"}))
+        .unwrap();
+    t.s.invoke(
+        "fund.create",
+        json!({"name": "Building", "restriction": "with_donor_restrictions"}),
+    )
+    .unwrap();
+    let car =
+        t.s.invoke("vehicle.create", json!({"name": "2019 Honda CR-V"}))
+            .unwrap();
+    let car = car["id"].as_str().unwrap().to_owned();
+    t.s.invoke("capture.publish_lists", json!({})).unwrap();
+    let ph = t.server.pair_phone("Owner's phone").unwrap();
+    let (s, l) = phone(&t, &ph, "GET", "/lists?mileage=1", None);
+    assert_eq!(s, 200);
+    let l: mk_capture_api::Lists = serde_json::from_value(l).unwrap();
+    assert!(l.mileage_enabled);
+    assert_eq!(l.tags.class, ["Roof repair"]);
+    assert!(l.tags.fund.contains(&"Building".to_owned()), "{:?}", l.tags);
+    assert!(l.tags.location.is_empty(), "locations are off");
+
+    // Sent with a class and a fund, but no vehicle: a draft tagged with both.
+    let mut body = trip("bd2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4", "");
+    body["tags"] = json!({"class": "Roof repair", "fund": "Building"});
+    let (s, sent) = phone(&t, &ph, "POST", "/trips", Some(&body));
+    assert_eq!(s, 201, "{sent}");
+    assert_eq!(sent["tags"]["class"], "Roof repair", "{sent}");
+    let out = t.s.invoke("capture.collect", json!({})).unwrap();
+    assert_eq!(out["trips"], 1, "{out}");
+    assert_eq!(out["trip_drafts"], 1, "{out}");
+    let drafts = t.s.invoke("trip.list", json!({"status": "draft"})).unwrap();
+    let id = drafts[0]["id"].as_str().unwrap().to_owned();
+    let tr = t.s.invoke("trip.get", json!({"trip": id})).unwrap();
+    assert_eq!(tr["tag_names"]["class"], "Roof repair", "{tr}");
+    assert_eq!(tr["tag_names"]["fund"], "Building", "{tr}");
+    assert!(tr["tag_names"]["location"].is_null());
+
+    // With its vehicle it is logged, still tagged; an unknown class is dropped with
+    // a note.
+    let mut body = trip("cd2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4", &car);
+    body["tags"] = json!({"class": "No such class", "fund": "Building"});
+    let (s, _) = phone(&t, &ph, "POST", "/trips", Some(&body));
+    assert_eq!(s, 201);
+    t.s.invoke("capture.collect", json!({})).unwrap();
+    let logged =
+        t.s.invoke("trip.list", json!({"status": "logged"}))
+            .unwrap();
+    let id = logged[0]["id"].as_str().unwrap().to_owned();
+    let tr = t.s.invoke("trip.get", json!({"trip": id})).unwrap();
+    assert_eq!(tr["status"], "logged", "{tr}");
+    assert_eq!(tr["tag_names"]["fund"], "Building", "{tr}");
+    assert!(tr["tag_names"]["class"].is_null(), "{tr}");
+    assert!(
+        tr["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "Class from phone not found: No such class"),
+        "{tr}"
+    );
+}

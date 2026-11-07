@@ -2350,6 +2350,8 @@ pub(crate) struct PhoneTrip {
     pub round_trip: bool,
     pub reimbursable: bool,
     pub saved_trip_id: Option<String>,
+    /// Class, location and fund names (revision 2).
+    pub tags: mk_capture_api::Tags,
 }
 
 /// What a phone trip became.
@@ -2417,6 +2419,8 @@ pub(crate) fn create_from_phone(
         }
     }
     t.purpose = clean(&p.purpose, MAX_PURPOSE);
+    // Revision 2: the tags chosen on the phone, by name.
+    t.tags = crate::expenses::phone_tags(ctx, &p.tags, &mut notes);
     t.from_place = clean(&p.from_place, MAX_PLACE);
     t.to_place = clean(&p.to_place, MAX_PLACE);
     t.saved_trip = p.saved_trip_id.clone().filter(|s| {

@@ -103,6 +103,15 @@ fn opt_text(
     }
 }
 
+/// The tags of an expense or a trip (mileage.md revision 2), cleaned.
+pub(crate) fn clean_tags(t: &Tags, errors: &mut Vec<FieldError>) -> Tags {
+    Tags {
+        class: opt_text(&t.class, MAX_TAG, "class", "Class", errors),
+        location: opt_text(&t.location, MAX_TAG, "location", "Location", errors),
+        fund: opt_text(&t.fund, MAX_TAG, "fund", "Fund", errors),
+    }
+}
+
 /// Validate and clean a submission's fields and receipt list against `today` (a day
 /// number). A submission needs a date when it has expense fields, and at least one
 /// receipt when it has none.
@@ -141,17 +150,7 @@ pub fn validate_expense(
         "Paid with",
         &mut errors,
     );
-    let tags = Tags {
-        class: opt_text(&fields.tags.class, MAX_TAG, "class", "Class", &mut errors),
-        location: opt_text(
-            &fields.tags.location,
-            MAX_TAG,
-            "location",
-            "Location",
-            &mut errors,
-        ),
-        fund: opt_text(&fields.tags.fund, MAX_TAG, "fund", "Fund", &mut errors),
-    };
+    let tags = clean_tags(&fields.tags, &mut errors);
     let amount = match fields.amount.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(a) => match parse_amount(a) {

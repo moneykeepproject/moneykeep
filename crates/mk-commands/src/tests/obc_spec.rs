@@ -1,4 +1,4 @@
-//! investments-options-bonds-crypto.md acceptance tests OP1–OP7, BD1–BD4, CR1–CR5 and
+//! investments-options-bonds-crypto.md acceptance tests OP1–OP7, BD1–BD4, CR1–CR5, CR8 and
 //! TX1, plus the rules around them (symbols, short positions, wash sales, holdings
 //! and the opening balance wizard).
 
@@ -1291,6 +1291,69 @@ fn cr7_investment_income_rewards_and_interest() {
         json!({"from": "2024-01-01", "to": "2024-12-31"}),
     );
     assert!(t["investment_income"].is_null());
+}
+
+/// CR8 (revision 3). CR5's fee of 6.00 in coin shows in the Fees row for its month
+/// (and the total); a transfer's network fee in coin does too; the Tax summary's
+/// investment income section has the Fees row.
+#[test]
+fn cr8_coin_fees_in_investment_income() {
+    let mut b = book();
+    coins(&mut b);
+    ex(
+        &mut b,
+        "inv.buy",
+        json!({"security": "BTC", "date": "2026-01-10", "quantity": "0.1", "amount": "4000.00"}),
+    );
+    ex(
+        &mut b,
+        "inv.crypto_fee",
+        json!({"security": "BTC", "date": "2026-02-10", "quantity": "0.0001", "value": "6.00"}),
+    );
+    let r = b.run(
+        "report.investment_income",
+        json!({"from": "2026-01-01", "to": "2026-03-31", "interval": "month"}),
+    );
+    let fees = r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == "fees")
+        .unwrap()
+        .clone();
+    assert_eq!(fees["label"], "Fees");
+    assert_eq!(fees["amounts"], json!(["0.00", "6.00", "0.00"]), "{r}");
+    assert_eq!(fees["total"], "6.00");
+    // The fee's disposal gain (6.00 − 4.00 basis = 2.00) is a short-term gain.
+    assert_eq!(income_row(&r, "realized_short").as_deref(), Some("2.00"));
+    assert_eq!(income_row(&r, "total").as_deref(), Some("-4.00"));
+    // A transfer's network fee in coin.
+    ex(
+        &mut b,
+        "inv.transfer_lots",
+        json!({"security": "BTC", "date": "2026-03-05", "quantity": "0.01",
+               "fee_quantity": "0.0001", "fee_value": "7.00", "to_account": "Assets:Exchange2"}),
+    );
+    let r = b.run(
+        "report.investment_income",
+        json!({"from": "2026-01-01", "to": "2026-03-31", "interval": "month"}),
+    );
+    let fees = r["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == "fees")
+        .unwrap()
+        .clone();
+    assert_eq!(fees["amounts"], json!(["0.00", "6.00", "7.00"]), "{r}");
+    let t = b.run(
+        "report.tax_summary",
+        json!({"from": "2026-01-01", "to": "2026-12-31"}),
+    );
+    let rows = t["investment_income"]["rows"].as_array().unwrap();
+    let f = rows.iter().find(|x| x["key"] == "fees").unwrap();
+    assert_eq!(f["label"], "Fees");
+    assert_eq!(f["amount"], "13.00");
 }
 
 /// Revision 2: municipal and Treasury bond interest (and accrued interest paid, as a

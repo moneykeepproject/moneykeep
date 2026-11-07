@@ -1218,6 +1218,7 @@ fn apply_collect(
             round_trip: f.round_trip,
             reimbursable: f.reimbursable,
             saved_trip_id: f.saved_trip_id.clone(),
+            tags: f.tags.clone(),
         };
         let r = crate::mileage::create_from_phone(ctx, &p, today)?;
         if !r.already_taken {

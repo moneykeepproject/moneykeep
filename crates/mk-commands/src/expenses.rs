@@ -1527,6 +1527,41 @@ pub(crate) struct PhoneExpense {
 /// An expense from the phone (mobile-capture.md "Collect"): names are resolved
 /// against the book; a category, paid-with choice, tag or amount the book cannot use
 /// is left empty with a note, so the expense stays a draft for review.
+/// Tags typed on the phone (an expense's, or a trip's: mileage.md revision 2), by
+/// name; one the book does not know (or whose module is off) is dropped with a note.
+pub(crate) fn phone_tags(
+    ctx: &Ctx<'_>,
+    t: &mk_capture_api::Tags,
+    notes: &mut Vec<String>,
+) -> mk_core::SplitTags {
+    let one = |dim: &str, v: &Option<String>, notes: &mut Vec<String>| {
+        let v = v
+            .as_deref()
+            .map(|t| mk_core::text::clean(t, 100).text)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())?;
+        let r = match dim {
+            "class" => crate::dimensions::resolve_tags(ctx, Some(&v), None, None).map(|t| t.class),
+            "location" => {
+                crate::dimensions::resolve_tags(ctx, None, Some(&v), None).map(|t| t.location)
+            }
+            _ => crate::dimensions::resolve_tags(ctx, None, None, Some(&v)).map(|t| t.fund),
+        };
+        match r {
+            Ok(id) => id,
+            Err(_) => {
+                notes.push(format!("{} from phone not found: {v}", capitalised(dim)));
+                None
+            }
+        }
+    };
+    mk_core::SplitTags {
+        class: one("class", &t.class, notes),
+        location: one("location", &t.location, notes),
+        fund: one("fund", &t.fund, notes),
+    }
+}
+
 pub(crate) fn create_from_phone(
     ctx: &Ctx<'_>,
     f: &mk_capture_api::ExpenseFields,
@@ -1588,28 +1623,7 @@ pub(crate) fn create_from_phone(
             .as_str()
             .and_then(|v| paid_with_ref(ctx, v).ok()),
     };
-    let one_tag = |dim: &str, v: &Option<String>, notes: &mut Vec<String>| {
-        let v = text(v, 100)?;
-        let r = match dim {
-            "class" => crate::dimensions::resolve_tags(ctx, Some(&v), None, None).map(|t| t.class),
-            "location" => {
-                crate::dimensions::resolve_tags(ctx, None, Some(&v), None).map(|t| t.location)
-            }
-            _ => crate::dimensions::resolve_tags(ctx, None, None, Some(&v)).map(|t| t.fund),
-        };
-        match r {
-            Ok(id) => id,
-            Err(_) => {
-                notes.push(format!("{} from phone not found: {v}", capitalised(dim)));
-                None
-            }
-        }
-    };
-    let tags = mk_core::SplitTags {
-        class: one_tag("class", &f.tags.class, &mut notes),
-        location: one_tag("location", &f.tags.location, &mut notes),
-        fund: one_tag("fund", &f.tags.fund, &mut notes),
-    };
+    let tags = phone_tags(ctx, &f.tags, &mut notes);
     let mut e = ExpenseDoc {
         id: new_id(),
         date,

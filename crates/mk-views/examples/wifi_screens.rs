@@ -1,6 +1,9 @@
 //! Renders Wi-Fi capture's setup dialog (mobile-capture.md revision 10, test 76) at
 //! steps 1 (Address), 5 (Certificate on the phone) and 6 (Pair), light and dark,
-//! into `desktop10-*.png` for review. Run under a display (or Xvfb) with
+//! into `desktop10-*.png` for review; app-desktop.md revision 39: Settings → Phone
+//! capture with its one Pair a phone… button (`desktop39-settings-*`) and, with
+//! Cloudflare capture set up too, the "How will this phone send expenses?" choice
+//! (`desktop39-choice-*`). Run under a display (or Xvfb) with
 //! `SLINT_BACKEND=winit-software cargo run -p mk-views --example wifi_screens -- <dir>`.
 //! The capture server and the computer are the scripted fakes of
 //! `mk_commands::capture_setup::testing`: no network, nothing installed.
@@ -18,7 +21,7 @@ use std::sync::Arc;
 
 use mk_commands::Session;
 use mk_commands::capture_setup::LocalAddress;
-use mk_commands::capture_setup::testing::{FakeCloudflare, FakeHost};
+use mk_commands::capture_setup::testing::{FakeCloudflare, FakeHost, TEST_TOKEN};
 use mk_commands::connect::{Connector, MemorySecrets};
 use mk_ui::ctl::{App, Ev};
 use mk_ui::{Backend, UiError, UserConfig};
@@ -93,6 +96,15 @@ fn app(dir: &std::path::Path, theme: mk_ui::Theme, shot: &str) -> App {
         )
         .unwrap();
     }
+    if shot == "choice" {
+        s.invoke("capture.setup_check_token", json!({"token": TEST_TOKEN}))
+            .unwrap();
+        s.invoke(
+            "capture.setup_apply",
+            json!({"emails": ["owner@example.com"]}),
+        )
+        .unwrap();
+    }
     let cfg = UserConfig {
         theme,
         date_format: "MM-DD-YYYY".into(),
@@ -119,7 +131,7 @@ fn main() {
     let dir = tempfile::tempdir().unwrap();
     let mut jobs = Vec::new();
     for theme in [mk_ui::Theme::Light, mk_ui::Theme::Dark] {
-        for shot in ["address", "certificate", "pair"] {
+        for shot in ["address", "certificate", "pair", "settings", "choice"] {
             jobs.push((theme, shot));
         }
     }
@@ -152,11 +164,11 @@ fn main() {
                 t += 0.1;
                 if let Some(v) = cur.borrow().as_ref() {
                     v.tick(t);
-                    if (0.25..0.35).contains(&t) {
+                    if (0.25..0.35).contains(&t) && shot != "settings" {
                         let label = match shot {
                             "address" => "Set up Wi-Fi capture…",
                             "certificate" => "Certificate QR code…",
-                            _ => "Pair a phone over Wi-Fi…",
+                            _ => "Pair a phone…",
                         };
                         v.with_app(|a| {
                             a.act(&format!("settings:Phone capture/{label}"), Ev::Click, "")
@@ -170,7 +182,14 @@ fn main() {
                         let step = match shot {
                             "address" => "step1-address",
                             "certificate" => "step5-certificate",
+                            "settings" => "settings",
+                            "choice" => "choice",
                             _ => "step6-pair",
+                        };
+                        let prefix = if matches!(shot, "settings" | "choice") {
+                            "desktop39"
+                        } else {
+                            "desktop10"
                         };
                         let word = if theme == mk_ui::Theme::Dark {
                             "dark"
@@ -179,7 +198,7 @@ fn main() {
                         };
                         match v.window().window().take_snapshot() {
                             Ok(buf) => {
-                                let p = out.join(format!("desktop10-{step}-{word}.png"));
+                                let p = out.join(format!("{prefix}-{step}-{word}.png"));
                                 save_png(&p, &buf);
                                 println!("{}", p.display());
                             }

@@ -201,6 +201,10 @@ struct TripForm {
     to_place: String,
     purpose: String,
     reimbursable: bool,
+    /// Tags (mileage.md revision 2), as the Expense form's.
+    class: String,
+    location: String,
+    fund: String,
 }
 
 /// What a keypad sheet fills in.
@@ -2384,6 +2388,17 @@ impl<P: Platform> CaptureApp<P> {
                 ui.multiline("Purpose", &mut t.purpose);
             });
             t.purpose = t.purpose.chars().take(api::MAX_TRIP_PURPOSE).collect();
+            // mileage.md revision 2: the tags below Purpose, each only when the
+            // book has entries for it (as the Expense form).
+            for (label, value, choices) in [
+                ("Class", &mut t.class, &lists.tags.class),
+                ("Location", &mut t.location, &lists.tags.location),
+                ("Fund", &mut t.fund, &lists.tags.fund),
+            ] {
+                if !choices.is_empty() {
+                    pick(ui, label, value, choices);
+                }
+            }
             if lists.reimbursable_enabled && !personal {
                 ui.switch(&mut t.reimbursable, "Reimbursable");
             }
@@ -2860,6 +2875,9 @@ fn trip_form_from(t: &TripFields) -> TripForm {
         to_place: t.to_place.clone(),
         purpose: t.purpose.clone(),
         reimbursable: t.reimbursable,
+        class: t.tags.class.clone().unwrap_or_default(),
+        location: t.tags.location.clone().unwrap_or_default(),
+        fund: t.tags.fund.clone().unwrap_or_default(),
     }
 }
 
@@ -2895,6 +2913,11 @@ fn trip_fields_of(f: &Form, t: &TripForm, reimbursable_on: bool) -> TripFields {
         round_trip: t.round_trip && !t.odometer,
         reimbursable: t.reimbursable && reimbursable_on && t.purpose_kind != "personal",
         saved_trip_id: opt(&t.saved_trip_id),
+        tags: Tags {
+            class: opt(&t.class),
+            location: opt(&t.location),
+            fund: opt(&t.fund),
+        },
     }
 }
 
@@ -4826,6 +4849,96 @@ mod tests {
                     .contains("Enter the miles.")
             );
         });
+    }
+
+    /// mileage.md revision 2 (phone part): the Mileage form shows the tags the book
+    /// has entries for (as the Expense form), below Purpose; the trip sent carries
+    /// the chosen ones; a book without tag entries shows none.
+    #[test]
+    fn mileage_r2_tags_below_purpose_and_sent_with_the_trip() {
+        let lists = MILEAGE_LISTS.replacen(
+            r#"{"base_currency": "USD","#,
+            r#"{"base_currency": "USD", "tags": {"class": ["Roof repair", "Youth"],
+                "fund": ["General", "Building"]},"#,
+            1,
+        );
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("lists".to_owned(), lists),
+            ]),
+            ..Fake::default()
+        });
+        app.tick();
+        app.toggle_page();
+        let mut h = Phone::new(app, 390.0, 1600.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Class (optional)").is_some());
+        assert!(h.query_by_label("Fund (optional)").is_some());
+        assert!(
+            h.query_by_label("Location (optional)").is_none(),
+            "no locations in the book"
+        );
+        let y = |h: &Phone, l: &str| {
+            h.query_all_by_label(l)
+                .map(|n| n.rect().min.y)
+                .reduce(f32::min)
+                .unwrap()
+        };
+        assert!(y(&h, "Purpose") < y(&h, "Class (optional)"));
+        assert!(y(&h, "Class (optional)") < y(&h, "Fund (optional)"));
+        assert!(y(&h, "Fund (optional)") < y(&h, "Reimbursable"));
+        h.view().act("Class (optional)", 5, "1");
+        h.view().act("Fund (optional)", 5, "2");
+        h.run_steps(2);
+        let t = trip_of(&h);
+        assert_eq!(
+            (t.class.as_str(), t.fund.as_str()),
+            ("Roof repair", "Building")
+        );
+        h.view().with_app(|a| {
+            let f = a.form.as_mut().unwrap();
+            let t = f.trip.as_mut().unwrap();
+            t.vehicle_id = "veh-1".into();
+            t.miles = "12.4".into();
+            t.to_place = "Church".into();
+            t.purpose = "Roof inspection".into();
+        });
+        h.run_steps(2);
+        h.get_by_label("Send").click();
+        h.run_steps(3);
+        let req = h.view().with_app(|a| {
+            a.p.sent
+                .iter()
+                .rev()
+                .find(|(_, r)| r.path == "/api/v1/trips" && r.method == "POST")
+                .map(|(_, r)| r.clone())
+                .unwrap()
+        });
+        let body: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            body["tags"],
+            serde_json::json!({"class": "Roof repair", "fund": "Building"}),
+            "{body}"
+        );
+        // Opened again from the Outbox, the tags are kept.
+        h.view().with_app(|a| {
+            let f = CaptureApp::<Fake>::form_from_item(&a.outbox.items[0]);
+            let t = f.trip.unwrap();
+            assert_eq!(
+                (t.class.as_str(), t.fund.as_str()),
+                ("Roof repair", "Building")
+            );
+        });
+        // Without tag entries in the book: no tag fields.
+        let mut app = mileage_app(false);
+        app.toggle_page();
+        let mut h = Phone::new(app, 390.0, 1600.0);
+        h.run_steps(3);
+        for l in ["Class (optional)", "Location (optional)", "Fund (optional)"] {
+            assert!(h.query_by_label(l).is_none(), "{l}");
+        }
     }
 
     #[test]

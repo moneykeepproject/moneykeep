@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DATE_WINDOW_DAYS, FieldError, MAX_LIST_ITEMS, clean_text, parse_date};
+use crate::{DATE_WINDOW_DAYS, FieldError, MAX_LIST_ITEMS, Tags, clean_text, parse_date};
 
 /// The purpose kinds a trip can have, in the order pickers show them.
 pub const TRIP_KINDS: [&str; 5] = ["business", "medical", "moving", "charity", "personal"];
@@ -61,6 +61,9 @@ pub struct TripFields {
     pub reimbursable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_trip_id: Option<String>,
+    /// Class, location and fund names (mileage.md revision 2), as an expense's.
+    #[serde(default, skip_serializing_if = "Tags::is_empty")]
+    pub tags: Tags,
 }
 
 impl TripFields {
@@ -368,6 +371,7 @@ pub fn validate_trip(f: &TripFields, today: i64) -> Result<TripFields, Vec<Field
             .filter(|s| !s.is_empty()),
         None => None,
     };
+    let tags = crate::validate::clean_tags(&f.tags, &mut errors);
     let mut round_trip = f.round_trip;
     let (mut odometer_start, mut odometer_end) = (None, None);
     let mut miles = String::new();
@@ -435,6 +439,7 @@ pub fn validate_trip(f: &TripFields, today: i64) -> Result<TripFields, Vec<Field
             round_trip,
             reimbursable: f.reimbursable && !personal,
             saved_trip_id,
+            tags,
         })
     } else {
         Err(errors)

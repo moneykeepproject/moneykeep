@@ -75,6 +75,9 @@ pub(crate) struct CaptureState {
     lists_hash: Option<String>,
     /// Revoke confirmation: (device id, name).
     confirm_revoke: Option<(String, String)>,
+    /// Pair a phone… with both Wi-Fi and Cloudflare set up: "How will this phone
+    /// send expenses?" is open (app-desktop revision 39).
+    pair_choice: bool,
     /// The setup dialog (revision 29).
     pub(crate) setup: super::capture_setup::SetupDialog,
     /// The last `capture.status` answer (the light).
@@ -907,8 +910,47 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
     update_dialog(app, ui);
+    pair_choice_dialog(app, ui);
     pair_dialog(app, ui);
     revoke_dialog(app, ui);
+}
+
+/// The way a phone pairs, offered when both setups exist (app-desktop revision 39).
+pub(crate) const PAIR_CHOICE_TITLE: &str = "How will this phone send expenses?";
+pub(crate) const PAIR_WIFI: &str = "Wi-Fi at home (recommended)";
+pub(crate) const PAIR_WIFI_HELP: &str = "Sends when the phone is on the same network as this computer. Faster, and works without the internet.";
+pub(crate) const PAIR_CLOUDFLARE: &str = "From anywhere (Cloudflare)";
+pub(crate) const PAIR_CLOUDFLARE_HELP: &str = "Sends from any network through your Cloudflare address. Use this if the phone is often away from home.";
+pub(crate) const PAIR_CHOICE_NOTE: &str =
+    "A phone pairs with one of them. You can pair it again later to switch.";
+
+/// "How will this phone send expenses?": each choice opens its setup's QR flow.
+fn pair_choice_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.capture.pair_choice {
+        return;
+    }
+    let mut close = ui.dialog_closed("capture-pair-choice") || ui.key("escape");
+    let (mut wifi, mut cloudflare) = (false, false);
+    ui.dialog("capture-pair-choice", PAIR_CHOICE_TITLE, 480, |ui| {
+        wifi = ui.primary(PAIR_WIFI).clicked();
+        ui.secondary(PAIR_WIFI_HELP);
+        cloudflare = ui.button(PAIR_CLOUDFLARE).clicked();
+        ui.secondary(PAIR_CLOUDFLARE_HELP);
+        ui.separator();
+        ui.label(PAIR_CHOICE_NOTE);
+        ui.actions(|ui| {
+            close |= ui.button("Cancel").clicked();
+        });
+    });
+    if wifi {
+        app.capture.pair_choice = false;
+        super::capture_wifi::open_pairing(app);
+    } else if cloudflare {
+        app.capture.pair_choice = false;
+        super::capture_setup::open_pairing(app);
+    } else if close {
+        app.capture.pair_choice = false;
+    }
 }
 
 /// "Can't scan?" and the pairing code to type (app-desktop revision 38).
@@ -921,14 +963,19 @@ pub(crate) fn cant_scan(ui: &mut Ui, code: &str) {
     ui.big_heading(spaced(code));
 }
 
-/// Pair a phone…: the Wi-Fi QR flow when Wi-Fi capture is set up, else the
-/// Cloudflare setup's QR step; a server set up by hand gets the same QR code and typed
-/// code in a small dialog.
+/// Pair a phone…: with both Wi-Fi capture and Cloudflare capture set up, first the
+/// question "How will this phone send expenses?" (app-desktop revision 39); else the
+/// Wi-Fi QR flow when Wi-Fi capture is set up, or the Cloudflare setup's QR step; a
+/// server set up by hand gets the same QR code and typed code in a small dialog.
 pub(crate) fn pair_a_phone(app: &mut App) {
     let s = settings_json(app);
-    if s.at("wifi").at("installed").as_bool() == Some(true) {
+    let wifi = s.at("wifi").at("installed").as_bool() == Some(true);
+    let cloudflare = s.at("setup").at("complete").as_bool() == Some(true);
+    if wifi && cloudflare {
+        app.capture.pair_choice = true;
+    } else if wifi {
         super::capture_wifi::open_pairing(app);
-    } else if s.at("setup").at("complete").as_bool() == Some(true) {
+    } else if cloudflare {
         super::capture_setup::open_pairing(app);
     } else {
         start(app, "capture.pair_code", json!({}), Kind::Pair);

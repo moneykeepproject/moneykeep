@@ -876,9 +876,7 @@ pub(crate) fn settings_card(app: &mut App, ui: &mut Ui) {
                     open(app, None);
                 }
             } else {
-                if ui.primary("Pair a phone over Wi-Fi…").clicked() {
-                    open_pairing(app);
-                }
+                // app-desktop revision 39: pairing is Paired phones' Pair a phone… only.
                 if ui.button("Certificate QR code…").clicked() {
                     open(app, Some(4));
                 }

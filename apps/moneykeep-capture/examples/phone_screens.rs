@@ -33,17 +33,32 @@ struct Review {
     wifi: bool,
     next: u64,
     answers: Vec<(u64, Response)>,
+    /// Revision 14: online, but every API call gets Cloudflare's 530 error page
+    /// (the computer is off); the clock is then Nov 8, 2026, 1:40 PM.
+    unreachable: bool,
 }
+
+/// Nov 8, 2026, 1:05 PM (UTC, the review's time zone): the lists' last load.
+const LISTS_AT: i64 = 1_794_143_100_000;
 
 impl Platform for Review {
     fn now_ms(&self) -> i64 {
-        1_793_000_000_000
+        if self.unreachable {
+            LISTS_AT + 35 * 60_000
+        } else {
+            1_793_000_000_000
+        }
     }
     fn today(&self) -> String {
-        "2026-11-02".into()
+        if self.unreachable {
+            "2026-11-08"
+        } else {
+            "2026-11-02"
+        }
+        .into()
     }
     fn online(&self) -> bool {
-        false
+        self.unreachable
     }
     fn default_device_name(&self) -> String {
         "Review phone".into()
@@ -53,6 +68,17 @@ impl Platform for Review {
     }
     fn send(&mut self, req: Request) -> u64 {
         self.next += 1;
+        if self.unreachable {
+            self.answers.push((
+                self.next,
+                Response {
+                    status: 530,
+                    body: b"<!DOCTYPE html><title>Cloudflare Tunnel error</title>Error 1033"
+                        .to_vec(),
+                },
+            ));
+            return self.next;
+        }
         if self.wifi && req.path == "/api/v1/pair-info" {
             self.answers.push((
                 self.next,
@@ -107,6 +133,7 @@ fn app() -> CaptureApp<Review> {
         wifi: false,
         next: 0,
         answers: Vec::new(),
+        unreachable: false,
     });
     a.tick();
     a
@@ -151,6 +178,7 @@ fn mileage_app(tags: bool) -> CaptureApp<Review> {
         wifi: false,
         next: 0,
         answers: Vec::new(),
+        unreachable: false,
     });
     a.tick();
     a
@@ -164,6 +192,7 @@ fn unpaired() -> CaptureApp<Review> {
         wifi: false,
         next: 0,
         answers: Vec::new(),
+        unreachable: false,
     });
     a.tick();
     a
@@ -177,6 +206,32 @@ fn wifi_pair() -> CaptureApp<Review> {
         wifi: true,
         next: 0,
         answers: Vec::new(),
+        unreachable: false,
+    });
+    a.tick();
+    a.tick();
+    a
+}
+
+/// Revision 14: a paired Cloudflare phone whose computer is off — the lists kept
+/// from the last load and one expense waiting in the Outbox.
+fn unreachable_app() -> CaptureApp<Review> {
+    let lists = r#"{"book_name": "Household", "base_currency": "USD",
+        "categories": ["Expenses:Groceries", "Expenses:Office"],
+        "paid_with": ["Liabilities:Visa", "Personal funds (reimbursable)"],
+        "merchants": ["Corner Grocery", "Office Depot"]}"#;
+    let mut a = CaptureApp::new(Review {
+        store: Mem::default(),
+        loaded: Some(vec![
+            ("token".into(), "review-token".into()),
+            ("way".into(), "cloudflare".into()),
+            ("lists".into(), lists.into()),
+            ("lists_at".into(), LISTS_AT.to_string()),
+        ]),
+        wifi: false,
+        next: 0,
+        answers: Vec::new(),
+        unreachable: true,
     });
     a.tick();
     a.tick();
@@ -331,6 +386,41 @@ fn main() {
         v.act("Fund (optional)", 5, "2");
         v.show().unwrap();
         views.push((v, out.join(format!("phone-mileage-r2-tags-{word}.png"))));
+    }
+    // mobile-capture.md revision 14: the home screen (the Expense tab) and the
+    // Outbox while the computer can't be reached, light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        for shot in ["home", "outbox"] {
+            let v = PhoneView::new(unreachable_app()).unwrap();
+            v.window().set_theme_choice(theme);
+            v.window()
+                .window()
+                .set_size(slint::LogicalSize::new(390.0, 844.0));
+            if shot == "outbox" {
+                v.act("Merchant", 1, "Corner Grocery");
+                v.act("Send", 0, "");
+                v.act("tab:Outbox", 0, "");
+                // The 530 answer to the send arrives.
+                v.with_app(|a| {
+                    a.tick();
+                    a.tick();
+                });
+            }
+            v.show().unwrap();
+            views.push((
+                v,
+                out.join(format!("phone14-unreachable-{shot}-{word}.png")),
+            ));
+        }
+    }
+    // An optional second argument keeps only the shots whose file name starts
+    // with it.
+    if let Some(only) = std::env::args().nth(2) {
+        views.retain(|(_, p)| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&only))
+        });
     }
     slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
         for (v, path) in &views {

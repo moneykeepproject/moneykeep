@@ -1,9 +1,12 @@
-// MoneyKeep capture service worker (mobile-capture.md revisions 3 and 6; W3C
+// MoneyKeep capture service worker (mobile-capture.md revisions 3, 6 and 14; W3C
 // Service Workers). Caches the app shell so the app opens offline and its outbox
 // keeps working; never caches the API: /api/ requests always go to the network.
 // The shell is network-first (revision 6): page loads use the network's answer as
 // it is, a redirect to Cloudflare Access's sign-in included, and fall back to the
-// cached page only when the network fails; other shell files refresh the cache
+// cached page only when the network fails or (revision 14) answers with status 500
+// or higher — Cloudflare's own error page while the computer is off (530 for a
+// tunnel that is down; 502–504, 520–527); a 4xx is shown as it is; other shell
+// files refresh the cache
 // from ok answers. On activation every other cache is deleted, including the
 // caches of the app from before the rename (branding.md step 7).
 const VERSION = "moneykeep-capture-v4";
@@ -58,14 +61,20 @@ self.addEventListener("fetch", (event) => {
 });
 
 // A page load: the network's answer as it is (an opaque redirect too, so the
-// browser follows it to Access's sign-in); the cached page only when the network
-// fails.
+// browser follows it to Access's sign-in, and a 4xx); the cached page when the
+// network fails or answers with status 500 or higher (revision 14), or the
+// network's answer when nothing is cached.
 function page(request) {
-  return fetch(request).catch((err) =>
-    caches
-      .match("/index.html")
-      .then((hit) => hit || caches.match("/"))
-      .then((hit) => {
+  const cachedPage = () => caches.match("/index.html").then((hit) => hit || caches.match("/"));
+  return fetch(request).then(
+    (res) => {
+      if (res.type !== "opaqueredirect" && res.status >= 500) {
+        return cachedPage().then((hit) => hit || res);
+      }
+      return res;
+    },
+    (err) =>
+      cachedPage().then((hit) => {
         if (hit) return hit;
         throw err;
       }),

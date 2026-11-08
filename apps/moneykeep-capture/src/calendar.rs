@@ -121,6 +121,28 @@ pub fn full_name(days: i64) -> String {
     format!("{wd}, {month} {d}, {y}")
 }
 
+/// When the lists were loaded, in local time (`local_ms`: milliseconds since
+/// 1970 shifted to local time): "Nov 8, 1:05 PM"; with the year when it is not
+/// `this_year`: "Dec 30, 2025, 9:00 AM" (mobile-capture.md revision 14).
+pub fn stamp(local_ms: i64, this_year: i64) -> String {
+    let days = local_ms.div_euclid(86_400_000);
+    let mins = local_ms.rem_euclid(86_400_000) / 60_000;
+    let (y, m, d) = civil_from_days(days);
+    let month = MONTHS.get(m as usize - 1).copied().unwrap_or("");
+    let (h, min) = (mins / 60, mins % 60);
+    let half = if h < 12 { "AM" } else { "PM" };
+    let h12 = match h % 12 {
+        0 => 12,
+        x => x,
+    };
+    let year = if y == this_year {
+        String::new()
+    } else {
+        format!(", {y}")
+    };
+    format!("{} {d}{year}, {h12}:{min:02} {half}", short(month))
+}
+
 /// "November 2026".
 pub fn month_title((y, m): Month) -> String {
     let month = MONTHS.get(m as usize - 1).copied().unwrap_or("");
@@ -187,5 +209,14 @@ mod tests {
         assert!(!month_in_range((2028, 1), today));
         assert!(month_in_range((2025, 10), today));
         assert!(!month_in_range((2025, 9), today));
+    }
+
+    #[test]
+    fn r14_stamps() {
+        let at = |date: &str, h: i64, m: i64| d(date) * 86_400_000 + (h * 60 + m) * 60_000;
+        assert_eq!(stamp(at("2026-11-08", 13, 5), 2026), "Nov 8, 1:05 PM");
+        assert_eq!(stamp(at("2026-11-08", 0, 0), 2026), "Nov 8, 12:00 AM");
+        assert_eq!(stamp(at("2026-11-08", 12, 30), 2026), "Nov 8, 12:30 PM");
+        assert_eq!(stamp(at("2025-12-30", 9, 0), 2026), "Dec 30, 2025, 9:00 AM");
     }
 }

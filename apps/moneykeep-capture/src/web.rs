@@ -24,6 +24,10 @@ const CAPTURE: &str = "mkCapture";
 const STORE: &str = "kv";
 /// The `localStorage` marker that the phone was paired here before.
 const PAIRED_KEY: &str = "mk-paired";
+/// An API call with no answer by then is aborted and counts as "computer not
+/// reachable" (mobile-capture.md revision 14); a photo upload gets longer.
+const TIMEOUT_MS: i32 = 30_000;
+const UPLOAD_TIMEOUT_MS: i32 = 120_000;
 
 #[derive(Default)]
 struct Shared {
@@ -366,28 +370,56 @@ async fn fetch(req: Request) -> Response {
         let arr = js_sys::Uint8Array::from(b.as_slice());
         init.set_body(&arr);
     }
-    let Ok(request) = web_sys::Request::new_with_str_and_init(&req.path, &init) else {
-        return fail;
+    // Revision 14: a timeout aborts the request (the answer and its body), which
+    // then fails like no answer at all.
+    let abort = web_sys::AbortController::new().ok();
+    if let Some(a) = &abort {
+        init.set_signal(Some(&a.signal()));
+    }
+    let limit = if req.content_type == Some("image/jpeg") {
+        UPLOAD_TIMEOUT_MS
+    } else {
+        TIMEOUT_MS
     };
-    let Ok(resp) = JsFuture::from(window.fetch_with_request(&request)).await else {
-        return fail;
-    };
+    let timer = abort.clone().and_then(|a| {
+        window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&on(move || a.abort()), limit)
+            .ok()
+    });
+    let resp = fetch_answer(&window, &req, &init).await;
+    if let Some(t) = timer {
+        window.clear_timeout_with_handle(t);
+    }
+    resp.unwrap_or(fail)
+}
+
+async fn fetch_answer(
+    window: &web_sys::Window,
+    req: &Request,
+    init: &web_sys::RequestInit,
+) -> Option<Response> {
+    let request = web_sys::Request::new_with_str_and_init(&req.path, init).ok()?;
+    let resp = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .ok()?;
     let resp: web_sys::Response = resp.unchecked_into();
     if resp.type_() == web_sys::ResponseType::Opaqueredirect {
-        return Response {
+        return Some(Response {
             status: 302,
             body: Vec::new(),
-        };
+        });
     }
     let status = resp.status();
     let body = match resp.array_buffer() {
         Ok(p) => match JsFuture::from(p).await {
             Ok(buf) => js_sys::Uint8Array::new(&buf).to_vec(),
+            // Aborted while the body arrived (the timeout): no answer.
+            Err(_) if status == 200 || status == 201 => return None,
             Err(_) => Vec::new(),
         },
         Err(_) => Vec::new(),
     };
-    Response { status, body }
+    Some(Response { status, body })
 }
 
 /// Wait for an element's `load` (or `error`) event.
@@ -621,6 +653,12 @@ impl Platform for WebPlatform {
 
     fn online(&self) -> bool {
         web_sys::window().is_none_or(|w| w.navigator().on_line())
+    }
+
+    fn utc_offset_min(&self, ms: i64) -> i64 {
+        // getTimezoneOffset is UTC minus local, in whole minutes.
+        let d = js_sys::Date::new(&JsValue::from_f64(ms as f64));
+        -(d.get_timezone_offset() as i64)
     }
 
     fn visible(&self) -> bool {

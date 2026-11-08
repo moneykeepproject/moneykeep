@@ -1175,6 +1175,7 @@ mod tests {
             "iPhone or iPad",
             "5. Pair the phone",
             "6. Everyday use",
+            "When your computer is off",
             "7. If the computer's address changes",
             "8. Removing",
             "9. Troubleshooting",
@@ -1207,6 +1208,11 @@ mod tests {
             "Your connection is not private",
             "That PIN is not right",
             "home.arpa",
+            // mobile-capture.md revision 14.
+            "Your computer isn't reachable",
+            "Will send when your computer is on and connected",
+            "Lists from Nov 8, 1:05 PM",
+            "doesn't sleep while plugged in",
         ] {
             assert!(flat.contains(must), "{must}");
         }

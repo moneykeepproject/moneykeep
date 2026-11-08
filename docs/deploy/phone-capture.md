@@ -292,16 +292,34 @@ Wording varies a little between phone makers and Android versions.
   minute while it is open. Web browsers do not let a closed web app send in the
   background reliably, so: **once you are home, open the app** and it sends by
   itself.
-- **The status light** in the phone's top bar: green — connected; yellow "Waiting —
-  not connected to your computer" — items wait and the computer cannot be reached
-  (not on the same Wi-Fi, or the computer is off); red — the phone is offline. The
-  Outbox says "Will send when you are on the same Wi-Fi as your computer".
+- **The status light** in the phone's top bar: green — connected; yellow "Your
+  computer isn't reachable" — the computer cannot be reached (not on the same Wi-Fi,
+  or the computer is off, asleep or offline); red — the phone is offline. While items
+  wait, the Outbox says "Will send when you are on the same Wi-Fi as your computer"
+  (over Cloudflare: "Will send when your computer is on and connected").
 - **On the computer**, MoneyKeep collects what the phones sent every 15 minutes while
   a book is open (and on Collect now), and the capture service keeps everything
   until then, even when MoneyKeep is closed. The computer must be on and awake for
   phones to send.
 - The certificate of the server renews itself automatically before it ends; nothing
   changes on the phone. The certificate authority lasts 10 years.
+
+### When your computer is off
+
+- **The app still opens** on the phone — over the Wi-Fi or over Cloudflare — if it
+  has been opened once before: the phone keeps a copy of the app. Instead of an error
+  page you see the app with the yellow "Your computer isn't reachable".
+- **New entries wait in the Outbox.** You can keep adding expenses and trips; nothing
+  is lost and the phone stays paired. The lists from your book (accounts,
+  categories, tags, vehicles, saved trips) are the ones from the last time the phone
+  reached the computer; a small note says when, for example "Lists from Nov 8, 1:05
+  PM".
+- **Open the app again after the computer is back on.** Web browsers do not send in
+  the background reliably, so the Outbox sends when the app is open.
+- **To have it always reachable**, keep the computer on and set Windows so it doesn't
+  sleep while plugged in: in Settings > System > Power & battery (Power & sleep on
+  Windows 10), under the screen and sleep settings, set sleep when plugged in to
+  **Never**. The screen may still turn off.
 
 ## 7. If the computer's address changes
 
@@ -743,7 +761,8 @@ as JPEG.
 ## Everyday use
 
 - Take a photo or enter an expense on the phone; it is saved on the phone first and
-  sent when there is a connection. The Sent list shows "Waiting for your computer"
+  sent when there is a connection. While the computer is off the app still opens and
+  keeps working (see "When your computer is off" in Everyday use above). The Sent list shows "Waiting for your computer"
   until MoneyKeep collects it, then "Collected on <date>".
 - MoneyKeep collects when the book opens and every 15 minutes while it is open
   (**Collect automatically**; **Collect now** at once). Collected items appear in

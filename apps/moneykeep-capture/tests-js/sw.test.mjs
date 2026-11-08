@@ -1,4 +1,4 @@
-// mobile-capture.md AT32 and revision 6 (AT44–AT47): the service worker caches only
+// mobile-capture.md AT32, revision 6 (AT44–AT47) and revision 14 (AT80–AT81): the service worker caches only
 // the app shell, sends /api/ requests to the network, and serves the shell
 // network-first. Runs web/sw.js in a minimal fake of the service worker globals
 // (Node 22 test runner, no packages).
@@ -190,6 +190,44 @@ test("AT47: install uses moneykeep-capture-v4; activate deletes the old caches",
   const sw = load();
   sw.cached.set("moneykeep-capture-v3", new Map([["/", response("old")]]));
   sw.cached.set("mc-capture-v1", new Map([["/old.js", response("old")]]));
+  await install(sw);
+  assert.ok(sw.cached.has("moneykeep-capture-v4"));
+  await activate(sw);
+  assert.deepEqual([...sw.cached.keys()], ["moneykeep-capture-v4"]);
+});
+
+// Revision 14: Cloudflare answers for the computer while it is off.
+const CF_1033 = "<!DOCTYPE html><html><head><title>Cloudflare Tunnel error</title></head><body>Error 1033</body></html>";
+
+test("AT80: a page load answered with 5xx uses the cached shell; 4xx and redirects pass through", async () => {
+  let answer = response(CF_1033, { status: 530 });
+  const sw = load(() => answer);
+  await install(sw);
+  const r530 = await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" });
+  assert.equal(r530.body, "cached /index.html", "530: the cached app, not Cloudflare's page");
+  for (const status of [500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527]) {
+    answer = response(`error ${status}`, { status });
+    const r = await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" });
+    assert.equal(r.body, "cached /index.html", `${status}`);
+  }
+  // A 404 is shown as it is.
+  answer = response("not found", { status: 404 });
+  assert.equal(await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" }), answer);
+  // Access's redirect to its sign-in is still passed through.
+  answer = response(null, { status: 0, type: "opaqueredirect" });
+  assert.equal(await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" }), answer);
+  // A 200 is the network's page.
+  answer = response("network page");
+  assert.equal((await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" })).body, "network page");
+  // Nothing cached: the 530 answer is shown.
+  sw.cached.clear();
+  answer = response(CF_1033, { status: 530 });
+  assert.equal(await fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" }), answer);
+});
+
+test("AT81: install uses moneykeep-capture-v4; activation deletes -v3", async () => {
+  const sw = load();
+  sw.cached.set("moneykeep-capture-v3", new Map([["/", response("old")]]));
   await install(sw);
   assert.ok(sw.cached.has("moneykeep-capture-v4"));
   await activate(sw);

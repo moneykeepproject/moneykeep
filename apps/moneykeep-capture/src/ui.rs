@@ -101,6 +101,11 @@ pub trait Platform {
     fn visible(&self) -> bool {
         true
     }
+    /// Minutes to add to UTC for local time at `ms` (`-Date.getTimezoneOffset()`),
+    /// for the "Lists from …" note (revision 14).
+    fn utc_offset_min(&self, _ms: i64) -> i64 {
+        0
+    }
 }
 
 /// What the browser says about installing the app.
@@ -119,6 +124,8 @@ const TOKEN_KEY: &str = "token";
 const DISCONNECTED_KEY: &str = "disconnected";
 const HINT_KEY: &str = "install_hint_dismissed";
 const LISTS_KEY: &str = "lists";
+/// When the lists were last loaded from the computer (Unix ms, revision 14).
+const LISTS_AT_KEY: &str = "lists_at";
 /// The phone's way in, remembered at pairing (`wifi` or `cloudflare`, revision 10).
 const WAY_KEY: &str = "way";
 /// The Expense tab's page last shown: `mileage` or `expense` (revision 11).
@@ -241,6 +248,8 @@ pub struct CaptureApp<P: Platform> {
     token: Option<String>,
     pub outbox: Outbox,
     lists: Lists,
+    /// When `lists` were loaded from the computer (kept in IndexedDB with them).
+    lists_at: Option<i64>,
     server: ExpenseList,
     /// This phone's trips on the server (revision 11).
     trips: TripList,
@@ -291,7 +300,8 @@ pub struct CaptureApp<P: Platform> {
     wifi: bool,
     /// A code from the QR code waits for `pair-info` before pairing.
     auto_pair: bool,
-    /// The last request did not reach the server.
+    /// The last request did not reach the computer (revision 14: no answer, a
+    /// timeout, or a 5xx that is not the capture server's own error).
     unreachable: bool,
     was_visible: bool,
 }
@@ -355,6 +365,15 @@ pub fn access_refused(r: &Response) -> Option<String> {
     }
 }
 
+/// The computer can't be reached (mobile-capture.md revision 14): no answer or a
+/// timeout (status 0), or status 500 or higher that is not the capture server's
+/// own JSON error — Cloudflare's error page while the computer is off (530 for a
+/// tunnel that is down; 502–504, 520–527). The capture server's own 5xx errors
+/// (its 507 "Storage full") mean the computer answered, so they keep their message.
+pub fn not_reachable(r: &Response) -> bool {
+    r.status == 0 || (r.status >= 500 && serde_json::from_slice::<api::ApiError>(&r.body).is_err())
+}
+
 /// How an answer to an outbox request is treated. Only `not_paired` ends the
 /// pairing; everything else keeps the token.
 pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
@@ -366,11 +385,14 @@ pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
     if let Some(message) = access_refused(r) {
         return Err(Outcome::Retry { message });
     }
+    if not_reachable(r) {
+        // Revision 14: kept in the Outbox, the pairing kept.
+        return Err(Outcome::Retry {
+            message: msg::NOT_REACHABLE.into(),
+        });
+    }
     match r.status {
         200 | 201 => Ok(r.body.clone()),
-        0 => Err(Outcome::Retry {
-            message: "No connection — will send when online".into(),
-        }),
         401 if error_code(r) == "not_paired" => Err(Outcome::Unpaired),
         401 => Err(Outcome::Retry {
             message: msg::ACCESS_REFUSED.into(),
@@ -404,6 +426,7 @@ impl<P: Platform> CaptureApp<P> {
             token: None,
             outbox: Outbox::default(),
             lists: Lists::default(),
+            lists_at: None,
             server: ExpenseList::default(),
             trips: TripList::default(),
             mileage: false,
@@ -489,6 +512,8 @@ impl<P: Platform> CaptureApp<P> {
                         self.token = Some(v.clone());
                     } else if k == LISTS_KEY {
                         self.lists = serde_json::from_str(v).unwrap_or_default();
+                    } else if k == LISTS_AT_KEY {
+                        self.lists_at = v.parse().ok();
                     } else if k == DISCONNECTED_KEY {
                         disconnected = true;
                     } else if k == HINT_KEY {
@@ -654,7 +679,7 @@ impl<P: Platform> CaptureApp<P> {
     fn answer(&mut self, what: Pending, r: Response) {
         let now = self.p.now_ms();
         if what != Pending::PairInfo {
-            self.unreachable = r.status == 0;
+            self.unreachable = not_reachable(&r);
         }
         match what {
             Pending::PairInfo => {
@@ -692,7 +717,7 @@ impl<P: Platform> CaptureApp<P> {
                 } else if let Some(m) = access_refused(&r) {
                     // The server's settings, not the sign-in (revision 8).
                     self.pair_error = Some(m);
-                } else if r.status == 0 {
+                } else if not_reachable(&r) {
                     self.pair_error = Some(if self.wifi {
                         "Can't reach your computer. Is this phone on the same Wi-Fi?".into()
                     } else {
@@ -714,6 +739,8 @@ impl<P: Platform> CaptureApp<P> {
                     if let Ok(l) = serde_json::from_slice::<Lists>(&r.body) {
                         if let Ok(json) = serde_json::to_string(&l) {
                             self.p.storage().put(LISTS_KEY, &json);
+                            self.p.storage().put(LISTS_AT_KEY, &now.to_string());
+                            self.lists_at = Some(now);
                         }
                         self.lists = l;
                     }
@@ -1325,6 +1352,7 @@ impl<P: Platform> CaptureApp<P> {
                 });
             });
         }
+        self.not_reachable_banner(ui);
         match self.screen {
             Screen::Loading => ui.label("Loading…"),
             Screen::Pair => self.pair_screen(ui),
@@ -1450,12 +1478,12 @@ impl<P: Platform> CaptureApp<P> {
 
     /// The status light: offline, waiting to send, or connected.
     fn status(&self) -> (&'static str, &'static str) {
-        let waiting = self.outbox.items.iter().any(|i| i.state == State::Queued);
         if !self.p.online() {
             ("red", "Status: offline")
-        } else if waiting && self.unreachable {
-            // Revision 10: items wait and the computer cannot be reached.
-            ("yellow", msg::WAITING_NOT_CONNECTED)
+        } else if self.not_reachable_shown() {
+            // Revision 14: the computer is off, asleep or offline (revision 10's
+            // "not on the same Wi-Fi" too).
+            ("yellow", msg::NOT_REACHABLE)
         } else if self.signin
             || self.outbox.unpaired
             || self.outbox.items.iter().any(|i| i.state != State::Draft)
@@ -1464,6 +1492,49 @@ impl<P: Platform> CaptureApp<P> {
         } else {
             ("green", "Status: connected")
         }
+    }
+
+    /// The phone is online and paired, and the computer can't be reached.
+    fn not_reachable_shown(&self) -> bool {
+        self.unreachable && self.token.is_some() && self.p.online()
+    }
+
+    /// "Lists from Nov 8, 1:05 PM": the lists kept from the last load are used
+    /// while the computer can't be reached (revision 14).
+    fn lists_note(&self) -> Option<String> {
+        let at = self.lists_at?;
+        let local = |ms: i64| ms.saturating_add(self.p.utc_offset_min(ms).saturating_mul(60_000));
+        let now = local(self.p.now_ms());
+        let (this_year, _, _) = api::civil_from_days(now.div_euclid(86_400_000));
+        Some(format!(
+            "{} {}",
+            msg::LISTS_FROM,
+            calendar::stamp(local(at), this_year)
+        ))
+    }
+
+    /// The yellow status text under the top bar while the computer can't be
+    /// reached; on the forms, with the "Lists from …" note.
+    fn not_reachable_banner(&mut self, ui: &mut Ui) {
+        if !self.not_reachable_shown()
+            || !matches!(
+                self.screen,
+                Screen::Expense | Screen::Edit | Screen::Outbox | Screen::Sent
+            )
+        {
+            return;
+        }
+        let note = matches!(self.screen, Screen::Expense | Screen::Edit)
+            .then(|| self.lists_note())
+            .flatten();
+        ui.banner(Tone::Warning, |ui| {
+            ui.bold();
+            ui.label(msg::NOT_REACHABLE);
+            ui.label(msg::NOT_REACHABLE_DETAIL);
+            if let Some(n) = note {
+                ui.secondary(n);
+            }
+        });
     }
 
     /// The top bar (revision 7): the back arrow on screens other than Home, the
@@ -1794,8 +1865,13 @@ impl<P: Platform> CaptureApp<P> {
     fn outbox_screen(&mut self, ui: &mut Ui) {
         if self.outbox.items.is_empty() {
             ui.secondary("Nothing waiting to send.");
-        } else if self.wifi && self.outbox.items.iter().any(|i| i.state == State::Queued) {
-            ui.secondary(msg::SEND_ON_WIFI);
+        } else if self.outbox.items.iter().any(|i| i.state == State::Queued) {
+            if self.wifi {
+                ui.secondary(msg::SEND_ON_WIFI);
+            } else if self.not_reachable_shown() {
+                // Revision 14: a Cloudflare phone while the computer is off.
+                ui.secondary(msg::SEND_WHEN_ON);
+            }
         }
         let now = self.p.now_ms();
         let online = self.p.online();
@@ -3431,10 +3507,7 @@ mod tests {
             app.tick();
         };
         fail(&mut app);
-        assert_eq!(
-            app.status(),
-            ("yellow", "Waiting — not connected to your computer")
-        );
+        assert_eq!(app.status(), ("yellow", "Your computer isn't reachable"));
         // Coming back to the screen sends again at once.
         app.p.hidden = true;
         app.tick();
@@ -4970,5 +5043,205 @@ mod tests {
             Err(Outcome::Unpaired)
         );
         assert!(classify(&r(201, "{}")).is_ok());
+        // Revision 14: Cloudflare's error pages and a timeout are "not reachable";
+        // the capture server's own 507 keeps its message.
+        for status in [0, 500, 502, 503, 504, 520, 522, 524, 527, 530] {
+            assert_eq!(
+                classify(&r(status, CF_1033)),
+                Err(Outcome::Retry {
+                    message: msg::NOT_REACHABLE.into()
+                }),
+                "{status}"
+            );
+        }
+        let full = r(
+            507,
+            r#"{"error":{"code":"storage_full","message":"Storage full — open MoneyKeep on your computer to collect"}}"#,
+        );
+        assert!(!not_reachable(&full));
+        assert_eq!(
+            classify(&full),
+            Err(Outcome::Retry {
+                message: msg::STORAGE_FULL.into()
+            })
+        );
+        assert!(!not_reachable(&r(404, CF_1033)));
+    }
+
+    /// Cloudflare's page for a tunnel that is down (its status is 530).
+    const CF_1033: &str = "<!DOCTYPE html><html><head><title>Cloudflare Tunnel error | example.com | Cloudflare</title></head><body><h1>Error 1033</h1></body></html>";
+
+    /// Answer every request sent so far that has no answer yet.
+    fn answer_all(app: &mut CaptureApp<Fake>, status: u16, body: &str) {
+        let ids: Vec<u64> = app.pending.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            reply(app, id, status, body);
+        }
+        app.tick();
+    }
+
+    /// mobile-capture.md test 82: an expense saved while every API call answers
+    /// 530 stays in the Outbox with the yellow status, the pairing is kept, and it
+    /// is sent once, with the same `client_id`, when calls succeed again.
+    #[test]
+    fn at82_expense_waits_while_the_computer_is_off() {
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("way".to_owned(), "cloudflare".to_owned()),
+            ]),
+            ..Fake::default()
+        });
+        app.tick();
+        answer_all(&mut app, 530, CF_1033);
+        assert_eq!(app.status(), ("yellow", msg::NOT_REACHABLE));
+        let mut f = app.fresh_form();
+        f.amount = "12.50".into();
+        f.merchant = "Hardware store".into();
+        app.form = Some(f);
+        app.save_form(true);
+        app.tick();
+        let posts = |app: &CaptureApp<Fake>| -> Vec<String> {
+            app.p
+                .sent
+                .iter()
+                .filter(|(_, r)| r.path == "/api/v1/expenses" && r.method == "POST")
+                .map(|(_, r)| {
+                    let b: serde_json::Value =
+                        serde_json::from_slice(r.body.as_deref().unwrap()).unwrap();
+                    b["client_id"].as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(posts(&app).len(), 1);
+        // Every call answers with Cloudflare's error page, several times over.
+        for _ in 0..3 {
+            answer_all(&mut app, 530, CF_1033);
+            app.p.now += 60_000;
+            app.tick();
+        }
+        answer_all(&mut app, 503, "<html>Service unavailable</html>");
+        assert!(app.token.is_some(), "the pairing is kept");
+        assert!(!app.p.store.0.contains_key("disconnected"));
+        assert!(!app.outbox.unpaired && !app.signin);
+        assert_eq!(app.outbox.items.len(), 1, "in the Outbox");
+        assert_eq!(app.outbox.items[0].state, State::Queued);
+        assert_eq!(
+            app.outbox.items[0].last_error.as_deref(),
+            Some(msg::NOT_REACHABLE)
+        );
+        assert_eq!(app.status(), ("yellow", msg::NOT_REACHABLE));
+        let cid = app.outbox.items[0].client_id.clone();
+        // The screens say so.
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::NOT_REACHABLE_DETAIL).is_some());
+        h.view().with_app(|a| a.go_tab(Screen::Outbox));
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::SEND_WHEN_ON).is_some());
+        assert!(
+            h.query_by_label("Will send when you are on the same Wi-Fi as your computer")
+                .is_none()
+        );
+        h.view().with_app(|app| computer_back(app, &cid));
+    }
+
+    /// The computer answers again (test 82): the Outbox sends.
+    fn computer_back(app: &mut CaptureApp<Fake>, cid: &str) {
+        let posts = |app: &CaptureApp<Fake>| -> Vec<String> {
+            app.p
+                .sent
+                .iter()
+                .filter(|(_, r)| r.path == "/api/v1/expenses" && r.method == "POST")
+                .map(|(_, r)| {
+                    let b: serde_json::Value =
+                        serde_json::from_slice(r.body.as_deref().unwrap()).unwrap();
+                    b["client_id"].as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        app.p.now += 60_000;
+        app.tick();
+        for _ in 0..3 {
+            let pend: Vec<(u64, Pending)> = app.pending.clone();
+            for (id, what) in pend {
+                let body = match what {
+                    Pending::Outbox => serde_json::json!({
+                        "id": "0123456789abcdef0123456789abcdef", "client_id": cid,
+                        "status": "waiting", "created_at": 1})
+                    .to_string(),
+                    Pending::Lists => r#"{"base_currency": "USD"}"#.to_owned(),
+                    Pending::Trips => r#"{"waiting": [], "taken": []}"#.to_owned(),
+                    _ => r#"{"waiting": [], "collected": []}"#.to_owned(),
+                };
+                reply(
+                    app,
+                    id,
+                    if what == Pending::Outbox { 201 } else { 200 },
+                    &body,
+                );
+            }
+            app.tick();
+        }
+        assert!(app.outbox.items.is_empty(), "sent");
+        assert_eq!(app.outbox.sent.len(), 1);
+        let ids = posts(app);
+        assert!(
+            ids.len() >= 2 && ids.iter().all(|c| c == cid),
+            "the same client id: {ids:?}"
+        );
+        assert_eq!(app.outbox.sent[0].client_id, cid);
+        assert_eq!(app.status(), ("green", "Status: connected"));
+    }
+
+    /// mobile-capture.md test 83: with the lists cached and the API answering
+    /// 530, the Expense form offers the cached categories and shows "Lists from …".
+    #[test]
+    fn at83_cached_lists_while_the_computer_is_off() {
+        // Nov 8, 2026, 1:05 PM UTC.
+        let at = api::parse_date("2026-11-08").unwrap() * 86_400_000 + (13 * 60 + 5) * 60_000;
+        let lists = r#"{"base_currency": "USD", "categories": ["Office supplies", "Fuel"]}"#;
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            now: at + 3_600_000,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("lists".to_owned(), lists.to_owned()),
+                ("lists_at".to_owned(), at.to_string()),
+            ]),
+            ..Fake::default()
+        });
+        app.tick();
+        answer_all(&mut app, 530, CF_1033);
+        assert!(app.lists.categories.iter().any(|c| c == "Fuel"), "kept");
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Lists from Nov 8, 1:05 PM").is_some());
+        assert!(h.query_by_label(msg::NOT_REACHABLE).is_some());
+        // The category picker offers the cached categories (a choice list, not
+        // the free-text field).
+        let category = h.get_by_label("Category (optional)").aid();
+        assert!(category.starts_with("combo|"), "{category}");
+        // A successful load replaces them and stores when.
+        h.view().with_app(|app| {
+            app.p.now += 60_000;
+            app.tick();
+            let id = lists_request(app);
+            reply(
+                app,
+                id,
+                200,
+                r#"{"base_currency": "USD", "categories": ["Meals"]}"#,
+            );
+            app.tick();
+            assert_eq!(app.p.store.0.get("lists_at"), Some(&app.p.now.to_string()));
+            assert_eq!(app.lists.categories, vec!["Meals".to_owned()]);
+        });
+        // A phone that never loaded the lists: no note, a free-text category.
+        let mut app = paired_app(true);
+        answer_all(&mut app, 530, CF_1033);
+        assert!(app.lists_note().is_none());
+        assert!(app.lists.categories.is_empty());
     }
 }

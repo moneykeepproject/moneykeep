@@ -210,8 +210,16 @@ pub mod msg {
     pub const PIN_NOT_SET: &str =
         "Wi-Fi capture has no Capture PIN yet. Finish Wi-Fi setup in MoneyKeep on your computer.";
     pub const PIN_RULE: &str = "The Capture PIN is 6 to 12 digits.";
-    /// The status text while items wait and the server cannot be reached.
-    pub const WAITING_NOT_CONNECTED: &str = "Waiting — not connected to your computer";
+    /// The status text while the computer can't be reached (mobile-capture.md
+    /// revision 14: no answer, a timeout, or a 5xx such as Cloudflare's error page).
+    pub const NOT_REACHABLE: &str = "Your computer isn't reachable";
+    /// The line under [`NOT_REACHABLE`].
+    pub const NOT_REACHABLE_DETAIL: &str = "It may be off, asleep or offline. You can keep adding expenses and trips — they wait in the Outbox and send by themselves when it's back.";
+    /// The Outbox note for a Cloudflare phone while the computer can't be reached.
+    pub const SEND_WHEN_ON: &str = "Will send when your computer is on and connected";
+    /// The note on the forms while the lists are the ones kept from the last load:
+    /// "Lists from Nov 8, 1:05 PM".
+    pub const LISTS_FROM: &str = "Lists from";
     /// The Outbox note for a phone that uses the Wi-Fi address.
     pub const SEND_ON_WIFI: &str = "Will send when you are on the same Wi-Fi as your computer";
     pub const STORAGE_KEPT: &str = "Storage: kept";

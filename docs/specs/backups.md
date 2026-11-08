@@ -234,3 +234,27 @@ allowed in Windows Security.
         Controlled folder access message with both buttons; under another path the
         plain message.
   BK19. Settings → Backups → Help shows the guide.
+
+## Revision 4 (2026-11-08) — second place and restore copies on Windows (owner report)
+
+Report: with a second place set, MoneyKeep created the book's folder there but no backup
+file appeared (tried twice).
+
+Cause: after copying, the copy is flushed to disk through a handle opened **read-only**
+(`File::open(..)?.sync_all()`). On Windows, flushing (`FlushFileBuffers`) needs write
+access, so it fails; the temporary file is then deleted and the error is only kept in
+the result, not shown. The restore copy (`Open as a copy`) uses the same code and fails
+the same way on Windows. (On Linux the tests passed, so it went unnoticed.)
+
+- Copies made by MoneyKeep (second place, restore) are flushed through a handle opened
+  for writing (or the copy is written through a handle MoneyKeep opened for writing and
+  flushed before closing).
+- A second-place copy that fails for any reason other than "the folder isn't there"
+  (unplugged drive) is shown: status bar "Backed up. The copy to the second place
+  failed: <reason>" and a Home → Attention item with the reason and **Choose…**; the
+  7-day reminder stays for the unreachable case.
+- A guard test fails if `sync_all` is called on a handle from `File::open` anywhere in
+  the workspace.
+- Tests: BK20. A second-place copy and a restore copy succeed on all platforms (the
+  copy is flushed through a writable handle; unit test of the helper). BK21. A failing
+  second-place copy (test hook) shows the status message and the Attention item.

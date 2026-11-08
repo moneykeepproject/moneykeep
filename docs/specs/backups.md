@@ -32,8 +32,8 @@ the user to keep a copy somewhere else, and makes getting a book back easy and s
    since the last backup.
 3. **Daily** while a book stays open: when 24 hours have passed since the last backup and
    something changed.
-4. **Back up now** (Settings → Backups, and the book's **…** menu on the start-screen card
-   for the open book): always, labelled "manual".
+4. **Back up now** (Settings → Backups) and **Back up this book…** (the start-screen
+   card's **…** menu, revision 2): always, labelled "manual".
 - Reasons are recorded: `opened`, `before-update`, `closed`, `daily`, `manual`.
 - A backup never blocks typing: it runs in the background; the status bar shows "Backing
   up…" then "Backed up 2:20 PM" (auto-closing like other status messages). Failures other

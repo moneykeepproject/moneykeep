@@ -56,7 +56,8 @@ the user to keep a copy somewhere else, and makes getting a book back easy and s
 
 ### Where
 
-- **Backup folder** (setting): default `Documents\MoneyKeep Backups` (owner decision).
+- **Backup folder** (setting): default `Documents\MoneyKeep Backups` (owner decision;
+  changed in revision 3 to `<user folder>\MoneyKeep Backups`).
   If it cannot be written, Attention says so with **Choose backup folder…**.
 - **Second place** (optional setting): another folder, typically a USB drive or a cloud
   folder (OneDrive, Dropbox, Google Drive). After each backup in the backup folder, the
@@ -193,3 +194,43 @@ other product's screens, wording or code were consulted.
         `Store::open` for a book.
   BK15. Start screen card … → Back up this book… makes a `manual` backup of a closed
         book; for a protected book it asks for the password first.
+
+## Revision 3 (2026-11-08) — default folder in the user folder; Windows blocking explained (owner report)
+
+Report: on the owner's PC, backups to `Documents\MoneyKeep Backups` failed with "os error
+2". Windows' ransomware protection (Controlled folder access) blocks unknown programs
+from writing to Documents and reports it misleadingly. Backups to
+`C:\Users\<name>\MoneyKeep Backups` worked (owner decision: make that the default).
+
+Sources: Microsoft documentation "Protect important folders with controlled folder
+access" (learn.microsoft.com/defender-endpoint/controlled-folders) — protected folders
+include Documents, Pictures, Videos, Music, Favorites and Desktop; blocked apps can be
+allowed in Windows Security.
+
+- **Default backup folder:** `<user folder>\MoneyKeep Backups` (Windows
+  `C:\Users\<name>\MoneyKeep Backups`; macOS/Linux `~/MoneyKeep Backups`). A folder
+  already chosen by the user is kept. A setting still holding the old default
+  (`Documents\MoneyKeep Backups`) is moved to the new default only if no backup was ever
+  written there successfully; otherwise it is kept.
+- **Choosing a folder tests it:** after **Choose…** (backup folder or second place),
+  MoneyKeep writes and deletes a small test file there. If that fails, the folder is not
+  saved and the message explains why (below).
+- **Explaining a blocked folder:** when creating the folder or the backup file fails
+  with "access denied" or "not found" in a folder inside Documents, Pictures, Videos,
+  Music, Favorites or Desktop (Windows), the failure reads: "Windows blocked MoneyKeep
+  from writing to <folder>. This is usually Windows' ransomware protection (Controlled
+  folder access)." with **Choose another folder…** and **How to allow MoneyKeep** (opens
+  the Help section). Other failures keep their plain-words message with Details.
+- **Help:** `docs/help/backups.md` (supplied by the spec writer) is the user guide; Settings
+  → Backups gains a **Help** button that shows it, as the phone capture Help shows its
+  guide; the failure message's **How to allow MoneyKeep** opens it at "Why not the
+  Documents folder?".
+- Tests:
+  BK16. The default folder is `<home>\MoneyKeep Backups`; a setting with the old default
+        and no backup there moves to the new default; with backups there it is kept.
+  BK17. Choosing a folder that can't be written (test hook) is refused with the message
+        and the setting is unchanged; a writable one is saved and the test file is gone.
+  BK18. A "not found"/"access denied" failure under a Documents path (test hook) shows the
+        Controlled folder access message with both buttons; under another path the
+        plain message.
+  BK19. Settings → Backups → Help shows the guide.

@@ -1257,3 +1257,61 @@ send everything in the phone's Outbox. Afterwards install the new certificate, o
 new address on the phone, install the app again and pair it." The help no longer says the
 pairing is kept. The phone at the old address shows nothing new; the old home-screen icon
 can be removed.
+
+## Revision 14 (2026-11-08) — the app opens and keeps working while the computer is off (owner report)
+
+Report: with the capture PC turned off, opening the phone app through the Cloudflare
+address showed Cloudflare's "Error 1033 — Cloudflare Tunnel error" page instead of the
+app.
+
+Cause: the revision 9 service worker uses the network's answer for a page load "as it
+is", and only falls back to the cached app when the fetch fails. With the PC off, the
+fetch does not fail: Cloudflare answers with its own error page (HTTP status 530 for a
+tunnel that is down; 502, 503, 504 and 520–527 in similar cases), and that page is
+shown.
+
+Sources: W3C Service Workers; Cloudflare documentation on 5xx/1xxx error pages
+(developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/
+and the Cloudflare Tunnel troubleshooting page for error 1033).
+
+### Service worker
+
+- **Page loads:** network first, as before, and a redirect is still passed through (so
+  Cloudflare Access's sign-in still works). New: an answer with status **500 or higher**
+  is treated like a failed fetch — the cached app page is used. (A 4xx answer is still
+  shown as it is.) When nothing is cached, the network's answer is shown.
+- **Other shell files:** unchanged (a non-`ok` answer already falls back to the cache).
+- Cache name `moneykeep-capture-v4` (activation deletes older caches).
+
+### The app while the computer can't be reached
+
+- API calls that get status 500 or higher, a Cloudflare error page (HTML instead of
+  JSON with a 5xx status), or a timeout are "computer not reachable" — the pairing is
+  kept, nothing is lost, and expenses and trips stay in the Outbox (revision 9 retry
+  rules: on open, on `online`, when the app comes back to the screen, every 60 s).
+- Status light yellow with **"Your computer isn't reachable"** and, under it: "It may be
+  off, asleep or offline. You can keep adding expenses and trips — they wait in the
+  Outbox and send by themselves when it's back." For a Cloudflare phone the Outbox line
+  reads "Will send when your computer is on and connected"; for a Wi-Fi phone it stays
+  "Will send when you are on the same Wi-Fi as your computer".
+- Lists that come from the computer (accounts, categories, tags, vehicles, saved trips)
+  are kept from the last successful load (IndexedDB) and used while the computer can't
+  be reached, with a small note "Lists from Nov 8, 1:05 PM". A phone that has never
+  loaded them shows the forms with free-text category, as on first pairing.
+- Help (`docs/deploy/phone-capture.md` and the in-app Help) gains a short section
+  "When your computer is off": the app still opens if it has been opened once before;
+  new entries wait in the Outbox; open the app again after the computer is back on (the
+  browser doesn't send in the background reliably); to have it always reachable, keep
+  the computer on and set Windows so it doesn't sleep while plugged in.
+
+### Acceptance tests
+
+80. A navigation to `/` answered with status 530 (Cloudflare error HTML) uses the cached
+    shell page; a 503 likewise; a 404 is shown as it is; an opaque redirect is still
+    passed through; with no cache, the 530 answer is shown.
+81. Install uses `moneykeep-capture-v4`; activation deletes `-v3`.
+82. An expense saved while every API call answers 530 stays in the Outbox with the
+    yellow "Your computer isn't reachable" status, the pairing is kept, and it is sent
+    (once, same `client_id`) when calls succeed again.
+83. With the lists cached and the API answering 530, the Expense form offers the cached
+    categories and shows the "Lists from …" note.

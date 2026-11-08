@@ -108,6 +108,14 @@ Rule:
 - The owner's keep-launcher (a separate repository) must use the same owner
   (`moneykeepproject`) to find releases; that change is made in keep-launcher, not here.
 
+## 6. Names (owner, 2026-11-08)
+
+- Workspace `authors` = `["MoneyKeep Project contributors"]`; `LICENSE-MIT` copyright line
+  `Copyright (c) 2026 MoneyKeep Project contributors` (and the same wording in `NOTICE`).
+- The publisher shown by Windows (installer `PUBLISHER`, file version info "Company") is
+  **MoneyKeep Project**.
+- `*.bundle` is added to `.gitignore`.
+
 ## Ledger effect
 
 None, except the billed-link migration (no amounts change).

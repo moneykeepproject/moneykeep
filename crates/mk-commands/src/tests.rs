@@ -39,6 +39,7 @@ mod props;
 mod purchases_spec;
 mod reconcile_spec;
 mod register_spec;
+mod release_prep_spec;
 mod reports_spec;
 mod rules_spec;
 mod sales_spec;

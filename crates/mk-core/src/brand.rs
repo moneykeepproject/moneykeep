@@ -4,6 +4,9 @@
 pub const PRODUCT: &str = "MoneyKeep";
 /// The tag line under the name on the start screen and in the README.
 pub const TAGLINE: &str = "Apps for Financial Management";
+/// The project's page (release-prep.md §5): the workspace `repository`, shown in
+/// About.
+pub const PROJECT_PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 /// The book file extension (without the dot).
 pub const BOOK_EXTENSION: &str = "moneykeep";
 /// The definition file extension (without the dot).
@@ -28,6 +31,14 @@ pub fn is_definition_file(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_page() {
+        assert_eq!(
+            PROJECT_PAGE,
+            "https://github.com/moneykeepproject/moneykeep"
+        );
+    }
 
     #[test]
     fn definition_files() {

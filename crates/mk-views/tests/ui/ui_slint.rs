@@ -24,6 +24,12 @@ fn about_shown(h: &Harness) {
         &format!("Version {}", env!("CARGO_PKG_VERSION"))
     ));
     assert!(has(h, "MoneyKeep is licensed under MIT OR Apache-2.0."));
+    // release-prep.md §5: the project's page.
+    assert!(has(
+        h,
+        "Project page: https://github.com/moneykeepproject/moneykeep"
+    ));
+    assert!(has(h, "Open the project page"));
     assert!(has(h, "Third-party licences"));
     assert!(has_contains(h, "Slint: Slint Royalty-free License 2.0"));
     // Slint's own About widget (licence section 2(a)).

@@ -42,29 +42,75 @@ pub fn package_version(v: &str) -> &str {
     v.split_once('+').map_or(v, |(p, _)| p)
 }
 
-/// Which of two build versions is newer: the package versions first; then a version
-/// with build information is newer than one without (servers built before revision
-/// 4 report none, revision 4a); then the commit times. `None` when they cannot be
-/// ordered (unknown format, or the same time with different commits).
+/// Semantic Versioning 2.0.0 precedence of two package versions (no `+` part):
+/// numbers first, then a pre-release (`0.1.0-alpha.1`) is older than its release,
+/// and pre-release identifiers compare one by one (numbers numerically and below
+/// words, words as text; more identifiers are newer). `None` when either is not a
+/// version.
+pub fn compare_package_versions(a: &str, b: &str) -> Option<core::cmp::Ordering> {
+    use core::cmp::Ordering::{Equal, Greater, Less};
+    type Parsed<'a> = (Vec<u64>, Option<Vec<&'a str>>);
+    fn parse(v: &str) -> Option<Parsed<'_>> {
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p.split('.').collect::<Vec<_>>())),
+            None => (v, None),
+        };
+        let nums = core
+            .split('.')
+            .map(|n| n.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if pre.as_ref().is_some_and(|p| p.iter().any(|x| x.is_empty())) {
+            return None;
+        }
+        Some((nums, pre))
+    }
+    let (na, pa) = parse(a)?;
+    let (nb, pb) = parse(b)?;
+    match na.cmp(&nb) {
+        Equal => {}
+        o => return Some(o),
+    }
+    Some(match (pa, pb) {
+        (None, None) => Equal,
+        (None, Some(_)) => Greater,
+        (Some(_), None) => Less,
+        (Some(x), Some(y)) => {
+            for (i, j) in x.iter().zip(y.iter()) {
+                let o = match (i.parse::<u64>(), j.parse::<u64>()) {
+                    (Ok(m), Ok(n)) => m.cmp(&n),
+                    (Ok(_), Err(_)) => Less,
+                    (Err(_), Ok(_)) => Greater,
+                    (Err(_), Err(_)) => i.cmp(j),
+                };
+                if o != Equal {
+                    return Some(o);
+                }
+            }
+            x.len().cmp(&y.len())
+        }
+    })
+}
+
+/// Which of two build versions is newer: the package versions first (semver order,
+/// so `0.1.0-alpha.2` is newer than `0.1.0-alpha.1`); then a version with build
+/// information is newer than one without (servers built before revision 4 report
+/// none, revision 4a); then the commit times. `None` when they cannot be ordered
+/// (unknown format, or the same time with different commits).
 pub fn compare_versions(a: &str, b: &str) -> Option<core::cmp::Ordering> {
-    fn parts(v: &str) -> Option<(Vec<u64>, Option<u64>, Option<&str>)> {
+    fn parts(v: &str) -> Option<(&str, Option<u64>, Option<&str>)> {
         let (pkg, meta) = match v.split_once('+') {
             Some((p, m)) => (p, Some(m)),
             None => (v, None),
         };
-        let nums = pkg
-            .split('.')
-            .map(|n| n.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?;
         let (time, commit) = match meta.and_then(|m| m.split_once('.')) {
             Some((t, c)) => (Some(t.parse::<u64>().ok()?), Some(c)),
             None => (None, None),
         };
-        Some((nums, time, commit))
+        Some((pkg, time, commit))
     }
     let (pa, ta, ca) = parts(a)?;
     let (pb, tb, cb) = parts(b)?;
-    match pa.cmp(&pb) {
+    match compare_package_versions(pa, pb)? {
         core::cmp::Ordering::Equal => {}
         o => return Some(o),
     }
@@ -388,6 +434,37 @@ mod tests {
         );
         assert_eq!(compare_versions("0.0.2", "0.0.1+100.aaa"), Some(Greater));
         assert_eq!(compare_versions("x", "0.0.1"), None);
+        // release-prep.md §3: pre-release versions in semver order.
+        assert_eq!(
+            compare_versions("0.1.0-alpha.1+100.aaa", "0.0.1+200.bbb"),
+            Some(Greater)
+        );
+        assert_eq!(
+            compare_versions("0.1.0-alpha.2+100.aaa", "0.1.0-alpha.1+200.bbb"),
+            Some(Greater)
+        );
+        assert_eq!(
+            compare_versions("0.1.0+100.aaa", "0.1.0-alpha.2+200.bbb"),
+            Some(Greater)
+        );
+        assert_eq!(
+            compare_versions("0.1.0-alpha.1+100.aaa", "0.1.0-alpha.1+200.bbb"),
+            Some(Less)
+        );
+        assert_eq!(
+            compare_versions("0.1.0-alpha.1", "0.1.0-alpha.1"),
+            Some(Equal)
+        );
+        assert_eq!(compare_versions("0.1.0-alpha", "0.1.0-alpha.1"), Some(Less));
+        assert_eq!(
+            compare_versions("0.1.0-alpha.10", "0.1.0-alpha.9"),
+            Some(Greater)
+        );
+        assert_eq!(
+            compare_versions("0.1.0-beta", "0.1.0-alpha.9"),
+            Some(Greater)
+        );
+        assert_eq!(compare_versions("0.1.0-", "0.1.0"), None);
         assert!(BUILD_VERSION.starts_with(env!("CARGO_PKG_VERSION")));
     }
 

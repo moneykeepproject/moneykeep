@@ -23,7 +23,7 @@ pub mod text;
 pub use commodity::CommodityCode;
 pub use date::Date;
 pub use error::{CoreError, CoreResult};
-pub use id::{AccountId, BookId, Id, TransactionId};
+pub use id::{AccountId, BookId, Id, SplitId, TransactionId};
 pub use ledger::{
     Account, AccountSubtype, AccountType, Basis, Reconcile, Split, SplitTags, Transaction,
     TxnStatus,

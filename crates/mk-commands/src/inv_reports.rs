@@ -551,6 +551,111 @@ fn interest_row(
     }
 }
 
+/// One amount of the investment income report: its row, date, the amount shown in
+/// the row, what it adds to the total (fees subtract), and the account it is posted
+/// to (`None` for amounts that come from lots: realized gains and accrued interest).
+struct IncomeEntry {
+    key: &'static str,
+    date: Date,
+    amount: Decimal,
+    to_total: Decimal,
+    source: Option<AccountId>,
+}
+
+/// Every posted amount of the investment income report for the `wanted` brokerages.
+fn income_entries(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    wanted: &[AccountId],
+) -> CommandResult<Vec<IncomeEntry>> {
+    let mut out = Vec::new();
+    let mut put = |key: &'static str, date: Date, amount: Decimal, to_total: Decimal, source| {
+        out.push(IncomeEntry {
+            key,
+            date,
+            amount,
+            to_total,
+            source,
+        });
+    };
+    let metas = all_metas(ctx)?;
+    let bond_tax: HashMap<String, BondTax> = securities(ctx)?
+        .into_iter()
+        .filter_map(|s| s.bond.as_ref().map(|b| (s.id.clone(), b.tax)))
+        .collect();
+    for m in metas.values() {
+        if !m.account.is_some_and(|b| wanted.contains(&b)) {
+            continue;
+        }
+        let Some(t) = ctx.tx.transaction(m.txn)? else {
+            continue;
+        };
+        if t.status != mk_core::TxnStatus::Posted {
+            continue;
+        }
+        let amt = m.amount.unwrap_or_default();
+        let other = m.other_account;
+        let fee_account = m.extra.as_ref().and_then(|e| e.fee_account);
+        match m.action {
+            Action::Dividend | Action::Reinvest => {
+                let key = match m.kind.unwrap_or(DividendKind::Ordinary) {
+                    DividendKind::Ordinary => "dividends_ordinary",
+                    DividendKind::Qualified => "dividends_qualified",
+                    DividendKind::TaxExempt => "dividends_tax_exempt",
+                    DividendKind::CapitalGainLong => "cap_gain_dist_long",
+                    DividendKind::CapitalGainShort => "cap_gain_dist_short",
+                };
+                put(key, t.date, amt, amt, other);
+            }
+            Action::Interest => put("interest", t.date, amt, amt, other),
+            Action::BondInterest => put(interest_row(&bond_tax, m), t.date, amt, amt, other),
+            Action::CryptoReward => put("crypto_rewards", t.date, amt, amt, other),
+            // Accrued interest paid offsets the year's interest; received adds to it.
+            Action::BondBuy | Action::BondSell => {
+                let acc = m.extra.as_ref().and_then(|e| e.accrued).unwrap_or_default();
+                let v = if m.action == Action::BondBuy {
+                    -acc
+                } else {
+                    acc
+                };
+                put(interest_row(&bond_tax, m), t.date, v, v, None);
+            }
+            Action::Fee => put("fees", t.date, amt, -amt, other),
+            // Revision 3: fees paid in coin post Investment Fees at their value (a swap's
+            // cash fee is added to the received coin's basis, so it posts no fee).
+            Action::CryptoFee => put("fees", t.date, amt, -amt, fee_account),
+            Action::TransferLots => {
+                if let Some(fv) = m.extra.as_ref().and_then(|e| e.fee_value) {
+                    put("fees", t.date, fv, -fv, fee_account);
+                }
+            }
+            _ => {}
+        }
+    }
+    for b in wanted {
+        for k in chart
+            .children(*b)
+            .filter(|k| k.subtype == AccountSubtype::Security)
+        {
+            for f in replay(ctx, k.id, None)?
+                .disposals
+                .iter()
+                .filter(|f| realizes(f))
+            {
+                for p in &f.disposal.portions {
+                    let key = if p.long_term {
+                        "realized_long"
+                    } else {
+                        "realized_short"
+                    };
+                    put(key, f.date, p.gain(), p.gain(), None);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
     let (from, to) = resolve(ctx, &a.dates)?;
     let ps = periods(from, to, a.interval)?;
@@ -569,97 +674,9 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
             add(slot, v);
         }
     };
-    let metas = all_metas(ctx)?;
-    let bond_tax: HashMap<String, BondTax> = securities(ctx)?
-        .into_iter()
-        .filter_map(|s| s.bond.as_ref().map(|b| (s.id.clone(), b.tax)))
-        .collect();
-    for m in metas.values() {
-        if !m.account.is_some_and(|b| wanted.contains(&b)) {
-            continue;
-        }
-        let Some(t) = ctx.tx.transaction(m.txn)? else {
-            continue;
-        };
-        if t.status != mk_core::TxnStatus::Posted {
-            continue;
-        }
-        let amt = m.amount.unwrap_or_default();
-        match m.action {
-            Action::Dividend | Action::Reinvest => {
-                let key = match m.kind.unwrap_or(DividendKind::Ordinary) {
-                    DividendKind::Ordinary => "dividends_ordinary",
-                    DividendKind::Qualified => "dividends_qualified",
-                    DividendKind::TaxExempt => "dividends_tax_exempt",
-                    DividendKind::CapitalGainLong => "cap_gain_dist_long",
-                    DividendKind::CapitalGainShort => "cap_gain_dist_short",
-                };
-                put(key, t.date, amt);
-                put("total", t.date, amt);
-            }
-            Action::Interest => {
-                put("interest", t.date, amt);
-                put("total", t.date, amt);
-            }
-            Action::BondInterest => {
-                put(interest_row(&bond_tax, m), t.date, amt);
-                put("total", t.date, amt);
-            }
-            Action::CryptoReward => {
-                put("crypto_rewards", t.date, amt);
-                put("total", t.date, amt);
-            }
-            // Accrued interest paid offsets the year's interest; received adds to it.
-            Action::BondBuy | Action::BondSell => {
-                let acc = m.extra.as_ref().and_then(|e| e.accrued).unwrap_or_default();
-                let v = if m.action == Action::BondBuy {
-                    -acc
-                } else {
-                    acc
-                };
-                put(interest_row(&bond_tax, m), t.date, v);
-                put("total", t.date, v);
-            }
-            Action::Fee => {
-                put("fees", t.date, amt);
-                put("total", t.date, -amt);
-            }
-            // Revision 3: fees paid in coin post Investment Fees at their value (a swap's
-            // cash fee is added to the received coin's basis, so it posts no fee).
-            Action::CryptoFee => {
-                put("fees", t.date, amt);
-                put("total", t.date, -amt);
-            }
-            Action::TransferLots => {
-                if let Some(fv) = m.extra.as_ref().and_then(|e| e.fee_value) {
-                    put("fees", t.date, fv);
-                    put("total", t.date, -fv);
-                }
-            }
-            _ => {}
-        }
-    }
-    for b in &wanted {
-        for k in chart
-            .children(*b)
-            .filter(|k| k.subtype == AccountSubtype::Security)
-        {
-            for f in replay(ctx, k.id, None)?
-                .disposals
-                .iter()
-                .filter(|f| realizes(f))
-            {
-                for p in &f.disposal.portions {
-                    let key = if p.long_term {
-                        "realized_long"
-                    } else {
-                        "realized_short"
-                    };
-                    put(key, f.date, p.gain());
-                    put("total", f.date, p.gain());
-                }
-            }
-        }
+    for e in income_entries(ctx, &chart, &wanted)? {
+        put(e.key, e.date, e.amount);
+        put("total", e.date, e.to_total);
     }
     let rows: Vec<Value> = INCOME_ROWS
         .iter()
@@ -873,34 +890,112 @@ pub(crate) fn export(
     }))
 }
 
+/// The note under the Tax summary's investment income heading (release-prep.md §1).
+pub(crate) const TAX_SECTION_NOTE: &str = "Details of investment income. Amounts already listed under a tax line above are marked and not added again.";
+
+/// The note in place of a separate figure for an amount already in a tax line.
+pub(crate) fn included_above(tax_line: &str) -> String {
+    format!("Included above under {tax_line}")
+}
+
 /// The Tax summary's investment income section (investments-options-bonds-crypto.md
-/// revision 2): crypto rewards and interest by kind, and (revision 3) fees, with the
-/// investment income report's row names, each only when non-zero. `None` when the investments module is
-/// off or every row is zero.
+/// revisions 2 and 3; release-prep.md §1): crypto rewards, interest by kind, realized
+/// gains and fees, with the investment income report's row names, each only when
+/// non-zero. An amount posted to an account with a tax line (one the Tax summary lists
+/// under that line) is shown with `included_in` set to the line and left out of the
+/// section's total; amounts from lots (realized gains, accrued interest) always count.
+/// `None` when the investments module is off or every row is zero.
 pub(crate) fn tax_section(ctx: &Ctx<'_>, from: Date, to: Date) -> CommandResult<Option<Value>> {
     if !crate::investments::is_enabled(ctx)? {
         return Ok(None);
     }
-    let data = investment_income(ctx, crate::parse_args(json!({"from": from, "to": to}))?)?;
+    let chart = Chart::load(ctx)?;
+    let base = crate::investments::base_currency(ctx)?;
+    let wanted = brokerages(&chart, None)?;
     let keys = [
         "crypto_rewards",
         "interest",
         "interest_tax_exempt",
         "interest_treasury",
+        "realized_short",
+        "realized_long",
         "fees",
     ];
-    let rows: Vec<Value> = list(at(&data, "rows"))
-        .into_iter()
-        .filter(|r| keys.contains(&s(at(r, "key")).as_str()))
-        .filter(|r| {
-            s(at(r, "total"))
-                .parse::<Decimal>()
-                .is_ok_and(|v| !v.is_zero())
-        })
-        .map(|r| json!({"key": at(&r, "key"), "label": at(&r, "label"), "amount": at(&r, "total")}))
-        .collect();
+    // The tax line the Tax summary lists an account's activity under, if any.
+    let listed_under = |id: AccountId| -> Option<String> {
+        let a = chart.get(id)?;
+        let t = a.tax_line.as_ref()?;
+        (a.commodity.as_str() == base && !t.to_lowercase().starts_with("sch l")).then(|| t.clone())
+    };
+    // Per row: the amounts by the tax line they are included under (None: counted).
+    // (tax line, amount, what it adds to the total)
+    type Part = (Option<String>, Decimal, Decimal);
+    let mut parts: HashMap<&str, Vec<Part>> = HashMap::new();
+    for e in income_entries(ctx, &chart, &wanted)? {
+        if e.date < from || e.date > to || !keys.contains(&e.key) {
+            continue;
+        }
+        let line = e.source.and_then(listed_under);
+        let v = parts.entry(e.key).or_default();
+        match v.iter_mut().find(|(l, _, _)| *l == line) {
+            Some(slot) => {
+                add(&mut slot.1, e.amount);
+                add(&mut slot.2, e.to_total);
+            }
+            None => v.push((line, e.amount, e.to_total)),
+        }
+    }
+    let mut rows = Vec::new();
+    let mut total = Decimal::ZERO;
+    for (key, label) in INCOME_ROWS.iter().filter(|(k, _)| keys.contains(k)) {
+        let Some(v) = parts.get_mut(key) else {
+            continue;
+        };
+        v.retain(|(_, amount, _)| !amount.is_zero());
+        // Included parts first (by tax line), then the counted part.
+        v.sort_by(|x, y| match (&x.0, &y.0) {
+            (Some(a), Some(b)) => crate::chart::tax_summary::tag_cmp(a, b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        let split = v.len() > 1;
+        for (line, amount, to_total) in v.iter() {
+            match line {
+                Some(l) => rows.push(json!({
+                    "id": format!("{key}#{l}"),
+                    "key": key,
+                    "label": label,
+                    "amount": money(*amount),
+                    "included_in": l,
+                    "note": included_above(l),
+                })),
+                None => {
+                    add(&mut total, *to_total);
+                    let label = if split {
+                        format!("{label}, not included above")
+                    } else {
+                        (*label).to_owned()
+                    };
+                    rows.push(json!({
+                        "id": key,
+                        "key": key,
+                        "label": label,
+                        "amount": money(*amount),
+                        "included_in": Value::Null,
+                    }));
+                }
+            }
+        }
+    }
     if rows.is_empty() {
         return Ok(None);
     }
-    Ok(Some(json!({"title": "Investment income", "rows": rows})))
+    Ok(Some(json!({
+        "title": "Investment income",
+        "note": TAX_SECTION_NOTE,
+        "rows": rows,
+        "total_label": "Total, not counting amounts included above",
+        "total": money(total),
+    })))
 }

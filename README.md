@@ -52,9 +52,12 @@ capture server with the phone app inside, the desktop app, the CLI and `keep-mcp
 all in release mode from the same checkout, so the server beside the app is always
 the right one. `installer` needs NSIS 3 (`winget install NSIS.NSIS`, or
 https://nsis.sourceforge.io/Download); the script is `installer/moneykeep.nsi`. The
-setup is unsigned unless `MK_SIGN_CERT` (a `.pfx` file) and `MK_SIGN_PASSWORD` are
-set, in which case the programs and the setup are signed with `signtool` and a
-timestamp (`MK_SIGN_TIMESTAMP` overrides the timestamp server).
+setup is unsigned unless `MK_SIGN_THUMBPRINT` (the thumbprint of a code-signing
+certificate installed in your certificate store, e.g. with `certutil -user
+-importpfx`) or `MK_SIGN_CERT` (a `.pfx` file without a password, kept where only you
+can read it) is set, in which case the programs and the setup are signed with
+`signtool` and a timestamp (`MK_SIGN_TIMESTAMP` overrides the timestamp server). A
+password is never passed on a command line, so `MK_SIGN_PASSWORD` is refused.
 
 The start screen creates a new book or opens an existing one. Drop a bank file
 (`.ofx`, `.qfx`, `.qbo`, `.qif`, `.csv`) on the window, or use **Import…**, to review

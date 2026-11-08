@@ -1080,6 +1080,27 @@ fn shown(ctx: &Ctx<'_>, d: &Def, v: &Value) -> CommandResult<Value> {
     })
 }
 
+/// The label of "no account chosen" now: for the projects' billable income account,
+/// the account's name once it exists (release-prep.md §4), else that it is made on
+/// first use.
+fn default_label_now(ctx: &Ctx<'_>, d: &Def) -> CommandResult<Option<String>> {
+    if d.key == "projects.billable_income_account" {
+        let name = crate::projects::BILLABLE_INCOME;
+        let chart = Chart::load(ctx)?;
+        let exists = chart.accounts.iter().any(|a| {
+            a.parent.is_none()
+                && a.name.eq_ignore_ascii_case(name)
+                && a.subtype == AccountSubtype::Income
+        });
+        return Ok(Some(if exists {
+            name.to_owned()
+        } else {
+            format!("{name} (made on first use)")
+        }));
+    }
+    Ok(default_label(d).map(str::to_owned))
+}
+
 fn default_label(d: &Def) -> Option<&'static str> {
     match d.key {
         "invoicing.deposit_to" => Some("Payments to Deposit"),
@@ -1140,7 +1161,7 @@ fn settings(ctx: &Ctx<'_>, a: SettingsArgs) -> CommandResult<Value> {
             "default": default_of(d),
             "value": value,
             "shown": shown(ctx, d, &value)?,
-            "default_label": default_label(d),
+            "default_label": default_label_now(ctx, d)?,
         });
         if let (Some(o), Some(k)) = (v.as_object_mut(), kind_json(&d.kind).as_object()) {
             for (kk, vv) in k {

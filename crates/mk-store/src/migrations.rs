@@ -409,7 +409,118 @@ ALTER TABLE split ADD COLUMN project_id TEXT;
 ALTER TABLE split ADD COLUMN billable INTEGER NOT NULL DEFAULT 0;
 "#,
     },
+    Migration {
+        version: 21,
+        name: "split ids; billed project costs linked by split id",
+        fix: Some(split_ids_v21),
+        sql: r#"
+-- release-prep.md §4: each split has its own id, kept when its transaction is edited
+-- (lines reordered), so links to a split (billed project costs) survive the edit.
+ALTER TABLE split ADD COLUMN split_id TEXT;
+CREATE UNIQUE INDEX split_by_id ON split (split_id);
+-- The ids of a deleted transaction's splits, so undoing the delete keeps them.
+CREATE TABLE split_gone (
+    txn_id      TEXT NOT NULL,
+    idx         INTEGER NOT NULL,
+    split_id    TEXT NOT NULL,
+    account_id  TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    quantity    TEXT NOT NULL,
+    memo        TEXT,
+    class_id    TEXT,
+    location_id TEXT,
+    fund_id     TEXT,
+    project_id  TEXT,
+    billable    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX split_gone_txn ON split_gone (txn_id);
+"#,
+    },
 ];
+
+/// Migration v21: give every split an id, and convert invoice lines' links to the
+/// project costs they billed from `txn:<transaction>:<line position>` to
+/// `split:<split id>` (release-prep.md §4), recording the conversion in the audit
+/// log (actor `migration`). A link whose line no longer exists is left as it was.
+fn split_ids_v21(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let mut rows: Vec<(String, i64)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT txn_id, idx FROM split WHERE split_id IS NULL")?;
+        let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for x in r {
+            rows.push(x?);
+        }
+    }
+    for (txn, idx) in rows {
+        conn.execute(
+            "UPDATE split SET split_id = ?1 WHERE txn_id = ?2 AND idx = ?3",
+            rusqlite::params![mk_core::SplitId::new().to_string(), txn, idx],
+        )?;
+    }
+    let mut docs: Vec<(String, String)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT id, json FROM sales_doc")?;
+        let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for x in r {
+            docs.push(x?);
+        }
+    }
+    let mut converted = 0usize;
+    for (id, json) in docs {
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else {
+            continue;
+        };
+        let mut changed = false;
+        let lines = v.get_mut("lines").and_then(serde_json::Value::as_array_mut);
+        for line in lines.into_iter().flatten() {
+            let items = line
+                .get_mut("billable_items")
+                .and_then(serde_json::Value::as_array_mut);
+            for item in items.into_iter().flatten() {
+                let Some(key) = item.as_str() else {
+                    continue;
+                };
+                let Some((txn, idx)) = key
+                    .strip_prefix("txn:")
+                    .and_then(|k| k.rsplit_once(':'))
+                    .and_then(|(t, i)| Some((t.to_owned(), i.parse::<i64>().ok()?)))
+                else {
+                    continue;
+                };
+                let split: Option<String> = conn
+                    .query_row(
+                        "SELECT split_id FROM split WHERE txn_id = ?1 AND idx = ?2",
+                        rusqlite::params![txn, idx],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                if let Some(split) = split {
+                    *item = serde_json::Value::String(format!("split:{split}"));
+                    changed = true;
+                    converted += 1;
+                }
+            }
+        }
+        if changed {
+            conn.execute(
+                "UPDATE sales_doc SET json = ?1 WHERE id = ?2",
+                rusqlite::params![v.to_string(), id],
+            )?;
+        }
+    }
+    if converted > 0 {
+        let at = crate::now_rfc3339().unwrap_or_default();
+        conn.execute(
+            "INSERT INTO audit_log (at, actor, command, args_json, result_json) VALUES (?1, 'migration', 'migration.billed_links', ?2, ?3)",
+            rusqlite::params![
+                at,
+                serde_json::json!({"migration": 21}).to_string(),
+                serde_json::json!({"converted": converted}).to_string()
+            ],
+        )?;
+    }
+    Ok(())
+}
 
 /// One text value needing input-safety.md R3 cleaning (control, bidirectional or
 /// invisible characters); other text is left exactly as it was.

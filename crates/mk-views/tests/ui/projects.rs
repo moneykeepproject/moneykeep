@@ -267,3 +267,67 @@ fn subscriptions_make_bill_setting_and_bill_schedule() {
     let sch = cmd(&mut h, "schedule.list", json!({}));
     assert_eq!(sch[0]["entered"], 1);
 }
+
+/// release-prep.md §4 (projects.md): the tag pickers' "Show closed" toggle, off by
+/// default; when on, completed and cancelled projects are listed, marked.
+#[test]
+fn projects_tag_picker_show_closed() {
+    let (mut h, _b) = harness_with_chart();
+    for m in ["projects", "invoicing"] {
+        cmd(&mut h, "module.enable", json!({"module": m}));
+    }
+    cmd(
+        &mut h,
+        "party.create",
+        json!({"name": "Smith Family", "roles": ["customer"]}),
+    );
+    for p in ["Roof repair", "Old job", "Dropped job"] {
+        cmd(&mut h, "project.create", json!({"name": p}));
+    }
+    cmd(
+        &mut h,
+        "project.set_status",
+        json!({"project": "Old job", "status": "completed"}),
+    );
+    cmd(
+        &mut h,
+        "project.set_status",
+        json!({"project": "Dropped job", "status": "cancelled"}),
+    );
+    h.run();
+    open_feature(&mut h, "Sales");
+    h.get_by_role_and_label(Role::Tab, "Invoices").click();
+    h.run();
+    click(&mut h, "New invoice");
+    let toggle = |h: &H| {
+        h.query_by_role_and_label(Role::CheckBox, "Show closed projects")
+            .or_else(|| h.query_by_role_and_label(Role::CheckBox, "Show closed"))
+            .is_some()
+    };
+    assert!(toggle(&h), "{:?}", labels_containing(&h, "closed"));
+    // Off: open projects only.
+    click(&mut h, "Project");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Roof repair")
+            .is_some()
+    );
+    assert!(!has_contains(&h, "Old job"));
+    h.get_by_role_and_label(Role::Button, "Roof repair").click();
+    h.run();
+    // On: the closed ones too, marked.
+    match h.query_by_role_and_label(Role::CheckBox, "Show closed projects") {
+        Some(c) => c.click(),
+        None => h
+            .get_by_role_and_label(Role::CheckBox, "Show closed")
+            .click(),
+    }
+    h.run();
+    assert_eq!(value(&h, "Project"), "Roof repair");
+    choose(&mut h, "Project", "Old job (completed)");
+    assert_eq!(value(&h, "Project"), "Old job (completed)");
+    click(&mut h, "Project");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Dropped job (cancelled)")
+            .is_some()
+    );
+}

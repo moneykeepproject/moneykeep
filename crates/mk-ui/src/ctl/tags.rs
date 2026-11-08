@@ -10,14 +10,31 @@ use super::lists::names;
 use super::ui::Ui;
 use super::util::Json;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Tags {
     pub class: String,
     pub location: String,
     pub fund: String,
     pub project: String,
     pub billable: bool,
+    /// The project picker's "Show closed" toggle (projects.md, release-prep.md §4):
+    /// a view choice, not part of the values.
+    pub show_closed: bool,
 }
+
+impl PartialEq for Tags {
+    fn eq(&self, o: &Self) -> bool {
+        (
+            &self.class,
+            &self.location,
+            &self.fund,
+            &self.project,
+            self.billable,
+        ) == (&o.class, &o.location, &o.fund, &o.project, o.billable)
+    }
+}
+
+impl Eq for Tags {}
 
 impl Tags {
     /// From a split's `tag_names` (or a record's class/location/fund names).
@@ -28,6 +45,7 @@ impl Tags {
             fund: v.str("fund").to_owned(),
             project: v.str("project").to_owned(),
             billable: v.at("billable").as_bool() == Some(true),
+            show_closed: false,
         }
     }
 
@@ -46,6 +64,7 @@ impl Tags {
             fund: one("fund", &l.funds),
             project: one("project", &l.projects),
             billable: v.at("billable").as_bool() == Some(true),
+            show_closed: false,
         }
     }
 
@@ -96,6 +115,8 @@ pub(crate) struct TagsOn {
     pub funds: Option<Vec<String>>,
     /// Open projects (projects.md: completed and cancelled ones are not offered).
     pub projects: Option<Vec<String>>,
+    /// Completed and cancelled projects: (name, status), offered with "Show closed".
+    pub closed_projects: Vec<(String, String)>,
     pub class_required: bool,
     pub location_required: bool,
     pub project_required: bool,
@@ -129,6 +150,12 @@ pub(crate) fn options(app: &mut App) -> TagsOn {
         locations: on("locations").then(|| names(&l.locations, true)),
         funds: on("funds").then(|| names(&l.funds, true)),
         projects: on("projects").then(|| names(&l.projects, true)),
+        closed_projects: l
+            .projects
+            .iter()
+            .filter(|p| p.at("active").as_bool() == Some(false))
+            .map(|p| (p.str("name").to_owned(), p.str("status").to_owned()))
+            .collect(),
         class_required: l.class_required,
         location_required: l.location_required,
         project_required: l.project_required,
@@ -210,7 +237,15 @@ pub(crate) fn rows(ui: &mut Ui, on: &TagsOn, t: &mut Tags, prefix: &str) -> bool
         };
         let mut picked = false;
         ui.form(caption, |ui| {
-            picked = picker(ui, &name, &mut t.project, list);
+            picked = project_picker(ui, &name, t, list, &on.closed_projects);
+            if !on.closed_projects.is_empty() {
+                ui.named(if prefix.is_empty() {
+                    "Show closed projects".to_owned()
+                } else {
+                    format!("{prefix} show closed projects")
+                });
+                ui.checkbox(&mut t.show_closed, "Show closed");
+            }
             if on.billable && !t.project.trim().is_empty() {
                 ui.named(if prefix.is_empty() {
                     "Billable".to_owned()
@@ -249,6 +284,41 @@ pub(crate) fn project_picked(on: &TagsOn, t: &mut Tags) {
 }
 
 /// One picker with a None choice.
+/// The project picker: open projects, and with "Show closed" the completed and
+/// cancelled ones too, marked "(completed)" or "(cancelled)".
+fn project_picker(
+    ui: &mut Ui,
+    name: &str,
+    t: &mut Tags,
+    open: &[String],
+    closed: &[(String, String)],
+) -> bool {
+    if !t.show_closed {
+        return picker(ui, name, &mut t.project, open);
+    }
+    let mut values: Vec<String> = open.to_vec();
+    let mut labels: Vec<String> = open.to_vec();
+    for (n, status) in closed {
+        values.push(n.clone());
+        labels.push(format!("{n} ({status})"));
+    }
+    // Pick among the labels, then keep the project's own name.
+    let mut shown = values
+        .iter()
+        .position(|v| v == &t.project)
+        .and_then(|i| labels.get(i).cloned())
+        .unwrap_or_else(|| t.project.clone());
+    let changed = picker(ui, name, &mut shown, &labels);
+    if changed {
+        t.project = labels
+            .iter()
+            .position(|l| l == &shown)
+            .and_then(|i| values.get(i).cloned())
+            .unwrap_or_default();
+    }
+    changed
+}
+
 pub(crate) fn picker(ui: &mut Ui, name: &str, v: &mut String, list: &[String]) -> bool {
     super::form::pick(ui, name, v, list, Some("None"))
 }

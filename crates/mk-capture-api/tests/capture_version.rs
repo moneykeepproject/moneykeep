@@ -203,6 +203,7 @@ fn paths_follow_normal_and_build_dependencies() {
         capture_paths(&meta).unwrap(),
         [
             "Cargo.lock",
+            "Cargo.toml",
             "apps/moneykeep-capture",
             "apps/moneykeep-server",
             "crates/mk-core",
@@ -305,6 +306,7 @@ fn capture_paths_cover_the_dependency_graph() {
     }
     let mut expected: Vec<String> = seen.iter().map(|id| dir_of(id)).collect();
     expected.push("Cargo.lock".into());
+    expected.push("Cargo.toml".into());
     expected.sort();
     let baked: Vec<String> = mk_capture_api::CAPTURE_PATHS
         .split(';')

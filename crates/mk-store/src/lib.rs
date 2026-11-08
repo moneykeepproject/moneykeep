@@ -976,4 +976,66 @@ mod tests {
         drop(conn);
         assert!(matches!(Store::open(&path), Err(StoreError::TooNew { .. })));
     }
+
+    /// release-prep.md §4: migration v21 gives every split an id and converts an
+    /// invoice line's links to billed project costs from line positions to split
+    /// ids (a link to a line that no longer exists stays as it was).
+    #[test]
+    fn migration_v21_split_ids_and_billed_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v20.moneykeep");
+        create_old_book_for_tests(&path, "Old", 20).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO account (id, name, type, subtype, commodity, created_at)
+                 VALUES ('a1', 'Materials', 'expense', 'expense', 'USD', '2026-01-01T00:00:00Z'),
+                        ('a2', 'Checking', 'asset', 'bank', 'USD', '2026-01-01T00:00:00Z');
+                 INSERT INTO txn (id, date, currency, status, entered_at)
+                 VALUES ('t1', '2026-07-02', 'USD', 'posted', '2026-07-02T00:00:00Z');
+                 INSERT INTO split (txn_id, idx, account_id, value, quantity, reconcile, billable)
+                 VALUES ('t1', 0, 'a1', '200.00', '200.00', 'n', 1),
+                        ('t1', 1, 'a2', '-200.00', '-200.00', 'n', 0);
+                 INSERT INTO sales_doc (id, grp, json) VALUES ('d1', 'invoice',
+                   '{\"id\":\"d1\",\"lines\":[{\"billable_items\":[\"txn:t1:0\",\"txn:t9:0\",\"trip:x\"]}]}');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.info().unwrap().schema_version, latest_version());
+        let ids: Vec<Option<String>> = {
+            let mut st = store
+                .conn
+                .prepare("SELECT split_id FROM split WHERE txn_id = 't1' ORDER BY idx")
+                .unwrap();
+            st.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(ids.len(), 2);
+        let first = ids[0].clone().unwrap();
+        assert!(first.parse::<mk_core::SplitId>().is_ok(), "{first}");
+        assert_ne!(ids[0], ids[1]);
+        let json: String = store
+            .conn
+            .query_row("SELECT json FROM sales_doc WHERE id = 'd1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["lines"][0]["billable_items"],
+            json!([format!("split:{first}"), "txn:t9:0", "trip:x"])
+        );
+        let n: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM audit_log WHERE command = 'migration.billed_links'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
 }

@@ -110,11 +110,16 @@ pub mod kind {
     pub enum Account {}
     #[derive(Debug)]
     pub enum Transaction {}
+    #[derive(Debug)]
+    pub enum Split {}
 }
 
 pub type BookId = Id<kind::Book>;
 pub type AccountId = Id<kind::Account>;
 pub type TransactionId = Id<kind::Transaction>;
+/// A split's own id (release-prep.md §4): kept by the store across edits of its
+/// transaction, so a link to a split survives reordering its lines.
+pub type SplitId = Id<kind::Split>;
 
 #[cfg(test)]
 mod tests {

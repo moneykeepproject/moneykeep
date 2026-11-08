@@ -2,8 +2,12 @@
 ;
 ; Built by `cargo xtask installer`, which first runs `cargo xtask release` and then
 ; calls makensis with:
-;   -DVERSION=0.9.3          the version (version.json's "version")
-;   -DVERSION_QUAD=0.9.3.0   the same as four numbers (Windows file versions)
+;   -DVERSION=0.1.0-alpha.1  the version (version.json's "version", semver)
+;   -DVERSION_QUAD=0.1.0.1   four numbers for Windows file versions (the pre-release
+;                            number, here the alpha number, is the fourth)
+;   -DVERSION_ORDER=0.1.0.1.1  the version as dotted numbers that compare in semver
+;                            order (major.minor.patch.stage.number; stage 1 alpha,
+;                            2 beta, 3 rc, 9 a release), for the upgrade check
 ;   -DSOURCE_DIR=<folder>    dist\MoneyKeep-<version>: the programs, the documents,
 ;                            licence.txt (NOTICE with Windows line ends) and
 ;                            moneykeep.ico (the calculator drawing, made at build time)
@@ -20,12 +24,15 @@
 ;   (skipped when updating in place), progress, finish;
 ; - registers in Windows "Installed apps" with name, version, publisher, icon, size
 ;   and the uninstaller;
-; - updating: stops the capture service when it runs from this folder, replaces the
+; - updating: compares the installed version with this one in semver order (through
+;   VERSION_ORDER, kept in the registry as "VersionOrder"), stops the capture service when it runs from this folder, replaces the
 ;   files (and the service's own copy in capture\), starts it again;
 ; - asks to close MoneyKeep when it is open;
 ; - the uninstaller removes the program files, shortcuts and registration, stops and
 ;   removes the capture service and Wi-Fi capture's firewall rule, and asks whether to
-;   remove the capture server's data (default No). Books are never touched: only the
+;   remove the capture server's data (default No): the folder the service ran with
+;   (its --data), else the current user's, and only when it holds the server's store
+;   file (release-prep.md §2). Books are never touched: only the
 ;   files Setup installed are deleted.
 
 Unicode true
@@ -34,18 +41,19 @@ SetCompressor /SOLID lzma
 
 !macro REQUIRE name
   !ifndef ${name}
-    !error "${name} is not set: run cargo xtask installer (it passes VERSION, VERSION_QUAD, SOURCE_DIR and OUT_FILE)."
+    !error "${name} is not set: run cargo xtask installer (it passes VERSION, VERSION_QUAD, VERSION_ORDER, SOURCE_DIR and OUT_FILE)."
   !endif
 !macroend
 !insertmacro REQUIRE VERSION
 !insertmacro REQUIRE VERSION_QUAD
+!insertmacro REQUIRE VERSION_ORDER
 !insertmacro REQUIRE SOURCE_DIR
 !insertmacro REQUIRE OUT_FILE
 
 ; ----- names shared with MoneyKeep's code ---------------------------------------------
 
 !define PRODUCT "MoneyKeep"
-!define PUBLISHER "MoneyKeep"
+!define PUBLISHER "MoneyKeep Project"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MoneyKeep"
 ; The capture server's Windows service (apps/moneykeep-server/src/services.rs,
 ; SERVER_SERVICE) and Wi-Fi capture's firewall rule (crates/mk-capture-api,
@@ -55,6 +63,9 @@ SetCompressor /SOLID lzma
 ; The capture server's data folder under %LOCALAPPDATA% (crates/mk-connect/src/host.rs:
 ; the "MoneyKeep" project's local data folder, then capture-server).
 !define CAPTURE_DATA "MoneyKeep\data\capture-server"
+; The capture server's store file, always in its data folder
+; (apps/moneykeep-server/src/store.rs, DB_FILE): the folder is removed only with it.
+!define CAPTURE_MARKER "inbox.sqlite"
 ; The folder Update server copies the service's program into
 ; (services.rs install_dir: %ProgramFiles%\MoneyKeep\capture).
 !define CAPTURE_COPY_DIR "$PROGRAMFILES64\MoneyKeep\capture"
@@ -79,15 +90,18 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
-VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 The MoneyKeep contributors (MIT OR Apache-2.0)"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 MoneyKeep Project contributors (MIT OR Apache-2.0)"
 
 !include MUI2.nsh
 !include LogicLib.nsh
 !include Sections.nsh
 !include x64.nsh
 !include FileFunc.nsh
+!include WordFunc.nsh
 
 Var OldVersion      ; the installed version, "" when none
+Var OldOrder        ; its VERSION_ORDER, "" when it has none (installed before 0.1.0-alpha.1)
+Var ServiceData     ; the capture service's --data folder, "" when none
 Var WelcomeText     ; the first page's text
 Var ServiceProgram  ; the program the capture service runs, "" when not installed
 Var ServiceHere     ; 1 when that program is inside the install folder
@@ -209,6 +223,47 @@ FunctionEnd
 !insertmacro SERVICE_PROGRAM_FN ""
 !insertmacro SERVICE_PROGRAM_FN "un."
 
+; $ServiceData = the folder after --data in the capture service's ImagePath
+; ("C:\...\moneykeep-server.exe" service-run --data "C:\Users\...\capture-server"
+; --key-file; the folder is quoted when it has a space), or "" when the service is
+; not installed or has no --data. Read before the service is removed.
+Function un.ServiceDataDir
+  StrCpy $ServiceData ""
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\${SERVICE}" "ImagePath"
+  StrCpy $3 0
+  StrCpy $4 ""
+  ${Do}
+    StrCpy $1 $0 8 $3
+    ${If} $1 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $1 == " --data "
+      IntOp $3 $3 + 8
+      StrCpy $4 $0 "" $3
+      ${Break}
+    ${EndIf}
+    IntOp $3 $3 + 1
+  ${Loop}
+  ${If} $4 != ""
+    StrCpy $1 $4 1
+    StrCpy $2 " "         ; not quoted: up to the next space
+    ${If} $1 == '"'
+      StrCpy $4 $4 "" 1   ; quoted: up to the closing quote
+      StrCpy $2 '"'
+    ${EndIf}
+    StrCpy $3 0
+    ${Do}
+      StrCpy $1 $4 1 $3
+      ${If} $1 == ""
+      ${OrIf} $1 == $2
+        ${Break}
+      ${EndIf}
+      IntOp $3 $3 + 1
+    ${Loop}
+    StrCpy $ServiceData $4 $3
+  ${EndIf}
+FunctionEnd
+
 ; ----- Setup --------------------------------------------------------------------------
 
 Function .onInit
@@ -220,6 +275,7 @@ Function .onInit
   SetRegView 64
   ${DisableX64FSRedirection}
   ReadRegStr $OldVersion HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+  ReadRegStr $OldOrder HKLM "${UNINSTALL_KEY}" "VersionOrder"
   ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $0 != ""
     StrCpy $INSTDIR $0
@@ -227,10 +283,22 @@ Function .onInit
   StrCpy $1 "Setup needs administrator permission: MoneyKeep is installed for all users, and its capture server runs as a service."
   ${If} $OldVersion == ""
     StrCpy $WelcomeText "Setup will install ${PRODUCT} ${VERSION} on this computer.$\r$\n$\r$\n$1"
-  ${ElseIf} $OldVersion == "${VERSION}"
-    StrCpy $WelcomeText "${PRODUCT} ${VERSION} is already installed; Setup will install it again. Your books and settings are kept.$\r$\n$\r$\n$1"
   ${Else}
-    StrCpy $WelcomeText "${PRODUCT} $OldVersion will be updated to ${VERSION}. Your books and settings are kept.$\r$\n$\r$\n$1"
+    ; Semver order (release-prep.md §3): 0 the same, 1 the installed one is newer,
+    ; 2 this one is newer. A version from before VersionOrder is older.
+    StrCpy $2 2
+    ${If} $OldVersion == "${VERSION}"
+      StrCpy $2 0
+    ${ElseIf} $OldOrder != ""
+      ${VersionCompare} "$OldOrder" "${VERSION_ORDER}" $2
+    ${EndIf}
+    ${If} $2 == 0
+      StrCpy $WelcomeText "${PRODUCT} ${VERSION} is already installed; Setup will install it again. Your books and settings are kept.$\r$\n$\r$\n$1"
+    ${ElseIf} $2 == 1
+      StrCpy $WelcomeText "${PRODUCT} $OldVersion is installed, which is newer than ${VERSION}. Setup will replace it with ${VERSION}. Your books and settings are kept.$\r$\n$\r$\n$1"
+    ${Else}
+      StrCpy $WelcomeText "${PRODUCT} $OldVersion will be updated to ${VERSION}. Your books and settings are kept.$\r$\n$\r$\n$1"
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -311,6 +379,7 @@ Section "MoneyKeep (required)" SecMain
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "VersionOrder" "${VERSION_ORDER}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${ICON_FILE}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
@@ -361,7 +430,9 @@ FunctionEnd
 Section "Uninstall"
   Call un.CheckAppClosed
 
-  ; The capture service, when MoneyKeep's phone capture setup installed it.
+  ; The capture service, when MoneyKeep's phone capture setup installed it (its data
+  ; folder is read first: removing the service removes its command line).
+  Call un.ServiceDataDir
   Call un.ServiceProgram
   ${If} $ServiceProgram != ""
     DetailPrint "Removing the capture server service"
@@ -398,12 +469,22 @@ Section "Uninstall"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
 
-  ; The capture server's data (certificates, paired phones, the inbox): kept unless
-  ; the user says Yes.
-  SetShellVarContext current
-  ${If} ${FileExists} "$LOCALAPPDATA\${CAPTURE_DATA}\*.*"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove the capture server's data (certificates and paired phones)?" /SD IDNO IDNO keep_data
-    RMDir /r "$LOCALAPPDATA\${CAPTURE_DATA}"
-    keep_data:
+  ; The capture server's data (certificates, paired phones, the inbox): the folder
+  ; the service ran with, else the current user's; kept unless the user says Yes,
+  ; and only removed when it holds the server's store file.
+  StrCpy $0 $ServiceData
+  ${If} $0 == ""
+    SetShellVarContext current
+    StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}"
+  ${EndIf}
+  ${If} ${FileExists} "$0\*.*"
+    ${If} ${FileExists} "$0\${CAPTURE_MARKER}"
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove the capture server's data (certificates and paired phones) in $0?" /SD IDNO IDNO keep_data
+      DetailPrint "Removing the capture server's data in $0"
+      RMDir /r "$0"
+      keep_data:
+    ${Else}
+      DetailPrint "Kept $0: it has no ${CAPTURE_MARKER}, so it is not the capture server's data folder."
+    ${EndIf}
   ${EndIf}
 SectionEnd

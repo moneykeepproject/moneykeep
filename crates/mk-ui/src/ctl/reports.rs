@@ -2127,17 +2127,32 @@ fn tax_summary(ui: &mut Ui, d: &Value) {
             col_num("Amount"),
         ];
         ui.table(inc.str("title"), cols, |ui| {
+            // release-prep.md §1: amounts already under a tax line are marked.
+            ui.table_row("inv-income#note", false, false, |ui| {
+                ui.tone(super::ui::Tone::Secondary);
+                ui.label(inc.str("note"));
+                ui.label("");
+            });
             for r in inc.list("rows") {
-                ui.table_row(
-                    &format!("inv-income#{}", r.str("key")),
-                    false,
-                    false,
-                    |ui| {
+                let id = match r.str("id") {
+                    "" => r.str("key"),
+                    id => id,
+                };
+                ui.table_row(&format!("inv-income#{id}"), false, false, |ui| {
+                    let note = r.str("note");
+                    if note.is_empty() {
                         ui.label(r.str("label"));
-                        num(ui, r.str("amount"), false);
-                    },
-                );
+                    } else {
+                        ui.label(format!("{} ({note})", r.str("label")));
+                    }
+                    num(ui, r.str("amount"), false);
+                });
             }
+            ui.table_row("inv-income#total", false, false, |ui| {
+                ui.bold();
+                ui.label(inc.str("total_label"));
+                num(ui, inc.str("total"), true);
+            });
         });
     }
     // mileage.md: standard-rate mileage, for the preparer.

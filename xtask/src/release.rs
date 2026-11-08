@@ -7,7 +7,9 @@
 //!   lists the steps and files and writes only `version.json`.
 //! - `installer [--skip-release]` (Windows): `release`, then `makensis` on
 //!   `installer/moneykeep.nsi`, giving `dist/MoneyKeep-Setup-<version>.exe`; signed
-//!   with `signtool` when `MK_SIGN_CERT` and `MK_SIGN_PASSWORD` are set.
+//!   with `signtool` when `MK_SIGN_THUMBPRINT` (a certificate in the user's store) or
+//!   `MK_SIGN_CERT` (a .pfx without a password, in a file only the user can read) is
+//!   set. A password is never put on a command line (release-prep.md §4).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -210,6 +212,15 @@ pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, Strin
             println!("    {name}");
         }
         println!("    version.json");
+        println!("  installer (cargo xtask installer, on Windows):");
+        println!("    {}", setup_name(&p.version));
+        println!(
+            "    sign: {}",
+            sign_line(
+                signing_from(|k| std::env::var_os(k)),
+                Path::new(&setup_name(&p.version))
+            )
+        );
         let v = write_version(&p)?;
         println!(
             "wrote {} (capture_version {})",
@@ -272,21 +283,85 @@ pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, Strin
 
 // ----- the Windows installer -------------------------------------------------------------
 
-/// `1.2.3` (or `1.2.3-beta`) as the four numbers Windows file versions use.
-pub fn version_quad(v: &str) -> String {
-    let core = v.split(['-', '+']).next().unwrap_or(v);
-    let mut parts: Vec<String> = core
+/// A semver version's parts: (major, minor, patch, pre-release identifiers); build
+/// metadata (`+...`) is left out.
+fn semver_parts(v: &str) -> Result<([u64; 3], Vec<&str>), String> {
+    let v = v.split_once('+').map_or(v, |(a, _)| a);
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, p.split('.').collect()),
+        None => (v, Vec::new()),
+    };
+    let nums: Vec<u64> = core
         .split('.')
-        .map(|n| {
-            n.parse::<u16>()
-                .map_or_else(|_| "0".to_owned(), |x| x.to_string())
-        })
-        .take(4)
-        .collect();
-    while parts.len() < 4 {
-        parts.push("0".into());
+        .map(|n| n.parse::<u64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{v} is not a semver version (major.minor.patch)"))?;
+    let &[a, b, c] = nums.as_slice() else {
+        return Err(format!("{v} is not a semver version (major.minor.patch)"));
+    };
+    Ok(([a, b, c], pre))
+}
+
+/// The pre-release stage and number: `alpha.1` is (1, 1), `beta` (2, 0), `rc.2`
+/// (3, 2); a release is (9, 0). Other pre-release forms are refused (the installer
+/// orders only these).
+fn stage(v: &str, pre: &[&str]) -> Result<(u64, u64), String> {
+    let refuse = || {
+        format!("{v}: the installer orders releases and alpha.N, beta.N and rc.N pre-releases only")
+    };
+    let rank = match pre.first() {
+        None => return Ok((9, 0)),
+        Some(&"alpha") => 1,
+        Some(&"beta") => 2,
+        Some(&"rc") => 3,
+        Some(_) => return Err(refuse()),
+    };
+    match pre.get(1..) {
+        Some([]) | None => Ok((rank, 0)),
+        Some([n]) => n.parse::<u64>().map(|n| (rank, n)).map_err(|_| refuse()),
+        Some(_) => Err(refuse()),
     }
-    parts.join(".")
+}
+
+/// The version as the four numbers Windows file versions use (release-prep.md §3):
+/// `0.1.0-alpha.1` is `0.1.0.1` (the pre-release number is the fourth), `0.1.0` is
+/// `0.1.0.0`.
+pub fn version_quad(v: &str) -> Result<String, String> {
+    let ([a, b, c], pre) = semver_parts(v)?;
+    let (_, n) = stage(v, &pre)?;
+    for x in [a, b, c, n] {
+        if x > u64::from(u16::MAX) {
+            return Err(format!("{v}: Windows versions take numbers up to 65535"));
+        }
+    }
+    Ok(format!("{a}.{b}.{c}.{n}"))
+}
+
+/// The version as dotted numbers whose numeric comparison (NSIS's `VersionCompare`,
+/// `dotted_cmp` in the tests) is semver order: `major.minor.patch.stage.number`, stage 1 alpha,
+/// 2 beta, 3 rc, 9 a release. The installer's upgrade check compares these.
+pub fn version_order(v: &str) -> Result<String, String> {
+    let ([a, b, c], pre) = semver_parts(v)?;
+    let (st, n) = stage(v, &pre)?;
+    Ok(format!("{a}.{b}.{c}.{st}.{n}"))
+}
+
+#[cfg(test)]
+/// (Tests only.) Dotted numbers compared part by part, missing parts as 0: what NSIS's
+/// `VersionCompare` (WordFunc.nsh) does with `VERSION_ORDER` values.
+pub fn dotted_cmp(x: &str, y: &str) -> std::cmp::Ordering {
+    let parts = |s: &str| -> Vec<u64> { s.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    let (px, py) = (parts(x), parts(y));
+    let n = px.len().max(py.len());
+    (0..n)
+        .map(|i| {
+            px.get(i)
+                .copied()
+                .unwrap_or(0)
+                .cmp(&py.get(i).copied().unwrap_or(0))
+        })
+        .find(|o| o.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// The setup's file name.
@@ -300,16 +375,17 @@ pub fn makensis_args(
     source: &Path,
     out_file: &Path,
     script: &Path,
-) -> Vec<OsString> {
+) -> Result<Vec<OsString>, String> {
     let define = |k: &str, v: &str| OsString::from(format!("-D{k}={v}"));
-    vec![
+    Ok(vec![
         OsString::from("-V2"),
         define("VERSION", version),
-        define("VERSION_QUAD", &version_quad(version)),
+        define("VERSION_QUAD", &version_quad(version)?),
+        define("VERSION_ORDER", &version_order(version)?),
         define("SOURCE_DIR", &source.display().to_string()),
         define("OUT_FILE", &out_file.display().to_string()),
         script.as_os_str().to_owned(),
-    ]
+    ])
 }
 
 /// `makensis` on `PATH`, or in NSIS's usual install folders on Windows.
@@ -379,51 +455,119 @@ fn find_signtool() -> Option<PathBuf> {
     })
 }
 
-/// Signing settings from `MK_SIGN_CERT` (a .pfx) and `MK_SIGN_PASSWORD`, with
-/// `MK_SIGN_TIMESTAMP` overriding the timestamp server.
-struct Signing {
-    tool: PathBuf,
-    cert: OsString,
-    password: OsString,
-    timestamp: String,
+/// How the programs are signed (release-prep.md §4): never with a password on a
+/// command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignWith {
+    /// `MK_SIGN_THUMBPRINT`: a certificate in the user's certificate store.
+    Thumbprint(String),
+    /// `MK_SIGN_CERT`: a .pfx without a password, in a file only the user can read.
+    File(OsString),
 }
 
-fn signing() -> Result<Option<Signing>, String> {
-    let (Some(cert), Some(password)) = (
-        std::env::var_os("MK_SIGN_CERT").filter(|v| !v.is_empty()),
-        std::env::var_os("MK_SIGN_PASSWORD").filter(|v| !v.is_empty()),
-    ) else {
+/// Signing settings: what to sign with, and the timestamp server
+/// (`MK_SIGN_TIMESTAMP`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signing {
+    pub with: SignWith,
+    pub timestamp: String,
+}
+
+pub const SIGN_PASSWORD_REFUSED: &str = "MK_SIGN_PASSWORD is set, but signtool takes a certificate's password only on its command line, where other programs can read it. Install the certificate in your certificate store (certutil -user -importpfx <file>), set MK_SIGN_THUMBPRINT to its thumbprint and unset MK_SIGN_PASSWORD; or keep a copy without a password in a file only you can read and set MK_SIGN_CERT to it.";
+
+/// Signing settings from the environment through `var` (the thumbprint wins over a
+/// file); `None` when neither is set.
+pub fn signing_from(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<Signing>, String> {
+    let get = |k: &str| var(k).filter(|v| !v.is_empty());
+    let timestamp = get("MK_SIGN_TIMESTAMP")
+        .map(|t| t.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "http://timestamp.digicert.com".to_owned());
+    if let Some(t) = get("MK_SIGN_THUMBPRINT") {
+        let t: String = t
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if t.is_empty() || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("MK_SIGN_THUMBPRINT is not a certificate thumbprint (hex digits)".into());
+        }
+        return Ok(Some(Signing {
+            with: SignWith::Thumbprint(t),
+            timestamp,
+        }));
+    }
+    let Some(cert) = get("MK_SIGN_CERT") else {
         return Ok(None);
     };
-    let tool = find_signtool().ok_or(
-        "MK_SIGN_CERT is set but signtool.exe was not found: install the Windows SDK's signing tools, or put signtool on PATH",
-    )?;
+    if get("MK_SIGN_PASSWORD").is_some() {
+        return Err(SIGN_PASSWORD_REFUSED.into());
+    }
     Ok(Some(Signing {
-        tool,
-        cert,
-        password,
-        timestamp: std::env::var("MK_SIGN_TIMESTAMP")
-            .unwrap_or_else(|_| "http://timestamp.digicert.com".to_owned()),
+        with: SignWith::File(cert),
+        timestamp,
     }))
 }
 
-fn sign(s: &Signing, file: &Path) -> Result<(), String> {
+fn signing() -> Result<Option<(PathBuf, Signing)>, String> {
+    let Some(s) = signing_from(|k| std::env::var_os(k))? else {
+        return Ok(None);
+    };
+    let tool = find_signtool().ok_or(
+        "signing is set up (MK_SIGN_THUMBPRINT or MK_SIGN_CERT) but signtool.exe was not found: install the Windows SDK's signing tools, or put signtool on PATH",
+    )?;
+    Ok(Some((tool, s)))
+}
+
+/// signtool's arguments for `file`.
+pub fn sign_args(s: &Signing, file: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "sign",
+        "/fd",
+        "SHA256",
+        "/td",
+        "SHA256",
+        "/tr",
+        s.timestamp.as_str(),
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    match &s.with {
+        SignWith::Thumbprint(t) => {
+            args.push("/sha1".into());
+            args.push(t.into());
+        }
+        SignWith::File(f) => {
+            args.push("/f".into());
+            args.push(f.clone());
+        }
+    }
+    args.push(file.as_os_str().to_owned());
+    args
+}
+
+/// The signing step as `release --dry-run` prints it.
+pub fn sign_line(s: Result<Option<Signing>, String>, file: &Path) -> String {
+    match s {
+        Ok(Some(s)) => {
+            let args: Vec<String> = sign_args(&s, file)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            format!("signtool {}", args.join(" "))
+        }
+        Ok(None) => {
+            "not signed (set MK_SIGN_THUMBPRINT, or MK_SIGN_CERT to a .pfx without a password)"
+                .into()
+        }
+        Err(e) => format!("cannot sign: {e}"),
+    }
+}
+
+fn sign(tool: &Path, s: &Signing, file: &Path) -> Result<(), String> {
     println!("==> sign {}", file.display());
-    let status = Command::new(&s.tool)
-        .args([
-            "sign",
-            "/fd",
-            "SHA256",
-            "/td",
-            "SHA256",
-            "/tr",
-            &s.timestamp,
-            "/f",
-        ])
-        .arg(&s.cert)
-        .arg("/p")
-        .arg(&s.password)
-        .arg(file)
+    let status = Command::new(tool)
+        .args(sign_args(s, file))
         .status()
         .map_err(|e| format!("cannot run signtool: {e}"))?;
     if status.success() {
@@ -460,9 +604,9 @@ pub fn installer(args: &[String]) -> Result<(), String> {
     } else {
         run_release(&root, &out, false)?
     };
-    if let Some(s) = &sign_with {
+    if let Some((tool, s)) = &sign_with {
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
-            sign(s, &p.folder.join(exe(name)))?;
+            sign(tool, s, &p.folder.join(exe(name)))?;
         }
     }
     installer_inputs(&root, &p.folder)?;
@@ -474,7 +618,7 @@ pub fn installer(args: &[String]) -> Result<(), String> {
             &p.folder,
             &setup,
             &root.join("installer").join("moneykeep.nsi"),
-        ))
+        )?)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("cannot run makensis: {e}"))?;
@@ -482,7 +626,7 @@ pub fn installer(args: &[String]) -> Result<(), String> {
         return Err("makensis failed".into());
     }
     match &sign_with {
-        Some(s) => sign(s, &setup)?,
+        Some((tool, s)) => sign(tool, s, &setup)?,
         None => println!("Not signed: Windows SmartScreen will warn on other computers."),
     }
     println!("\nxtask installer: {}", setup.display());
@@ -513,6 +657,9 @@ mod tests {
             out.path()
                 .join(format!("MoneyKeep-{}", env!("CARGO_PKG_VERSION")))
         );
+        // release-prep.md §3.
+        assert!(p.folder.ends_with("MoneyKeep-0.1.0-alpha.1"), "{p:?}");
+        assert_eq!(setup_name(&p.version), "MoneyKeep-Setup-0.1.0-alpha.1.exe");
         let names: Vec<&str> = p.files.iter().map(|(_, n)| n.as_str()).collect();
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
             assert!(names.contains(&exe(name).as_str()), "{name}");
@@ -531,10 +678,170 @@ mod tests {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(1_794_052_800), "2026-11-07T12:00:00Z");
         assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(version_quad("0.0.1"), "0.0.1.0");
-        assert_eq!(version_quad("1.2.3-beta.1"), "1.2.3.0");
-        assert_eq!(version_quad("1.2"), "1.2.0.0");
+        assert_eq!(version_quad("0.0.1").unwrap(), "0.0.1.0");
+        assert_eq!(version_quad("0.1.0-alpha.1").unwrap(), "0.1.0.1");
+        assert_eq!(version_quad("1.2.3-beta.2+abc").unwrap(), "1.2.3.2");
+        assert!(version_quad("1.2").is_err());
+        assert!(version_quad("1.2.3-preview.1").is_err());
         assert_eq!(setup_name("0.9.3"), "MoneyKeep-Setup-0.9.3.exe");
+        assert_eq!(
+            setup_name(env!("CARGO_PKG_VERSION")),
+            "MoneyKeep-Setup-0.1.0-alpha.1.exe"
+        );
+    }
+
+    /// release-prep.md §3: the workspace version is 0.1.0-alpha.1, Windows' four
+    /// numbers are 0.1.0.1.
+    #[test]
+    fn rp_version_is_the_first_alpha() {
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0-alpha.1");
+        assert_eq!(version_quad(env!("CARGO_PKG_VERSION")).unwrap(), "0.1.0.1");
+        assert_eq!(
+            env!("CARGO_PKG_REPOSITORY"),
+            "https://github.com/moneykeepproject/moneykeep"
+        );
+        assert_eq!(env!("CARGO_PKG_AUTHORS"), "MoneyKeep Project contributors");
+    }
+
+    /// release-prep.md §3: the installer's upgrade check (VERSION_ORDER compared by
+    /// NSIS's VersionCompare) is semver order: 0.1.0-alpha.2 is newer than
+    /// 0.1.0-alpha.1, and 0.1.0 newer than both.
+    #[test]
+    fn rp_installer_version_comparison_is_semver() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let cmp =
+            |a: &str, b: &str| dotted_cmp(&version_order(a).unwrap(), &version_order(b).unwrap());
+        assert_eq!(cmp("0.1.0-alpha.2", "0.1.0-alpha.1"), Greater);
+        assert_eq!(cmp("0.1.0", "0.1.0-alpha.1"), Greater);
+        assert_eq!(cmp("0.1.0", "0.1.0-alpha.2"), Greater);
+        assert_eq!(cmp("0.1.0-alpha.1", "0.1.0"), Less);
+        assert_eq!(cmp("0.1.0-alpha.1", "0.1.0-alpha.1"), Equal);
+        // More of semver's order.
+        assert_eq!(cmp("0.1.0-alpha.10", "0.1.0-alpha.9"), Greater);
+        assert_eq!(cmp("0.1.0-alpha.1", "0.1.0-alpha"), Greater);
+        assert_eq!(cmp("0.1.0-beta.1", "0.1.0-alpha.5"), Greater);
+        assert_eq!(cmp("0.1.0-rc.1", "0.1.0-beta.3"), Greater);
+        assert_eq!(cmp("0.1.1-alpha.1", "0.1.0"), Greater);
+        assert_eq!(cmp("0.10.0", "0.9.0"), Greater);
+        assert_eq!(version_order("0.1.0-alpha.1").unwrap(), "0.1.0.1.1");
+        // The script uses it.
+        let nsi = std::fs::read_to_string(
+            workspace_root()
+                .unwrap()
+                .join("installer")
+                .join("moneykeep.nsi"),
+        )
+        .unwrap();
+        assert!(nsi.contains("!include WordFunc.nsh"));
+        assert!(nsi.contains(r#"${VersionCompare} "$OldOrder" "${VERSION_ORDER}" $2"#));
+        assert!(nsi.contains(r#""VersionOrder" "${VERSION_ORDER}""#));
+    }
+
+    /// release-prep.md §2 (RP6 extension): the uninstaller reads the service's
+    /// command line, takes its --data folder (before removing the service), offers
+    /// that folder by name and removes it only with the server's store file.
+    #[test]
+    fn rp6_uninstaller_removes_the_service_data_folder() {
+        let nsi = std::fs::read_to_string(
+            workspace_root()
+                .unwrap()
+                .join("installer")
+                .join("moneykeep.nsi"),
+        )
+        .unwrap();
+        let un = &nsi[nsi.find(r#"Section "Uninstall""#).unwrap()..];
+        // The command line is read for its --data value.
+        let f = &nsi[nsi.find("Function un.ServiceDataDir").unwrap()..];
+        let f = &f[..f.find("FunctionEnd").unwrap()];
+        assert!(f.contains(r#"Services\${SERVICE}" "ImagePath""#), "{f}");
+        assert!(f.contains(r#"" --data ""#), "{f}");
+        assert!(f.contains("StrCpy $ServiceData"), "{f}");
+        // ... before the service (and so its command line) is removed.
+        let read = un.find("Call un.ServiceDataDir").unwrap();
+        let delete = un.find(r#"sc.exe" delete"#).unwrap();
+        assert!(read < delete);
+        // The question names the folder; default No.
+        assert!(un.contains(
+            "MB_DEFBUTTON2 \"Also remove the capture server's data (certificates and paired phones) in $0?\" /SD IDNO"
+        ));
+        assert!(un.contains("StrCpy $0 $ServiceData"));
+        // Without --data: the current user's folder, as before.
+        assert!(un.contains(r#"StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}""#));
+        // Removed only with the server's store file; otherwise said in the details.
+        assert!(nsi.contains(r#"!define CAPTURE_MARKER "inbox.sqlite""#));
+        assert_eq!(moneykeep_server_store_file(), "inbox.sqlite");
+        let marker = un.find(r#"${FileExists} "$0\${CAPTURE_MARKER}""#).unwrap();
+        let remove = un.find(r#"RMDir /r "$0""#).unwrap();
+        assert!(marker < remove);
+        assert!(un.contains("DetailPrint \"Kept $0: it has no ${CAPTURE_MARKER}"));
+        // The publisher (release-prep.md §6).
+        assert!(nsi.contains(r#"!define PUBLISHER "MoneyKeep Project""#));
+    }
+
+    /// The capture server's store file name, from its source.
+    fn moneykeep_server_store_file() -> String {
+        let src = std::fs::read_to_string(
+            workspace_root()
+                .unwrap()
+                .join("apps/moneykeep-server/src/store.rs"),
+        )
+        .unwrap();
+        let line = src
+            .lines()
+            .find(|l| l.starts_with("pub const DB_FILE: &str = "))
+            .unwrap();
+        line.split('"').nth(1).unwrap().to_owned()
+    }
+
+    /// release-prep.md §4: the signing command never carries a password: a
+    /// password with a .pfx is refused (and not repeated), the thumbprint signs from
+    /// the user's store, and the dry run's printed command has no password.
+    #[test]
+    fn rp_signing_never_puts_the_password_on_a_command_line() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(*v))
+            }
+        };
+        let file = Path::new("MoneyKeep-Setup-0.1.0-alpha.1.exe");
+        let secret = "s3cret-Pa55";
+        // A .pfx with its password: refused, telling what to do instead.
+        let r = signing_from(env(&[
+            ("MK_SIGN_CERT", "C:\\keys\\code.pfx"),
+            ("MK_SIGN_PASSWORD", "s3cret-Pa55"),
+        ]));
+        let e = r.clone().unwrap_err();
+        assert!(
+            e.contains("MK_SIGN_THUMBPRINT") && !e.contains(secret),
+            "{e}"
+        );
+        let line = sign_line(r, file);
+        assert!(!line.contains(secret) && !line.contains("/p "), "{line}");
+        // The thumbprint wins, and the password is not used.
+        let r = signing_from(env(&[
+            ("MK_SIGN_THUMBPRINT", "ab12 CD34"),
+            ("MK_SIGN_CERT", "C:\\keys\\code.pfx"),
+            ("MK_SIGN_PASSWORD", "s3cret-Pa55"),
+        ]));
+        let line = sign_line(r, file);
+        assert!(line.contains("/sha1 ab12CD34"), "{line}");
+        assert!(!line.contains(secret) && !line.contains("/p "), "{line}");
+        assert!(
+            line.ends_with("MoneyKeep-Setup-0.1.0-alpha.1.exe"),
+            "{line}"
+        );
+        // A .pfx without a password (a file only the user can read).
+        let line = sign_line(signing_from(env(&[("MK_SIGN_CERT", "code.pfx")])), file);
+        assert!(
+            line.contains("/f code.pfx") && !line.contains("/p "),
+            "{line}"
+        );
+        // Nothing set: not signed.
+        assert!(sign_line(signing_from(env(&[])), file).starts_with("not signed"));
+        assert!(signing_from(env(&[("MK_SIGN_THUMBPRINT", "not-hex!")])).is_err());
     }
 
     /// RP6: makensis compiles installer/moneykeep.nsi (with placeholder programs and
@@ -549,7 +856,8 @@ mod tests {
         };
         let root = workspace_root().unwrap();
         let d = tempfile::tempdir().unwrap();
-        let src = d.path().join("MoneyKeep-0.0.1");
+        let version = env!("CARGO_PKG_VERSION");
+        let src = d.path().join(format!("MoneyKeep-{version}"));
         std::fs::create_dir_all(&src).unwrap();
         // The script names the Windows programs, whatever this system is.
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
@@ -561,14 +869,17 @@ mod tests {
         std::fs::write(src.join("version.json"), b"{}").unwrap();
         std::fs::write(src.join("licence.txt"), licence_text(&root).unwrap()).unwrap();
         std::fs::write(src.join("moneykeep.ico"), mk_ui::app_icon_ico()).unwrap();
-        let setup = d.path().join(setup_name("0.0.1"));
+        let setup = d.path().join(setup_name(version));
         let out = Command::new(&makensis)
-            .args(makensis_args(
-                "0.0.1",
-                &src,
-                &setup,
-                &root.join("installer").join("moneykeep.nsi"),
-            ))
+            .args(
+                makensis_args(
+                    version,
+                    &src,
+                    &setup,
+                    &root.join("installer").join("moneykeep.nsi"),
+                )
+                .unwrap(),
+            )
             .current_dir(&root)
             .output()
             .unwrap();

@@ -300,6 +300,7 @@ pub(crate) fn csv(data: &Value) -> String {
         "Amount".into(),
         "Beginning".into(),
         "End".into(),
+        "Included in".into(),
     ]);
     for g in list(at(data, "activity")) {
         let tag = st(at(&g, "tax_line"));
@@ -372,8 +373,18 @@ pub(crate) fn csv(data: &Value) -> String {
                 st(at(&r, "label")),
                 String::new(),
                 st(at(&r, "amount")),
+                String::new(),
+                String::new(),
+                st(at(&r, "included_in")),
             ]);
         }
+        c.row(&[
+            title.clone(),
+            String::new(),
+            st(at(inc, "total_label")),
+            String::new(),
+            st(at(inc, "total")),
+        ]);
     }
     let m = at(data, "mileage");
     if !m.is_null() {
@@ -608,16 +619,43 @@ pub(crate) fn export_pdf(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
     let inc = at(&data, "investment_income");
     if !inc.is_null() {
         section(&mut d, &mut wr, &st(at(inc, "title")), &["Amount"]);
-        for r in list(at(inc, "rows")) {
-            row(
-                &mut d,
-                &mut wr,
-                "",
-                &st(at(&r, "label")),
-                &[money(st(at(&r, "amount")))],
-                false,
-            );
+        for line in wrap(
+            &wr.encode(&st(at(inc, "note"))),
+            Font::Regular,
+            8,
+            RIGHT - MARGIN,
+        ) {
+            d.need(11);
+            let y = d.y;
+            d.cur.text(MARGIN, y, Font::Regular, 8, &line);
+            d.y -= 11;
         }
+        d.y -= 2;
+        for r in list(at(inc, "rows")) {
+            let amount = money(st(at(&r, "amount")));
+            row(&mut d, &mut wr, "", &st(at(&r, "label")), &[amount], false);
+            let note = st(at(&r, "note"));
+            if !note.is_empty() {
+                d.need(11);
+                let y = d.y;
+                d.cur.text(
+                    NAME_X + 10,
+                    y,
+                    Font::Regular,
+                    8,
+                    &wr.encode(&printable(&note)),
+                );
+                d.y -= 11;
+            }
+        }
+        row(
+            &mut d,
+            &mut wr,
+            "",
+            &st(at(inc, "total_label")),
+            &[money(st(at(inc, "total")))],
+            true,
+        );
         d.y -= 12;
     }
     let m = at(&data, "mileage");

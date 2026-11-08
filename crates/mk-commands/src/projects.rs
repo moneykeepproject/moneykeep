@@ -1474,7 +1474,7 @@ fn get(ctx: &Ctx<'_>, a: RefArgs) -> CommandResult<Value> {
 
 /// A billable cost: a tagged expense line or a tagged trip.
 struct Item {
-    /// `txn:{id}:{split}` or `trip:{id}`.
+    /// `split:{split id}` or `trip:{id}`.
     key: String,
     kind: &'static str,
     project: String,
@@ -1519,6 +1519,9 @@ fn items_for(
 ) -> CommandResult<Vec<Item>> {
     let by_id: HashMap<&str, &Project> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut out = Vec::new();
+    // release-prep.md §4: an expense line is known by its split's own id, which
+    // editing the transaction (reordering its lines) keeps.
+    let mut split_ids: HashMap<mk_core::TransactionId, Vec<String>> = HashMap::new();
     for l in lines_of(chart, txns, ids, None, None) {
         if l.kind != "expense" || !l.billable {
             continue;
@@ -1526,8 +1529,18 @@ fn items_for(
         let Some(p) = by_id.get(l.project.as_str()) else {
             continue;
         };
+        if let std::collections::hash_map::Entry::Vacant(e) = split_ids.entry(l.txn) {
+            e.insert(ctx.tx.split_ids(l.txn)?);
+        }
+        let Some(split) = split_ids
+            .get(&l.txn)
+            .and_then(|v| v.get(l.idx))
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
         out.push(Item {
-            key: format!("txn:{}:{}", l.txn, l.idx),
+            key: format!("split:{split}"),
             kind: "expense",
             project: p.id.clone(),
             project_name: p.name.clone(),

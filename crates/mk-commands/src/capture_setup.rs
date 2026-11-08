@@ -99,7 +99,6 @@ pub mod text {
         )
     }
     pub const NOT_UPDATED: &str = "Not updated — Windows permission was not given. Phones can keep sending to the current server; press Update now when ready.";
-    pub const UPDATE_FAILED: &str = "The capture server was not updated";
     /// branding.md step 6.
     pub const OLD_NAME: &str = "The capture server uses the old name — press Update server";
     pub const ALREADY_THIS_BUILD: &str = "The running server is already this build.";

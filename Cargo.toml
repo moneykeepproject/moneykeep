@@ -23,12 +23,12 @@ members = [
 default-members = ["apps/moneykeep-cli"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
-authors = ["MoneyKeep contributors"]
-repository = "https://github.com/OWNER/moneykeep"
+authors = ["MoneyKeep Project contributors"]
+repository = "https://github.com/moneykeepproject/moneykeep"
 publish = false
 
 [workspace.dependencies]

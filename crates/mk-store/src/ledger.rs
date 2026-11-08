@@ -2,8 +2,8 @@
 //! `mk-commands`; this module only reads and writes rows.
 
 use mk_core::{
-    Account, AccountId, CommodityCode, Date, Decimal, Reconcile, Split, SplitTags, Transaction,
-    TransactionId, TxnStatus,
+    Account, AccountId, CommodityCode, Date, Decimal, Reconcile, Split, SplitId, SplitTags,
+    Transaction, TransactionId, TxnStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -392,15 +392,24 @@ impl WriteTx<'_> {
                 t.opening,
             ],
         )?;
+        // release-prep.md §4: the splits keep their ids (from the current rows, or
+        // from a delete being undone).
+        let mut old = split_keys(self.tx, "split", &id)?;
+        if old.is_empty() {
+            old = split_keys(self.tx, "split_gone", &id)?;
+        }
+        let ids = keep_split_ids(&old, &t.splits);
         self.tx
             .execute("DELETE FROM split WHERE txn_id = ?1", params![id])?;
+        self.tx
+            .execute("DELETE FROM split_gone WHERE txn_id = ?1", params![id])?;
         let mut stmt = self.tx.prepare(
             "INSERT INTO split (txn_id, idx, account_id, value, quantity, memo, reconcile,
                                 import_fingerprint, class_id, location_id, fund_id,
-                                project_id, billable)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                project_id, billable, split_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
-        for (idx, s) in t.splits.iter().enumerate() {
+        for ((idx, s), split_id) in t.splits.iter().enumerate().zip(ids) {
             stmt.execute(params![
                 id,
                 i64::try_from(idx).map_err(|e| corrupt("split index", e))?,
@@ -415,14 +424,38 @@ impl WriteTx<'_> {
                 s.tags.fund,
                 s.tags.project,
                 s.tags.billable,
+                split_id,
             ])?;
         }
         Ok(())
     }
 
+    /// The splits' own ids of a transaction, in line order (release-prep.md §4).
+    pub fn split_ids(&self, txn: TransactionId) -> StoreResult<Vec<String>> {
+        let mut stmt = self
+            .tx
+            .prepare("SELECT split_id FROM split WHERE txn_id = ?1 ORDER BY idx")?;
+        let ids = stmt
+            .query_map(params![txn.to_string()], |r| r.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids.into_iter().map(Option::unwrap_or_default).collect())
+    }
+
     pub fn delete_transaction(&self, id: TransactionId) -> StoreResult<()> {
+        // Keep the splits' ids, so undoing the delete gives them back.
+        let txn = id.to_string();
         self.tx
-            .execute("DELETE FROM txn WHERE id = ?1", params![id.to_string()])?;
+            .execute("DELETE FROM split_gone WHERE txn_id = ?1", params![txn])?;
+        self.tx.execute(
+            "INSERT INTO split_gone (txn_id, idx, split_id, account_id, value, quantity, memo,
+                                     class_id, location_id, fund_id, project_id, billable)
+             SELECT txn_id, idx, split_id, account_id, value, quantity, memo,
+                    class_id, location_id, fund_id, project_id, billable
+             FROM split WHERE txn_id = ?1 AND split_id IS NOT NULL",
+            params![txn],
+        )?;
+        self.tx
+            .execute("DELETE FROM txn WHERE id = ?1", params![txn])?;
         Ok(())
     }
 
@@ -1048,4 +1081,80 @@ impl WriteTx<'_> {
             .map(|(a, when)| Ok((parse("account id", &a)?, when)))
             .collect()
     }
+}
+
+/// What identifies a split for keeping its id across an edit: its id, then account,
+/// value, quantity, memo and tags (not the reconcile flag or import fingerprint).
+struct SplitKey {
+    id: String,
+    account: String,
+    value: String,
+    quantity: String,
+    memo: Option<String>,
+    tags: [Option<String>; 4],
+    billable: bool,
+}
+
+fn split_keys(conn: &Connection, table: &str, txn: &str) -> StoreResult<Vec<SplitKey>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT split_id, account_id, value, quantity, memo, class_id, location_id, fund_id,
+                project_id, billable FROM {table}
+         WHERE txn_id = ?1 AND split_id IS NOT NULL ORDER BY idx"
+    ))?;
+    let rows = stmt
+        .query_map(params![txn], |r| {
+            Ok(SplitKey {
+                id: r.get(0)?,
+                account: r.get(1)?,
+                value: r.get(2)?,
+                quantity: r.get(3)?,
+                memo: r.get(4)?,
+                tags: [r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?],
+                billable: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// The id of each new split: the id of an unused old split with the same account,
+/// amounts, memo and tags; else of one with the same account and project (an amount
+/// or memo edited); else a new id.
+fn keep_split_ids(old: &[SplitKey], new: &[Split]) -> Vec<String> {
+    let mut used = vec![false; old.len()];
+    let mut out: Vec<Option<String>> = vec![None; new.len()];
+    let same = |o: &SplitKey, s: &Split| {
+        o.account == s.account.to_string()
+            && o.value == s.value.to_string()
+            && o.quantity == s.quantity.to_string()
+            && o.memo == s.memo
+            && o.tags
+                == [
+                    s.tags.class.clone(),
+                    s.tags.location.clone(),
+                    s.tags.fund.clone(),
+                    s.tags.project.clone(),
+                ]
+            && o.billable == s.tags.billable
+    };
+    let near =
+        |o: &SplitKey, s: &Split| o.account == s.account.to_string() && o.tags[3] == s.tags.project;
+    for pass in 0..2 {
+        for (slot, s) in out.iter_mut().zip(new) {
+            if slot.is_some() {
+                continue;
+            }
+            let found = old
+                .iter()
+                .zip(used.iter_mut())
+                .find(|(o, u)| !**u && if pass == 0 { same(o, s) } else { near(o, s) });
+            if let Some((o, u)) = found {
+                *u = true;
+                *slot = Some(o.id.clone());
+            }
+        }
+    }
+    out.into_iter()
+        .map(|x| x.unwrap_or_else(|| SplitId::new().to_string()))
+        .collect()
 }

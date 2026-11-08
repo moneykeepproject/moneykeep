@@ -528,7 +528,7 @@ fn cp24_csv_export_matches_report() {
     let mut lines = csv.lines();
     assert_eq!(
         lines.next().unwrap(),
-        "Section,Tax line,Account,Code,Amount,Beginning,End"
+        "Section,Tax line,Account,Code,Amount,Beginning,End,Included in"
     );
     assert!(csv.contains("Activity,1040 L1a,Total,,5000.00,,"));
     assert!(csv.contains("Activity,Sch A L5b,Total,,1200.00,,"));

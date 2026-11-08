@@ -9,7 +9,8 @@
 //! - The paths come from the dependency graph (`cargo metadata --no-deps`): the
 //!   folders of `moneykeep-server`, `moneykeep-capture` and every workspace crate
 //!   they reach through normal or build dependencies (any target), plus
-//!   `Cargo.lock`.
+//!   `Cargo.lock` and the root `Cargo.toml` (its workspace settings, such as the
+//!   version and lints, change the built server; release-prep.md §4).
 //! - With git, and when none of those paths has uncommitted changes, the hash is
 //!   over their tree (and blob) ids in `HEAD`. Otherwise (no git, or changes not yet
 //!   committed) it is over the files' contents (git's ignore rules apply when git is
@@ -123,7 +124,7 @@ pub fn capture_packages(meta: &Value) -> Result<BTreeSet<String>, String> {
 }
 
 /// The paths (relative to the workspace folder, `/`-separated, sorted) the capture
-/// version covers: the packages' folders and `Cargo.lock`.
+/// version covers: the packages' folders, `Cargo.lock` and the root `Cargo.toml`.
 pub fn capture_paths(meta: &Value) -> Result<Vec<String>, String> {
     let root = workspace_root(meta).ok_or("cargo metadata has no workspace_root")?;
     let names = capture_packages(meta)?;
@@ -147,6 +148,7 @@ pub fn capture_paths(meta: &Value) -> Result<Vec<String>, String> {
         out.push(slashes(rel));
     }
     out.push("Cargo.lock".to_owned());
+    out.push("Cargo.toml".to_owned());
     out.sort();
     out.dedup();
     Ok(out)
@@ -348,7 +350,12 @@ pub fn compute(
         Ok((r, p, v)) => (r, p, v, None),
         Err(e) => (
             fallback_root.to_path_buf(),
-            vec!["Cargo.lock".into(), "apps".into(), "crates".into()],
+            vec![
+                "Cargo.lock".into(),
+                "Cargo.toml".into(),
+                "apps".into(),
+                "crates".into(),
+            ],
             fallback_version.to_owned(),
             Some(format!(
                 "the capture version covers all of apps/ and crates/ ({e})"

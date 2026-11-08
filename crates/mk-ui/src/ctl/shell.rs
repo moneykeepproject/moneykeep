@@ -322,7 +322,10 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Accounts => super::accounts::view(app, ui),
         View::History => super::history::view(app, ui),
         View::Reports => super::reports::view(app, ui),
-        View::Home => super::dashboard::view(app, ui, None),
+        View::Home => {
+            super::backups::home_note(app, ui);
+            super::dashboard::view(app, ui, None);
+        }
         View::Budget => super::budget::view(app, ui),
         View::Sales => super::sales::view(app, ui),
         View::Purchases => super::purchases::view(app, ui),

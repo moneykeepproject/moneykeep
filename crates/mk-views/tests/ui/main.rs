@@ -41,6 +41,7 @@ mod app_desktop_r6;
 mod app_desktop_r7;
 mod app_desktop_r8;
 mod app_desktop_r9;
+mod backups;
 mod branding;
 mod capture_wifi_r10;
 mod capture_wifi_r12;

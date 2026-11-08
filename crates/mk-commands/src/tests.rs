@@ -9,6 +9,7 @@ use serde_json::json;
 mod accounts_spec;
 mod advanced_spec;
 mod audit_spec;
+mod backups_spec;
 mod balances_spec;
 mod book_picture_spec;
 mod book_profile_spec;

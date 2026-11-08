@@ -1,0 +1,1169 @@
+//! Backups (backups.md): backing up on open, on close and daily in the background
+//! with status messages, Settings → Backups, the Home Attention notices, the
+//! restored copy's note, the before-update failure on opening, and Restore a
+//! backup…. The files are the backend's business (`book.backup`, `book.backups`,
+//! `book.restore_copy`); this module only decides when and shows what happened.
+
+use serde_json::Value;
+
+use super::App;
+use super::ui::{Column, Tone, Ui, col, col_num};
+use super::util::Json;
+use crate::{AppEvent, Screen, UiError, UiSecret, View};
+
+/// The status message while a backup runs.
+const BACKING_UP: &str = "Backing up…";
+const SECTION: &str = "Backups";
+const DAY: i64 = 86_400;
+
+/// The suggestion to keep a copy somewhere else (owner decision).
+pub(crate) const SUGGESTION: &str = "Keep a copy of your backups somewhere else — a USB drive or a cloud folder — so one failed disk can't take your books and their backups together.";
+
+#[derive(Debug, Default)]
+pub(crate) struct BackupState {
+    /// The next opening is a new book (no backup on open).
+    skip_open: bool,
+    /// Backups started and not reported yet.
+    running: u32,
+    /// When a backup was last started or the book opened (Unix seconds).
+    last_try: Option<i64>,
+    /// The last successful backup of the open book (the `book.backup` result).
+    last_ok: Option<Value>,
+    /// The last backup of the open book failed.
+    failure: Option<UiError>,
+    /// The open book's backups as last listed: (book, controller clock, list).
+    list: Option<(String, f64, Vec<Value>)>,
+    /// The clock of the last daily check (controller seconds).
+    daily_checked: f64,
+    /// Unix seconds to use instead of the clock (tests).
+    clock: Option<i64>,
+    restore: Option<Restore>,
+    /// Opening stopped because the before-update backup failed.
+    open_failed: Option<OpenFailed>,
+    /// Settings → Backups number fields, as typed.
+    drafts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct OpenFailed {
+    path: String,
+    secret: Option<UiSecret>,
+}
+
+#[derive(Debug, Default)]
+struct Restore {
+    /// Opened from the start screen (pick the book first).
+    from_start: bool,
+    /// The book picked (index in the recent list) when started from the start screen.
+    book: usize,
+    selected: Option<usize>,
+    /// The listed backups: (book path, rows).
+    rows: Option<(String, Result<Vec<Value>, String>)>,
+    /// The backup being restored: (path, local time `YYYY-MM-DDTHH:MM` or empty).
+    backup: Option<(String, String)>,
+    /// Where the copy goes, while the password is asked.
+    target: Option<String>,
+    asking: bool,
+    password: String,
+    error: Option<String>,
+}
+
+// ----- time and names ------------------------------------------------------------------
+
+/// Unix seconds now (the test clock when set).
+fn now(app: &App) -> i64 {
+    app.backups.clock.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+    })
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Parts of a local `YYYY-MM-DDTHH:MM`.
+fn parts(at: &str) -> Option<(i32, usize, u32, u32, u32)> {
+    let y = at.get(0..4)?.parse().ok()?;
+    let m: usize = at.get(5..7)?.parse().ok()?;
+    let d = at.get(8..10)?.parse().ok()?;
+    let h = at.get(11..13)?.parse().ok()?;
+    let min = at.get(14..16)?.parse().ok()?;
+    (1..=12).contains(&m).then_some((y, m, d, h, min))
+}
+
+fn clock_text(h: u32, min: u32) -> String {
+    let (h12, ampm) = match h {
+        0 => (12, "AM"),
+        1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        _ => (h - 12, "PM"),
+    };
+    format!("{h12}:{min:02} {ampm}")
+}
+
+/// "2:20 PM".
+pub(crate) fn time_text(at: &str) -> String {
+    parts(at).map_or_else(|| at.to_owned(), |(_, _, _, h, m)| clock_text(h, m))
+}
+
+/// "Nov 7, 2026 2:20 PM".
+pub(crate) fn when_text(at: &str) -> String {
+    parts(at).map_or_else(
+        || at.to_owned(),
+        |(y, m, d, h, min)| {
+            format!(
+                "{} {d}, {y} {}",
+                MONTHS.get(m - 1).copied().unwrap_or(""),
+                clock_text(h, min)
+            )
+        },
+    )
+}
+
+/// "Nov 1".
+fn day_text(at: &str) -> String {
+    parts(at).map_or_else(
+        || at.to_owned(),
+        |(_, m, d, _, _)| format!("{} {d}", MONTHS.get(m - 1).copied().unwrap_or("")),
+    )
+}
+
+/// The local time of `unix` as `YYYY-MM-DDTHH:MM`, using the offset the last
+/// backup showed (UTC before any).
+fn local_of(app: &App, unix: i64) -> String {
+    let offset = app
+        .backups
+        .last_ok
+        .as_ref()
+        .and_then(|v| Some(seconds_of(v.str("at"))? - v.at("unix").as_i64()?))
+        .unwrap_or(0);
+    let t = unix + offset;
+    let days = t.div_euclid(DAY);
+    let secs = t.rem_euclid(DAY);
+    let date = "1970-01-01"
+        .parse::<mk_core::Date>()
+        .ok()
+        .and_then(|d| d.add_days(i32::try_from(days).unwrap_or(0)))
+        .map(|d| d.to_string())
+        .unwrap_or_default();
+    format!("{date}T{:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// Seconds since 1970 of a local `YYYY-MM-DDTHH:MM` read as if it were UTC.
+fn seconds_of(at: &str) -> Option<i64> {
+    let (_, _, _, h, m) = parts(at)?;
+    let day: mk_core::Date = at.get(..10)?.parse().ok()?;
+    let epoch: mk_core::Date = "1970-01-01".parse().ok()?;
+    let days = epoch.days_until(day);
+    Some(days * DAY + i64::from(h) * 3600 + i64::from(m) * 60)
+}
+
+fn reason_text(r: &str) -> &'static str {
+    match r {
+        "opened" => "Opened",
+        "before-update" => "Before update",
+        "closed" => "Closed",
+        "daily" => "Daily",
+        "manual" => "Manual",
+        _ => "Backup",
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    let kb = bytes.div_ceil(1024);
+    if kb < 1024 {
+        return format!("{kb} KB");
+    }
+    let tenths = bytes * 10 / (1024 * 1024);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn folder_of(path: &str) -> Option<String> {
+    let name = file_name(path);
+    let dir = path.get(..path.len().saturating_sub(name.len()))?;
+    let dir = dir.trim_end_matches(['/', '\\']);
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+fn stem_of(path: &str) -> String {
+    let name = file_name(path);
+    name.strip_suffix(&format!(".{}", mk_core::brand::BOOK_EXTENSION))
+        .unwrap_or(name)
+        .to_owned()
+}
+
+/// The book name and local time in a backup's file name
+/// (`<book> <YYYY-MM-DD HHMM> <reason>[ n].moneykeep`).
+fn parse_backup_name(path: &str) -> Option<(String, String)> {
+    let stem = stem_of(path);
+    let mut words: Vec<&str> = stem.split(' ').collect();
+    if words
+        .last()
+        .is_some_and(|w| w.bytes().all(|b| b.is_ascii_digit()))
+        && words.len() > 4
+    {
+        words.pop();
+    }
+    let reason = words.pop()?;
+    reason_text(reason).ne("Backup").then_some(())?;
+    let hhmm = words.pop()?;
+    let date = words.pop()?;
+    let at = format!("{date}T{}:{}", hhmm.get(..2)?, hhmm.get(2..)?);
+    parts(&at)?;
+    (!words.is_empty()).then(|| (words.join(" "), at))
+}
+
+/// `<book> restored <YYYY-MM-DD HHMM>.moneykeep`.
+fn restored_name(stem: &str, at: &str) -> String {
+    let ext = mk_core::brand::BOOK_EXTENSION;
+    match (at.get(..10), at.get(11..13), at.get(14..16)) {
+        (Some(d), Some(h), Some(m)) if parts(at).is_some() => {
+            format!("{stem} restored {d} {h}{m}.{ext}")
+        }
+        _ => format!("{stem} restored.{ext}"),
+    }
+}
+
+// ----- settings and status ---------------------------------------------------------------
+
+/// Tell the backend the settings.
+pub(crate) fn push_settings(app: &mut App) {
+    let v = serde_json::to_value(&app.config.backup).unwrap_or(Value::Null);
+    app.backend.set_backup_settings(v);
+}
+
+fn settings_changed(app: &mut App) {
+    push_settings(app);
+    app.backups.list = None;
+    if let Some(r) = app.backups.restore.as_mut() {
+        r.rows = None;
+    }
+    app.backups.drafts = None;
+    app.emit(AppEvent::ConfigChanged);
+}
+
+/// A status message about backups, unless another message is showing.
+fn say(app: &mut App, text: String) {
+    let ours = app
+        .message
+        .as_ref()
+        .is_none_or(|(m, err)| !*err && (m == BACKING_UP || m.starts_with("Backed up ")));
+    if ours {
+        app.notify(text);
+    }
+}
+
+/// Start a backup in the background.
+pub(crate) fn start(app: &mut App, reason: &str) {
+    app.backups.last_try = Some(now(app));
+    match app.backend.backup_start(reason) {
+        Ok(()) => {
+            app.backups.running += 1;
+            say(app, BACKING_UP.to_owned());
+        }
+        Err(e) if e.code == "unsupported" => {}
+        Err(e) => failed(app, e),
+    }
+}
+
+fn failed(app: &mut App, e: UiError) {
+    if app.message.as_ref().is_some_and(|(m, _)| m == BACKING_UP) {
+        app.clear_message();
+    }
+    app.backups.failure = Some(e);
+}
+
+fn succeeded(app: &mut App, v: Value) {
+    app.backups.failure = None;
+    app.config.backup_memo.made += 1;
+    if !v.str("second_place_path").is_empty() {
+        app.config.backup_memo.second_ok = Some((now(app), v.str("at").to_owned()));
+    }
+    app.emit(AppEvent::ConfigChanged);
+    say(app, format!("Backed up {}", time_text(v.str("at"))));
+    app.backups.last_ok = Some(v);
+    app.backups.list = None;
+}
+
+/// A book was opened: forget the last book's state and back up (unless the
+/// before-update backup was just made, or the book is new).
+pub(crate) fn on_opened(app: &mut App) {
+    app.backups.open_failed = None;
+    app.backups.failure = None;
+    app.backups.last_ok = None;
+    app.backups.list = None;
+    app.backups.last_try = Some(now(app));
+    app.backups.daily_checked = app.now;
+    let skip = std::mem::take(&mut app.backups.skip_open);
+    if let Some(v) = app.backend.take_open_backup() {
+        succeeded(app, v);
+    } else if !skip && app.config.backup.on_open {
+        start(app, "opened");
+    }
+}
+
+/// The next opening is a book just created.
+pub(crate) fn creating(app: &mut App) {
+    app.backups.skip_open = true;
+}
+
+/// Before the open book closes (closing it, opening another, quitting).
+pub(crate) fn before_close(app: &mut App) {
+    if app.config.backup.on_close && app.backend.backup_changed() {
+        start(app, "closed");
+    }
+    app.backups.last_ok = None;
+    app.backups.failure = None;
+    app.backups.list = None;
+}
+
+/// The controller's clock: finished backups, and the daily backup.
+pub(crate) fn tick(app: &mut App) -> bool {
+    let mut changed = false;
+    for r in app.backend.backup_poll() {
+        app.backups.running = app.backups.running.saturating_sub(1);
+        match r {
+            Ok(v) => succeeded(app, v),
+            Err(e) if e.code == "unsupported" => {}
+            Err(e) => failed(app, e),
+        }
+        changed = true;
+    }
+    if app.screen == Screen::Main
+        && app.config.backup.daily
+        && app.backups.running == 0
+        && crate::layout::elapsed(app.now, app.backups.daily_checked, 60.0)
+    {
+        app.backups.daily_checked = app.now;
+        let last = app.backups.last_try.unwrap_or_else(|| now(app));
+        if now(app) - last >= DAY && app.backend.backup_changed() {
+            start(app, "daily");
+            changed = true;
+        }
+    }
+    changed
+}
+
+// ----- the open book's backups and Attention ---------------------------------------------
+
+/// The open book's backups (listed at most once a minute).
+fn listed(app: &mut App) -> Option<Vec<Value>> {
+    let book = app.security.book_path.clone()?;
+    let fresh = app
+        .backups
+        .list
+        .as_ref()
+        .is_some_and(|(b, at, _)| *b == book && !crate::layout::elapsed(app.now, *at, 60.0));
+    if !fresh {
+        let rows = app.backend.backups_list(&book).ok()?;
+        let rows = rows.as_array().cloned().unwrap_or_default();
+        app.backups.list = Some((book, app.now, rows));
+    }
+    app.backups.list.as_ref().map(|(_, _, r)| r.clone())
+}
+
+/// One Home → Attention notice.
+#[derive(Debug, Clone)]
+pub(crate) struct Notice {
+    pub key: &'static str,
+    pub text: String,
+    pub buttons: Vec<&'static str>,
+}
+
+/// The backup notices for the open book.
+pub(crate) fn notices(app: &mut App) -> Vec<Notice> {
+    let mut out = Vec::new();
+    if app.screen != Screen::Main {
+        return out;
+    }
+    let prefs = app.config.backup.clone();
+    if let Some(e) = app.backups.failure.clone() {
+        if e.code == "backup_folder" {
+            out.push(Notice {
+                key: "folder",
+                text: format!("MoneyKeep {}.", e.message.trim_end_matches('.')),
+                buttons: vec!["Choose backup folder…"],
+            });
+        } else {
+            out.push(Notice {
+                key: "failed",
+                text: format!("Last backup failed: {}", e.message),
+                buttons: vec!["Back up now"],
+            });
+        }
+    }
+    let second = prefs.second_place.clone().filter(|s| !s.trim().is_empty());
+    if let Some(place) = &second
+        && let Some((ok, at)) = app.config.backup_memo.second_ok.clone()
+        && now(app) - ok > 7 * DAY
+    {
+        out.push(Notice {
+            key: "second",
+            text: format!(
+                "Your second backup place ({place}) hasn't been reachable since {}.",
+                day_text(&at)
+            ),
+            buttons: vec!["Choose a second place…"],
+        });
+    }
+    let memo = &app.config.backup_memo;
+    if second.is_none()
+        && prefs.suggest_second_every > 0
+        && memo.made > 0
+        && memo.made >= memo.suggest_from + u64::from(prefs.suggest_second_every)
+    {
+        out.push(Notice {
+            key: "suggest",
+            text: SUGGESTION.to_owned(),
+            buttons: vec!["Choose a second place…", "Not now", "Don't ask again"],
+        });
+    }
+    if prefs.warn_days > 0
+        && app.backups.running == 0
+        && let Some(rows) = listed(app)
+    {
+        let newest = rows.first().and_then(|r| r.at("unix").as_i64());
+        let now = now(app);
+        match newest {
+            Some(t) if now - t > i64::from(prefs.warn_days) * DAY => out.push(Notice {
+                key: "old",
+                text: format!("No backup for {} days.", (now - t) / DAY),
+                buttons: vec!["Back up now"],
+            }),
+            None if app.backups.last_ok.is_none() => out.push(Notice {
+                key: "old",
+                text: "This book has no backup yet.".to_owned(),
+                buttons: vec!["Back up now"],
+            }),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Show the backup notices in the Attention block; returns whether there were any.
+pub(crate) fn attention(app: &mut App, ui: &mut Ui) -> bool {
+    let list = notices(app);
+    let mut act: Option<(&'static str, &'static str)> = None;
+    for n in &list {
+        ui.scope(format!("backup-{}", n.key), |ui| {
+            // Wrapped text (a folder path can be long), then the buttons.
+            ui.label(&n.text);
+            // The buttons on their own line, so a long notice keeps them visible.
+            ui.row(|ui| {
+                for b in &n.buttons {
+                    ui.named(format!("{b}: {}", n.text));
+                    if ui.button(*b).clicked() {
+                        act = Some((n.key, b));
+                    }
+                }
+            });
+        });
+    }
+    if let Some((key, button)) = act {
+        notice_action(app, key, button);
+    }
+    !list.is_empty()
+}
+
+fn notice_action(app: &mut App, key: &str, button: &str) {
+    match button {
+        "Back up now" => start(app, "manual"),
+        "Choose backup folder…" => app.emit(AppEvent::ChooseBackupFolder { second: false }),
+        "Choose a second place…" => app.emit(AppEvent::ChooseBackupFolder { second: true }),
+        "Not now" => {
+            app.config.backup_memo.suggest_from = app.config.backup_memo.made;
+            app.emit(AppEvent::ConfigChanged);
+        }
+        "Don't ask again" => {
+            app.config.backup.suggest_second_every = 0;
+            settings_changed(app);
+            app.notify("You won't be asked again. You can turn the suggestion back on in Settings → Backups.");
+        }
+        _ => {
+            let _ = key;
+            open_settings(app);
+        }
+    }
+}
+
+fn open_settings(app: &mut App) {
+    app.config.settings_section = SECTION.to_owned();
+    app.emit(AppEvent::ConfigChanged);
+    app.navigate(View::Settings);
+}
+
+/// The note at the top of a restored copy's Home.
+pub(crate) fn home_note(app: &mut App, ui: &mut Ui) {
+    let Some(book) = app.security.book_path.clone() else {
+        return;
+    };
+    let Some((_, at)) = app
+        .config
+        .backup_memo
+        .restored
+        .iter()
+        .find(|(p, _)| *p == book)
+        .cloned()
+    else {
+        return;
+    };
+    let text = if at.is_empty() {
+        "This is a copy restored from a backup. Your original book was not changed.".to_owned()
+    } else {
+        format!(
+            "This is a copy restored from the backup of {}. Your original book was not changed.",
+            when_text(&at)
+        )
+    };
+    let mut dismiss = false;
+    ui.scope("restored-note", |ui| {
+        ui.banner(Tone::Accent, |ui| {
+            ui.next().grow();
+            ui.label(&text);
+            ui.tip("Dismiss");
+            dismiss = ui.icon_button("close", "Dismiss", false).clicked();
+        });
+    });
+    if dismiss {
+        app.config.backup_memo.restored.retain(|(p, _)| *p != book);
+        app.emit(AppEvent::ConfigChanged);
+    }
+}
+
+// ----- opening stopped by a failed before-update backup ----------------------------------
+
+/// Opening `path` failed with `backup_failed`: the start screen shows the message
+/// with Details, Try again and Choose backup folder….
+pub(crate) fn open_failed(app: &mut App, path: &str, secret: Option<UiSecret>, e: &UiError) {
+    if app.screen == Screen::Main {
+        app.close_book();
+    }
+    app.backups.open_failed = Some(OpenFailed {
+        path: path.to_owned(),
+        secret,
+    });
+    app.message = Some((e.message.clone(), true));
+    app.message_action = None;
+    app.message_details = Some(
+        e.message
+            .split_once(": ")
+            .map_or_else(|| e.message.clone(), |(_, r)| r.to_owned()),
+    );
+    app.message_since = app.now;
+}
+
+/// Try again and Choose backup folder… in the start screen's message.
+pub(crate) fn open_failed_actions(app: &mut App, ui: &mut Ui) {
+    if app.backups.open_failed.is_none() {
+        return;
+    }
+    if ui.button("Try again").clicked() {
+        retry_open(app);
+    }
+    if ui.button("Choose backup folder…").clicked() {
+        app.emit(AppEvent::ChooseBackupFolder { second: false });
+    }
+}
+
+fn retry_open(app: &mut App) {
+    let Some(f) = app.backups.open_failed.take() else {
+        return;
+    };
+    app.clear_message();
+    let r = match &f.secret {
+        Some(s) => app.backend.open_book_with(&f.path, s),
+        None => app.backend.open_book(&f.path),
+    };
+    match r {
+        Ok(()) => app.opened(&f.path),
+        Err(e) if e.code == "backup_failed" => open_failed(app, &f.path, f.secret, &e),
+        Err(e) => app.notify_error(&e),
+    }
+}
+
+// ----- Settings → Backups ------------------------------------------------------------------
+
+/// The number settings: (label, value).
+fn numbers(p: &crate::BackupPrefs) -> [(&'static str, u32); 6] {
+    [
+        ("Keep the most recent", p.keep_recent),
+        ("One a day for (days)", p.keep_days),
+        ("One a month for (months)", p.keep_months),
+        ("Before-update, manual (each)", p.keep_per_reason),
+        ("Suggest a second place every", p.suggest_second_every),
+        ("Warn after days without one", p.warn_days),
+    ]
+}
+
+fn set_number(p: &mut crate::BackupPrefs, i: usize, n: u32) {
+    match i {
+        0 => p.keep_recent = n,
+        1 => p.keep_days = n,
+        2 => p.keep_months = n,
+        3 => p.keep_per_reason = n,
+        4 => p.suggest_second_every = n,
+        _ => p.warn_days = n,
+    }
+}
+
+fn folder_shown(app: &App) -> String {
+    match app
+        .config
+        .backup
+        .folder
+        .clone()
+        .filter(|f| !f.trim().is_empty())
+    {
+        Some(f) => f,
+        None => app
+            .backend
+            .default_backup_folder()
+            .unwrap_or_else(|| "Documents\\MoneyKeep Backups".to_owned()),
+    }
+}
+
+/// The last backup of the open book: (local time, place).
+fn last_backup(app: &mut App) -> Option<(String, String)> {
+    if let Some(v) = app.backups.last_ok.clone() {
+        let place = if v.str("second_place_path").is_empty() {
+            "the backup folder"
+        } else {
+            "the backup folder and the second place"
+        };
+        return Some((v.str("at").to_owned(), place.to_owned()));
+    }
+    let rows = listed(app)?;
+    let r = rows.first()?;
+    let place = if r.str("place") == "second_place" {
+        "the second place"
+    } else {
+        "the backup folder"
+    };
+    Some((r.str("at").to_owned(), place.to_owned()))
+}
+
+pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
+    let folder = folder_shown(app);
+    ui.card("Backup folder", |ui| {
+        ui.row(|ui| {
+            ui.next().grow();
+            let default = app
+                .config
+                .backup
+                .folder
+                .as_deref()
+                .is_none_or(|f| f.trim().is_empty());
+            ui.label(if default {
+                format!("{folder} (default)")
+            } else {
+                folder.clone()
+            });
+            ui.named("Choose backup folder");
+            if ui.button("Choose…").clicked() {
+                app.emit(AppEvent::ChooseBackupFolder { second: false });
+            }
+            ui.named("Open backup folder");
+            if ui.button("Open folder").clicked() {
+                app.emit(AppEvent::OpenFolder {
+                    path: folder.clone(),
+                });
+            }
+        });
+        if app.security.book_path.is_some() {
+            match last_backup(app) {
+                Some((at, place)) => ui.secondary(format!(
+                    "Last backup of this book: {} in {place}.",
+                    when_text(&at)
+                )),
+                None => ui.secondary("This book has no backup yet."),
+            }
+        }
+        if let Some(e) = app.backups.failure.clone() {
+            ui.error_text(format!("Last backup failed: {}", e.message));
+        }
+        ui.row(|ui| {
+            ui.enabled(app.security.book_path.is_some() && app.backups.running == 0);
+            if ui.primary("Back up now").clicked() {
+                start(app, "manual");
+            }
+            if ui.button("Restore a backup…").clicked() {
+                open_restore(app, false);
+            }
+            if app.backups.running > 0 {
+                ui.progress("Backing up", -1);
+                ui.label(BACKING_UP);
+            }
+        });
+    });
+    ui.card("Second place", |ui| {
+        let second = app.config.backup.second_place.clone().filter(|s| !s.trim().is_empty());
+        ui.row(|ui| {
+            ui.next().grow();
+            ui.label(second.clone().unwrap_or_else(|| "Not set".to_owned()));
+            ui.named("Choose second place");
+            if ui.button("Choose…").clicked() {
+                app.emit(AppEvent::ChooseBackupFolder { second: true });
+            }
+            ui.enabled(second.is_some());
+            ui.named("Clear second place");
+            if ui.button("Clear").clicked() {
+                app.config.backup.second_place = None;
+                app.config.backup_memo.second_ok = None;
+                settings_changed(app);
+            }
+            ui.enabled(second.is_some());
+            ui.named("Open second place");
+            if ui.button("Open folder").clicked()
+                && let Some(p) = second.clone()
+            {
+                app.emit(AppEvent::OpenFolder { path: p });
+            }
+        });
+        ui.secondary(
+            "After each backup, the same file is copied here too — a USB drive or a cloud folder (OneDrive, Dropbox, Google Drive). When it isn't reachable, the copy is skipped and tried again with the next backup.",
+        );
+    });
+    ui.card("When to back up", |ui| {
+        let mut p = app.config.backup.clone();
+        ui.switch(&mut p.on_open, "Back up when opening a book");
+        ui.switch(&mut p.on_close, "Back up when closing a book (if anything changed)");
+        ui.switch(
+            &mut p.daily,
+            "Back up daily while a book stays open (if anything changed)",
+        );
+        ui.secondary(
+            "A backup is always made before MoneyKeep updates a book to a new format; that one can't be switched off.",
+        );
+        if p != app.config.backup {
+            app.config.backup = p;
+            settings_changed(app);
+        }
+    });
+    ui.card("How many to keep", |ui| {
+        let current = numbers(&app.config.backup);
+        let mut drafts = app
+            .backups
+            .drafts
+            .take()
+            .unwrap_or_else(|| current.iter().map(|(_, n)| n.to_string()).collect());
+        let mut commit: Option<(usize, String)> = None;
+        for (i, (label, _)) in current.iter().enumerate() {
+            ui.form(label, |ui| {
+                ui.next().width(80);
+                if let Some(d) = drafts.get_mut(i) {
+                    let resp = ui.field(label, d);
+                    if resp.blurred || resp.submitted {
+                        commit = Some((i, d.clone()));
+                    }
+                }
+            });
+        }
+        ui.secondary(
+            "Per book, in each place: the most recent backups, the newest of each recent day and month, and the before-update and manual backups up to their own count. Only backup files MoneyKeep made are ever removed. The suggestion counts backups; 0 turns the suggestion or the warning off.",
+        );
+        app.backups.drafts = Some(drafts);
+        if let Some((i, text)) = commit {
+            match text.trim().parse::<u32>() {
+                Ok(n) if n <= 1000 && (i != 0 || n >= 1) => {
+                    let mut p = app.config.backup.clone();
+                    set_number(&mut p, i, n);
+                    if p != app.config.backup {
+                        app.config.backup = p;
+                        settings_changed(app);
+                    }
+                }
+                _ => {
+                    app.backups.drafts = None;
+                    app.notify(if i == 0 {
+                        "Keep at least 1 recent backup (a whole number up to 1000)."
+                    } else {
+                        "Use a whole number from 0 to 1000."
+                    });
+                }
+            }
+        }
+    });
+    ui.card("About backups", |ui| {
+        ui.label("A backup is the whole book, including the attachments stored in it (receipts, pictures).");
+        ui.label("Files outside the book and the app's own settings are not backed up.");
+        ui.label("Backups of a password-protected book stay protected: they need the book's password from when the backup was made.");
+        ui.label("Restoring never replaces a book: the backup opens as a separate copy.");
+    });
+}
+
+// ----- Restore a backup… -----------------------------------------------------------------
+
+/// Open Restore a backup… (`from_start`: pick the book first).
+pub(crate) fn open_restore(app: &mut App, from_start: bool) {
+    let from_start = from_start || app.security.book_path.is_none();
+    app.backups.restore = Some(Restore {
+        from_start,
+        ..Restore::default()
+    });
+}
+
+/// The book whose backups are listed.
+fn restore_book(app: &App) -> Option<String> {
+    let r = app.backups.restore.as_ref()?;
+    if r.from_start {
+        app.config.recent.get(r.book).map(|b| b.path.clone())
+    } else {
+        app.security.book_path.clone()
+    }
+}
+
+fn book_label(app: &App, path: &str) -> String {
+    app.config
+        .recent
+        .iter()
+        .find(|b| b.path == path)
+        .and_then(|b| b.tile.as_ref().map(|t| t.name.clone()))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| stem_of(path))
+}
+
+pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    if app.backups.restore.is_none() {
+        return;
+    }
+    if ui.dialog_closed("restore") || ui.key("escape") {
+        app.backups.restore = None;
+        return;
+    }
+    let book = restore_book(app);
+    if let Some(b) = book.clone() {
+        let stale = app
+            .backups
+            .restore
+            .as_ref()
+            .is_some_and(|r| r.rows.as_ref().is_none_or(|(p, _)| *p != b));
+        if stale {
+            let rows = app
+                .backend
+                .backups_list(&b)
+                .map(|v| v.as_array().cloned().unwrap_or_default())
+                .map_err(|e| e.display());
+            if let Some(r) = app.backups.restore.as_mut() {
+                r.rows = Some((b, rows));
+                r.selected = None;
+            }
+        }
+    }
+    let Some(mut r) = app.backups.restore.take() else {
+        return;
+    };
+    let names: Vec<String> = app
+        .config
+        .recent
+        .iter()
+        .map(|b| book_label(app, &b.path))
+        .collect();
+    let mut browse = false;
+    let mut chosen: Option<(String, String)> = None;
+    let mut cont = false;
+    let mut cancel = false;
+    ui.dialog("restore", "Restore a backup", 760, |ui| {
+        ui.group(|ui| {
+            if r.from_start {
+                if names.is_empty() {
+                    ui.label("No books in the list yet: browse to a backup file.");
+                } else {
+                    let mut i = r.book.min(names.len().saturating_sub(1));
+                    ui.form("Book", |ui| {
+                        ui.next().width(320);
+                        if ui.combo("Book", &mut i, &names).changed() {
+                            r.book = i;
+                            r.rows = None;
+                            r.selected = None;
+                        }
+                    });
+                }
+            } else if let Some(b) = &book {
+                ui.label(format!("Backups of {}", book_label(app, b)));
+            }
+            ui.secondary("Restoring opens the backup as a separate copy; your book is not changed.");
+        });
+        let rows = r.rows.as_ref().map(|(_, rows)| rows.clone());
+        match rows {
+            Some(Err(e)) => ui.error_text(e),
+            Some(Ok(rows)) if rows.is_empty() => ui.label("No backups of this book were found."),
+            Some(Ok(rows)) => {
+                let cols: Vec<Column> = vec![
+                    Column {
+                        width: 220,
+                        ..col("Date and time")
+                    },
+                    Column {
+                        width: 140,
+                        ..col("Reason")
+                    },
+                    Column {
+                        width: 110,
+                        ..col_num("Size")
+                    },
+                    col("Place"),
+                ];
+                ui.table("Backups", cols, |ui| {
+                    ui.visible_rows(8);
+                    for (i, row) in rows.iter().enumerate() {
+                        let selected = r.selected == Some(i);
+                        let place = if row.str("place") == "second_place" {
+                            "Second place"
+                        } else {
+                            "Backup folder"
+                        };
+                        let when = when_text(row.str("at"));
+                        let reason = reason_text(row.str("reason"));
+                        let key = format!("Backup of {when}, {reason}, {place} ({})", i + 1);
+                        let resp = ui.table_row(&key, selected, true, |ui| {
+                            ui.label(when.clone());
+                            ui.label(reason);
+                            ui.label(size_text(row.at("size").as_u64().unwrap_or(0)));
+                            ui.label(place);
+                        });
+                        if resp.clicked() {
+                            r.selected = Some(i);
+                            r.asking = false;
+                            r.error = None;
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+        if r.asking {
+            ui.group(|ui| {
+                ui.label("This backup is password protected. Enter the password the book had when the backup was made.");
+                ui.form("Password", |ui| {
+                    ui.next().width(320);
+                    if ui.password("Backup password", &mut r.password).submitted {
+                        cont = true;
+                    }
+                });
+            });
+        }
+        if let Some(e) = &r.error {
+            ui.error_text(e.clone());
+        }
+        ui.actions(|ui| {
+            if ui.button("Browse for a backup file…").clicked() {
+                browse = true;
+            }
+            ui.spacer();
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+            if r.asking {
+                ui.enabled(!r.password.is_empty());
+                if ui.primary("Continue").clicked() {
+                    cont = true;
+                }
+            } else {
+                let row = match (&r.rows, r.selected) {
+                    (Some((_, Ok(rows))), Some(i)) => rows.get(i).cloned(),
+                    _ => None,
+                };
+                ui.enabled(row.is_some());
+                if ui.primary("Open as a copy").clicked()
+                    && let Some(row) = row
+                {
+                    chosen = Some((row.str("path").to_owned(), row.str("at").to_owned()));
+                }
+            }
+        });
+    });
+    if cancel {
+        return;
+    }
+    app.backups.restore = Some(r);
+    if browse {
+        app.emit(AppEvent::ChooseBackupFile);
+    } else if let Some((path, at)) = chosen {
+        choose_target(app, &path, &at, book.as_deref());
+    } else if cont && let Some(t) = app.backups.restore.as_ref().and_then(|r| r.target.clone()) {
+        app.restore_to(&t);
+    }
+}
+
+/// Ask where to save the copy: the book's folder, `<book> restored <time>`.
+fn choose_target(app: &mut App, backup: &str, at: &str, book: Option<&str>) {
+    let stem = book
+        .map(stem_of)
+        .or_else(|| parse_backup_name(backup).map(|(s, _)| s))
+        .unwrap_or_else(|| stem_of(backup));
+    let dir = book.and_then(folder_of);
+    if let Some(r) = app.backups.restore.as_mut() {
+        r.backup = Some((backup.to_owned(), at.to_owned()));
+        r.target = None;
+        r.asking = false;
+        r.password.clear();
+        r.error = None;
+    }
+    app.emit(AppEvent::ChooseRestoreTarget {
+        dir,
+        file_name: restored_name(&stem, at),
+    });
+}
+
+impl App {
+    /// The folder picker for Settings → Backups returned `path`.
+    pub fn set_backup_folder(&mut self, path: &str, second: bool) {
+        if second {
+            self.config.backup.second_place = Some(path.to_owned());
+            // The 7-day clock of "not reachable" starts now.
+            let at = local_of(self, now(self));
+            self.config.backup_memo.second_ok = Some((now(self), at));
+        } else {
+            self.config.backup.folder = Some(path.to_owned());
+            if self
+                .backups
+                .failure
+                .as_ref()
+                .is_some_and(|e| e.code == "backup_folder")
+            {
+                self.backups.failure = None;
+            }
+        }
+        settings_changed(self);
+        if !second && self.backups.open_failed.is_some() {
+            retry_open(self);
+        }
+    }
+
+    /// Restore a backup… (review aid and tests): `from_start` picks the book first.
+    pub fn open_restore_dialog(&mut self, from_start: bool) {
+        open_restore(self, from_start);
+    }
+
+    /// The "open file" dialog for a backup returned `path`: ask where to save the copy.
+    pub fn restore_from_file(&mut self, path: &str) {
+        if self.backups.restore.is_none() {
+            open_restore(self, self.screen == Screen::Start);
+        }
+        let at = parse_backup_name(path)
+            .map(|(_, at)| at)
+            .unwrap_or_default();
+        choose_target(self, path, &at, None);
+    }
+
+    /// The save dialog for the restored copy returned `target`: copy, check and open
+    /// it with its note. An encrypted backup asks for its password first.
+    pub fn restore_to(&mut self, target: &str) {
+        let Some(r) = self.backups.restore.as_mut() else {
+            return;
+        };
+        let Some((backup, at)) = r.backup.clone() else {
+            return;
+        };
+        r.target = Some(target.to_owned());
+        let secret = (r.asking && !r.password.is_empty())
+            .then(|| UiSecret::Password(std::mem::take(&mut r.password)));
+        let copied = self.backend.restore_copy(&backup, target, secret.as_ref());
+        let v = match copied {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(r) = self.backups.restore.as_mut() {
+                    match e.code.as_str() {
+                        "password_required" => {
+                            r.asking = true;
+                            r.error = None;
+                        }
+                        "wrong_password" => {
+                            r.asking = true;
+                            r.error = Some("Wrong password.".to_owned());
+                        }
+                        _ => {
+                            r.error = Some(e.display());
+                            r.target = None;
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        let path = v.str("path").to_owned();
+        let path = if path.is_empty() {
+            target.to_owned()
+        } else {
+            path
+        };
+        self.backups.restore = None;
+        if self.screen == Screen::Main {
+            self.close_book();
+        }
+        self.config.backup_memo.restored.retain(|(p, _)| *p != path);
+        self.config.backup_memo.restored.push((path.clone(), at));
+        self.emit(AppEvent::ConfigChanged);
+        let opened = match (&secret, v.at("encrypted").as_bool() == Some(true)) {
+            (Some(s), true) => self.backend.open_book_with(&path, s),
+            (None, true) => {
+                self.prompt_unlock(&path);
+                return;
+            }
+            _ => self.backend.open_book(&path),
+        };
+        match opened {
+            Ok(()) => self.opened(&path),
+            Err(e) => self.notify_error(&e),
+        }
+    }
+
+    /// Tests: use `unix` seconds as the backups' clock.
+    pub fn set_backup_clock_for_tests(&mut self, unix: i64) {
+        self.backups.clock = Some(unix);
+    }
+
+    /// The app is quitting: the closing backup, then wait for running backups.
+    pub fn shutdown(&mut self) {
+        if self.screen == Screen::Main {
+            self.close_book();
+        }
+        self.backend.finish_backups();
+        for v in self.backend.backup_poll().into_iter().flatten() {
+            self.config.backup_memo.made += 1;
+            if !v.str("second_place_path").is_empty() {
+                self.config.backup_memo.second_ok = Some((now(self), v.str("at").to_owned()));
+            }
+        }
+    }
+
+    /// The Home Attention backup notices (tests and review): their texts.
+    pub fn backup_notices(&mut self) -> Vec<String> {
+        notices(self).into_iter().map(|n| n.text).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn texts() {
+        assert_eq!(when_text("2026-11-07T14:20"), "Nov 7, 2026 2:20 PM");
+        assert_eq!(time_text("2026-11-07T00:05"), "12:05 AM");
+        assert_eq!(day_text("2026-11-01T09:00"), "Nov 1");
+        assert_eq!(size_text(2_621_440), "2.5 MB");
+        assert_eq!(
+            parse_backup_name("/b/Household/Household 2026-11-07 1420 opened 2.moneykeep"),
+            Some(("Household".into(), "2026-11-07T14:20".into()))
+        );
+        assert_eq!(parse_backup_name("/b/notes.moneykeep"), None);
+        assert_eq!(
+            restored_name("Household", "2026-11-07T14:20"),
+            "Household restored 2026-11-07 1420.moneykeep"
+        );
+        assert_eq!(folder_of("/a/b/c.moneykeep").as_deref(), Some("/a/b"));
+        assert_eq!(seconds_of("1970-01-02T00:01"), Some(86_460));
+    }
+}

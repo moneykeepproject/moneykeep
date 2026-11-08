@@ -108,6 +108,52 @@ impl Session {
         Ok(Self::wrap(Store::open_with(path, secret)?, actor))
     }
 
+    /// Open a book the way the app and the command line do (backups.md): when its
+    /// format must be updated, a `before-update` backup is made first; if that
+    /// fails the book is not updated, its file is unchanged and opening fails with
+    /// `backup_failed`. Returns the backup made, if one was.
+    pub fn open_backed_up(
+        path: &Path,
+        actor: &str,
+        secret: Option<&Secret>,
+        env: &crate::backups::BackupEnv,
+    ) -> CommandResult<(Self, Option<crate::backups::Made>)> {
+        let mut made = None;
+        let store = Store::open_with_hook(path, secret, |src| -> CommandResult<()> {
+            made = Some(crate::backups::before_update_backup(src, path, env)?);
+            Ok(())
+        })?;
+        let mut s = Self::wrap(store, actor);
+        s.set_backup_env(env.clone());
+        Ok((s, made))
+    }
+
+    /// The backup settings this session's commands use, if set.
+    pub fn backup_env(&self) -> Option<&crate::backups::BackupEnv> {
+        self.registry.backup_env()
+    }
+
+    /// Let this session's backup commands run with `env`.
+    pub fn set_backup_env(&mut self, env: crate::backups::BackupEnv) {
+        self.registry.set_backup_env(env);
+    }
+
+    /// What a backup of the open book is copied from, and the change stamp it holds
+    /// (pass the stamp to [`Session::mark_backed_up`] once the backup succeeded).
+    pub fn backup_capture(&mut self) -> CommandResult<(mk_store::BackupSource, (i64, i64))> {
+        let stamp = self.store.change_stamp()?;
+        Ok((self.store.backup_source()?, stamp))
+    }
+
+    pub fn mark_backed_up(&mut self, stamp: (i64, i64)) {
+        self.store.mark_backed_up(stamp);
+    }
+
+    /// Whether anything changed since the last backup (or since the book was opened).
+    pub fn changed_since_backup(&mut self) -> bool {
+        self.store.changed_since_backup()
+    }
+
     /// Create a new encrypted book. Returns the recovery key (display form) when one
     /// was asked for. The creation is recorded as `book.encrypted`.
     pub fn create_encrypted(

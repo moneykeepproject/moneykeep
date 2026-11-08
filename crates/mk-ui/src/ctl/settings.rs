@@ -18,11 +18,12 @@ use crate::{AppEvent, DateOrder, FontInfo, FontProvider, View};
 
 /// Settings sections, in order (Book first, revision 26; Display when none was
 /// chosen yet).
-const SECTIONS: [&str; 14] = [
+const SECTIONS: [&str; 15] = [
     "Book",
     "Display",
     "Operation",
     "Security",
+    "Backups",
     "Import",
     "Connections",
     "Phone capture",
@@ -209,6 +210,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.scope(format!("settings:{current}"), |ui| match current.as_str() {
         "Book" => book(app, ui),
         "Security" => super::security::settings_section(app, ui),
+        "Backups" => super::backups::settings_section(app, ui),
         "Import" => import(app, ui),
         "Operation" => operation(app, ui),
         "Features" => features(app, ui),

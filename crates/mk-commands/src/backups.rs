@@ -1,0 +1,912 @@
+//! Automatic backups and restore (backups.md): where backups go and what they are
+//! called, making one (copy, check, rename, second place, rotation), listing them,
+//! and restoring one as a separate copy. The commands `book.backup`, `book.backups`
+//! and `book.restore_copy` run here, outside any transaction: a backup is files, not
+//! a change to the book, and writes no audit entry.
+
+use std::path::{Path, PathBuf};
+
+use mk_store::{BackupSource, Secret, Store, StoreError, Unlock};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
+
+use crate::{CommandError, CommandResult};
+
+/// The extension of book files and backups.
+const EXT: &str = mk_core::brand::BOOK_EXTENSION;
+
+/// Why a backup was made (recorded in its file name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Opened,
+    BeforeUpdate,
+    Closed,
+    Daily,
+    Manual,
+}
+
+impl Reason {
+    pub const ALL: [Reason; 5] = [
+        Reason::Opened,
+        Reason::BeforeUpdate,
+        Reason::Closed,
+        Reason::Daily,
+        Reason::Manual,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::Opened => "opened",
+            Reason::BeforeUpdate => "before-update",
+            Reason::Closed => "closed",
+            Reason::Daily => "daily",
+            Reason::Manual => "manual",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+
+    /// Kept by their own count rather than by age (rotation).
+    fn special(self) -> bool {
+        matches!(self, Reason::BeforeUpdate | Reason::Manual)
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+fn d10() -> u32 {
+    10
+}
+fn d7() -> u32 {
+    7
+}
+fn d12() -> u32 {
+    12
+}
+fn d14() -> u32 {
+    14
+}
+
+/// The app settings for backups (`backup.*`; never stored in a book).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSettings {
+    /// The backup folder; `None` = `Documents\MoneyKeep Backups`.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// A second folder each backup is copied to (USB drive, cloud folder).
+    #[serde(default)]
+    pub second_place: Option<String>,
+    #[serde(default = "default_true")]
+    pub on_open: bool,
+    #[serde(default = "default_true")]
+    pub on_close: bool,
+    #[serde(default = "default_true")]
+    pub daily: bool,
+    #[serde(default = "d10")]
+    pub keep_recent: u32,
+    #[serde(default = "d7")]
+    pub keep_days: u32,
+    #[serde(default = "d12")]
+    pub keep_months: u32,
+    #[serde(default = "d10")]
+    pub keep_per_reason: u32,
+    #[serde(default = "d10")]
+    pub suggest_second_every: u32,
+    #[serde(default = "d14")]
+    pub warn_days: u32,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            second_place: None,
+            on_open: true,
+            on_close: true,
+            daily: true,
+            keep_recent: 10,
+            keep_days: 7,
+            keep_months: 12,
+            keep_per_reason: 10,
+            suggest_second_every: 10,
+            warn_days: 14,
+        }
+    }
+}
+
+impl BackupSettings {
+    /// Settings from JSON (missing or invalid fields take their defaults).
+    pub fn from_json(v: &Value) -> Self {
+        serde_json::from_value(v.clone()).unwrap_or_default()
+    }
+
+    /// The settings in the desktop app's per-user config (`config.json`, key
+    /// `backup`), so the command line backs up to the same folders; defaults when
+    /// there is none.
+    pub fn from_app_config() -> Self {
+        directories::ProjectDirs::from("org", mk_core::brand::FOLDER, mk_core::brand::FOLDER)
+            .and_then(|d| std::fs::read_to_string(d.config_dir().join("config.json")).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Self::from_json(v.get("backup").unwrap_or(&Value::Null)))
+            .unwrap_or_default()
+    }
+
+    /// The backup folder in use.
+    pub fn folder_path(&self) -> Option<PathBuf> {
+        match self.folder.as_deref().map(str::trim) {
+            Some(f) if !f.is_empty() => Some(PathBuf::from(f)),
+            _ => default_folder(),
+        }
+    }
+
+    fn second_path(&self) -> Option<PathBuf> {
+        self.second_place
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+/// `Documents\MoneyKeep Backups` (the home folder when there is no documents
+/// folder).
+pub fn default_folder() -> Option<PathBuf> {
+    let dirs = directories::UserDirs::new()?;
+    let docs = dirs.document_dir().unwrap_or(dirs.home_dir());
+    Some(docs.join(format!("{} Backups", mk_core::brand::PRODUCT)))
+}
+
+/// Everything a backup needs besides the book: the settings, the local time zone
+/// and (tests) a fixed clock and a simulated failure.
+#[derive(Debug, Clone, Default)]
+pub struct BackupEnv {
+    pub settings: BackupSettings,
+    /// The user's UTC offset (file names use local time).
+    pub utc_offset_secs: i32,
+    /// Unix seconds to use instead of the clock (tests).
+    pub now_unix: Option<i64>,
+    /// Damage each copy before its check (tests of BK9).
+    pub fail_check: bool,
+}
+
+impl BackupEnv {
+    pub fn new(settings: BackupSettings, utc_offset_secs: i32) -> Self {
+        Self {
+            settings,
+            utc_offset_secs,
+            now_unix: None,
+            fail_check: false,
+        }
+    }
+
+    fn now_unix(&self) -> i64 {
+        self.now_unix
+            .unwrap_or_else(|| OffsetDateTime::now_utc().unix_timestamp())
+    }
+
+    /// Local wall-clock time of `unix`.
+    fn local(&self, unix: i64) -> PrimitiveDateTime {
+        let t = OffsetDateTime::from_unix_timestamp(unix + i64::from(self.utc_offset_secs))
+            .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        PrimitiveDateTime::new(t.date(), t.time())
+    }
+
+    fn unix_of(&self, local: PrimitiveDateTime) -> i64 {
+        local.assume_utc().unix_timestamp() - i64::from(self.utc_offset_secs)
+    }
+}
+
+/// Which folder a backup is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Folder,
+    Second,
+}
+
+impl Place {
+    fn as_str(self) -> &'static str {
+        match self {
+            Place::Folder => "folder",
+            Place::Second => "second_place",
+        }
+    }
+}
+
+/// One backup file.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub at: PrimitiveDateTime,
+    pub reason: Reason,
+    pub size: u64,
+    pub place: Place,
+}
+
+fn stamp(at: PrimitiveDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}{:02}",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute()
+    )
+}
+
+fn iso(at: PrimitiveDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute()
+    )
+}
+
+impl Entry {
+    pub fn to_json(&self, env: &BackupEnv) -> Value {
+        json!({
+            "path": self.path.display().to_string(),
+            "file": self.path.file_name().and_then(|f| f.to_str()).unwrap_or_default(),
+            "at": iso(self.at),
+            "unix": env.unix_of(self.at),
+            "reason": self.reason.as_str(),
+            "size": self.size,
+            "place": self.place.as_str(),
+        })
+    }
+}
+
+/// The book's name for its backups: the book file's name without the extension.
+pub fn book_stem(book: &Path) -> String {
+    book.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Book")
+        .to_owned()
+}
+
+/// `<book> <YYYY-MM-DD HHMM> <reason>.moneykeep`, with ` 2`, ` 3`… before the
+/// extension when that name is taken.
+pub fn file_name(stem: &str, at: PrimitiveDateTime, reason: Reason, n: u32) -> String {
+    let count = if n > 1 {
+        format!(" {n}")
+    } else {
+        String::new()
+    };
+    format!("{stem} {} {}{count}.{EXT}", stamp(at), reason.as_str())
+}
+
+/// The backup file name for a backup made at Unix time `unix` (tests and reviews
+/// that place backups made earlier).
+pub fn file_name_at(stem: &str, unix: i64, utc_offset_secs: i32, reason: Reason) -> String {
+    let env = BackupEnv::new(BackupSettings::default(), utc_offset_secs);
+    file_name(stem, env.local(unix), reason, 1)
+}
+
+/// `<book> restored <YYYY-MM-DD HHMM>.moneykeep` (the time of the backup).
+pub fn restored_file_name(stem: &str, at: Option<PrimitiveDateTime>) -> String {
+    match at {
+        Some(at) => format!("{stem} restored {}.{EXT}", stamp(at)),
+        None => format!("{stem} restored.{EXT}"),
+    }
+}
+
+fn parse_stamp(date: &str, hhmm: &str) -> Option<PrimitiveDateTime> {
+    let mut d = date.split('-');
+    let (y, m, day) = (d.next()?, d.next()?, d.next()?);
+    if d.next().is_some() || y.len() != 4 || m.len() != 2 || day.len() != 2 || hhmm.len() != 4 {
+        return None;
+    }
+    if !hhmm.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let date = Date::from_calendar_date(
+        y.parse().ok()?,
+        Month::try_from(m.parse::<u8>().ok()?).ok()?,
+        day.parse().ok()?,
+    )
+    .ok()?;
+    let time = Time::from_hms(
+        hhmm.get(..2)?.parse().ok()?,
+        hhmm.get(2..)?.parse().ok()?,
+        0,
+    )
+    .ok()?;
+    Some(PrimitiveDateTime::new(date, time))
+}
+
+/// The time and reason in a backup's file name, when it matches the pattern for
+/// book `stem` (`None` for any other file).
+pub fn parse_name(stem: &str, name: &str) -> Option<(PrimitiveDateTime, Reason)> {
+    let rest = name.strip_prefix(stem)?.strip_prefix(' ')?;
+    let rest = rest.strip_suffix(&format!(".{EXT}"))?;
+    let parts: Vec<&str> = rest.split(' ').collect();
+    let (date, hhmm, reason, n) = match parts.as_slice() {
+        [d, t, r] => (*d, *t, *r, None),
+        [d, t, r, n] => (*d, *t, *r, Some(*n)),
+        _ => return None,
+    };
+    if let Some(n) = n
+        && (n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || n.starts_with('0'))
+    {
+        return None;
+    }
+    Some((parse_stamp(date, hhmm)?, Reason::parse(reason)?))
+}
+
+/// The backups of book `stem` in `dir` (only files matching the pattern).
+fn scan(dir: &Path, stem: &str, place: Place) -> Vec<Entry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Entry> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_owned();
+            let (at, reason) = parse_name(stem, &name)?;
+            let meta = e.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some(Entry {
+                path: e.path(),
+                at,
+                reason,
+                size: meta.len(),
+                place,
+            })
+        })
+        .collect();
+    newest_first(&mut out);
+    out
+}
+
+fn newest_first(v: &mut [Entry]) {
+    v.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.path.cmp(&a.path)));
+}
+
+/// The backups of `book` in the backup folder and the second place, newest first.
+pub fn list(book: &Path, env: &BackupEnv) -> Vec<Entry> {
+    let stem = book_stem(book);
+    let mut out = Vec::new();
+    if let Some(f) = env.settings.folder_path() {
+        out.extend(scan(&f.join(&stem), &stem, Place::Folder));
+    }
+    if let Some(s) = env.settings.second_path() {
+        out.extend(scan(&s.join(&stem), &stem, Place::Second));
+    }
+    newest_first(&mut out);
+    out
+}
+
+/// The backups to remove from one place's list (newest first): the 10 most recent,
+/// the newest of each of the last 7 days and of the last 12 months are kept among
+/// the ordinary backups (opened, closed, daily); `before-update` and `manual`
+/// backups are kept by their own count (the newest 10 of each). Decided for the
+/// spec's "kept until there are more than 10 of each, then the oldest of that
+/// reason is removed": the age rules do not keep those two reasons, so there are
+/// never more than 10 of each.
+pub fn plan_rotation(entries: &[Entry], today: Date, s: &BackupSettings) -> Vec<usize> {
+    let mut keep = vec![false; entries.len()];
+    let ordinary: Vec<usize> = (0..entries.len())
+        .filter(|i| entries.get(*i).is_some_and(|e| !e.reason.special()))
+        .collect();
+    for i in ordinary.iter().take(s.keep_recent as usize) {
+        if let Some(k) = keep.get_mut(*i) {
+            *k = true;
+        }
+    }
+    let mut day = today;
+    for _ in 0..s.keep_days {
+        if let Some(i) = ordinary
+            .iter()
+            .find(|i| entries.get(**i).is_some_and(|e| e.at.date() == day))
+            && let Some(k) = keep.get_mut(*i)
+        {
+            *k = true;
+        }
+        match day.previous_day() {
+            Some(d) => day = d,
+            None => break,
+        }
+    }
+    let (mut y, mut m) = (today.year(), today.month());
+    for _ in 0..s.keep_months {
+        if let Some(i) = ordinary.iter().find(|i| {
+            entries
+                .get(**i)
+                .is_some_and(|e| e.at.year() == y && e.at.month() == m)
+        }) && let Some(k) = keep.get_mut(*i)
+        {
+            *k = true;
+        }
+        if m == Month::January {
+            y -= 1;
+        }
+        m = m.previous();
+    }
+    for reason in [Reason::BeforeUpdate, Reason::Manual] {
+        for (i, _) in entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.reason == reason)
+            .take(s.keep_per_reason as usize)
+        {
+            if let Some(k) = keep.get_mut(i) {
+                *k = true;
+            }
+        }
+    }
+    keep.iter()
+        .enumerate()
+        .filter(|(_, k)| !**k)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Remove what the rules do not keep in `dir`; returns how many were removed.
+/// Leftover temporary copies of this book (`.<backup name>.part`) go too.
+fn rotate(dir: &Path, stem: &str, env: &BackupEnv, place: Place) -> usize {
+    let entries = scan(dir, stem, place);
+    let today = env.local(env.now_unix()).date();
+    let mut removed = 0;
+    for i in plan_rotation(&entries, today, &env.settings) {
+        if let Some(e) = entries.get(i)
+            && std::fs::remove_file(&e.path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ours = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".part"))
+                .is_some_and(|n| parse_name(stem, n).is_some());
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|d| d.as_secs() > 86_400);
+            if ours && old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    removed
+}
+
+fn coded(code: &'static str, message: impl Into<String>) -> CommandError {
+    CommandError::Coded {
+        code,
+        message: message.into(),
+    }
+}
+
+fn temp_name(final_path: &Path) -> PathBuf {
+    let name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    final_path.with_file_name(format!(".{name}.part"))
+}
+
+/// A free name in `dir` for a new backup.
+fn free_name(dir: &Path, stem: &str, at: PrimitiveDateTime, reason: Reason) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let p = dir.join(file_name(stem, at, reason, n));
+        if !p.exists() && !temp_name(&p).exists() || n > 999 {
+            return p;
+        }
+        n += 1;
+    }
+}
+
+/// Damage a copy (tests of the check): the first bytes are overwritten.
+fn damage(path: &Path) {
+    if let Ok(mut b) = std::fs::read(path) {
+        for x in b.iter_mut().take(64) {
+            *x = 0x5A;
+        }
+        let _ = std::fs::write(path, b);
+    }
+}
+
+/// A backup that was made.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub path: PathBuf,
+    pub size: u64,
+    pub at: PrimitiveDateTime,
+    pub unix: i64,
+    pub reason: Reason,
+    pub encrypted: bool,
+    pub second_place_path: Option<PathBuf>,
+    /// Why the copy to the second place was skipped (not reachable, not writable).
+    pub second_place_error: Option<String>,
+    pub removed: usize,
+}
+
+impl Made {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path.display().to_string(),
+            "size": self.size,
+            "at": iso(self.at),
+            "unix": self.unix,
+            "reason": self.reason.as_str(),
+            "encrypted": self.encrypted,
+            "second_place_path": self.second_place_path.as_ref().map(|p| p.display().to_string()),
+            "second_place_error": self.second_place_error,
+            "removed": self.removed,
+        })
+    }
+}
+
+/// Make a backup of the book at `book` from `source`: a complete copy written
+/// under a temporary name in `<folder>\<book>\`, checked (a copy that fails its
+/// check is deleted and reported), renamed into place, copied to the second place
+/// when it is reachable, then rotated in each place.
+///
+/// Errors: `backup_folder` (the folder cannot be made or written), `backup_check`
+/// (the copy failed its check), `backup_failed` (anything else).
+pub fn make(
+    source: &BackupSource,
+    book: &Path,
+    reason: Reason,
+    env: &BackupEnv,
+) -> CommandResult<Made> {
+    let stem = book_stem(book);
+    let root = env.settings.folder_path().ok_or_else(|| {
+        coded(
+            "backup_folder",
+            "there is no backup folder; choose one in Settings → Backups",
+        )
+    })?;
+    let dir = root.join(&stem);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        coded(
+            "backup_folder",
+            format!("can't write to the backup folder {}: {e}", root.display()),
+        )
+    })?;
+    let unix = env.now_unix();
+    let at = env.local(unix);
+    let path = free_name(&dir, &stem, at, reason);
+    let tmp = temp_name(&path);
+    // Reserve the temporary name (an empty file): this is where an unwritable
+    // folder shows.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| {
+            coded(
+                "backup_folder",
+                format!("can't write to the backup folder {}: {e}", root.display()),
+            )
+        })?;
+    let written = source
+        .write_to(&tmp)
+        .map_err(|e| coded("backup_failed", format!("couldn't write the copy: {e}")));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if env.fail_check {
+        damage(&tmp);
+    }
+    if let Err(e) = source.check(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(coded(
+            "backup_check",
+            format!("the copy failed its check and was deleted: {e}"),
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(coded(
+            "backup_failed",
+            format!("couldn't finish the copy: {e}"),
+        ));
+    }
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let mut removed = rotate(&dir, &stem, env, Place::Folder);
+    let (mut second_place_path, mut second_place_error) = (None, None);
+    if let Some(second) = env.settings.second_path() {
+        match copy_to_second(&path, &second, &stem) {
+            Ok(p) => {
+                removed += rotate(&second.join(&stem), &stem, env, Place::Second);
+                second_place_path = Some(p);
+            }
+            Err(e) => second_place_error = Some(e),
+        }
+    }
+    Ok(Made {
+        path,
+        size,
+        at,
+        unix,
+        reason,
+        encrypted: source.is_encrypted(),
+        second_place_path,
+        second_place_error,
+        removed,
+    })
+}
+
+/// Copy a finished backup to `<second>\<book>\` (temporary name, then rename). An
+/// unplugged drive (the folder is missing) is skipped quietly.
+fn copy_to_second(backup: &Path, second: &Path, stem: &str) -> Result<PathBuf, String> {
+    if !second.is_dir() {
+        return Err(format!("{} isn't reachable", second.display()));
+    }
+    let dir = second.join(stem);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = backup.file_name().ok_or("no file name")?;
+    let target = dir.join(name);
+    let tmp = temp_name(&target);
+    let done = std::fs::copy(backup, &tmp)
+        .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, &target));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(target)
+}
+
+/// A restored copy.
+#[derive(Debug, Clone)]
+pub struct Restored {
+    pub path: PathBuf,
+    pub encrypted: bool,
+}
+
+/// Copy `backup` to `target` (which must not exist), check the copy and return
+/// it; the backup and the original book are never changed. A backup made by a newer
+/// MoneyKeep is refused (`too_new`); an encrypted one needs its password
+/// (`password_required`, `wrong_password`) unless `open_book` is the same book.
+pub fn restore_copy(
+    backup: &Path,
+    target: &Path,
+    secret: Option<&Secret>,
+    open_book: Option<&BackupSource>,
+) -> CommandResult<Restored> {
+    if target.exists() {
+        return Err(StoreError::AlreadyExists(target.display().to_string()).into());
+    }
+    let unlock = match (secret, open_book) {
+        (Some(s), _) => Unlock::Secret(s),
+        (None, Some(b)) => Unlock::Source(b),
+        (None, None) => Unlock::None,
+    };
+    let checked = mk_store::check_backup(backup, unlock).map_err(too_new)?;
+    let tmp = temp_name(target);
+    let copied = std::fs::copy(backup, &tmp)
+        .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+        .map_err(|e| StoreError::Io {
+            action: "create",
+            path: target.display().to_string(),
+            message: e.to_string(),
+        });
+    let again = copied.map_err(CommandError::from).and_then(|()| {
+        let unlock = checked.key.as_ref().map_or(Unlock::None, Unlock::Key);
+        mk_store::check_backup(&tmp, unlock).map_err(too_new)?;
+        std::fs::rename(&tmp, target).map_err(|e| {
+            CommandError::from(StoreError::Io {
+                action: "create",
+                path: target.display().to_string(),
+                message: e.to_string(),
+            })
+        })
+    });
+    if let Err(e) = again {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(Restored {
+        path: target.to_path_buf(),
+        encrypted: checked.encrypted,
+    })
+}
+
+fn too_new(e: StoreError) -> CommandError {
+    match e {
+        StoreError::TooNew { found, supported } => coded(
+            "too_new",
+            format!(
+                "This backup was made by a newer MoneyKeep: it needs a MoneyKeep that \
+                 reads book format {found} (this one reads up to format {supported}). \
+                 Update MoneyKeep to restore it."
+            ),
+        ),
+        other => other.into(),
+    }
+}
+
+// ----- the registry commands -----------------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackupArgs {
+    /// `manual` (default), `opened`, `closed`, `daily` or `before-update`.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListArgs {
+    /// A book file (default: the open book).
+    #[serde(default)]
+    pub book: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestoreArgs {
+    /// The backup file.
+    pub backup: String,
+    /// Where to save the copy (must not exist).
+    pub target: String,
+}
+
+pub(crate) const COMMANDS: [&str; 3] = ["book.backup", "book.backups", "book.restore_copy"];
+
+pub(crate) fn is_backup(name: &str) -> bool {
+    COMMANDS.contains(&name)
+}
+
+fn not_here(_: &crate::Ctx<'_>, _: Value) -> CommandResult<Value> {
+    Err(CommandError::Integrity(
+        "backup commands run outside a transaction".into(),
+    ))
+}
+
+pub(crate) fn register(r: &mut crate::Registry) {
+    fn add<A: serde::de::DeserializeOwned + JsonSchema + 'static>(
+        r: &mut crate::Registry,
+        name: &'static str,
+        summary: &'static str,
+    ) {
+        r.add(name, summary, false, |ctx, _: A| not_here(ctx, Value::Null));
+    }
+    add::<BackupArgs>(
+        r,
+        "book.backup",
+        "Back up the open book now (to the backup folder and the second place)",
+    );
+    add::<ListArgs>(r, "book.backups", "List a book's backups, newest first");
+    add::<RestoreArgs>(
+        r,
+        "book.restore_copy",
+        "Copy a backup to a new file and check it (restore never replaces a book)",
+    );
+}
+
+fn env_of(registry: &crate::Registry) -> CommandResult<&BackupEnv> {
+    registry
+        .backup_env()
+        .ok_or_else(|| coded("unsupported", "backups are not set up in this front end"))
+}
+
+/// Run a backup command on `store`.
+pub(crate) fn run(
+    registry: &crate::Registry,
+    store: &mut Store,
+    name: &str,
+    args: Value,
+) -> CommandResult<Value> {
+    let env = env_of(registry)?;
+    match name {
+        "book.backup" => {
+            let a: BackupArgs = crate::parse_args(args)?;
+            let reason = match a.reason.as_deref() {
+                None => Reason::Manual,
+                Some(r) => Reason::parse(r)
+                    .ok_or_else(|| CommandError::InvalidArgs(format!("unknown reason {r:?}")))?,
+            };
+            let book = store
+                .path()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| coded("backup_failed", "this book has no file"))?;
+            let stamp = store.change_stamp()?;
+            let source = store.backup_source()?;
+            let made = make(&source, &book, reason, env)?;
+            store.mark_backed_up(stamp);
+            Ok(made.to_json())
+        }
+        "book.backups" => {
+            let a: ListArgs = crate::parse_args(args)?;
+            let book = match a.book {
+                Some(b) => PathBuf::from(b),
+                None => store
+                    .path()
+                    .map(Path::to_path_buf)
+                    .ok_or_else(|| CommandError::InvalidArgs("give a book file".into()))?,
+            };
+            Ok(Value::Array(
+                list(&book, env).iter().map(|e| e.to_json(env)).collect(),
+            ))
+        }
+        "book.restore_copy" => {
+            let a: RestoreArgs = crate::parse_args(args)?;
+            let source = store.backup_source().ok();
+            let r = restore_copy(
+                Path::new(&a.backup),
+                Path::new(&a.target),
+                None,
+                source.as_ref(),
+            )?;
+            Ok(json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
+        }
+        _ => Err(CommandError::UnknownCommand(name.to_owned())),
+    }
+}
+
+/// Before updating a book's format: the mandatory `before-update` backup, or the
+/// error opening stops with (`backup_failed`).
+pub fn before_update_backup(
+    source: &BackupSource,
+    book: &Path,
+    env: &BackupEnv,
+) -> CommandResult<Made> {
+    make(source, book, Reason::BeforeUpdate, env).map_err(|e| {
+        let reason = match &e {
+            CommandError::Coded { message, .. } => message.clone(),
+            other => other.to_string(),
+        };
+        coded(
+            "backup_failed",
+            format!(
+                "MoneyKeep couldn't make a backup before updating this book, so it wasn't \
+                 changed: {reason}."
+            ),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn at(s: &str) -> PrimitiveDateTime {
+        let (d, t) = s.split_once(' ').unwrap();
+        parse_stamp(d, t).unwrap()
+    }
+
+    #[test]
+    fn names_round_trip_and_other_files_do_not_match() {
+        let t = at("2026-11-07 1420");
+        let n = file_name("Household", t, Reason::Opened, 1);
+        assert_eq!(n, "Household 2026-11-07 1420 opened.moneykeep");
+        assert_eq!(parse_name("Household", &n), Some((t, Reason::Opened)));
+        let n2 = file_name("Household", t, Reason::Manual, 2);
+        assert_eq!(n2, "Household 2026-11-07 1420 manual 2.moneykeep");
+        assert_eq!(parse_name("Household", &n2), Some((t, Reason::Manual)));
+        for other in [
+            "Household.moneykeep",
+            "Household 2026-11-07 1420 opened.moneykeep.part",
+            "Household 2026-11-07 1420 copied.moneykeep",
+            "Household 2026-13-07 1420 opened.moneykeep",
+            "Household 2026-11-07 2520 opened.moneykeep",
+            "Household 2026-11-07 1420 opened 0.moneykeep",
+            "Other 2026-11-07 1420 opened.moneykeep",
+            "notes.txt",
+        ] {
+            assert_eq!(parse_name("Household", other), None, "{other}");
+        }
+        assert_eq!(
+            restored_file_name("Household", Some(t)),
+            "Household restored 2026-11-07 1420.moneykeep"
+        );
+    }
+}

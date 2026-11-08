@@ -215,6 +215,26 @@ enum Cmd {
         #[arg(long)]
         once: bool,
     },
+    /// Back up a book now (registry command book.backup): to the backup folder of
+    /// the desktop app's settings (default Documents/MoneyKeep Backups) and its
+    /// second place.
+    Backup {
+        path: PathBuf,
+        /// manual (default), opened, closed or daily.
+        #[arg(long, default_value = "manual")]
+        reason: String,
+        /// Use this backup folder instead of the app's setting.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+    },
+    /// List a book's backups, newest first (registry command book.backups); the book
+    /// is not opened.
+    Backups {
+        path: PathBuf,
+        /// Look in this backup folder instead of the app's setting.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+    },
     /// Show recent audit history (registry command history.list).
     History {
         path: PathBuf,
@@ -322,14 +342,22 @@ impl Secrets {
         }
     }
 
+    /// Open a book; a book whose format must be updated is backed up first
+    /// (backups.md), and stays unchanged if that fails.
     fn store(&self, path: &Path) -> Result<Store, Value> {
         let secret = self.secret_for(path)?;
-        Store::open_with(path, secret.as_ref()).map_err(store_err)
+        let env = backup_env(None);
+        Store::open_with_hook(path, secret.as_ref(), |src| {
+            mk_commands::backups::before_update_backup(src, path, &env).map(|_| ())
+        })
+        .map_err(|e: CommandError| e.to_json())
     }
 
     fn session(&self, path: &Path, actor: &str) -> Result<Session, Value> {
         let secret = self.secret_for(path)?;
-        Session::open_with(path, actor, secret.as_ref()).map_err(|e| e.to_json())
+        Session::open_backed_up(path, actor, secret.as_ref(), &backup_env(None))
+            .map(|(s, _)| s)
+            .map_err(|e| e.to_json())
     }
 }
 
@@ -338,7 +366,17 @@ impl Secrets {
 fn networked() -> Registry {
     let mut r = Registry::with_builtins();
     r.set_connector(mk_connect::connector());
+    r.set_backup_env(backup_env(None));
     r
+}
+
+/// The backup settings: the desktop app's (`backup` in its config), or `folder`.
+fn backup_env(folder: Option<&Path>) -> mk_commands::backups::BackupEnv {
+    let mut settings = mk_commands::backups::BackupSettings::from_app_config();
+    if let Some(f) = folder {
+        settings.folder = Some(f.display().to_string());
+    }
+    mk_commands::backups::BackupEnv::new(settings, mk_connect::local_offset_secs())
 }
 
 fn invoke(
@@ -616,6 +654,32 @@ fn run(cli: Cli) -> Result<Value, Value> {
             once,
             feeds,
         } => run_watch(s, &path, settle, once, feeds),
+        Cmd::Backup {
+            path,
+            reason,
+            folder,
+        } => {
+            let mut store = s.store(&path)?;
+            let mut registry = networked();
+            registry.set_backup_env(backup_env(folder.as_deref()));
+            registry
+                .invoke(
+                    &mut store,
+                    &Actor("cli".to_owned()),
+                    "book.backup",
+                    json!({ "reason": reason }),
+                )
+                .map_err(|e| e.to_json())
+        }
+        Cmd::Backups { path, folder } => {
+            let env = backup_env(folder.as_deref());
+            Ok(Value::Array(
+                mk_commands::backups::list(&path, &env)
+                    .iter()
+                    .map(|e| e.to_json(&env))
+                    .collect(),
+            ))
+        }
         Cmd::History { path, limit } => {
             invoke(s, &path, "cli", "history.list", json!({ "limit": limit }))
         }

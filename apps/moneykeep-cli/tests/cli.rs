@@ -541,3 +541,22 @@ fn init_with_a_chart_preset() {
     );
     assert!(!other.exists());
 }
+
+/// backups.md: `moneykeep backup <book>` and `moneykeep backups <book>`.
+#[test]
+fn backups_backup_and_list_from_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("Household.moneykeep");
+    let book = book.to_str().unwrap();
+    let folder = dir.path().join("Backups");
+    let folder = folder.to_str().unwrap();
+    run_ok(&["init", book, "--name", "Household"]);
+    let made = run_ok(&["backup", book, "--folder", folder]);
+    let path = made["path"].as_str().unwrap();
+    assert!(path.ends_with(" manual.moneykeep"), "{path}");
+    assert!(std::path::Path::new(path).starts_with(dir.path().join("Backups").join("Household")));
+    let list = run_ok(&["backups", book, "--folder", folder]);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["reason"], "manual");
+    assert_eq!(list[0]["path"], path);
+}

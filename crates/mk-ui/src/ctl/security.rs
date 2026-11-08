@@ -151,6 +151,10 @@ pub(crate) fn finish_unlock(app: &mut App) {
             let path = u.path.clone();
             app.opened(&path);
         }
+        Err(e) if e.code == "backup_failed" => {
+            let secret = Some(secret.clone());
+            super::backups::open_failed(app, &u.path, secret, &e);
+        }
         Err(e) => {
             apply_open_error(&mut u, &e);
             app.security.unlock = Some(u);

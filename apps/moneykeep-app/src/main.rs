@@ -350,6 +350,50 @@ impl DesktopApp {
                     c.disconnect(&client);
                 }
             }
+            AppEvent::ChooseBackupFolder { second } => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .pick_folder()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                {
+                    self.views.app_mut().set_backup_folder(&p, second);
+                }
+            }
+            AppEvent::OpenFolder { path } => {
+                let dir = std::path::Path::new(&path);
+                let _ = std::fs::create_dir_all(dir);
+                if let Err(e) = open_folder(dir) {
+                    self.views
+                        .app_mut()
+                        .watch_reported(&format!("Couldn't open the folder {path}: {e}"));
+                }
+            }
+            AppEvent::ChooseBackupFile => {
+                let mut dialog =
+                    rfd::FileDialog::new().add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION]);
+                if let Some(d) = mk_commands::backups::default_folder().filter(|d| d.is_dir()) {
+                    dialog = dialog.set_directory(d);
+                }
+                if let Some(p) = dialog
+                    .pick_file()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                {
+                    self.views.app_mut().restore_from_file(&p);
+                }
+            }
+            AppEvent::ChooseRestoreTarget { dir, file_name } => {
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION])
+                    .set_file_name(&file_name);
+                if let Some(d) = dir.filter(|d| std::path::Path::new(d).is_dir()) {
+                    dialog = dialog.set_directory(d);
+                }
+                if let Some(p) = dialog
+                    .save_file()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                {
+                    self.views.app_mut().restore_to(&p);
+                }
+            }
             AppEvent::ShowInFolder { path } => {
                 if let Err(e) = show_in_folder(std::path::Path::new(&path)) {
                     self.views
@@ -629,6 +673,8 @@ impl DesktopApp {
         if let Some(stop) = self.watch_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
+        // backups.md: the closing backup, finished before the app goes.
+        self.views.app_mut().shutdown();
         config::save(&self.views.app().config);
         self.pdf_copies.clear();
         self.stop_control(mk_control::server::CloseReason::AppExit);
@@ -802,6 +848,26 @@ fn show_in_folder(path: &std::path::Path) -> Result<(), String> {
         c
     };
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Open a folder in the system's file manager (Settings → Backups); the path goes
+/// to the program as one argument, never through a shell.
+fn open_folder(dir: &std::path::Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err("the folder can't be found".to_owned());
+    }
+    let program = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn open_link(url: &str) -> Result<(), String> {

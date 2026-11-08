@@ -6,6 +6,7 @@
 
 mod accounts;
 pub mod ai_access;
+pub mod backups;
 mod balances;
 mod book_profile;
 mod builtin;
@@ -58,7 +59,10 @@ mod subscriptions;
 mod templates;
 mod txns;
 
-pub use mk_store::{BookKind, KdfParams, Secret, prev_path};
+pub use mk_store::{
+    BackupSource, BookKind, KdfParams, Secret, create_old_book_for_tests, latest_schema_version,
+    prev_path,
+};
 pub use session::{Session, book_kind};
 
 use std::cell::{Cell, RefCell};
@@ -166,7 +170,11 @@ pub type CommandResult<T> = Result<T, CommandError>;
 /// Receipt upload and download move whole files and are for local front ends only
 /// (expenses.md). Phone capture's server token and pairing codes stay local
 /// (mobile-capture.md).
+/// Backups (backups.md) write files on this computer: making one and restoring one
+/// are for local front ends only (listing them is a read).
 pub const NOT_OVER_MCP: &[&str] = &[
+    "book.backup",
+    "book.restore_copy",
     "capture.check_access",
     "capture.forget_cloudflare_token",
     "capture.pair_code",
@@ -345,6 +353,8 @@ pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> CommandResult<T> {
 pub struct Registry {
     commands: Vec<Box<dyn Command>>,
     connector: Option<connect::Connector>,
+    /// Backup settings and clock (backups.md); `None` where front ends do not back up.
+    backup: Option<backups::BackupEnv>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -361,8 +371,10 @@ impl Registry {
         let mut r = Self {
             commands: Vec::new(),
             connector: None,
+            backup: None,
         };
         builtin::register(&mut r);
+        backups::register(&mut r);
         book_profile::register(&mut r);
         accounts::register(&mut r);
         txns::register(&mut r);
@@ -414,6 +426,15 @@ impl Registry {
 
     pub fn connector_mut(&mut self) -> Option<&mut connect::Connector> {
         self.connector.as_mut()
+    }
+
+    /// Let the backup commands run, with these settings (backups.md).
+    pub fn set_backup_env(&mut self, env: backups::BackupEnv) {
+        self.backup = Some(env);
+    }
+
+    pub fn backup_env(&self) -> Option<&backups::BackupEnv> {
+        self.backup.as_ref()
     }
 
     pub fn register(&mut self, command: Box<dyn Command>) {
@@ -502,6 +523,10 @@ impl Registry {
         // Bank feeds: requests run with no transaction open (connectivity.md rev. 2).
         if connect::is_network(name) {
             return self.run_network(store, actor, name, args);
+        }
+        // Backups are files, not changes to the book: no transaction, no audit entry.
+        if backups::is_backup(name) {
+            return backups::run(self, store, name, args);
         }
         let command = self
             .commands

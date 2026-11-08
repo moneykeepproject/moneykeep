@@ -1606,7 +1606,9 @@ fn shortcuts(app: &mut App, ui: &mut Ui, data: &Value) {
 fn attention(app: &mut App, ui: &mut Ui, data: &Value) {
     let failures = app.schedule_failures.clone();
     let items = data.list("items").to_vec();
-    if items.is_empty() && failures.is_empty() {
+    // backups.md: the backup notices come first.
+    let backups = super::backups::attention(app, ui);
+    if items.is_empty() && failures.is_empty() && !backups {
         ui.label("Nothing needs your attention.");
     }
     for f in &failures {

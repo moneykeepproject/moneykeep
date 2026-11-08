@@ -149,6 +149,99 @@ pub enum AppEvent {
     AiAnswer { id: u64, allow: bool },
     /// The owner pressed Disconnect for an assistant.
     AiDisconnect { client: String },
+    /// Show a folder picker for the backup folder (`second`: the second place); the
+    /// app calls [`crate::ctl::App::set_backup_folder`] (backups.md).
+    ChooseBackupFolder { second: bool },
+    /// Open a folder in the system's file manager (Settings → Backups, Open folder).
+    OpenFolder { path: String },
+    /// Show an "open file" dialog for a backup file; the app calls
+    /// [`crate::ctl::App::restore_from_file`].
+    ChooseBackupFile,
+    /// Show a save dialog for a restored copy in `dir` (when known) suggesting
+    /// `file_name`; the app calls [`crate::ctl::App::restore_to`] with the path.
+    ChooseRestoreTarget {
+        dir: Option<String>,
+        file_name: String,
+    },
+}
+
+/// Settings → Backups (backups.md): the app settings `backup.*`, the same names
+/// as the command line reads from this config.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BackupPrefs {
+    /// The backup folder (`None`: Documents\MoneyKeep Backups).
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub second_place: Option<String>,
+    #[serde(default = "default_true")]
+    pub on_open: bool,
+    #[serde(default = "default_true")]
+    pub on_close: bool,
+    #[serde(default = "default_true")]
+    pub daily: bool,
+    #[serde(default = "ten")]
+    pub keep_recent: u32,
+    #[serde(default = "seven")]
+    pub keep_days: u32,
+    #[serde(default = "twelve")]
+    pub keep_months: u32,
+    #[serde(default = "ten")]
+    pub keep_per_reason: u32,
+    #[serde(default = "ten")]
+    pub suggest_second_every: u32,
+    #[serde(default = "fourteen")]
+    pub warn_days: u32,
+}
+
+fn ten() -> u32 {
+    10
+}
+fn seven() -> u32 {
+    7
+}
+fn twelve() -> u32 {
+    12
+}
+fn fourteen() -> u32 {
+    14
+}
+
+impl Default for BackupPrefs {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            second_place: None,
+            on_open: true,
+            on_close: true,
+            daily: true,
+            keep_recent: 10,
+            keep_days: 7,
+            keep_months: 12,
+            keep_per_reason: 10,
+            suggest_second_every: 10,
+            warn_days: 14,
+        }
+    }
+}
+
+/// What the app remembers about backups between runs (not settings).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct BackupMemo {
+    /// Backups the app made (counts towards suggesting a second place).
+    #[serde(default)]
+    pub made: u64,
+    /// The count at which Not now was pressed (the suggestion returns 10 later).
+    #[serde(default)]
+    pub suggest_from: u64,
+    /// The last successful copy to the second place: Unix seconds and local time
+    /// (`YYYY-MM-DDTHH:MM`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_ok: Option<(i64, String)>,
+    /// Restored copies whose Home note was not dismissed yet: (book path, the
+    /// backup's local time `YYYY-MM-DDTHH:MM`, or empty when unknown).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restored: Vec<(String, String)>,
 }
 
 /// Per-user settings the app persists (never inside the book, never financial data).
@@ -219,6 +312,12 @@ pub struct UserConfig {
     /// then as the user left it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture_tips_open: Option<bool>,
+    /// Backups (backups.md): the settings.
+    #[serde(default)]
+    pub backup: BackupPrefs,
+    /// Backups: what the app remembers between runs.
+    #[serde(default)]
+    pub backup_memo: BackupMemo,
 }
 
 /// The seconds Settings → Operation offers for closing status messages.
@@ -308,6 +407,8 @@ impl Default for UserConfig {
             ui: MessagePrefs::default(),
             start_sort: String::new(),
             picture_tips_open: None,
+            backup: BackupPrefs::default(),
+            backup_memo: BackupMemo::default(),
         }
     }
 }

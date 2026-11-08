@@ -19,9 +19,9 @@ pub mod theme;
 
 pub use app_icon::{APP_ICON_SIZE, ICO_SIZES, app_icon_ico, app_icon_on, app_icon_rgba};
 pub use base::{
-    AccountsPaneConfig, AppEvent, CalculatorConfig, DateOrder, FileRequest, MAX_RECEIPT_BYTES,
-    MESSAGE_SECONDS, MessagePrefs, PickedFile, ReceiptTarget, RecentBook, Screen, TOO_BIG,
-    TileCache, TileIcon, UserConfig, View,
+    AccountsPaneConfig, AppEvent, BackupMemo, BackupPrefs, CalculatorConfig, DateOrder,
+    FileRequest, MAX_RECEIPT_BYTES, MESSAGE_SECONDS, MessagePrefs, PickedFile, ReceiptTarget,
+    RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
 };
 pub use ctl::App;
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};
@@ -108,6 +108,10 @@ pub enum SecurityOp {
     RemoveEncryption {
         current: UiSecret,
     },
+}
+
+fn no_backups() -> UiError {
+    UiError::new("unsupported", "Backups are not available here.")
 }
 
 fn unsupported() -> UiError {
@@ -226,6 +230,49 @@ pub trait Backend {
     fn ai_access(&self) -> Option<Value> {
         None
     }
+    // ----- backups (backups.md) -----------------------------------------------------
+
+    /// The backup settings (the JSON of [`BackupPrefs`]), before a book opens and
+    /// whenever they change.
+    fn set_backup_settings(&mut self, _settings: Value) {}
+    /// `Documents\MoneyKeep Backups` on this computer (the default backup folder).
+    fn default_backup_folder(&self) -> Option<String> {
+        None
+    }
+    /// Start a backup of the open book in the background (`book.backup`); typing
+    /// goes on while it runs. Backends that cannot back up return `unsupported`.
+    fn backup_start(&mut self, _reason: &str) -> Result<(), UiError> {
+        Err(no_backups())
+    }
+    /// Backups that finished since the last call (the `book.backup` result or its
+    /// error).
+    fn backup_poll(&mut self) -> Vec<Result<Value, UiError>> {
+        Vec::new()
+    }
+    /// Whether the open book changed since its last backup (or since it opened).
+    fn backup_changed(&mut self) -> bool {
+        false
+    }
+    /// The backup made before updating the book's format when it last opened.
+    fn take_open_backup(&mut self) -> Option<Value> {
+        None
+    }
+    /// The backups of the book file `book`, newest first (`book.backups`).
+    fn backups_list(&mut self, _book: &str) -> Result<Value, UiError> {
+        Err(no_backups())
+    }
+    /// Copy the backup to `target` and check it (`book.restore_copy`); `secret` for
+    /// a password-protected backup. Returns `{"path","encrypted"}`.
+    fn restore_copy(
+        &mut self,
+        _backup: &str,
+        _target: &str,
+        _secret: Option<&UiSecret>,
+    ) -> Result<Value, UiError> {
+        Err(no_backups())
+    }
+    /// Wait for backups still running (the app is quitting).
+    fn finish_backups(&mut self) {}
     /// Change the AI access settings (the session operation `set_ai_access`);
     /// returns the settings now stored.
     fn set_ai_access(&mut self, _settings: Value) -> Result<Value, UiError> {

@@ -262,7 +262,11 @@ impl Store {
     }
 
     /// Open an encrypted book with its password or recovery key.
-    pub(crate) fn open_encrypted(path: &Path, secret: &Secret) -> StoreResult<Self> {
+    pub(crate) fn open_encrypted(
+        path: &Path,
+        secret: &Secret,
+        before_update: crate::backup::BeforeUpdate<'_>,
+    ) -> StoreResult<Self> {
         let mut file = options()
             .read(true)
             .write(true)
@@ -288,6 +292,12 @@ impl Store {
         let image = crypt::decrypt(&bytes, header_len, &data_key).map_err(damaged)?;
         let mut conn = memory_connection()?;
         load_image(&mut conn, &image)?;
+        if let Some(hook) = before_update {
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if crate::backup::pending(version) {
+                hook(&crate::backup::encrypted_source(&header, &data_key, &image))?;
+            }
+        }
         drop(image);
         let mut store = Self::configure(conn)?;
         store.path = Some(path.to_path_buf());

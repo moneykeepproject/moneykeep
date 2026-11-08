@@ -292,6 +292,7 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
             } else {
                 ui.label(&text);
             }
+            super::backups::open_failed_actions(app, ui);
             if let Some(d) = app.message_details.clone() {
                 let mut open = app.message_details_open;
                 if ui
@@ -316,6 +317,10 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
         ui.row(|ui| {
             if ui.button("Open a book…").clicked() {
                 app.emit(AppEvent::ChooseBookToOpen);
+            }
+            // backups.md: next to Open a book…, in the same outlined style.
+            if ui.button("Restore a backup…").clicked() {
+                super::backups::open_restore(app, true);
             }
             ui.spacer();
             ui.next().mono().quiet();

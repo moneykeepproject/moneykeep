@@ -4,6 +4,7 @@
 //! one SQLite transaction, so a command and its audit-log entry commit together or
 //! not at all.
 
+pub mod backup;
 pub mod crypt;
 mod encrypted;
 mod ledger;
@@ -11,6 +12,7 @@ mod migrations;
 
 use std::path::{Path, PathBuf};
 
+pub use backup::{BackupKey, BackupSource, CheckedBackup, Unlock, check_backup};
 pub use crypt::{
     KdfParams, Secret, check_password_rules, format_recovery_key, parse_recovery_key, payload_nonce,
 };
@@ -77,6 +79,11 @@ pub enum StoreError {
 
     #[error("the book is not password protected")]
     NotEncrypted,
+
+    /// Opening stopped before a format update because the step before it (the
+    /// backup, backups.md) failed; the caller reports that step's own error.
+    #[error("opening stopped before the book was updated")]
+    StoppedBeforeUpdate,
 
     /// The file or its folder cannot be read or written (permissions, missing
     /// folder, disk full, another program blocking access).
@@ -189,6 +196,9 @@ pub struct Store {
     enc: Option<encrypted::Encrypted>,
     /// The book file (None for an in-memory book).
     path: Option<PathBuf>,
+    /// The change stamp the newest backup (or, before one is made, the opened
+    /// book) holds (backups.md: back up on close only when something changed).
+    backup_mark: Option<(i64, i64)>,
 }
 
 impl Store {
@@ -224,10 +234,22 @@ impl Store {
 
     /// Open a book file; `secret` is needed (and only used) for an encrypted book.
     pub fn open_with(path: &Path, secret: Option<&Secret>) -> StoreResult<Self> {
+        Self::open_inner(path, secret, None)
+    }
+
+    /// Open a book file, calling `before_update` (if any) with a backup source when a
+    /// migration is pending, before the file is changed in any way.
+    pub(crate) fn open_inner(
+        path: &Path,
+        secret: Option<&Secret>,
+        mut before_update: backup::BeforeUpdate<'_>,
+    ) -> StoreResult<Self> {
         match book_kind(path) {
             Ok(BookKind::Encrypted) => {
                 let secret = secret.ok_or(StoreError::PasswordRequired)?;
-                return Self::open_encrypted(path, secret);
+                let mut store = Self::open_encrypted(path, secret, before_update)?;
+                store.set_baseline();
+                return Ok(store);
             }
             Ok(BookKind::Plain) => {}
             // An empty or unreadable file falls through to SQLite's own error.
@@ -236,15 +258,29 @@ impl Store {
             }
             Err(_) => {}
         }
-        let opened = || -> StoreResult<Self> {
+        let mut opened = || -> StoreResult<Self> {
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            // The backup before an update runs before anything (even the journal
+            // mode) is written to the file.
+            if let Some(hook) = before_update.as_mut() {
+                let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+                if backup::pending(version) {
+                    hook(&backup::plain_source(path))?;
+                }
+            }
             let mut store = Self::configure(conn)?;
             store.migrate()?;
             store.info()?;
             store.path = Some(path.to_path_buf());
+            store.set_baseline();
             Ok(store)
         };
         opened().map_err(|e| e.file_level("open", path))
+    }
+
+    /// The opened book is the baseline for "changed since the last backup".
+    fn set_baseline(&mut self) {
+        self.backup_mark = self.change_stamp().ok();
     }
 
     /// In-memory book, for tests and previews.
@@ -289,6 +325,7 @@ impl Store {
             conn,
             enc: None,
             path: None,
+            backup_mark: None,
         })
     }
 
@@ -689,6 +726,33 @@ fn query_audit(
         });
     }
     Ok(out)
+}
+
+/// Tests and reviews: write a book in the format of an older MoneyKeep (schema
+/// `version`, write-ahead logging as MoneyKeep sets it), so opening it updates it.
+#[doc(hidden)]
+pub fn create_old_book_for_tests(path: &Path, name: &str, version: i64) -> StoreResult<()> {
+    let mut conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    for m in MIGRATIONS.iter().filter(|m| m.version <= version) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(m.sql)?;
+        if let Some(fix) = m.fix {
+            fix(&tx)?;
+        }
+        tx.pragma_update(None, "user_version", m.version)?;
+        tx.commit()?;
+    }
+    conn.execute(
+        "INSERT INTO book (id, name, base_currency, created_at) VALUES (?1, ?2, 'USD', ?3)",
+        params![BookId::new().to_string(), name, now_rfc3339()?],
+    )?;
+    Ok(())
+}
+
+/// The newest book format this build reads.
+pub fn latest_schema_version() -> i64 {
+    latest_version()
 }
 
 /// Today's date (UTC).

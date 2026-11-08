@@ -12,6 +12,7 @@ pub mod ui;
 mod about;
 mod accounts;
 pub mod ai;
+mod backups;
 mod budget;
 mod calculator;
 mod capture;
@@ -154,6 +155,7 @@ pub struct App {
     copied: Vec<String>,
     pub(crate) start: start::StartState,
     pub(crate) security: security::SecurityState,
+    pub(crate) backups: backups::BackupState,
     pub(crate) ai: ai::AiState,
     pub(crate) settings: settings::SettingsState,
     pub(crate) pane: rail::PaneState,
@@ -266,6 +268,7 @@ impl App {
             copied: Vec::new(),
             start: start::StartState::default(),
             security: security::SecurityState::default(),
+            backups: backups::BackupState::default(),
             ai: ai::AiState::default(),
             settings: settings::SettingsState::default(),
             pane,
@@ -327,6 +330,7 @@ impl App {
         app.config.text_size = crate::base::display::clamp_size(app.config.text_size);
         app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
         app.sync_dates();
+        backups::push_settings(&mut app);
         if app.screen == Screen::Main {
             app.after_open();
         }
@@ -678,6 +682,7 @@ impl App {
                 Ok(key) => {
                     self.start.protect = false;
                     self.set_new_description(&description);
+                    backups::creating(self);
                     self.opened(path);
                     if let Some(k) = key {
                         self.security.recovery_key = Some((k, false));
@@ -690,6 +695,7 @@ impl App {
         match self.backend.create_book(path, name, currency, preset) {
             Ok(()) => {
                 self.set_new_description(&description);
+                backups::creating(self);
                 self.opened(path);
             }
             Err(e) => self.notify_file_error(true, path, &e),
@@ -724,6 +730,7 @@ impl App {
         self.security.book_path = Some(path.to_owned());
         self.screen = Screen::Main;
         self.after_open();
+        backups::on_opened(self);
         self.emit(AppEvent::BookOpened {
             path: path.to_owned(),
         });
@@ -739,8 +746,12 @@ impl App {
             self.prompt_unlock(path);
             return;
         }
+        if self.screen == Screen::Main {
+            backups::before_close(self);
+        }
         match self.backend.open_book(path) {
             Ok(()) => self.opened(path),
+            Err(e) if e.code == "backup_failed" => backups::open_failed(self, path, None, &e),
             Err(e) => {
                 self.open_errors.retain(|(p, _)| p != path);
                 self.open_errors.push((path.to_owned(), e.display()));
@@ -750,6 +761,9 @@ impl App {
     }
 
     pub fn close_book(&mut self) {
+        if self.screen == Screen::Main {
+            backups::before_close(self);
+        }
         self.backend.close_book();
         self.emit(AppEvent::BookClosed);
         self.ai = ai::AiState {
@@ -1056,6 +1070,7 @@ impl App {
             changed = true;
         }
         changed |= security::lock_if_idle(self);
+        changed |= backups::tick(self);
         changed |= rail::tick(self);
         if self.screen == Screen::Main {
             // Background syncs and phone capture jobs, and their schedules.
@@ -1147,6 +1162,7 @@ impl App {
                 Screen::Main => shell::main_view(app, ui),
             }
             security::dialogs(app, ui);
+            backups::dialogs(app, ui);
             if app.screen == Screen::Main {
                 picture::dialog(app, ui);
             }

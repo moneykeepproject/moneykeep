@@ -60,6 +60,20 @@ enum Request {
     AiAccess,
     /// Change them (the session operation `set_ai_access`).
     SetAiAccess(Value),
+    /// Backups (backups.md): the settings; start one (copied on its own thread);
+    /// the finished ones; whether the book changed since the last; wait for all;
+    /// list a book's; restore one as a copy.
+    BackupSettings(Value),
+    BackupStart(String),
+    BackupPoll,
+    BackupChanged,
+    BackupWait,
+    BackupsList(String),
+    RestoreCopy {
+        backup: String,
+        target: String,
+        secret: Option<Secret>,
+    },
     /// Run a function on the worker with the open session (the control channel's
     /// host: its calls run here, one at a time, like any GUI action).
     With(Job),
@@ -76,6 +90,8 @@ pub struct WorkerBackend {
     tx: Sender<(Request, Sender<Reply>)>,
     book: Option<String>,
     worker: Option<JoinHandle<()>>,
+    /// The before-update backup made when the book last opened.
+    open_backup: Option<Value>,
 }
 
 impl std::fmt::Debug for WorkerBackend {
@@ -139,8 +155,96 @@ fn networked(s: &mut Session) -> &mut Session {
     s
 }
 
+/// A backup being copied on its own thread.
+struct BackupJob {
+    handle: JoinHandle<Result<mk_commands::backups::Made, mk_commands::CommandError>>,
+    book: std::path::PathBuf,
+    stamp: (i64, i64),
+}
+
+/// The worker's backups: settings, running copies and finished results.
+#[derive(Default)]
+struct Backups {
+    env: Option<mk_commands::backups::BackupEnv>,
+    jobs: Vec<BackupJob>,
+    done: Vec<Value>,
+}
+
+fn error_json(e: &mk_commands::CommandError) -> Value {
+    json!({"error": {"code": e.code(), "message": e.to_string()}})
+}
+
+impl Backups {
+    /// Start copying the open book; the worker keeps serving meanwhile.
+    fn start(&mut self, session: &mut Session, reason: &str) -> Reply {
+        let env = self
+            .env
+            .clone()
+            .ok_or_else(|| UiError::new("unsupported", "Backups are not set up."))?;
+        let reason = mk_commands::backups::Reason::parse(reason)
+            .ok_or_else(|| UiError::new("invalid_args", format!("unknown reason {reason}")))?;
+        let book = session
+            .path()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| UiError::new("backup_failed", "this book has no file"))?;
+        let (source, stamp) = session.backup_capture().map_err(|e| err(&e))?;
+        let path = book.clone();
+        let handle = std::thread::Builder::new()
+            .name("moneykeep-backup".into())
+            .spawn(move || mk_commands::backups::make(&source, &path, reason, &env))
+            .map_err(|e| UiError::new("backup_failed", e.to_string()))?;
+        self.jobs.push(BackupJob {
+            handle,
+            book,
+            stamp,
+        });
+        Ok(Value::Null)
+    }
+
+    /// Collect finished copies (all of them when `wait`).
+    fn collect(&mut self, session: Option<&mut Session>, wait: bool) {
+        let mut session = session;
+        let mut running = Vec::new();
+        for job in std::mem::take(&mut self.jobs) {
+            if !wait && !job.handle.is_finished() {
+                running.push(job);
+                continue;
+            }
+            let out = match job.handle.join() {
+                Ok(Ok(made)) => {
+                    if let Some(s) = session.as_deref_mut()
+                        && s.path() == Some(job.book.as_path())
+                    {
+                        s.mark_backed_up(job.stamp);
+                    }
+                    json!({"ok": made.to_json()})
+                }
+                Ok(Err(e)) => error_json(&e),
+                Err(_) => {
+                    json!({"error": {"code": "backup_failed", "message": "the backup stopped unexpectedly"}})
+                }
+            };
+            self.done.push(out);
+        }
+        self.jobs = running;
+    }
+
+    fn open(
+        &self,
+        path: &std::path::Path,
+        secret: Option<&Secret>,
+    ) -> Result<(Session, Value), mk_commands::CommandError> {
+        match &self.env {
+            Some(env) => Session::open_backed_up(path, "app", secret, env)
+                .map(|(s, made)| (s, json!({"before_update": made.map(|m| m.to_json())}))),
+            None => Session::open_with(path, "app", secret).map(|s| (s, Value::Null)),
+        }
+    }
+}
+
 fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
     let mut session: Option<Session> = None;
+    let mut backups = Backups::default();
     let mut net = mk_commands::connect::NetRunner::default();
     let mut watcher = mk_watch::Watcher::new(std::time::Duration::from_secs(2));
     while let Ok((req, reply)) = rx.recv() {
@@ -181,10 +285,11 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
             .map_err(|e| err(&e)),
             Request::OpenWith { path, secret } => {
                 session = None;
-                Session::open_with(std::path::Path::new(&path), "app", Some(&secret))
-                    .map(|s| {
+                backups
+                    .open(std::path::Path::new(&path), Some(&secret))
+                    .map(|(s, v)| {
                         session = Some(s);
-                        Value::Null
+                        v
                     })
                     .map_err(|e| err(&e))
             }
@@ -196,10 +301,11 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                         "io",
                         format!("Couldn't restore the previous version: {e}"),
                     )),
-                    Ok(()) => Session::open_with(p, "app", Some(&secret))
-                        .map(|s| {
+                    Ok(()) => backups
+                        .open(p, Some(&secret))
+                        .map(|(s, v)| {
                             session = Some(s);
-                            Value::Null
+                            v
                         })
                         .map_err(|e| err(&e)),
                 }
@@ -250,12 +356,60 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                     Value::Null
                 })
                 .map_err(|e| err(&e)),
-            Request::Open { path } => Session::open(std::path::Path::new(&path), "app")
-                .map(|s| {
+            Request::Open { path } => backups
+                .open(std::path::Path::new(&path), None)
+                .map(|(s, v)| {
                     session = Some(s);
-                    Value::Null
+                    v
                 })
                 .map_err(|e| err(&e)),
+            Request::BackupSettings(v) => {
+                let env = mk_commands::backups::BackupEnv::new(
+                    mk_commands::backups::BackupSettings::from_json(&v),
+                    mk_connect::local_offset_secs(),
+                );
+                if let Some(s) = session.as_mut() {
+                    s.set_backup_env(env.clone());
+                }
+                backups.env = Some(env);
+                Ok(Value::Null)
+            }
+            Request::BackupStart(reason) => match session.as_mut() {
+                Some(s) => backups.start(s, &reason),
+                None => Err(UiError::new("no_book", "No book is open.")),
+            },
+            Request::BackupPoll => {
+                backups.collect(session.as_mut(), false);
+                Ok(Value::Array(std::mem::take(&mut backups.done)))
+            }
+            Request::BackupWait => {
+                backups.collect(session.as_mut(), true);
+                Ok(Value::Null)
+            }
+            Request::BackupChanged => Ok(json!(
+                session.as_mut().is_some_and(Session::changed_since_backup)
+            )),
+            Request::BackupsList(book) => match &backups.env {
+                Some(env) => Ok(Value::Array(
+                    mk_commands::backups::list(std::path::Path::new(&book), env)
+                        .iter()
+                        .map(|e| e.to_json(env))
+                        .collect(),
+                )),
+                None => Err(UiError::new("unsupported", "Backups are not set up.")),
+            },
+            Request::RestoreCopy {
+                backup,
+                target,
+                secret,
+            } => mk_commands::backups::restore_copy(
+                std::path::Path::new(&backup),
+                std::path::Path::new(&target),
+                secret.as_ref(),
+                None,
+            )
+            .map(|r| json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
+            .map_err(|e| err(&e)),
             Request::Close => {
                 session = None;
                 Ok(Value::Null)
@@ -300,10 +454,18 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                 Ok(Value::Null)
             }
             Request::Stop => {
+                // A backup still copying finishes before the app exits.
+                backups.collect(None, true);
                 let _ = reply.send(Ok(Value::Null));
                 return;
             }
         };
+        // A book just created gets the backup settings too.
+        if let (Some(s), Some(env)) = (session.as_mut(), backups.env.as_ref())
+            && s.backup_env().is_none()
+        {
+            s.set_backup_env(env.clone());
+        }
         let _ = reply.send(out);
     }
 }
@@ -319,6 +481,7 @@ impl WorkerBackend {
             tx,
             book: None,
             worker,
+            open_backup: None,
         }
     }
 
@@ -524,9 +687,10 @@ impl Backend for WorkerBackend {
     }
 
     fn open_book(&mut self, path: &str) -> Result<(), UiError> {
-        self.call(Request::Open {
+        let v = self.call(Request::Open {
             path: path.to_owned(),
         })?;
+        self.open_backup = v.get("before_update").filter(|b| b.is_object()).cloned();
         let name = self
             .invoke("book.info", serde_json::json!({}))
             .ok()
@@ -563,10 +727,11 @@ impl Backend for WorkerBackend {
     }
 
     fn open_book_with(&mut self, path: &str, s: &UiSecret) -> Result<(), UiError> {
-        self.call(Request::OpenWith {
+        let v = self.call(Request::OpenWith {
             path: path.to_owned(),
             secret: secret(s),
         })?;
+        self.open_backup = v.get("before_update").filter(|b| b.is_object()).cloned();
         self.book = Some(self.name_of(path));
         Ok(())
     }
@@ -647,6 +812,67 @@ impl Backend for WorkerBackend {
         self.call(Request::AiAccess).ok()
     }
 
+    fn set_backup_settings(&mut self, settings: Value) {
+        let _ = self.call(Request::BackupSettings(settings));
+    }
+
+    fn default_backup_folder(&self) -> Option<String> {
+        mk_commands::backups::default_folder().map(|p| p.display().to_string())
+    }
+
+    fn backup_start(&mut self, reason: &str) -> Result<(), UiError> {
+        self.call(Request::BackupStart(reason.to_owned()))
+            .map(|_| ())
+    }
+
+    fn backup_poll(&mut self) -> Vec<Result<Value, UiError>> {
+        let Ok(Value::Array(done)) = self.call(Request::BackupPoll) else {
+            return Vec::new();
+        };
+        done.into_iter()
+            .map(|r| match (r.get("ok"), r.get("error")) {
+                (Some(ok), _) => Ok(ok.clone()),
+                (_, Some(e)) => Err(UiError::new(
+                    e.get("code").and_then(Value::as_str).unwrap_or("error"),
+                    e.get("message").and_then(Value::as_str).unwrap_or(""),
+                )),
+                _ => Ok(Value::Null),
+            })
+            .collect()
+    }
+
+    fn backup_changed(&mut self) -> bool {
+        self.call(Request::BackupChanged)
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn take_open_backup(&mut self) -> Option<Value> {
+        self.open_backup.take()
+    }
+
+    fn backups_list(&mut self, book: &str) -> Result<Value, UiError> {
+        self.call(Request::BackupsList(book.to_owned()))
+    }
+
+    fn restore_copy(
+        &mut self,
+        backup: &str,
+        target: &str,
+        s: Option<&UiSecret>,
+    ) -> Result<Value, UiError> {
+        self.call(Request::RestoreCopy {
+            backup: backup.to_owned(),
+            target: target.to_owned(),
+            secret: s.map(secret),
+        })
+    }
+
+    fn finish_backups(&mut self) {
+        let _ = self.call(Request::BackupWait);
+    }
+
     fn set_ai_access(&mut self, settings: Value) -> Result<Value, UiError> {
         self.call(Request::SetAiAccess(settings))
     }
@@ -724,5 +950,68 @@ mod tests {
             b.watch_handle().pass().unwrap_or_default(),
             Vec::<String>::new()
         );
+    }
+
+    /// backups.md: backups are copied on their own thread while the worker keeps
+    /// serving; the before-update backup comes with the open.
+    #[test]
+    fn backups_run_beside_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Household.moneykeep");
+        let p = path.to_str().unwrap();
+        let folder = dir.path().join("Backups");
+        let mut b = WorkerBackend::start();
+        b.set_backup_settings(json!({"folder": folder.to_str().unwrap()}));
+        b.create_book(p, "Household", "USD", None).unwrap();
+        b.invoke("account.create", json!({"name": "Cash", "type": "asset"}))
+            .unwrap();
+        assert!(b.backup_changed());
+        b.backup_start("manual").unwrap();
+        // The worker answers while the copy runs.
+        b.invoke("book.info", json!({})).unwrap();
+        let mut done = Vec::new();
+        for _ in 0..200 {
+            done.extend(b.backup_poll());
+            if !done.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let made = done.pop().unwrap().unwrap();
+        assert!(
+            made["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(" manual.moneykeep")
+        );
+        assert!(!b.backup_changed(), "marked once the backup finished");
+        let list = b.backups_list(p).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        // Closing: the copy finishes even when the book closes at once.
+        b.invoke("account.create", json!({"name": "Bank", "type": "asset"}))
+            .unwrap();
+        b.backup_start("closed").unwrap();
+        b.close_book();
+        b.finish_backups();
+        let done = b.backup_poll();
+        assert_eq!(done.len(), 1);
+        assert!(
+            done[0].as_ref().unwrap()["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(" closed.moneykeep")
+        );
+        // An old book: the before-update backup is reported with the open.
+        let old = dir.path().join("Old.moneykeep");
+        mk_store_old(&old);
+        b.open_book(old.to_str().unwrap()).unwrap();
+        let v = b.take_open_backup().unwrap();
+        assert_eq!(v["reason"], "before-update");
+    }
+
+    fn mk_store_old(path: &std::path::Path) {
+        // An old-format book (the format before this build's).
+        let old = mk_commands::latest_schema_version() - 1;
+        mk_commands::create_old_book_for_tests(path, "Old", old).unwrap();
     }
 }

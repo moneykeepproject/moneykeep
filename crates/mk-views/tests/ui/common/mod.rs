@@ -37,6 +37,21 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
+thread_local! {
+    /// The test backend's backup settings (none until a test sets a folder, so
+    /// other tests never write backups) and the finished backups not polled yet.
+    pub static BACKUP_ENV: std::cell::RefCell<Option<mk_commands::backups::BackupEnv>> =
+        const { std::cell::RefCell::new(None) };
+    static BACKUP_DONE: std::cell::RefCell<Vec<Result<Value, UiError>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn backup_env() -> Result<mk_commands::backups::BackupEnv, UiError> {
+    BACKUP_ENV
+        .with(|e| e.borrow().clone())
+        .ok_or_else(|| UiError::new("unsupported", "no backup folder in this test"))
+}
+
 fn err(e: &mk_commands::CommandError) -> UiError {
     UiError::new(e.code(), e.to_string())
 }
@@ -159,6 +174,61 @@ impl Backend for LocalBackend {
     }
     fn ai_access(&self) -> Option<Value> {
         Some(self.session.as_ref()?.ai_access().ok()?.to_json())
+    }
+    fn set_backup_settings(&mut self, settings: Value) {
+        let s = mk_commands::backups::BackupSettings::from_json(&settings);
+        let env = s
+            .folder
+            .is_some()
+            .then(|| mk_commands::backups::BackupEnv::new(s, 0));
+        BACKUP_ENV.with(|e| *e.borrow_mut() = env);
+    }
+    fn backup_start(&mut self, reason: &str) -> Result<(), UiError> {
+        let env = backup_env()?;
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| UiError::new("no_book", "No book is open."))?;
+        s.set_backup_env(env);
+        // Synchronous here; reported at the next poll as the app's worker would.
+        let r = s
+            .invoke("book.backup", json!({"reason": reason}))
+            .map_err(|e| err(&e));
+        BACKUP_DONE.with(|d| d.borrow_mut().push(r));
+        Ok(())
+    }
+    fn backup_poll(&mut self) -> Vec<Result<Value, UiError>> {
+        BACKUP_DONE.with(|d| std::mem::take(&mut *d.borrow_mut()))
+    }
+    fn backup_changed(&mut self) -> bool {
+        self.session
+            .as_mut()
+            .is_some_and(Session::changed_since_backup)
+    }
+    fn backups_list(&mut self, book: &str) -> Result<Value, UiError> {
+        let env = backup_env()?;
+        Ok(Value::Array(
+            mk_commands::backups::list(std::path::Path::new(book), &env)
+                .iter()
+                .map(|e| e.to_json(&env))
+                .collect(),
+        ))
+    }
+    fn restore_copy(
+        &mut self,
+        backup: &str,
+        target: &str,
+        secret: Option<&UiSecret>,
+    ) -> Result<Value, UiError> {
+        let secret = secret.map(to_secret);
+        mk_commands::backups::restore_copy(
+            std::path::Path::new(backup),
+            std::path::Path::new(target),
+            secret.as_ref(),
+            None,
+        )
+        .map(|r| json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
+        .map_err(|e| err(&e))
     }
     fn set_ai_access(&mut self, settings: Value) -> Result<Value, UiError> {
         let s = self

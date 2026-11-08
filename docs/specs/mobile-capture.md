@@ -1315,3 +1315,52 @@ and the Cloudflare Tunnel troubleshooting page for error 1033).
     (once, same `client_id`) when calls succeed again.
 83. With the lists cached and the API answering 530, the Expense form offers the cached
     categories and shows the "Lists from …" note.
+
+## Revision 15 (2026-11-08) — no mixed versions; say what the PIN is (owner report)
+
+Report: after installing a new build, the installed phone app showed only a blank screen
+after its logo; deleting the site's data in Chrome fixed it. Then the pairing screen asked
+for "6 to 12 digits" without saying they are the Capture PIN the owner chose.
+
+Cause (likely): the service worker's cache name did not change between builds
+(`moneykeep-capture-v4` since revision 9), so a page could start with the new JS glue and
+an old cached wasm module (or the reverse) when one of them was answered by Cloudflare
+Access's sign-in redirect and the cached copy was used instead. Glue and module from
+different builds cannot start.
+
+### Service worker
+
+- The cache name includes the build: `moneykeep-capture-<capture_version>` (the
+  server substitutes it into `sw.js` when serving it, or the build writes it). A new
+  build installs a new cache and activation deletes every other `moneykeep-capture-*`
+  cache.
+- The shell files of one build are served **together**: if any shell file (glue JS or
+  wasm module) cannot be fetched from the network with an `ok` answer, all shell files
+  come from the cache of one build; the worker never answers one from the network and
+  the other from an older cache.
+- When the network answers a shell file with a redirect (Access sign-in) and the cached
+  build differs from the page's build, the page is reloaded once with navigation, so the
+  browser goes through the sign-in (no blank screen).
+- `start.js`: if the module fails to start (instantiate error), it shows a short message
+  instead of a blank screen: "MoneyKeep couldn't start. Close the app and open it again
+  while your computer is on." with a **Reload** button.
+
+### Pairing wording
+
+- The phone's PIN field label: **Capture PIN**, with the help line "The 6 to 12 digits you
+  chose when you set up phone capture in MoneyKeep. Forgot it? On the computer: Settings
+  → Phone capture → Change PIN…".
+- The desktop's pairing window (both Wi-Fi and Cloudflare) adds under the code: "The
+  phone will also ask for your Capture PIN."
+
+### Acceptance tests
+
+84. `sw.js` served by the server carries the build's capture version in its cache name;
+    activation deletes `moneykeep-capture-v4` and other builds' caches.
+85. With the cache holding build A and the network answering the glue with build B but
+    the wasm with a redirect, the worker answers both from build A's cache (never a mix);
+    the page is told to reload.
+86. A failing module start shows the message and Reload (start.js unit test with a fake
+    init).
+87. The phone pairing screen shows "Capture PIN" and the help line; the desktop pairing
+    window shows "The phone will also ask for your Capture PIN."

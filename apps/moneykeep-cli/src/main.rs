@@ -347,10 +347,9 @@ impl Secrets {
     fn store(&self, path: &Path) -> Result<Store, Value> {
         let secret = self.secret_for(path)?;
         let env = backup_env(None);
-        Store::open_with_hook(path, secret.as_ref(), |src| {
-            mk_commands::backups::before_update_backup(src, path, &env).map(|_| ())
-        })
-        .map_err(|e: CommandError| e.to_json())
+        mk_commands::backups::open_book(path, secret.as_ref(), &env)
+            .map(|(store, _)| store)
+            .map_err(|e: CommandError| e.to_json())
     }
 
     fn session(&self, path: &Path, actor: &str) -> Result<Session, Value> {
@@ -746,6 +745,9 @@ fn run_watch(
                 }
                 watch::Outcome::Failed { file, error } => {
                     json!({"failed": file.display().to_string(), "error": error})
+                }
+                watch::Outcome::Skipped { file, error } => {
+                    json!({"skipped": file.display().to_string(), "error": error})
                 }
             };
             // Progress goes to stderr; stdout carries the final JSON only.

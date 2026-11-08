@@ -28,6 +28,13 @@ pub enum Outcome {
         file: PathBuf,
         error: String,
     },
+    /// The book was not opened for this run: its format must be updated and the
+    /// mandatory backup before the update failed (backups.md revision 2). The book
+    /// is unchanged; opening is tried again on the next run.
+    Skipped {
+        file: PathBuf,
+        error: String,
+    },
 }
 
 /// Settings read from the book for each pass.
@@ -70,6 +77,8 @@ fn config(registry: &Registry, store: &mut Store) -> Result<Config, String> {
 pub struct Watcher {
     seen: HashMap<PathBuf, (u64, Option<SystemTime>, Instant)>,
     pub settle: Duration,
+    /// Why the last run did nothing (the book was skipped), for the watcher's status.
+    status: Option<String>,
 }
 
 impl Watcher {
@@ -77,6 +86,39 @@ impl Watcher {
         Self {
             seen: HashMap::new(),
             settle,
+            status: None,
+        }
+    }
+
+    /// The watcher's status: why the last run skipped the book, if it did.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Open the watched (plain) book the way every program opens one
+    /// ([`mk_commands::backups::open_book`]): only the mandatory `before-update`
+    /// backup is made, with `env`. When that backup fails, the book is skipped for
+    /// this run, unchanged: `Ok(Err(outcome))` with the message (also kept as the
+    /// status). Other errors (the book cannot be opened at all) are `Err`.
+    pub fn open_book(
+        &mut self,
+        path: &Path,
+        env: &mk_commands::backups::BackupEnv,
+    ) -> Result<Result<Store, Outcome>, String> {
+        match mk_commands::backups::open_book(path, None, env) {
+            Ok((store, _)) => {
+                self.status = None;
+                Ok(Ok(store))
+            }
+            Err(e) if e.code() == "backup_failed" => {
+                let error = e.to_string();
+                self.status = Some(error.clone());
+                Ok(Err(Outcome::Skipped {
+                    file: path.to_path_buf(),
+                    error,
+                }))
+            }
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -216,21 +258,62 @@ fn base64_encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// How long the watcher waits before trying again to open a book it skipped.
+pub const RETRY_SKIPPED: Duration = Duration::from_secs(60);
+
 /// Watch the book at `path` until `stop` is set: open it (as actor `watch`), scan the
-/// watch folder every half second, and report each outcome. Errors that end the loop
-/// (the book cannot be opened, the folder setting is missing) are returned.
+/// watch folder every half second, and report each outcome. A book whose
+/// before-update backup fails is skipped (reported once as [`Outcome::Skipped`]) and
+/// tried again after [`RETRY_SKIPPED`]; the backup uses the app's backup settings.
+/// Errors that end the loop (the book cannot be opened, the folder setting is
+/// missing) are returned.
 pub fn watch_book(
     path: &Path,
     settle: Duration,
     stop: &std::sync::atomic::AtomicBool,
+    report: impl FnMut(&Outcome),
+) -> Result<(), String> {
+    watch_book_with(
+        path,
+        settle,
+        stop,
+        &mk_commands::backups::BackupEnv::from_app_config(),
+        RETRY_SKIPPED,
+        report,
+    )
+}
+
+/// [`watch_book`] with the backup settings and the retry interval given (tests).
+pub fn watch_book_with(
+    path: &Path,
+    settle: Duration,
+    stop: &std::sync::atomic::AtomicBool,
+    env: &mk_commands::backups::BackupEnv,
+    retry: Duration,
     mut report: impl FnMut(&Outcome),
 ) -> Result<(), String> {
     let registry = Registry::with_builtins();
-    let mut store = Store::open(path).map_err(|e| e.to_string())?;
     let mut watcher = Watcher::new(settle);
+    let mut store: Option<Store> = None;
+    let mut next_try = Instant::now();
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        for outcome in watcher.pass(&registry, &mut store)? {
-            report(&outcome);
+        if store.is_none() && Instant::now() >= next_try {
+            let last = watcher.status().map(str::to_owned);
+            match watcher.open_book(path, env)? {
+                Ok(s) => store = Some(s),
+                Err(skipped) => {
+                    next_try = Instant::now() + retry;
+                    // The same message is reported once, not on every try.
+                    if last.as_deref() != watcher.status() {
+                        report(&skipped);
+                    }
+                }
+            }
+        }
+        if let Some(s) = store.as_mut() {
+            for outcome in watcher.pass(&registry, s)? {
+                report(&outcome);
+            }
         }
         std::thread::sleep(Duration::from_millis(500));
     }

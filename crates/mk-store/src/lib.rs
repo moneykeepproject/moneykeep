@@ -12,7 +12,9 @@ mod migrations;
 
 use std::path::{Path, PathBuf};
 
-pub use backup::{BackupKey, BackupSource, CheckedBackup, Unlock, check_backup};
+pub use backup::{
+    BackupKey, BackupSource, CheckedBackup, Unlock, backup_source_of_file, check_backup,
+};
 pub use crypt::{
     KdfParams, Secret, check_password_rules, format_recovery_key, parse_recovery_key, payload_nonce,
 };

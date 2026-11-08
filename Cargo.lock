@@ -3576,6 +3576,7 @@ dependencies = [
  "mk-commands",
  "mk-store",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

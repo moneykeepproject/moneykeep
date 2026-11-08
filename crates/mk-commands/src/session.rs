@@ -98,31 +98,34 @@ impl Session {
     }
 
     /// Open an existing book file (a plain book; an encrypted one fails with
-    /// `password_required`).
+    /// `password_required`). A book whose format must be updated is backed up first
+    /// to the app's backup folder (see [`Session::open_with`]).
     pub fn open(path: &Path, actor: &str) -> CommandResult<Self> {
-        Ok(Self::wrap(Store::open(path)?, actor))
+        Self::open_with(path, actor, None)
     }
 
-    /// Open a book; the secret is used when the book is encrypted.
+    /// Open a book; the secret is used when the book is encrypted. When its format
+    /// must be updated, the mandatory `before-update` backup is made first with the
+    /// app's backup settings ([`crate::backups::open_book`]); if that fails the book
+    /// is unchanged and opening fails with `backup_failed`.
     pub fn open_with(path: &Path, actor: &str, secret: Option<&Secret>) -> CommandResult<Self> {
-        Ok(Self::wrap(Store::open_with(path, secret)?, actor))
+        let env = crate::backups::BackupEnv::from_app_config();
+        let (store, _) = crate::backups::open_book(path, secret, &env)?;
+        Ok(Self::wrap(store, actor))
     }
 
     /// Open a book the way the app and the command line do (backups.md): when its
-    /// format must be updated, a `before-update` backup is made first; if that
-    /// fails the book is not updated, its file is unchanged and opening fails with
-    /// `backup_failed`. Returns the backup made, if one was.
+    /// format must be updated, a `before-update` backup is made first with `env`;
+    /// if that fails the book is not updated, its file is unchanged and opening
+    /// fails with `backup_failed`. The session's backup commands then use `env`.
+    /// Returns the backup made, if one was.
     pub fn open_backed_up(
         path: &Path,
         actor: &str,
         secret: Option<&Secret>,
         env: &crate::backups::BackupEnv,
     ) -> CommandResult<(Self, Option<crate::backups::Made>)> {
-        let mut made = None;
-        let store = Store::open_with_hook(path, secret, |src| -> CommandResult<()> {
-            made = Some(crate::backups::before_update_backup(src, path, env)?);
-            Ok(())
-        })?;
+        let (store, made) = crate::backups::open_book(path, secret, env)?;
         let mut s = Self::wrap(store, actor);
         s.set_backup_env(env.clone());
         Ok((s, made))

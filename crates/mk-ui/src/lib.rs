@@ -271,6 +271,17 @@ pub trait Backend {
     ) -> Result<Value, UiError> {
         Err(no_backups())
     }
+    /// Back up the book file `book`, which is not open, without opening it (the
+    /// start-screen card's … → Back up this book…: a `manual` backup, backups.md
+    /// revision 2); `secret` for a password-protected book. Returns the
+    /// `book.backup` result.
+    fn backup_book_file(
+        &mut self,
+        _book: &str,
+        _secret: Option<&UiSecret>,
+    ) -> Result<Value, UiError> {
+        Err(no_backups())
+    }
     /// Wait for backups still running (the app is quitting).
     fn finish_backups(&mut self) {}
     /// Change the AI access settings (the session operation `set_ai_access`);

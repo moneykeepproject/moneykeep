@@ -1,7 +1,8 @@
 //! Renders backups (backups.md test BK11) for review, light and dark:
 //! `settings-backups-*` (Settings → Backups), `restore-list-*` (Restore a backup…
 //! with the list of a book's backups) and `attention-second-place-*` (Home with the
-//! second place's Attention item). Run under a display (or Xvfb) with
+//! second place's Attention item); backups.md revision 2: `card-backup-menu-*` (the
+//! start screen's book card with its … menu open, showing Back up this book…). Run under a display (or Xvfb) with
 //! `SLINT_BACKEND=winit-software cargo run -p mk-views --example backup_screens -- <dir>`.
 #![allow(
     clippy::unwrap_used,
@@ -139,6 +140,7 @@ fn app(dir: &Path, shot: &str, dark: bool) -> App {
     a.set_backup_clock_for_tests(NOW);
     a.open_book(book.to_str().unwrap());
     match shot {
+        "card-backup-menu" => a.close_book(),
         "settings-backups" => a.navigate(mk_ui::View::Settings),
         "restore-list" => {
             a.navigate(mk_ui::View::Settings);
@@ -167,7 +169,12 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut jobs = Vec::new();
-    for shot in ["settings-backups", "restore-list", "attention-second-place"] {
+    for shot in [
+        "settings-backups",
+        "restore-list",
+        "attention-second-place",
+        "card-backup-menu",
+    ] {
         for dark in [false, true] {
             jobs.push((shot, dark));
         }
@@ -183,10 +190,15 @@ fn main() {
         };
         let a = app(&dir_path, shot, dark);
         let views = Views::new(a).unwrap();
+        let width = if shot == "card-backup-menu" {
+            1200.0
+        } else {
+            1280.0
+        };
         views
             .window()
             .window()
-            .set_size(slint::LogicalSize::new(1280.0, 900.0));
+            .set_size(slint::LogicalSize::new(width, 900.0));
         views.show().unwrap();
         let out = out.clone();
         let next3 = next2.clone();
@@ -202,6 +214,21 @@ fn main() {
                 if let Some(v) = cur.borrow().as_ref() {
                     v.tick(t);
                     v.refresh();
+                    // The card's … button (one book, the start screen at 1200 wide).
+                    if shot == "card-backup-menu" && (0.55..0.65).contains(&t) {
+                        let w = v.window().window();
+                        let position = slint::LogicalPosition::new(556.0, 405.0);
+                        let button = slint::platform::PointerEventButton::Left;
+                        w.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                        w.dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                            position,
+                            button,
+                        });
+                        w.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                            position,
+                            button,
+                        });
+                    }
                 }
                 if t > 1.6 {
                     tm.stop();

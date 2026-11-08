@@ -184,6 +184,16 @@ impl BackupEnv {
         }
     }
 
+    /// The desktop app's backup settings (backup folder, second place) and the local
+    /// time zone: what every program that opens a book uses for its before-update
+    /// backup (backups.md revision 2).
+    pub fn from_app_config() -> Self {
+        Self::new(
+            BackupSettings::from_app_config(),
+            time::UtcOffset::current_local_offset().map_or(0, time::UtcOffset::whole_seconds),
+        )
+    }
+
     fn now_unix(&self) -> i64 {
         self.now_unix
             .unwrap_or_else(|| OffsetDateTime::now_utc().unix_timestamp())
@@ -849,6 +859,44 @@ pub(crate) fn run(
         }
         _ => Err(CommandError::UnknownCommand(name.to_owned())),
     }
+}
+
+/// Back up a book file that is not open, without opening it (no format update, no
+/// change to the file): the start screen's **Back up this book…** (backups.md
+/// revision 2). A password-protected book needs `secret` (`password_required`,
+/// `wrong_password`); its backup stays protected with the same password.
+pub fn back_up_file(
+    book: &Path,
+    secret: Option<&Secret>,
+    reason: Reason,
+    env: &BackupEnv,
+) -> CommandResult<Made> {
+    let source = mk_store::backup_source_of_file(book, secret)?;
+    make(&source, book, reason, env)
+}
+
+/// **The** way a program opens a book file (backups.md revision 2): like
+/// [`Store::open_with`], but when the book's format must be updated a
+/// `before-update` backup is made first with `env` (no other backup is made). If
+/// that backup fails the book is not updated, its file is left exactly as it was and
+/// opening fails with `backup_failed` ("MoneyKeep couldn't make a backup before
+/// updating this book, so it wasn't changed: <reason>."). Returns the backup made,
+/// if one was.
+///
+/// The desktop app, the command line, `keep-mcp`, the folder watcher and
+/// [`crate::Session`]'s opening functions all come here; the plain `Store::open` is
+/// left for tests and for opening backup copies (a guard test, BK14, checks this).
+pub fn open_book(
+    path: &Path,
+    secret: Option<&Secret>,
+    env: &BackupEnv,
+) -> CommandResult<(Store, Option<Made>)> {
+    let mut made = None;
+    let store = Store::open_with_hook(path, secret, |src| -> CommandResult<()> {
+        made = Some(before_update_backup(src, path, env)?);
+        Ok(())
+    })?;
+    Ok((store, made))
 }
 
 /// Before updating a book's format: the mandatory `before-update` backup, or the

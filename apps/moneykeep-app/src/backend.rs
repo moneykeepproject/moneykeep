@@ -74,6 +74,12 @@ enum Request {
         target: String,
         secret: Option<Secret>,
     },
+    /// Back up a book file that is not open, without opening it (start screen card
+    /// … → Back up this book…, backups.md revision 2).
+    BackupFile {
+        book: String,
+        secret: Option<Secret>,
+    },
     /// Run a function on the worker with the open session (the control channel's
     /// host: its calls run here, one at a time, like any GUI action).
     With(Job),
@@ -332,6 +338,7 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
                                     mk_watch::Outcome::Failed { file, error } => {
                                         format!("Could not import {}: {error}", file.display())
                                     }
+                                    mk_watch::Outcome::Skipped { error, .. } => error.clone(),
                                 })
                                 .collect::<Vec<_>>()
                         )
@@ -410,6 +417,17 @@ fn serve(rx: &Receiver<(Request, Sender<Reply>)>) {
             )
             .map(|r| json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
             .map_err(|e| err(&e)),
+            Request::BackupFile { book, secret } => match &backups.env {
+                Some(env) => mk_commands::backups::back_up_file(
+                    std::path::Path::new(&book),
+                    secret.as_ref(),
+                    mk_commands::backups::Reason::Manual,
+                    env,
+                )
+                .map(|m| m.to_json())
+                .map_err(|e| err(&e)),
+                None => Err(UiError::new("unsupported", "Backups are not set up.")),
+            },
             Request::Close => {
                 session = None;
                 Ok(Value::Null)
@@ -865,6 +883,13 @@ impl Backend for WorkerBackend {
         self.call(Request::RestoreCopy {
             backup: backup.to_owned(),
             target: target.to_owned(),
+            secret: s.map(secret),
+        })
+    }
+
+    fn backup_book_file(&mut self, book: &str, s: Option<&UiSecret>) -> Result<Value, UiError> {
+        self.call(Request::BackupFile {
+            book: book.to_owned(),
             secret: s.map(secret),
         })
     }

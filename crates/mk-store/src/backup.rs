@@ -251,6 +251,33 @@ pub fn check_backup(path: &Path, unlock: Unlock<'_>) -> StoreResult<CheckedBacku
     }
 }
 
+/// What a backup of a book file that is not open is copied from (backups.md
+/// revision 2, Back up this book… on the start screen). Nothing in the file is
+/// changed and no format update is applied: a plain book is copied straight from its
+/// file; an encrypted book is unlocked with `secret` (`password_required` without
+/// one, `wrong_password` with a wrong one) and copied from its decrypted image, held
+/// in memory only, so the backup stays encrypted with the same password.
+pub fn backup_source_of_file(path: &Path, secret: Option<&Secret>) -> StoreResult<BackupSource> {
+    match book_kind(path)? {
+        BookKind::Plain => {
+            // Readable as a book (and not from a newer MoneyKeep) before it is copied.
+            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| StoreError::from(e).file_level("open", path))?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            version_and_info(&conn).map_err(|e| e.file_level("open", path))?;
+            Ok(plain_source(path))
+        }
+        BookKind::Encrypted => {
+            let secret = secret.ok_or(StoreError::PasswordRequired)?;
+            let bytes = read_all(path)?;
+            let (header, len) = crypt::parse(&bytes)?;
+            let key = crypt::unlock(&header, secret)?;
+            let image = crypt::decrypt(&bytes, len, &key)?;
+            Ok(BackupSource(Inner::Encrypted { header, key, image }))
+        }
+    }
+}
+
 impl Store {
     /// What a backup of the open book is copied from (taken now: for an encrypted
     /// book, the current in-memory image).

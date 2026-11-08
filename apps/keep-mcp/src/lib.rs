@@ -19,7 +19,6 @@ use mk_commands::{BookKind, CommandSpec, Registry};
 use mk_control::client::{ConnectError, ControlClient, Hello, HelloOk, OnEvent};
 use mk_control::server::CallReply;
 use mk_mcp::{Access, Backend, DirectBackend, Outcome, Tool, Waker, registry_spec};
-use mk_store::Store;
 use serde_json::{Value, json};
 
 /// `keep-mcp --app` with no app serving a book.
@@ -54,6 +53,9 @@ pub struct Router {
     /// The listening session (token) whose owner denied this assistant.
     denied_token: Option<String>,
     waker: Option<Waker>,
+    /// The settings for the before-update backup the direct route makes when it
+    /// opens a book whose format must be updated (backups.md revision 2).
+    backup_env: mk_commands::backups::BackupEnv,
 }
 
 impl std::fmt::Debug for Router {
@@ -95,7 +97,16 @@ impl Router {
             app: None,
             denied_token: None,
             waker: None,
+            backup_env: mk_commands::backups::BackupEnv::from_app_config(),
         }
+    }
+
+    /// Use these backup settings for the before-update backup instead of the
+    /// desktop app's (tests).
+    #[must_use]
+    pub fn with_backup_env(mut self, env: mk_commands::backups::BackupEnv) -> Self {
+        self.backup_env = env;
+        self
     }
 
     /// Whether the current route is the app's control channel.
@@ -187,8 +198,12 @@ impl Router {
             }
         }
         if self.direct.is_none() {
-            match Store::open(path) {
-                Ok(store) => {
+            // Opened the way every program opens a book: a book whose format must
+            // be updated is backed up first (only that backup is made here); if
+            // the backup fails the book is left closed and unchanged, and the
+            // call that opened it returns the message.
+            match mk_commands::backups::open_book(path, None, &self.backup_env) {
+                Ok((store, _)) => {
                     self.direct = Some(
                         DirectBackend::new((self.make_registry)(), store)
                             .with_files(Box::new(LocalFiles)),
@@ -196,7 +211,7 @@ impl Router {
                 }
                 Err(e) => {
                     return Access::NoRoute {
-                        message: mk_commands::CommandError::from(e).to_string(),
+                        message: e.to_string(),
                     };
                 }
             }

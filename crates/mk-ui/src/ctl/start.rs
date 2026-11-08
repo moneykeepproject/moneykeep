@@ -381,6 +381,7 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
     let mut open = None;
     let mut remove = None;
     let mut folder = None;
+    let mut back_up: Option<(String, String, bool)> = None;
     let mut create = false;
     ui.tiles("Books", |ui| {
         ui.center_section();
@@ -402,6 +403,8 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
             item.options = vec![
                 "Open".into(),
                 "Show in folder".into(),
+                // backups.md revision 2: a manual backup without opening the book.
+                super::backups::BACK_UP_THIS_BOOK.into(),
                 "Remove from list".into(),
             ];
             ui.next().id(format!("tile:{}", row.path));
@@ -419,7 +422,10 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
             match resp.secondary {
                 Some(Some(0)) => open = Some(row.path.clone()),
                 Some(Some(1)) => folder = Some(row.path.clone()),
-                Some(Some(2)) => remove = Some(row.path.clone()),
+                Some(Some(2)) => {
+                    back_up = Some((row.path.clone(), row.tile.name.clone(), row.locked))
+                }
+                Some(Some(3)) => remove = Some(row.path.clone()),
                 _ => {}
             }
             if let Some(k) = resp.key {
@@ -467,6 +473,9 @@ pub(crate) fn screen(app: &mut App, ui: &mut Ui) {
     }
     if let Some(path) = folder {
         app.emit(AppEvent::ShowInFolder { path });
+    }
+    if let Some((path, name, locked)) = back_up {
+        super::backups::back_up_card(app, &path, &name, locked);
     }
 }
 

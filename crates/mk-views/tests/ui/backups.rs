@@ -1,7 +1,8 @@
 //! backups.md acceptance tests on the desktop UI: backing up on open and close with
 //! the status messages (BK1, BK3), the second place's Attention item (BK6), the
-//! suggestion every 10th backup (BK7), Restore → Open as a copy with the note (BK8)
-//! and "No backup for 14 days" (BK10). BK11 (screenshots) is the `backup_screens`
+//! suggestion every 10th backup (BK7), Restore → Open as a copy with the note (BK8),
+//! "No backup for 14 days" (BK10) and, from revision 2, the start-screen card's
+//! Back up this book… (BK15). BK11 (screenshots) is the `backup_screens`
 //! example; BK2, BK4, BK5 and BK9 are mk-commands' `backups_spec`.
 
 use std::path::{Path, PathBuf};
@@ -345,4 +346,106 @@ fn backups_restoring_a_protected_backup_asks_for_its_password() {
         &h,
         "This is a copy restored from the backup of "
     ));
+}
+
+/// backups.md revision 2, BK15: start screen card … → Back up this book… makes a
+/// `manual` backup of a closed book, without opening it, and reports it.
+#[test]
+fn backups_bk15_card_backs_up_a_closed_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, path) = setup(dir.path(), config(dir.path()));
+    // On the list (opened once, then closed).
+    open(&mut h, &path);
+    h.state_mut().close_book();
+    h.advance(0.3);
+    assert_eq!(h.state().screen(), Screen::Start);
+    let folder = dir.path().join("Backups").join("Household");
+    let before = backups_in(&folder);
+    let bytes = std::fs::read(&path).unwrap();
+    click(&mut h, "More for Household");
+    // No book is open here: the menu has Back up this book…, not Back up now.
+    assert!(!has(&h, "Back up now"));
+    h.get_by_role_and_label(Role::MenuItem, "Back up this book…")
+        .click();
+    h.run();
+    let after = backups_in(&folder);
+    let new: Vec<_> = after.iter().filter(|f| !before.contains(f)).collect();
+    assert_eq!(new.len(), 1, "{after:?}");
+    assert!(new[0].ends_with(" manual.moneykeep"), "{new:?}");
+    let (msg, error) = h.state().message_for_tests().unwrap();
+    assert!(!error);
+    assert!(msg.starts_with("Backed up Household "), "{msg}");
+    assert!(msg.ends_with(" AM") || msg.ends_with(" PM"), "{msg}");
+    // The book was not opened.
+    assert_eq!(h.state().screen(), Screen::Start);
+    assert_eq!(h.state().book_name(), None);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "the book is unchanged"
+    );
+}
+
+/// BK15: for a password-protected book the password is asked for first; a wrong one
+/// is refused; the backup stays protected.
+#[test]
+fn backups_bk15_card_backup_of_a_protected_book_asks_for_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("Vault.moneykeep");
+    drop(
+        Session::create_encrypted(
+            &vault,
+            "Vault",
+            "USD",
+            "test",
+            "correct horse",
+            false,
+            mk_commands::KdfParams::TEST,
+        )
+        .unwrap(),
+    );
+    let mut cfg = config(dir.path());
+    cfg.recent = vec![mk_ui::RecentBook::from(vault.to_str().unwrap().to_owned())];
+    let app = App::new(
+        Box::new(LocalBackend {
+            session: None,
+            name: None,
+        }),
+        cfg,
+    );
+    let mut h = harness(app);
+    h.state_mut().set_backup_clock_for_tests(T0);
+    h.run();
+    let folder = dir.path().join("Backups").join("Vault");
+    click(&mut h, "More for Vault");
+    h.get_by_role_and_label(Role::MenuItem, "Back up this book…")
+        .click();
+    h.run();
+    // The password first: nothing is written yet.
+    assert!(has(&h, "Book password"));
+    assert!(backups_in(&folder).is_empty());
+    type_into(&mut h, "Book password", "wrong");
+    click(&mut h, "Back up");
+    assert!(has(&h, "Wrong password."));
+    assert!(backups_in(&folder).is_empty());
+    h.get_by_label("Book password").set_text("");
+    h.run();
+    type_into(&mut h, "Book password", "correct horse");
+    click(&mut h, "Back up");
+    assert!(!has(&h, "Book password"), "the dialog closed");
+    let files = backups_in(&folder);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with(" manual.moneykeep"));
+    let msg = h.state().message_for_tests().unwrap().0;
+    assert!(msg.starts_with("Backed up Vault "), "{msg}");
+    assert_eq!(h.state().screen(), Screen::Start, "not opened");
+    // Still protected: it needs the password.
+    let backup = folder.join(&files[0]);
+    assert_eq!(
+        mk_commands::book_kind(&backup).unwrap(),
+        mk_commands::BookKind::Encrypted
+    );
+    assert!(Session::open(&backup, "test").is_err());
+    let pw = mk_commands::Secret::Password("correct horse".into());
+    Session::open_with(&backup, "test", Some(&pw)).unwrap();
 }

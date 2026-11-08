@@ -22,12 +22,12 @@ mk-commands.workspace = true
 mk-connect.workspace = true
 mk-control.workspace = true
 mk-mcp.workspace = true
-mk-store.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 jsonschema = { version = "0.59", default-features = false }
 mk-core.workspace = true
+mk-store.workspace = true
 tempfile.workspace = true
 
 [lints]

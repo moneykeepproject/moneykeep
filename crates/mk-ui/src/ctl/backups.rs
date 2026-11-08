@@ -42,7 +42,21 @@ pub(crate) struct BackupState {
     open_failed: Option<OpenFailed>,
     /// Settings → Backups number fields, as typed.
     drafts: Option<Vec<String>>,
+    /// Back up this book… on a start-screen card, asking for the book's password.
+    card: Option<CardBackup>,
 }
+
+/// The start-screen card's Back up this book… for a password-protected book.
+#[derive(Debug)]
+struct CardBackup {
+    path: String,
+    name: String,
+    password: String,
+    error: Option<String>,
+}
+
+/// The start-screen card's … menu item (backups.md revision 2).
+pub(crate) const BACK_UP_THIS_BOOK: &str = "Back up this book…";
 
 #[derive(Debug, Clone)]
 struct OpenFailed {
@@ -832,7 +846,113 @@ fn book_label(app: &App, path: &str) -> String {
         .unwrap_or_else(|| stem_of(path))
 }
 
+// ----- Back up this book… (start-screen card) ---------------------------------------------
+
+/// Card … → Back up this book…: a `manual` backup of a book that is not open, without
+/// opening it. A password-protected book asks for its password first.
+pub(crate) fn back_up_card(app: &mut App, path: &str, name: &str, locked: bool) {
+    if locked {
+        app.backups.card = Some(CardBackup {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            password: String::new(),
+            error: None,
+        });
+        return;
+    }
+    // Errors are shown by the start screen's message.
+    let _ = back_up_file(app, path, name, None);
+}
+
+/// Back up the closed book; on success the status message "Backed up <book> 2:20 PM".
+fn back_up_file(
+    app: &mut App,
+    path: &str,
+    name: &str,
+    secret: Option<&UiSecret>,
+) -> Result<(), UiError> {
+    match app.backend.backup_book_file(path, secret) {
+        Ok(v) => {
+            app.config.backup_memo.made += 1;
+            if !v.str("second_place_path").is_empty() {
+                app.config.backup_memo.second_ok = Some((now(app), v.str("at").to_owned()));
+            }
+            app.emit(AppEvent::ConfigChanged);
+            app.notify(format!("Backed up {name} {}", time_text(v.str("at"))));
+            Ok(())
+        }
+        Err(e) => {
+            if !matches!(e.code.as_str(), "password_required" | "wrong_password") {
+                app.notify_error(&UiError::new(
+                    &e.code,
+                    format!("Couldn't back up {name}: {}", e.display()),
+                ));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The password dialog of Back up this book… for a protected book.
+fn card_dialog(app: &mut App, ui: &mut Ui) {
+    if app.backups.card.is_none() {
+        return;
+    }
+    if ui.dialog_closed("back-up-book") || ui.key("escape") {
+        app.backups.card = None;
+        return;
+    }
+    let Some(mut c) = app.backups.card.take() else {
+        return;
+    };
+    let mut go = false;
+    let mut cancel = false;
+    ui.dialog("back-up-book", "Back up this book", 520, |ui| {
+        ui.group(|ui| {
+            ui.label(format!(
+                "{} is password protected. Enter its password to back it up; the backup stays protected with the same password.",
+                c.name
+            ));
+            ui.form("Password", |ui| {
+                ui.next().width(320);
+                if ui.password("Book password", &mut c.password).submitted {
+                    go = true;
+                }
+            });
+        });
+        if let Some(e) = &c.error {
+            ui.error_text(e.clone());
+        }
+        ui.actions(|ui| {
+            ui.spacer();
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+            ui.enabled(!c.password.is_empty());
+            if ui.primary("Back up").clicked() {
+                go = true;
+            }
+        });
+    });
+    if cancel {
+        return;
+    }
+    if go && !c.password.is_empty() {
+        let secret = UiSecret::Password(std::mem::take(&mut c.password));
+        match back_up_file(app, &c.path.clone(), &c.name.clone(), Some(&secret)) {
+            Ok(()) => return,
+            Err(e) if e.code == "wrong_password" || e.code == "password_required" => {
+                c.error = Some("Wrong password.".to_owned());
+            }
+            // Shown as the start screen's message.
+            Err(_) => return,
+        }
+    }
+    app.backups.card = Some(c);
+}
+
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    card_dialog(app, ui);
     if app.backups.restore.is_none() {
         return;
     }

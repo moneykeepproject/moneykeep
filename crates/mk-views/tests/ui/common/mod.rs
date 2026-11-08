@@ -230,6 +230,22 @@ impl Backend for LocalBackend {
         .map(|r| json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
         .map_err(|e| err(&e))
     }
+    fn backup_book_file(
+        &mut self,
+        book: &str,
+        secret: Option<&UiSecret>,
+    ) -> Result<Value, UiError> {
+        let env = backup_env()?;
+        let secret = secret.map(to_secret);
+        mk_commands::backups::back_up_file(
+            std::path::Path::new(book),
+            secret.as_ref(),
+            mk_commands::backups::Reason::Manual,
+            &env,
+        )
+        .map(|m| m.to_json())
+        .map_err(|e| err(&e))
+    }
     fn set_ai_access(&mut self, settings: Value) -> Result<Value, UiError> {
         let s = self
             .session

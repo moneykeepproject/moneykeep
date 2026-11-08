@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 directories.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["local-offset"] }
 zeroize.workspace = true
 mk-capture-api.workspace = true
 mk-core.workspace = true

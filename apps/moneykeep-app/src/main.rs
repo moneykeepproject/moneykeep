@@ -483,6 +483,7 @@ impl DesktopApp {
                             mk_watch::Outcome::Failed { file, error } => {
                                 format!("Could not import {}: {error}", file.display())
                             }
+                            mk_watch::Outcome::Skipped { error, .. } => error.clone(),
                         };
                         let _ = tx.send(text);
                     },

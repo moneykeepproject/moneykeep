@@ -161,3 +161,35 @@ BK11. Screenshots light and dark: `settings-backups`, `restore-list`, `attention
 
 Written from SQLite's documentation, MoneyKeep's own specs and the owner's decisions. No
 other product's screens, wording or code were consulted.
+
+## Revision 2 (2026-11-07) — every way of opening a book is covered (owner request)
+
+- **Every program that opens a book file** makes the mandatory before-update backup when
+  a format update is pending, with the same rules as the desktop app (backup folder and
+  second place from the app settings; the book is not changed if the backup fails):
+  keep-mcp, the folder watcher (`mk-watch`), the CLI (already done), and any other path
+  that opens a book through `mk-store` (for example `Session::open` in `mk-commands`).
+  The safest way is one opening function in `mk-store`/`mk-commands` that all of them use;
+  the plain `Store::open` stays only for tests and for opening backup copies.
+  - keep-mcp: when the backup fails, the tool call that opened the book returns the error
+    ("MoneyKeep couldn't make a backup before updating this book, so it wasn't changed:
+    <reason>") and the book is left closed.
+  - The watcher: the file is skipped for this run with the same message in its log and
+    status; it is tried again on the next run.
+  - Only the before-update backup is made by these programs (no opened/closed/daily
+    backups), so they don't fill the folder.
+- **Back up now** is removed from the start-screen card's **…** menu wording (no book is
+  open there). It stays in Settings → Backups. The card's **…** menu instead gains **Back
+  up this book…**, which makes a `manual` backup of that book without opening it in the
+  app (asking for the password first for a protected book), then reports "Backed up
+  Household 2:20 PM".
+- Tests:
+  BK12. A book needing a format update opened through keep-mcp gets a `before-update`
+        backup; with the backup folder unwritable, the MCP call returns the message and
+        the file is byte-for-byte unchanged.
+  BK13. Same for the watcher: backup made; on failure the file is skipped, unchanged,
+        and the message is in the watcher's status.
+  BK14. A guard test fails if any non-test code outside `mk-store` calls the plain
+        `Store::open` for a book.
+  BK15. Start screen card … → Back up this book… makes a `manual` backup of a closed
+        book; for a protected book it asks for the password first.

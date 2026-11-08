@@ -99,6 +99,15 @@ Rule:
   removed or used for the failure message it names (the implementer picks, keeping the
   wording "The capture server was not updated" if used).
 
+## 5. Where MoneyKeep is published (owner, 2026-11-08)
+
+- The GitHub organisation is **moneykeepproject**; the repository is
+  `github.com/moneykeepproject/moneykeep`. The workspace `repository` field (now
+  `https://github.com/OWNER/moneykeep`) becomes that address, and About shows it as the
+  project's page.
+- The owner's keep-launcher (a separate repository) must use the same owner
+  (`moneykeepproject`) to find releases; that change is made in keep-launcher, not here.
+
 ## Ledger effect
 
 None, except the billed-link migration (no amounts change).

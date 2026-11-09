@@ -449,3 +449,211 @@ fn backups_bk15_card_backup_of_a_protected_book_asks_for_the_password() {
     let pw = mk_commands::Secret::Password("correct horse".into());
     Session::open_with(&backup, "test", Some(&pw)).unwrap();
 }
+
+// ----- revision 3 and 4 --------------------------------------------------------------------
+
+fn hooks(f: impl FnOnce(&mut BackupHooks)) {
+    BACKUP_HOOKS.with(|h| f(&mut h.borrow_mut()));
+}
+
+fn settings_backups(h: &mut Harness) {
+    h.state_mut().navigate(View::Settings);
+    h.state_mut().config.settings_section = "Backups".into();
+    h.run();
+}
+
+/// backups.md BK17: a chosen folder is tested; one that can't be written is refused
+/// with the message and the setting is unchanged; a writable one is saved and the
+/// test file is gone.
+#[test]
+fn backups_bk17_a_chosen_folder_is_tested() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, path) = setup(dir.path(), config(dir.path()));
+    open(&mut h, &path);
+    settings_backups(&mut h);
+    let before = h.state().config.backup.folder.clone();
+    let other = dir.path().join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    hooks(|k| k.folder_error = Some(std::io::ErrorKind::PermissionDenied));
+    h.state_mut()
+        .set_backup_folder(other.to_str().unwrap(), false);
+    h.run();
+    assert!(has(&h, "The backup folder was not changed."));
+    assert!(
+        has_contains(&h, "MoneyKeep can't write to "),
+        "{:?}",
+        labels_containing(&h, "write")
+    );
+    assert!(has(&h, "Choose another folder…"));
+    assert!(!has(&h, "How to allow MoneyKeep"), "not a Windows block");
+    assert_eq!(h.state().config.backup.folder, before, "not saved");
+    click(&mut h, "Close");
+    h.run();
+    assert!(!has(&h, "The backup folder was not changed."));
+    // The second place too.
+    h.state_mut()
+        .set_backup_folder(other.to_str().unwrap(), true);
+    h.run();
+    assert!(has(&h, "The second place was not changed."));
+    assert_eq!(h.state().config.backup.second_place, None);
+    click(&mut h, "Close");
+    // Writable: saved, and the test file is gone.
+    hooks(|k| k.folder_error = None);
+    h.state_mut()
+        .set_backup_folder(other.to_str().unwrap(), false);
+    h.run();
+    assert_eq!(
+        h.state().config.backup.folder.as_deref(),
+        other.to_str(),
+        "saved"
+    );
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+/// backups.md BK18: a "not found" failure under a Documents path shows the
+/// Controlled folder access message with both buttons; How to allow MoneyKeep opens
+/// the guide at "Why not the Documents folder?"; under another path the plain
+/// message.
+#[test]
+fn backups_bk18_windows_blocking_message_and_buttons() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("Documents");
+    let folder = docs.join("MoneyKeep Backups");
+    let mut cfg = config(dir.path());
+    cfg.backup.folder = Some(folder.to_str().unwrap().to_owned());
+    let (mut h, path) = setup(dir.path(), cfg);
+    hooks(|k| {
+        k.folder_error = Some(std::io::ErrorKind::NotFound);
+        k.protected = Some(vec![docs.clone()]);
+    });
+    open(&mut h, &path);
+    let notices = h.state_mut().backup_notice_buttons();
+    let text = format!(
+        "Windows blocked MoneyKeep from writing to {}. This is usually Windows' ransomware protection (Controlled folder access).",
+        folder.display()
+    );
+    let (t, buttons) = notices
+        .iter()
+        .find(|(t, _)| t.contains("Controlled folder access"))
+        .unwrap_or_else(|| panic!("{notices:?}"));
+    assert_eq!(t, &text);
+    assert_eq!(
+        buttons,
+        &["Choose another folder…", "How to allow MoneyKeep"]
+    );
+    h.state_mut().navigate(View::Home);
+    h.run();
+    assert!(has(&h, &text), "{:?}", labels_containing(&h, "Windows"));
+    h.get_by_label(&format!("How to allow MoneyKeep: {text}"))
+        .click();
+    h.run();
+    assert!(has(&h, "Why not the Documents folder?"));
+    assert!(has_contains(
+        &h,
+        "Allow an app through Controlled folder access"
+    ));
+    assert!(!has(&h, "When a backup is made"), "opened at the section");
+    click(&mut h, "Show the whole guide");
+    h.run();
+    assert!(has(&h, "Where your backups are"));
+    click(&mut h, "Close help");
+    h.run();
+    h.get_by_label(&format!("Choose another folder…: {text}"))
+        .click();
+    h.run();
+    assert!(
+        events(&mut h)
+            .iter()
+            .any(|e| matches!(e, AppEvent::ChooseBackupFolder { second: false }))
+    );
+    // Under another path: the plain message.
+    hooks(|k| k.protected = Some(vec![dir.path().join("Pictures")]));
+    back_up_now(&mut h);
+    let notices = h.state_mut().backup_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.starts_with("MoneyKeep can't write to the backup folder")),
+        "{notices:?}"
+    );
+    assert!(
+        !notices
+            .iter()
+            .any(|n| n.contains("Controlled folder access"))
+    );
+    hooks(|k| *k = BackupHooks::default());
+}
+
+/// backups.md BK19: Settings → Backups → Help shows the guide.
+#[test]
+fn backups_bk19_settings_help_shows_the_guide() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, path) = setup(dir.path(), config(dir.path()));
+    open(&mut h, &path);
+    settings_backups(&mut h);
+    h.get_by_label("Backups help").click();
+    h.run();
+    for heading in [
+        "Where your backups are",
+        "Why not the Documents folder?",
+        "Keep a copy somewhere else (second place)",
+        "Getting a book back (restore)",
+    ] {
+        assert!(has(&h, heading), "{heading}");
+    }
+    assert!(has_contains(
+        &h,
+        "MoneyKeep makes copies of your books by itself"
+    ));
+    click(&mut h, "Close help");
+    h.run();
+    assert!(!has(&h, "Getting a book back (restore)"));
+}
+
+/// backups.md BK21: a failing second-place copy shows the status message and the
+/// Attention item with Choose….
+#[test]
+fn backups_bk21_a_failing_second_place_copy_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let usb = dir.path().join("USB");
+    std::fs::create_dir_all(&usb).unwrap();
+    let mut cfg = config(dir.path());
+    cfg.backup.second_place = Some(usb.to_str().unwrap().to_owned());
+    let (mut h, path) = setup(dir.path(), cfg);
+    hooks(|k| k.fail_second = true);
+    open(&mut h, &path);
+    let msg = "Backed up. The copy to the second place failed: simulated write failure";
+    assert!(
+        has_contains(&h, msg),
+        "{:?}",
+        labels_containing(&h, "Backed up")
+    );
+    let notices = h.state_mut().backup_notice_buttons();
+    let text = format!(
+        "The copy to your second backup place ({}) failed: simulated write failure",
+        usb.display()
+    );
+    let (_, buttons) = notices
+        .iter()
+        .find(|(t, _)| *t == text)
+        .unwrap_or_else(|| panic!("{notices:?}"));
+    assert_eq!(buttons, &["Choose…"]);
+    h.state_mut().navigate(View::Home);
+    h.run();
+    h.get_by_label(&format!("Choose…: {text}")).click();
+    h.run();
+    assert!(
+        events(&mut h)
+            .iter()
+            .any(|e| matches!(e, AppEvent::ChooseBackupFolder { second: true }))
+    );
+    // The next good copy clears it.
+    hooks(|k| k.fail_second = false);
+    back_up_now(&mut h);
+    assert!(
+        !h.state_mut()
+            .backup_notices()
+            .iter()
+            .any(|n| n.contains("failed"))
+    );
+}

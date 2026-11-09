@@ -838,6 +838,14 @@ impl Backend for WorkerBackend {
         mk_commands::backups::default_folder().map(|p| p.display().to_string())
     }
 
+    fn test_backup_folder(&mut self, folder: &str) -> Result<(), UiError> {
+        mk_commands::backups::test_folder(
+            std::path::Path::new(folder),
+            &mk_commands::backups::BackupEnv::default(),
+        )
+        .map_err(|e| UiError::new(e.code(), e.to_string()))
+    }
+
     fn backup_start(&mut self, reason: &str) -> Result<(), UiError> {
         self.call(Request::BackupStart(reason.to_owned()))
             .map(|_| ())

@@ -1828,6 +1828,7 @@ fn ok_json(v: &Value, pad_to: usize) -> Result<HttpResponse, FetchError> {
         status: 200,
         body,
         retry_after: None,
+        deprecation: None,
     })
 }
 
@@ -1866,6 +1867,7 @@ impl crate::connect::Fetcher for FakeProcessors {
                 status: code,
                 body: Vec::new(),
                 retry_after: None,
+                deprecation: None,
             })
         };
         let bearer = req
@@ -1919,6 +1921,7 @@ impl crate::connect::Fetcher for FakeProcessors {
                 body: br#"{"errors":[{"category":"INVALID_REQUEST_ERROR","code":"BAD_REQUEST"}]}"#
                     .to_vec(),
                 retry_after: None,
+                deprecation: None,
             });
         }
         if path.ends_with("/v1/payouts") {

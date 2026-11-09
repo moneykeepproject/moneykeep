@@ -117,6 +117,9 @@ pub(crate) struct SectionDoc {
     pub securities: Vec<crate::inv_import::SecRes>,
     #[serde(default)]
     pub positions: Vec<mk_import::Position>,
+    /// The provider's positions could not be read (`mk_import::Section`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub positions_unread: bool,
     #[serde(default)]
     pub cash_balance: Option<ClosingBalance>,
     #[serde(default)]
@@ -614,6 +617,7 @@ pub(crate) fn stage_statement_with(
             kind: mk_import::SectionKind::Bank,
             securities: Vec::new(),
             positions: Vec::new(),
+            positions_unread: false,
             cash_balance: None,
             as_of: None,
             profile: None,

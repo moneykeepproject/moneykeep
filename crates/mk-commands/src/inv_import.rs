@@ -285,6 +285,7 @@ pub(crate) fn fill_section(doc: &mut SectionDoc, s: &Section, profile: Option<&s
         })
         .collect();
     doc.positions = s.positions.clone();
+    doc.positions_unread = s.positions_unread;
     doc.cash_balance = s.cash_balance.clone();
     doc.as_of = s.as_of;
     doc.profile = profile.map(str::to_owned);
@@ -1667,7 +1668,7 @@ pub(crate) fn feed_holdings(
                 .unwrap_or_else(|| key.trim_start_matches("TICKER:").to_owned())
         };
         let mut keys: Vec<String> = sec.positions.iter().map(|p| p.security.clone()).collect();
-        for r in &mine {
+        for r in mine.iter().filter(|_| !sec.positions_unread) {
             if let Some(k) = &r.row.security
                 && !keys.contains(k)
             {
@@ -1676,7 +1677,7 @@ pub(crate) fn feed_holdings(
         }
         // Securities the book holds in the account that the provider does not list.
         let listed: Vec<String> = keys.iter().map(|k| symbol_of(k)).collect();
-        for child in chart.children(account) {
+        for child in chart.children(account).filter(|_| !sec.positions_unread) {
             if child.subtype == AccountSubtype::Security
                 && !listed.iter().any(|s| s == child.commodity.as_str())
                 && vals.get(&child.id).is_some_and(|v| !v.quantity.is_zero())

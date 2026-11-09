@@ -235,9 +235,17 @@ pub trait Backend {
     /// The backup settings (the JSON of [`BackupPrefs`]), before a book opens and
     /// whenever they change.
     fn set_backup_settings(&mut self, _settings: Value) {}
-    /// `Documents\MoneyKeep Backups` on this computer (the default backup folder).
+    /// `<user folder>\MoneyKeep Backups` on this computer (the default backup
+    /// folder, backups.md revision 3).
     fn default_backup_folder(&self) -> Option<String> {
         None
+    }
+    /// Write and delete a small test file in a folder chosen as the backup folder or
+    /// the second place (backups.md revision 3). Errors: `backup_blocked` (Windows
+    /// blocked it; the message explains) or `backup_folder`. Backends that cannot
+    /// check accept every folder.
+    fn test_backup_folder(&mut self, _folder: &str) -> Result<(), UiError> {
+        Ok(())
     }
     /// Start a backup of the open book in the background (`book.backup`); typing
     /// goes on while it runs. Backends that cannot back up return `unsupported`.

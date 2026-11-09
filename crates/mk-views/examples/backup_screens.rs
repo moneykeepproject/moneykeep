@@ -2,7 +2,9 @@
 //! `settings-backups-*` (Settings → Backups), `restore-list-*` (Restore a backup…
 //! with the list of a book's backups) and `attention-second-place-*` (Home with the
 //! second place's Attention item); backups.md revision 2: `card-backup-menu-*` (the
-//! start screen's book card with its … menu open, showing Back up this book…). Run under a display (or Xvfb) with
+//! start screen's book card with its … menu open, showing Back up this book…);
+//! revision 3: `settings-backups-*` is tall enough to show the Help button, and
+//! `backups-help-*` shows the guide it opens. Run under a display (or Xvfb) with
 //! `SLINT_BACKEND=winit-software cargo run -p mk-views --example backup_screens -- <dir>`.
 #![allow(
     clippy::unwrap_used,
@@ -142,6 +144,10 @@ fn app(dir: &Path, shot: &str, dark: bool) -> App {
     match shot {
         "card-backup-menu" => a.close_book(),
         "settings-backups" => a.navigate(mk_ui::View::Settings),
+        "backups-help" => {
+            a.navigate(mk_ui::View::Settings);
+            a.open_backups_help(None);
+        }
         "restore-list" => {
             a.navigate(mk_ui::View::Settings);
             a.open_restore_dialog(false);
@@ -174,6 +180,7 @@ fn main() {
         "restore-list",
         "attention-second-place",
         "card-backup-menu",
+        "backups-help",
     ] {
         for dark in [false, true] {
             jobs.push((shot, dark));
@@ -195,10 +202,15 @@ fn main() {
         } else {
             1280.0
         };
+        let height = if shot == "settings-backups" {
+            1450.0
+        } else {
+            900.0
+        };
         views
             .window()
             .window()
-            .set_size(slint::LogicalSize::new(width, 900.0));
+            .set_size(slint::LogicalSize::new(width, height));
         views.show().unwrap();
         let out = out.clone();
         let next3 = next2.clone();

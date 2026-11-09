@@ -228,3 +228,31 @@ fn app_desktop_at114_holdings_check_panel_and_home() {
     let b = cmd(&mut h, "import.get", json!({"batch": batch}));
     assert!(b["inv_rows"].to_string().contains("shares_in"), "{b}");
 }
+
+/// connectivity-brokerage.md revision 2, test 20 on the screen: positions answering
+/// 410 while activities and balances answer: the connection card shows the yellow
+/// line naming holdings and the 410 wording, and no red line.
+#[test]
+fn brokerage_rev2_yellow_line_on_the_connection() {
+    let fake = FakeSnaptrade::standard();
+    fake.with(|s| {
+        s.activities.insert("acct-1".into(), vec![act("b1", "10")]);
+        s.fail.insert("positions".into(), (410, "{}".into()));
+    });
+    let (mut h, _d) = app_with(std::sync::Arc::new(fake.clone()));
+    let c = cmd(
+        &mut h,
+        "connect.add",
+        json!({"provider": "snaptrade", "client_id": "TESTCLIENT", "consumer_key": "test-consumer-key", "label": "Brokerages"}),
+    );
+    cmd(
+        &mut h,
+        "connect.link_account",
+        json!({"connection": c["id"], "remote_account": "acct-1", "account": "Assets:Brokerage"}),
+    );
+    cmd(&mut h, "connect.sync", json!({"now": true}));
+    open_connections(&mut h);
+    let line = "Holdings couldn't be read (SnapTrade answered 410 for positions). SnapTrade no longer offers this request (positions). MoneyKeep needs an update. Transactions were imported.";
+    assert!(has(&h, line), "{:?}", labels_containing(&h, "couldn't"));
+    assert!(!has_contains(&h, "try again later"));
+}

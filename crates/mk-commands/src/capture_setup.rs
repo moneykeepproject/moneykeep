@@ -3639,6 +3639,7 @@ pub mod testing {
                 .to_string()
                 .into_bytes(),
             retry_after: None,
+            deprecation: None,
         })
     }
 
@@ -3649,6 +3650,7 @@ pub mod testing {
                 .to_string()
                 .into_bytes(),
             retry_after: None,
+            deprecation: None,
         })
     }
 
@@ -3657,6 +3659,7 @@ pub mod testing {
             status,
             body: body.to_string().into_bytes(),
             retry_after: None,
+            deprecation: None,
         })
     }
 

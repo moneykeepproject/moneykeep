@@ -169,7 +169,8 @@ pub enum AppEvent {
 /// as the command line reads from this config.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BackupPrefs {
-    /// The backup folder (`None`: Documents\MoneyKeep Backups).
+    /// The backup folder (`None`: `<user folder>\MoneyKeep Backups`, backups.md
+    /// revision 3).
     #[serde(default)]
     pub folder: Option<String>,
     #[serde(default)]

@@ -16,6 +16,17 @@ const BACKING_UP: &str = "Backing up…";
 const SECTION: &str = "Backups";
 const DAY: i64 = 86_400;
 
+/// The user guide (`docs/help/backups.md`, backups.md revision 3), shown by Settings →
+/// Backups → Help as the phone capture Help shows its guide.
+pub(crate) const HELP: &str = include_str!("../../../../docs/help/backups.md");
+/// The guide's section that **How to allow MoneyKeep** opens.
+pub(crate) const HELP_BLOCKED: &str = "Why not the Documents folder?";
+/// The buttons of a folder Windows blocked (backups.md revision 3).
+pub(crate) const CHOOSE_ANOTHER: &str = "Choose another folder…";
+pub(crate) const HOW_TO_ALLOW: &str = "How to allow MoneyKeep";
+/// The error code of a folder Windows blocked (`mk_commands::backups::BLOCKED`).
+const BLOCKED: &str = "backup_blocked";
+
 /// The suggestion to keep a copy somewhere else (owner decision).
 pub(crate) const SUGGESTION: &str = "Keep a copy of your backups somewhere else — a USB drive or a cloud folder — so one failed disk can't take your books and their backups together.";
 
@@ -44,6 +55,22 @@ pub(crate) struct BackupState {
     drafts: Option<Vec<String>>,
     /// Back up this book… on a start-screen card, asking for the book's password.
     card: Option<CardBackup>,
+    /// The guide is open: `Some(None)` from its start, `Some(Some(heading))` at a
+    /// section (backups.md revision 3).
+    help: Option<Option<&'static str>>,
+    /// A chosen folder failed its test write and was not saved.
+    refused: Option<Refused>,
+    /// The last copy to the second place failed (not an unplugged drive; backups.md
+    /// revision 4): the reason.
+    second_failure: Option<String>,
+}
+
+/// A folder that could not be written when it was chosen (backups.md revision 3).
+#[derive(Debug, Clone)]
+struct Refused {
+    second: bool,
+    folder: String,
+    error: UiError,
 }
 
 /// The start-screen card's Back up this book… for a password-protected book.
@@ -296,14 +323,37 @@ fn failed(app: &mut App, e: UiError) {
     app.backups.failure = Some(e);
 }
 
+/// Remember how the copy to the second place went; the reason when it failed
+/// (backups.md revision 4).
+fn note_second(app: &mut App, v: &Value) -> Option<String> {
+    if !v.str("second_place_path").is_empty() {
+        app.config.backup_memo.second_ok = Some((now(app), v.str("at").to_owned()));
+        app.backups.second_failure = None;
+    }
+    let failed = v.str("second_place_failed").to_owned();
+    if failed.is_empty() {
+        return None;
+    }
+    app.backups.second_failure = Some(failed.clone());
+    Some(failed)
+}
+
+/// The status message of a backup whose copy to the second place failed.
+fn second_failed_text(reason: &str) -> String {
+    format!("Backed up. The copy to the second place failed: {reason}")
+}
+
 fn succeeded(app: &mut App, v: Value) {
     app.backups.failure = None;
     app.config.backup_memo.made += 1;
-    if !v.str("second_place_path").is_empty() {
-        app.config.backup_memo.second_ok = Some((now(app), v.str("at").to_owned()));
-    }
+    let second = note_second(app, &v);
     app.emit(AppEvent::ConfigChanged);
-    say(app, format!("Backed up {}", time_text(v.str("at"))));
+    match second {
+        Some(reason) => {
+            app.notify_error(&UiError::new("second_place", second_failed_text(&reason)));
+        }
+        None => say(app, format!("Backed up {}", time_text(v.str("at")))),
+    }
     app.backups.last_ok = Some(v);
     app.backups.list = None;
 }
@@ -401,7 +451,13 @@ pub(crate) fn notices(app: &mut App) -> Vec<Notice> {
     }
     let prefs = app.config.backup.clone();
     if let Some(e) = app.backups.failure.clone() {
-        if e.code == "backup_folder" {
+        if e.code == BLOCKED {
+            out.push(Notice {
+                key: "blocked",
+                text: e.message.clone(),
+                buttons: vec![CHOOSE_ANOTHER, HOW_TO_ALLOW],
+            });
+        } else if e.code == "backup_folder" {
             out.push(Notice {
                 key: "folder",
                 text: format!("MoneyKeep {}.", e.message.trim_end_matches('.')),
@@ -416,6 +472,15 @@ pub(crate) fn notices(app: &mut App) -> Vec<Notice> {
         }
     }
     let second = prefs.second_place.clone().filter(|s| !s.trim().is_empty());
+    if let Some(place) = &second
+        && let Some(reason) = app.backups.second_failure.clone()
+    {
+        out.push(Notice {
+            key: "second-failed",
+            text: format!("The copy to your second backup place ({place}) failed: {reason}"),
+            buttons: vec!["Choose…"],
+        });
+    }
     if let Some(place) = &second
         && let Some((ok, at)) = app.config.backup_memo.second_ok.clone()
         && now(app) - ok > 7 * DAY
@@ -493,7 +558,11 @@ fn notice_action(app: &mut App, key: &str, button: &str) {
     match button {
         "Back up now" => start(app, "manual"),
         "Choose backup folder…" => app.emit(AppEvent::ChooseBackupFolder { second: false }),
-        "Choose a second place…" => app.emit(AppEvent::ChooseBackupFolder { second: true }),
+        "Choose a second place…" | "Choose…" => {
+            app.emit(AppEvent::ChooseBackupFolder { second: true });
+        }
+        CHOOSE_ANOTHER => app.emit(AppEvent::ChooseBackupFolder { second: false }),
+        HOW_TO_ALLOW => app.backups.help = Some(Some(HELP_BLOCKED)),
         "Not now" => {
             app.config.backup_memo.suggest_from = app.config.backup_memo.made;
             app.emit(AppEvent::ConfigChanged);
@@ -587,6 +656,13 @@ pub(crate) fn open_failed_actions(app: &mut App, ui: &mut Ui) {
     if ui.button("Choose backup folder…").clicked() {
         app.emit(AppEvent::ChooseBackupFolder { second: false });
     }
+    let blocked = app
+        .message
+        .as_ref()
+        .is_some_and(|(m, _)| m.contains("Controlled folder access"));
+    if blocked && ui.button(HOW_TO_ALLOW).clicked() {
+        app.backups.help = Some(Some(HELP_BLOCKED));
+    }
 }
 
 fn retry_open(app: &mut App) {
@@ -642,7 +718,7 @@ fn folder_shown(app: &App) -> String {
         None => app
             .backend
             .default_backup_folder()
-            .unwrap_or_else(|| "Documents\\MoneyKeep Backups".to_owned()),
+            .unwrap_or_else(|| "MoneyKeep Backups in your user folder".to_owned()),
     }
 }
 
@@ -704,6 +780,16 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         }
         if let Some(e) = app.backups.failure.clone() {
             ui.error_text(format!("Last backup failed: {}", e.message));
+            if e.code == BLOCKED {
+                ui.row(|ui| {
+                    if ui.button(CHOOSE_ANOTHER).clicked() {
+                        app.emit(AppEvent::ChooseBackupFolder { second: false });
+                    }
+                    if ui.button(HOW_TO_ALLOW).clicked() {
+                        app.backups.help = Some(Some(HELP_BLOCKED));
+                    }
+                });
+            }
         }
         ui.row(|ui| {
             ui.enabled(app.security.book_path.is_some() && app.backups.running == 0);
@@ -733,6 +819,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             if ui.button("Clear").clicked() {
                 app.config.backup.second_place = None;
                 app.config.backup_memo.second_ok = None;
+                app.backups.second_failure = None;
                 settings_changed(app);
             }
             ui.enabled(second.is_some());
@@ -743,6 +830,11 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                 app.emit(AppEvent::OpenFolder { path: p });
             }
         });
+        if second.is_some()
+            && let Some(reason) = app.backups.second_failure.clone()
+        {
+            ui.error_text(format!("The last copy to the second place failed: {reason}"));
+        }
         ui.secondary(
             "After each backup, the same file is copied here too — a USB drive or a cloud folder (OneDrive, Dropbox, Google Drive). When it isn't reachable, the copy is skipped and tried again with the next backup.",
         );
@@ -812,7 +904,122 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         ui.label("Files outside the book and the app's own settings are not backed up.");
         ui.label("Backups of a password-protected book stay protected: they need the book's password from when the backup was made.");
         ui.label("Restoring never replaces a book: the backup opens as a separate copy.");
+        ui.row(|ui| {
+            ui.named("Backups help");
+            if ui.button("Help").clicked() {
+                app.backups.help = Some(None);
+            }
+        });
     });
+}
+
+// ----- the guide and a refused folder (revision 3) ---------------------------------------
+
+fn rank(kind: &str) -> u8 {
+    match kind {
+        "h1" => 1,
+        "h2" => 2,
+        "h3" => 3,
+        _ => u8::MAX,
+    }
+}
+
+/// The guide's lines, from the start or from the section headed `anchor` to the next
+/// heading of the same or a higher level.
+pub(crate) fn help_section(anchor: Option<&str>) -> Vec<(&'static str, String)> {
+    let all = super::capture_wifi::help_lines(HELP);
+    let Some(a) = anchor else {
+        return all;
+    };
+    let Some(start) = all.iter().position(|(k, t)| rank(k) != u8::MAX && t == a) else {
+        return all;
+    };
+    let level = all.get(start).map_or(u8::MAX, |(k, _)| rank(k));
+    all.into_iter()
+        .enumerate()
+        .skip(start)
+        .take_while(|(i, (k, _))| *i == start || rank(k) > level)
+        .map(|(_, l)| l)
+        .collect()
+}
+
+fn help_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(anchor) = app.backups.help else {
+        return;
+    };
+    let mut close = ui.dialog_closed("backups-help") || ui.key("escape");
+    let mut whole = false;
+    ui.dialog("backups-help", "Backups help", 820, |ui| {
+        for (kind, text) in help_section(anchor) {
+            match kind {
+                "h1" => ui.big_heading(text),
+                "h2" => ui.heading(text),
+                "h3" => {
+                    ui.bold();
+                    ui.label(text);
+                }
+                "item" => ui.label(format!("  {text}")),
+                _ => ui.label(text),
+            }
+        }
+        ui.actions(|ui| {
+            if anchor.is_some() && ui.button("Show the whole guide").clicked() {
+                whole = true;
+            }
+            ui.spacer();
+            if ui.primary("Close help").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close {
+        app.backups.help = None;
+    } else if whole {
+        app.backups.help = Some(None);
+    }
+}
+
+/// A chosen folder could not be written: it was not saved; why, with Choose another
+/// folder… and, when Windows blocked it, How to allow MoneyKeep.
+fn refused_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(r) = app.backups.refused.clone() else {
+        return;
+    };
+    let mut close = ui.dialog_closed("folder-refused") || ui.key("escape");
+    let mut choose = false;
+    let mut how = false;
+    let blocked = r.error.code == BLOCKED;
+    ui.dialog("folder-refused", "Can't use this folder", 600, |ui| {
+        ui.group(|ui| {
+            ui.error_text(r.error.display());
+            ui.label(if r.second {
+                "The second place was not changed."
+            } else {
+                "The backup folder was not changed."
+            });
+            ui.secondary(r.folder.clone());
+        });
+        ui.actions(|ui| {
+            if ui.button(CHOOSE_ANOTHER).clicked() {
+                choose = true;
+            }
+            if blocked && ui.button(HOW_TO_ALLOW).clicked() {
+                how = true;
+            }
+            ui.spacer();
+            if ui.primary("Close").clicked() {
+                close = true;
+            }
+        });
+    });
+    if choose {
+        app.backups.refused = None;
+        app.emit(AppEvent::ChooseBackupFolder { second: r.second });
+    } else if how {
+        app.backups.help = Some(Some(HELP_BLOCKED));
+    } else if close {
+        app.backups.refused = None;
+    }
 }
 
 // ----- Restore a backup… -----------------------------------------------------------------
@@ -874,11 +1081,15 @@ fn back_up_file(
     match app.backend.backup_book_file(path, secret) {
         Ok(v) => {
             app.config.backup_memo.made += 1;
-            if !v.str("second_place_path").is_empty() {
-                app.config.backup_memo.second_ok = Some((now(app), v.str("at").to_owned()));
-            }
+            let second = note_second(app, &v);
             app.emit(AppEvent::ConfigChanged);
-            app.notify(format!("Backed up {name} {}", time_text(v.str("at"))));
+            match second {
+                Some(reason) => app.notify_error(&UiError::new(
+                    "second_place",
+                    format!("Backed up {name}. The copy to the second place failed: {reason}"),
+                )),
+                None => app.notify(format!("Backed up {name} {}", time_text(v.str("at")))),
+            }
             Ok(())
         }
         Err(e) => {
@@ -952,6 +1163,14 @@ fn card_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    if app.backups.help.is_some() {
+        help_dialog(app, ui);
+        return;
+    }
+    if app.backups.refused.is_some() {
+        refused_dialog(app, ui);
+        return;
+    }
     card_dialog(app, ui);
     if app.backups.restore.is_none() {
         return;
@@ -1137,8 +1356,20 @@ fn choose_target(app: &mut App, backup: &str, at: &str, book: Option<&str>) {
 
 impl App {
     /// The folder picker for Settings → Backups returned `path`.
+    /// The folder is first tested with a small file (backups.md revision 3); one
+    /// that can't be written is not saved and the reason is shown.
     pub fn set_backup_folder(&mut self, path: &str, second: bool) {
+        if let Err(error) = self.backend.test_backup_folder(path) {
+            self.backups.refused = Some(Refused {
+                second,
+                folder: path.to_owned(),
+                error,
+            });
+            return;
+        }
+        self.backups.refused = None;
         if second {
+            self.backups.second_failure = None;
             self.config.backup.second_place = Some(path.to_owned());
             // The 7-day clock of "not reachable" starts now.
             let at = local_of(self, now(self));
@@ -1149,7 +1380,7 @@ impl App {
                 .backups
                 .failure
                 .as_ref()
-                .is_some_and(|e| e.code == "backup_folder")
+                .is_some_and(|e| e.code == "backup_folder" || e.code == BLOCKED)
             {
                 self.backups.failure = None;
             }
@@ -1251,10 +1482,22 @@ impl App {
         self.backend.finish_backups();
         for v in self.backend.backup_poll().into_iter().flatten() {
             self.config.backup_memo.made += 1;
-            if !v.str("second_place_path").is_empty() {
-                self.config.backup_memo.second_ok = Some((now(self), v.str("at").to_owned()));
-            }
+            let _ = note_second(self, &v);
         }
+    }
+
+    /// Settings → Backups → Help (review aid and tests): the guide from its start,
+    /// or at `section`.
+    pub fn open_backups_help(&mut self, section: Option<&'static str>) {
+        self.backups.help = Some(section);
+    }
+
+    /// The Home Attention backup notices with their buttons (tests and review).
+    pub fn backup_notice_buttons(&mut self) -> Vec<(String, Vec<String>)> {
+        notices(self)
+            .into_iter()
+            .map(|n| (n.text, n.buttons.iter().map(|b| (*b).to_owned()).collect()))
+            .collect()
     }
 
     /// The Home Attention backup notices (tests and review): their texts.
@@ -1285,5 +1528,24 @@ mod tests {
         );
         assert_eq!(folder_of("/a/b/c.moneykeep").as_deref(), Some("/a/b"));
         assert_eq!(seconds_of("1970-01-02T00:01"), Some(86_460));
+    }
+
+    /// backups.md revision 3: How to allow MoneyKeep opens the guide at its section.
+    #[test]
+    fn the_guide_opens_at_why_not_documents() {
+        let lines = help_section(Some(HELP_BLOCKED));
+        assert_eq!(lines.first().map(|(_, t)| t.as_str()), Some(HELP_BLOCKED));
+        let text: String = lines
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Controlled folder access"), "{text}");
+        assert!(text.contains("Allow an app through Controlled folder access"));
+        assert!(
+            !text.contains("When a backup is made"),
+            "stops at the next section"
+        );
+        assert!(help_section(None).len() > lines.len());
     }
 }

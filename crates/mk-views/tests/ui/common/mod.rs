@@ -46,9 +46,34 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Test hooks of the backup env (backups.md BK17, BK18, BK21), kept when the
+/// settings change.
+#[derive(Debug, Clone, Default)]
+pub struct BackupHooks {
+    pub folder_error: Option<std::io::ErrorKind>,
+    pub protected: Option<Vec<PathBuf>>,
+    pub fail_second: bool,
+}
+
+thread_local! {
+    pub static BACKUP_HOOKS: std::cell::RefCell<BackupHooks> =
+        std::cell::RefCell::new(BackupHooks::default());
+}
+
+fn hooked(mut env: mk_commands::backups::BackupEnv) -> mk_commands::backups::BackupEnv {
+    BACKUP_HOOKS.with(|h| {
+        let h = h.borrow();
+        env.simulate_folder_error = h.folder_error;
+        env.protected_override.clone_from(&h.protected);
+        env.fail_second = h.fail_second;
+    });
+    env
+}
+
 fn backup_env() -> Result<mk_commands::backups::BackupEnv, UiError> {
     BACKUP_ENV
         .with(|e| e.borrow().clone())
+        .map(hooked)
         .ok_or_else(|| UiError::new("unsupported", "no backup folder in this test"))
 }
 
@@ -182,6 +207,10 @@ impl Backend for LocalBackend {
             .is_some()
             .then(|| mk_commands::backups::BackupEnv::new(s, 0));
         BACKUP_ENV.with(|e| *e.borrow_mut() = env);
+    }
+    fn test_backup_folder(&mut self, folder: &str) -> Result<(), UiError> {
+        let env = hooked(BACKUP_ENV.with(|e| e.borrow().clone()).unwrap_or_default());
+        mk_commands::backups::test_folder(std::path::Path::new(folder), &env).map_err(|e| err(&e))
     }
     fn backup_start(&mut self, reason: &str) -> Result<(), UiError> {
         let env = backup_env()?;

@@ -85,6 +85,9 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
     /// `Retry-After` in seconds, when the server sent one.
     pub retry_after: Option<u64>,
+    /// The `Deprecation` header's value, when the server sent one (logged by the
+    /// SnapTrade sync with the path, connectivity-brokerage.md revision 2).
+    pub deprecation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +109,18 @@ impl std::fmt::Display for FetchError {
 /// Sends HTTPS requests (the only way commands reach the network).
 pub trait Fetcher: Send + Sync {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, FetchError>;
+    /// Wait `ms` milliseconds between requests (`Retry-After`, request spacing). Test
+    /// fetchers keep a fake clock instead of sleeping.
+    fn wait(&self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    /// Milliseconds on a monotonic clock (request spacing); test fetchers answer
+    /// their fake clock.
+    fn clock_ms(&self) -> u64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = START.get_or_init(std::time::Instant::now);
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// The operating system's credential store (or a test double).
@@ -216,6 +231,14 @@ pub(crate) struct ConnDoc {
     /// by a later successful sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed: Option<String>,
+    /// What the last sync could not read while the rest was imported (the yellow
+    /// line, connectivity-brokerage.md revision 2); cleared by a complete sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<String>,
+    /// `Deprecation` headers seen in answers, with the path (newest last, at most
+    /// 10; connectivity-brokerage.md revision 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deprecations: Vec<String>,
 }
 
 /// What OFX and SnapTrade say about a remote account (connectivity-brokerage.md).
@@ -438,6 +461,8 @@ pub(crate) fn blank_conn(
         processor: None,
         ofx: None,
         dismissed: None,
+        partial: None,
+        deprecations: Vec::new(),
     })
 }
 
@@ -634,6 +659,7 @@ pub(crate) fn conn_json(ctx: &Ctx<'_>, c: &ConnDoc) -> CommandResult<Value> {
         "credential_store": c.secret_ref.as_ref().map(|r| r.store.clone()),
         "created_at": c.created_at, "last_sync_at": c.last_sync_at,
         "last_error": c.last_error, "connections": c.connections, "errors": c.errors,
+        "partial": c.partial, "deprecations": c.deprecations,
         "next_retry_at": c.next_retry_at, "accounts": accounts,
         "notice_dismissed": c.last_error.is_some()
             && c.dismissed.as_deref() == Some(conn_notice(c).as_str()),
@@ -1414,7 +1440,7 @@ impl NetJob {
             out.ofx_out.push(r);
         }
         for job in &self.snap {
-            let r = crate::snap_conn::run(job, &mut send);
+            let r = crate::snap_conn::run(job, &mut send, fetcher.as_ref());
             if matches!(r, crate::snap_conn::SnapResult::Cancelled) {
                 out.cancelled = true;
                 return out;
@@ -1815,6 +1841,8 @@ impl Registry {
                         processor: None,
                         ofx: None,
                         dismissed: None,
+                        partial: None,
+                        deprecations: Vec::new(),
                     };
                     save_conn(ctx, &doc)?;
                     conn_json(ctx, &doc)
@@ -1955,6 +1983,8 @@ impl Registry {
                         processor: Some(crate::processors::new_settings(ctx, p)?),
                         ofx: None,
                         dismissed: None,
+                        partial: None,
+                        deprecations: Vec::new(),
                     };
                     save_conn(ctx, &doc)?;
                     let mut v = conn_json(ctx, &doc)?;
@@ -1978,7 +2008,7 @@ impl Registry {
                 let resp =
                     first.map_err(|e| rejected(format!("SnapTrade could not be reached: {e}")))?;
                 if resp.status != 200 {
-                    let (code, m) = crate::snap_conn::refusal(resp.status, &resp.body);
+                    let (code, m) = crate::snap_conn::refusal(resp.status, &resp.body, "accounts");
                     return Err(CommandError::Coded {
                         code: if code == "clock" {
                             "clock"
@@ -3165,6 +3195,7 @@ impl Fetcher for FakeSimplefin {
                 status: 200,
                 body: body.as_bytes().to_vec(),
                 retry_after: None,
+                deprecation: None,
             })
         };
         if req.method == HttpMethod::Post && path.contains("/claim/") {
@@ -3174,6 +3205,7 @@ impl Fetcher for FakeSimplefin {
                     status: 403,
                     body: Vec::new(),
                     retry_after: None,
+                    deprecation: None,
                 });
             }
             s.used.push(id);
@@ -3190,6 +3222,7 @@ impl Fetcher for FakeSimplefin {
                     status: 403,
                     body: Vec::new(),
                     retry_after: None,
+                    deprecation: None,
                 });
             }
             let listing = req.url.contains("balances-only=1");
@@ -3198,6 +3231,7 @@ impl Fetcher for FakeSimplefin {
                     status: st,
                     body: Vec::new(),
                     retry_after: None,
+                    deprecation: None,
                 });
             }
             if let Some(st) = s.status {
@@ -3205,6 +3239,7 @@ impl Fetcher for FakeSimplefin {
                     status: st,
                     body: Vec::new(),
                     retry_after: None,
+                    deprecation: None,
                 });
             }
             if s.accounts.len() > req.max_bytes {
@@ -3217,6 +3252,7 @@ impl Fetcher for FakeSimplefin {
             status: 404,
             body: Vec::new(),
             retry_after: None,
+            deprecation: None,
         })
     }
 }

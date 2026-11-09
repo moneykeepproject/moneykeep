@@ -227,6 +227,12 @@ impl Fetcher for HttpsFetcher {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<u64>().ok());
+            // A `Deprecation` header (RFC 9745): kept so the caller can log it.
+            let deprecation = resp
+                .headers()
+                .get("deprecation")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.chars().take(200).collect::<String>());
             let limit = u64::try_from(req.max_bytes).unwrap_or(u64::MAX);
             if resp
                 .headers()
@@ -260,6 +266,7 @@ impl Fetcher for HttpsFetcher {
                 status,
                 body,
                 retry_after,
+                deprecation,
             });
         }
         Err(FetchError::Refused("too many redirects".into()))

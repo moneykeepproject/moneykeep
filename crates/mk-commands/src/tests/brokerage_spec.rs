@@ -633,8 +633,9 @@ fn at10_requests_are_signed() {
     assert!(!reqs.is_empty());
     for (url, ok) in &reqs {
         assert!(*ok, "the fake server checked the Signature of {url}");
+        // Revision 2: paths from the host root, without the legacy `/api/v1`.
         assert!(
-            url.starts_with("https://api.snaptrade.com/api/v1/"),
+            url.starts_with("https://api.snaptrade.com/accounts/"),
             "{url}"
         );
         assert!(
@@ -861,7 +862,8 @@ fn at15_holdings_check_and_price() {
     p.fake.with(|s| {
         s.positions.insert(
             "acct-1".into(),
-            vec![serde_json::from_str(r#"{"symbol": {"symbol": {"symbol": "VTI", "raw_symbol": "VTI", "description": "Vanguard Total Stock Market ETF", "figi_code": "BBG000HXBZB2"}}, "units": 12.5, "price": 231.17, "average_purchase_price": 210.0}"#).unwrap()],
+            // The positions/all shape (connectivity-brokerage.md revision 2).
+            vec![serde_json::from_str(r#"{"instrument": {"kind": "etf", "symbol": "VTI", "raw_symbol": "VTI", "description": "Vanguard Total Stock Market ETF", "currency": "USD", "figi_instrument": {"figi_code": "BBG000HXBZB2"}}, "units": 12.5, "price": 231.17, "cost_basis": 210.0, "currency": "USD", "cash_equivalent": false}"#).unwrap()],
         );
         s.balances.insert(
             "acct-1".into(),
@@ -918,11 +920,10 @@ fn at16_rate_limit_waits_and_401_needs_attention() {
     let mut p = snap_book();
     snap_connect(&mut p);
     p.fake.with(|s| s.throttle = 1);
-    let started = std::time::Instant::now();
     let r = snap_sync(&mut p);
     assert!(
-        started.elapsed() >= std::time::Duration::from_secs(2),
-        "waited Retry-After"
+        p.fake.with(|s| s.waits.contains(&2000)).unwrap(),
+        "waited Retry-After (fake clock)"
     );
     assert_eq!(r["status"], "active", "{r}");
     assert!(r.get("error").is_none_or(Value::is_null), "{r}");
@@ -942,4 +943,250 @@ fn at16_rate_limit_waits_and_401_needs_attention() {
             .contains("Check your computer's clock"),
         "{r}"
     );
+}
+
+// ----- connectivity-brokerage.md revision 2 -------------------------------------------------
+
+fn snap_with_trade() -> Snap {
+    let p = snap_book();
+    p.fake.with(|s| {
+        s.activities.insert(
+            "acct-1".into(),
+            vec![act("b1", "BUY", "2026-09-02", "10", "220.00", "-2200.00", "0")],
+        );
+        s.balances.insert(
+            "acct-1".into(),
+            vec![serde_json::from_str(r#"{"currency": {"id": "c-usd", "code": "USD", "name": "US Dollar"}, "cash": 300.71, "buying_power": 410.71}"#).unwrap()],
+        );
+    });
+    p
+}
+
+fn conn_of(p: &mut Snap) -> Value {
+    p.b.run("connect.list", json!({}))[0].clone()
+}
+
+#[test]
+fn rev2_test19_positions_from_positions_all() {
+    let mut p = snap_with_trade();
+    p.fake.with(|s| {
+        s.balances.insert("acct-1".into(), Vec::new());
+        s.positions.insert(
+            "acct-1".into(),
+            vec![
+                serde_json::from_str(r#"{"instrument": {"kind": "etf", "id": "i-1", "symbol": "VTI", "raw_symbol": "VTI", "description": "Vanguard Total Stock Market ETF", "currency": "USD", "exchange": {}, "figi_instrument": {"figi_code": "BBG000HXBZB2", "figi_share_class": "BBG001"}}, "units": "10", "price": "231.17", "cost_basis": "220.00", "currency": "USD", "cash_equivalent": false, "tax_lots": []}"#).unwrap(),
+                serde_json::from_str(r#"{"instrument": {"kind": "mutualfund", "symbol": "SWVXX", "description": "Schwab Prime Advantage Money Fund", "currency": "USD"}, "units": "125.25", "price": "1", "cost_basis": "1", "currency": "USD", "cash_equivalent": true}"#).unwrap(),
+                serde_json::from_str(r#"{"instrument": {"kind": "option", "symbol": "VTI  261218C00300000", "currency": "USD"}, "units": "1", "price": "2.50", "currency": "USD", "cash_equivalent": false}"#).unwrap(),
+                serde_json::from_str(r#"{"instrument": {"kind": "option", "symbol": "VTI  261218P00200000", "currency": "USD"}, "units": "2", "price": "1.10", "currency": "USD", "cash_equivalent": false}"#).unwrap(),
+            ],
+        );
+    });
+    snap_connect(&mut p);
+    let r = snap_sync(&mut p);
+    let urls: Vec<String> = p.fake.requests().into_iter().map(|(u, _)| u).collect();
+    assert!(
+        urls.iter()
+            .any(|u| u.starts_with("https://api.snaptrade.com/accounts/acct-1/positions/all?")),
+        "{urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|u| u.contains("/positions?")),
+        "the deprecated per-account positions are not asked for"
+    );
+    let batch = snap_batch(&mut p, &r);
+    let sec = batch["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "investment")
+        .unwrap()
+        .clone();
+    let positions = sec["positions"].as_array().unwrap();
+    assert_eq!(positions.len(), 1, "{sec}");
+    assert_eq!(positions[0]["security"], "TICKER:VTI");
+    assert_eq!(positions[0]["quantity"], "10");
+    // The money market fund counts toward cash (no cash in the balances here).
+    assert_eq!(sec["cash_balance"]["amount"], "125.25", "{sec}");
+    assert!(
+        batch["warnings"]
+            .to_string()
+            .contains("2 option positions not imported"),
+        "{}",
+        batch["warnings"]
+    );
+    assert!(r["partial"].is_null(), "{r}");
+    // With cash in the balances, the fund is not counted twice.
+    p.fake.with(|s| {
+        s.balances.insert(
+            "acct-1".into(),
+            vec![serde_json::from_str(r#"{"currency": {"code": "USD"}, "cash": 425.96}"#).unwrap()],
+        );
+    });
+    set_now(&mut p.b, NOW + 86_400);
+    let r = snap_sync(&mut p);
+    let batch = snap_batch(&mut p, &r);
+    let sec = batch["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "investment")
+        .unwrap()
+        .clone();
+    assert_eq!(sec["cash_balance"]["amount"], "425.96", "{sec}");
+}
+
+#[test]
+fn rev2_test20_failing_positions_keep_the_transactions_and_cash() {
+    let mut p = snap_with_trade();
+    p.fake.with(|s| {
+        s.fail.insert(
+            "positions".into(),
+            (410, r#"{"detail": "Gone", "status_code": 410}"#.into()),
+        );
+    });
+    snap_connect(&mut p);
+    let r = snap_sync(&mut p);
+    assert_eq!(r["status"], "active", "{r}");
+    assert!(
+        r.get("error").is_none_or(Value::is_null),
+        "no red line: {r}"
+    );
+    let batch = snap_batch(&mut p, &r);
+    let rows = inv_rows(&batch);
+    assert_eq!(rows.len(), 1, "the activities are imported");
+    assert_eq!(rows[0]["inv_action"], "buy");
+    let sec = batch["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "investment")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        sec["cash_balance"]["amount"], "300.71",
+        "the cash is imported"
+    );
+    let c = conn_of(&mut p);
+    assert!(c["last_error"].is_null(), "{c}");
+    let line = c["partial"].as_str().unwrap();
+    assert_eq!(
+        line,
+        "Holdings couldn't be read (SnapTrade answered 410 for positions). SnapTrade no longer offers this request (positions). MoneyKeep needs an update. Transactions and the cash balance were imported."
+    );
+    // The holdings check does not claim the shares are gone.
+    assert_eq!(
+        r["holdings"][0]["differences"],
+        json!([]),
+        "{}",
+        r["holdings"]
+    );
+    assert_eq!(
+        r["holdings"][0]["positions"],
+        json!([]),
+        "{}",
+        r["holdings"]
+    );
+    // A later complete sync clears the yellow line.
+    p.fake.with(|s| s.fail.clear());
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    assert!(conn_of(&mut p)["partial"].is_null());
+}
+
+#[test]
+fn rev2_test21_every_call_gone_is_the_red_line() {
+    let mut p = snap_with_trade();
+    snap_connect(&mut p);
+    // Every per-account call answers 410 …
+    p.fake.with(|s| {
+        for k in ["activities", "positions", "balances"] {
+            s.fail.insert(k.into(), (410, "{}".into()));
+        }
+    });
+    let r = snap_sync(&mut p);
+    let m = r["error"]["message"].as_str().unwrap();
+    assert_eq!(
+        m,
+        "SnapTrade no longer offers this request (activities, positions and balances). MoneyKeep needs an update.",
+        "{r}"
+    );
+    assert!(!m.contains("try again later"));
+    assert!(conn_of(&mut p)["partial"].is_null(), "red, not yellow");
+    // … and the accounts call too.
+    p.fake.with(|s| s.status = Some((410, "{}".into())));
+    set_now(&mut p.b, NOW + 86_400);
+    let r = snap_sync(&mut p);
+    assert_eq!(
+        r["error"]["message"],
+        "SnapTrade no longer offers this request (accounts). MoneyKeep needs an update.",
+        "{r}"
+    );
+}
+
+#[test]
+fn rev2_test22_retry_after_and_spacing_per_account() {
+    let mut p = snap_with_trade();
+    snap_connect(&mut p);
+    let before = p.fake.requests().len();
+    p.fake.with(|s| {
+        s.throttle = 1;
+        s.retry_after = 2;
+    });
+    let r = snap_sync(&mut p);
+    assert_eq!(r["status"], "active", "{r}");
+    let (urls, times) = p
+        .fake
+        .with(|s| {
+            (
+                s.requests[before..]
+                    .iter()
+                    .map(|(u, _)| u.clone())
+                    .collect::<Vec<_>>(),
+                s.times[before..].to_vec(),
+            )
+        })
+        .unwrap();
+    // The 429 (first request) was retried no sooner than Retry-After.
+    assert_eq!(urls[0], urls[1], "the same request again");
+    assert!(times[1] - times[0] >= 2000, "{times:?}");
+    // Calls for the account are at least 6 seconds apart (under 10 a minute).
+    let mine: Vec<u64> = urls
+        .iter()
+        .zip(&times)
+        .filter(|(u, _)| u.contains("/accounts/acct-1/"))
+        .map(|(_, t)| *t)
+        .collect();
+    assert_eq!(mine.len(), 3, "{urls:?}");
+    for w in mine.windows(2) {
+        assert!(w[1] - w[0] >= 6000, "{mine:?}");
+    }
+}
+
+#[test]
+fn rev2_deprecation_headers_are_logged_with_the_path() {
+    let mut p = snap_with_trade();
+    snap_connect(&mut p);
+    snap_sync(&mut p);
+    assert!(
+        conn_of(&mut p)["deprecations"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "the current paths carry no Deprecation header"
+    );
+    p.fake.with(|s| s.deprecation = Some("@1790000000".into()));
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    let log = conn_of(&mut p)["deprecations"].to_string();
+    assert!(log.contains("/accounts/all: @1790000000"), "{log}");
+    assert!(
+        log.contains("/accounts/acct-1/positions/all: @1790000000"),
+        "{log}"
+    );
+    // The legacy prefix is answered with one, as SnapTrade does.
+    let key = crate::snap_conn::key_from_input("TESTCLIENT", "test-consumer-key").unwrap();
+    let mut req = crate::snap_conn::accounts_request(&key, NOW);
+    req.url = req.url.replace("/accounts/all", "/api/v1/accounts/all");
+    p.fake.with(|s| s.deprecation = None);
+    let resp = crate::connect::Fetcher::send(&p.fake, &req).unwrap();
+    assert_eq!(resp.deprecation.as_deref(), Some("@1781222400"));
 }

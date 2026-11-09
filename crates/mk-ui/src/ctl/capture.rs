@@ -1097,15 +1097,23 @@ fn pair_choice_dialog(app: &mut App, ui: &mut Ui) {
 
 /// "Can't scan?" and the pairing code to type (app-desktop revision 38), and under
 /// it that the phone will also ask for the Capture PIN (mobile-capture.md revision
-/// 15). Used by every pairing window (Wi-Fi and Cloudflare).
-pub(crate) fn cant_scan(ui: &mut Ui, code: &str) {
+/// 15) when it will: always over Wi-Fi, over Cloudflare only when a Capture PIN is
+/// set (`pin`). Used by every pairing window (Wi-Fi and Cloudflare).
+pub(crate) fn cant_scan(ui: &mut Ui, code: &str, pin: bool) {
     ui.bold();
     ui.label("Can't scan?");
     ui.label("Type this code in the phone's capture app instead:");
     ui.named(format!("Pairing code {code}"));
     ui.mono();
     ui.big_heading(spaced(code));
-    ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
+    if pin {
+        ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
+    }
+}
+
+/// Whether a Capture PIN is set (pairing over Cloudflare asks for it only then).
+pub(crate) fn pin_set(app: &mut App) -> bool {
+    settings_json(app).at("wifi").at("pin_set").as_bool() == Some(true)
 }
 
 /// Pair a phone…: with both Wi-Fi capture and Cloudflare capture set up, first the
@@ -1132,6 +1140,7 @@ fn pair_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let left = crate::layout::remaining_secs(app.now, p.until);
+    let pin = pin_set(app);
     let mut close = ui.dialog_closed("capture-pair") || ui.key("escape");
     let mut renew = false;
     ui.dialog("capture-pair", "Pair a phone", 480, |ui| {
@@ -1148,7 +1157,7 @@ fn pair_dialog(app: &mut App, ui: &mut Ui) {
                         ui.error_text("The QR code could not be made; type the code below instead.")
                     }
                 }
-                cant_scan(ui, &p.code);
+                cant_scan(ui, &p.code, pin);
                 ui.secondary(format!("On the phone, open {u} and enter the code."));
             }
             None => {
@@ -1156,7 +1165,9 @@ fn pair_dialog(app: &mut App, ui: &mut Ui) {
                 ui.named(format!("Pairing code {}", p.code));
                 ui.mono();
                 ui.big_heading(spaced(&p.code));
-                ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
+                if pin {
+                    ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
+                }
             }
         }
         if left > 0 {

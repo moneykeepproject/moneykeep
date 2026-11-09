@@ -59,7 +59,18 @@ pub fn load_tile_image(icons: &std::path::Path, book_path: &str) -> Option<Vec<u
 
 /// Load the config (defaults when missing or unreadable).
 pub fn load() -> UserConfig {
-    dir().map(|d| load_from(&d)).unwrap_or_default()
+    let mut c: UserConfig = dir().map(|d| load_from(&d)).unwrap_or_default();
+    // backups.md revision 3: a setting still holding the old default
+    // (Documents\MoneyKeep Backups) keeps it only when backups were made there.
+    let folder = mk_commands::backups::resolve_folder_setting(
+        c.backup.folder.as_deref(),
+        mk_commands::backups::old_default_folder().as_deref(),
+    );
+    if folder != c.backup.folder {
+        c.backup.folder = folder;
+        save(&c);
+    }
+    c
 }
 
 /// The config in the folder `dir` (defaults when missing or unreadable).

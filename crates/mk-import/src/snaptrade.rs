@@ -10,24 +10,46 @@
 //! - Signing: <https://docs.snaptrade.com/docs/request-signatures> — `clientId` and
 //!   `timestamp` (Unix seconds) in the query; HMAC-SHA256 with the consumer key over
 //!   the canonical JSON (keys sorted at every level, no whitespace, UTF-8) of
-//!   `{"content": body or null, "path": "/api/v1…", "query": raw query}`; Base64 in
-//!   the `Signature` header.
+//!   `{"content": body or null, "path": <the path as requested>, "query": raw query}`;
+//!   Base64 in the `Signature` header. The page (read 2026-11-08) says endpoints are
+//!   served from the host root and `/api/v1` is a legacy prefix kept for existing
+//!   integrations, and "never sign one path form and send the other": MoneyKeep
+//!   requests root paths and signs exactly that path (connectivity-brokerage.md
+//!   revision 2).
+//! - API reference index: <https://docs.snaptrade.com/reference> (read 2026-11-08;
+//!   server `https://api.snaptrade.com`, Account Information operations).
 //! - Accounts: <https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_listAllUserAccounts>
-//!   (`GET /accounts/all`, `{"results": [...]}` with `kind`, `id`, `display_name`,
+//!   (read 2026-11-08: `GET https://api.snaptrade.com/accounts/all`, not deprecated; `{"results": [...]}` with `kind`, `id`, `display_name`,
 //!   `masked_account_number`, `sync_status.transactions.initial_sync_completed` /
 //!   `last_successful_sync`, `net_value.currency`).
 //! - Activities: <https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getAccountActivities>
-//!   (`GET /accounts/{accountId}/activities?startDate&endDate&offset&limit` (≤ 1000),
+//!   (read 2026-11-08: `GET https://api.snaptrade.com/accounts/{accountId}/activities`,
+//!   "not deprecated"; the `Deprecation` header is sent only for the legacy `/api/v1`
+//!   prefix; `?startDate&endDate&offset&limit` (≤ 1000),
 //!   `{"data": [...], "pagination": {"offset","limit","total"}}`; activity `id`,
 //!   `symbol` (`symbol`, `raw_symbol`, `description`, `figi_code`, `currency.code`),
 //!   `option_symbol`, `price`, `units`, `amount`, `currency.code`, `type`,
 //!   `description`, `trade_date`, `fee`; the id can change when a transaction is
 //!   deleted and re-added).
-//! - Positions and balances: the reference pages for these two operations could not
-//!   be read in this phase; `GET /accounts/{accountId}/positions` and
-//!   `GET /accounts/{accountId}/balances` and their field names (`symbol.symbol`,
-//!   `units`, `price`, `average_purchase_price`; `currency.code`, `cash`) are read
-//!   tolerantly and must be checked against the reference.
+//! - Positions: <https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getAllAccountPositions>
+//!   ("List all account positions", read 2026-11-08: `GET
+//!   https://api.snaptrade.com/accounts/{accountId}/positions/all`, answer
+//!   `{"results": [...], "data_freshness": {"as_of"}}`; each result has `instrument`
+//!   (`kind` — stock, option, crypto, future, future_option, etf, mutualfund, cef,
+//!   adr, cfd, tokenized_asset, cash, bond, other, preferred_stock — `symbol`,
+//!   `raw_symbol`, `description`, `currency` (an ISO code string),
+//!   `figi_instrument.figi_code`), `units`, `price`, `cost_basis` ("Book price or
+//!   average purchase price for the position"; per share: the example has price
+//!   123.45 and cost_basis 118.2), `currency`, `cash_equivalent`, optional
+//!   `tax_lots` (ignored)). The older per-account `GET /accounts/{accountId}/positions`
+//!   is deprecated and answers 410 for newer keys (connectivity-brokerage.md
+//!   revision 2); answers in its shape (`symbol.symbol`, `average_purchase_price`)
+//!   are still read.
+//! - Balances: <https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getUserAccountBalance>
+//!   (read 2026-11-08: `GET https://api.snaptrade.com/accounts/{accountId}/balances`,
+//!   an array of `{"currency": {"id","code","name"}, "cash", "buying_power"}`; money
+//!   market funds are included in `cash` and also listed in positions with
+//!   `cash_equivalent` true).
 
 use std::collections::BTreeMap;
 
@@ -43,8 +65,10 @@ use crate::{ImportError, ImportResult};
 
 /// The only host requests go to.
 pub const HOST: &str = "api.snaptrade.com";
-/// The path prefix the signature covers.
-pub const BASE: &str = "/api/v1";
+/// The legacy path prefix, no longer used: requests go to the host root (see the
+/// signing notes above). Kept for the fake server, which still answers it with a
+/// `Deprecation` header as SnapTrade does.
+pub const LEGACY_PREFIX: &str = "/api/v1";
 /// Largest answer accepted (connectivity-brokerage.md R2 limits).
 pub const MAX_RESPONSE_BYTES: usize = 25 * 1024 * 1024;
 /// Activities per page.
@@ -103,8 +127,9 @@ fn write_canonical(v: &Value, out: &mut String) {
     }
 }
 
-/// The `Signature` header value of a request: `path` includes [`BASE`], `query` is the
-/// raw query string as sent (with `clientId` and `timestamp`), `content` the JSON body.
+/// The `Signature` header value of a request: `path` is the path exactly as requested
+/// (from the host root), `query` the raw query string as sent (with `clientId` and
+/// `timestamp`), `content` the JSON body.
 pub fn signature(consumer_key: &str, path: &str, query: &str, content: Option<&Value>) -> String {
     let obj = serde_json::json!({
         "content": content.cloned().unwrap_or(Value::Null),
@@ -341,7 +366,8 @@ impl Sym {
 
 fn sym_of(v: Option<&Value>) -> Option<Sym> {
     let mut v = v.filter(|x| x.is_object())?;
-    // Positions nest the security one level deeper (`symbol.symbol`).
+    // The deprecated positions answer nests the security one level deeper
+    // (`symbol.symbol`).
     if let Some(inner) = v.get("symbol").filter(|x| x.is_object()) {
         v = inner;
     }
@@ -351,8 +377,14 @@ fn sym_of(v: Option<&Value>) -> Option<Sym> {
     let sym = Sym {
         ticker,
         name: opt(v, "description"),
-        figi: opt(v, "figi_code"),
-        currency: v.get("currency").and_then(|c| opt(c, "code")),
+        figi: opt(v, "figi_code")
+            .or_else(|| v.get("figi_instrument").and_then(|f| opt(f, "figi_code"))),
+        // An object (`{"code"}`) in activities, an ISO code string in an instrument.
+        currency: v
+            .get("currency")
+            .and_then(|c| opt(c, "code"))
+            .or_else(|| opt(v, "currency"))
+            .map(|c| c.to_ascii_uppercase()),
     };
     (sym.ticker.is_some() || sym.figi.is_some() || sym.name.is_some()).then_some(sym)
 }
@@ -453,35 +485,105 @@ pub struct Holding {
     pub symbol: Sym,
     pub units: Decimal,
     pub price: Option<Decimal>,
+    /// Average purchase price per share (`cost_basis`).
     pub average_price: Option<Decimal>,
 }
 
-/// The positions answer (an array, or `{"data": [...]}`/`{"results": [...]}`).
-pub fn positions(body: &[u8]) -> ImportResult<Vec<Holding>> {
+/// The instrument kinds imported as holdings (securities); other kinds are counted
+/// in the "not imported" note (connectivity-brokerage.md revision 2).
+const SECURITY_KINDS: [&str; 7] = [
+    "stock",
+    "etf",
+    "mutualfund",
+    "cef",
+    "adr",
+    "preferred_stock",
+    "bond",
+];
+
+/// What the positions answer gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Positions {
+    /// Security positions.
+    pub holdings: Vec<Holding>,
+    /// The value of cash-equivalent positions (`cash_equivalent`, or kind `cash`) in
+    /// the book's currency; `None` when there are none.
+    pub cash_equivalent: Option<Decimal>,
+    /// Positions of other kinds, not imported in this version: kind → count.
+    pub skipped: BTreeMap<String, usize>,
+}
+
+impl Positions {
+    /// "2 option positions not imported" (one note per kind).
+    pub fn notes(&self) -> Vec<String> {
+        self.skipped
+            .iter()
+            .map(|(kind, n)| {
+                let word = match kind.as_str() {
+                    "future_option" => "future option",
+                    "tokenized_asset" => "tokenized asset",
+                    "cfd" => "CFD",
+                    "" => "unknown",
+                    k => k,
+                };
+                let s = if *n == 1 { "" } else { "s" };
+                format!("{n} {word} position{s} not imported")
+            })
+            .collect()
+    }
+}
+
+/// The list-all-positions answer (`{"results": [...]}`; an array or `{"data": [...]}`
+/// is read too). `base` is the book's currency (cash-equivalent positions in another
+/// currency are not counted).
+pub fn positions(body: &[u8], base: &str) -> ImportResult<Positions> {
     let v = parse(body)?;
     let list = match &v {
         Value::Array(a) => a.clone(),
         _ => v
-            .get("data")
-            .or_else(|| v.get("results"))
+            .get("results")
+            .or_else(|| v.get("data"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
     };
-    let mut out = Vec::new();
+    let mut out = Positions::default();
     for p in &list {
-        let Some(sym) = sym_of(p.get("symbol")) else {
-            continue;
-        };
+        let instrument = p.get("instrument").filter(|x| x.is_object());
+        let kind = instrument
+            .map(|i| clean(&s(i, "kind"), 40).to_ascii_lowercase())
+            .unwrap_or_default();
         let num = |k: &str| p.get(k).and_then(decimal_of);
         let Some(units) = num("units").or_else(|| num("fractional_units")) else {
             continue;
         };
-        out.push(Holding {
+        let cash_eq =
+            p.get("cash_equivalent").and_then(Value::as_bool) == Some(true) || kind == "cash";
+        if cash_eq {
+            let currency = opt(p, "currency")
+                .or_else(|| instrument.and_then(|i| opt(i, "currency")))
+                .unwrap_or_else(|| base.to_owned());
+            if currency.eq_ignore_ascii_case(base) {
+                let value = num("price")
+                    .and_then(|pr| pr.checked_mul(units))
+                    .unwrap_or(units);
+                let total = out.cash_equivalent.unwrap_or_default();
+                out.cash_equivalent = Some(cents(total.checked_add(value).unwrap_or(total)));
+            }
+            continue;
+        }
+        if !kind.is_empty() && !SECURITY_KINDS.contains(&kind.as_str()) {
+            *out.skipped.entry(kind).or_insert(0) += 1;
+            continue;
+        }
+        let Some(sym) = sym_of(instrument.or_else(|| p.get("symbol"))) else {
+            continue;
+        };
+        out.holdings.push(Holding {
             symbol: sym,
             units,
             price: num("price"),
-            average_price: num("average_purchase_price"),
+            average_price: num("cost_basis").or_else(|| num("average_purchase_price")),
         });
     }
     Ok(out)
@@ -834,6 +936,39 @@ mod tests {
         assert_eq!(
             signature("test-consumer-key", path, query, None),
             "HbwLo620Twz8qe5+oC4H9wPrX0e7qPsOyfUMpZfrQxI="
+        );
+    }
+
+    /// connectivity-brokerage.md revision 2, test 19 (the parsing): the reference's
+    /// positions/all shape.
+    #[test]
+    fn positions_all_shape() {
+        let body = br#"{"results": [
+            {"instrument": {"kind": "etf", "id": "i1", "symbol": "VTI", "raw_symbol": "VTI",
+              "description": "Vanguard Total Stock Market ETF", "currency": "USD",
+              "figi_instrument": {"figi_code": "BBG000HXBZB2", "figi_share_class": "BBG001"}},
+             "units": "10.5", "price": "123.45", "cost_basis": "118.2", "currency": "USD",
+             "cash_equivalent": false, "tax_lots": [{"quantity": "10", "cost_basis": "1005.00"}]},
+            {"instrument": {"kind": "mutualfund", "symbol": "SWVXX", "description": "Money market", "currency": "USD"},
+             "units": 250.5, "price": 1, "currency": "USD", "cash_equivalent": true},
+            {"instrument": {"kind": "option", "symbol": "VTI 261218C00300000", "currency": "USD"},
+             "units": 1, "price": 2.5, "currency": "USD", "cash_equivalent": false},
+            {"instrument": {"kind": "option", "symbol": "VTI 261218P00200000", "currency": "USD"},
+             "units": 1, "price": 1.5, "currency": "USD", "cash_equivalent": false}
+        ], "data_freshness": {"as_of": "2026-11-08T12:00:00Z"}}"#;
+        let p = positions(body, "USD").unwrap();
+        assert_eq!(p.holdings.len(), 1);
+        let h = &p.holdings[0];
+        assert_eq!(h.symbol.ticker.as_deref(), Some("VTI"));
+        assert_eq!(h.symbol.figi.as_deref(), Some("BBG000HXBZB2"));
+        assert_eq!(h.symbol.currency.as_deref(), Some("USD"));
+        assert_eq!(h.units.to_string(), "10.5");
+        assert_eq!(h.price.unwrap().to_string(), "123.45");
+        assert_eq!(h.average_price.unwrap().to_string(), "118.2");
+        assert_eq!(p.cash_equivalent.unwrap().to_string(), "250.50");
+        assert_eq!(
+            p.notes(),
+            vec!["2 option positions not imported".to_owned()]
         );
     }
 

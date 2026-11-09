@@ -2102,6 +2102,7 @@ impl crate::connect::Fetcher for FakeOfx {
                 status: code,
                 body: Vec::new(),
                 retry_after: None,
+                deprecation: None,
             });
         }
         if s.html {
@@ -2109,6 +2110,7 @@ impl crate::connect::Fetcher for FakeOfx {
                 status: 200,
                 body: b"<!DOCTYPE html><html><body>We moved</body></html>".to_vec(),
                 retry_after: None,
+                deprecation: None,
             });
         }
         let has = |h: &str, v: &str| req.headers.iter().any(|x| x.0 == h && x.1 == v);
@@ -2117,12 +2119,14 @@ impl crate::connect::Fetcher for FakeOfx {
                 status: 400,
                 body: Vec::new(),
                 retry_after: None,
+                deprecation: None,
             });
         }
         Ok(HttpResponse {
             status: 200,
             body: reply(&s, &body).into_bytes(),
             retry_after: None,
+            deprecation: None,
         })
     }
 }

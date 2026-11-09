@@ -75,7 +75,8 @@ fn d14() -> u32 {
 /// The app settings for backups (`backup.*`; never stored in a book).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupSettings {
-    /// The backup folder; `None` = `Documents\MoneyKeep Backups`.
+    /// The backup folder; `None` = `<user folder>\MoneyKeep Backups` (backups.md
+    /// revision 3; it was `Documents\MoneyKeep Backups` before).
     #[serde(default)]
     pub folder: Option<String>,
     /// A second folder each backup is copied to (USB drive, cloud folder).
@@ -134,6 +135,17 @@ impl BackupSettings {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .map(|v| Self::from_json(v.get("backup").unwrap_or(&Value::Null)))
             .unwrap_or_default()
+            .with_old_default_rule()
+    }
+
+    /// The old-default rule of backups.md revision 3: a setting still holding the
+    /// old default (`Documents\MoneyKeep Backups`, whether left empty or written out)
+    /// keeps it only when backups were written there; otherwise it moves to the new
+    /// default. A folder the user chose is kept.
+    pub fn with_old_default_rule(mut self) -> Self {
+        self.folder =
+            resolve_folder_setting(self.folder.as_deref(), old_default_folder().as_deref());
+        self
     }
 
     /// The backup folder in use.
@@ -153,12 +165,195 @@ impl BackupSettings {
     }
 }
 
-/// `Documents\MoneyKeep Backups` (the home folder when there is no documents
-/// folder).
+/// The name of the backup folder.
+fn folder_name() -> String {
+    format!("{} Backups", mk_core::brand::PRODUCT)
+}
+
+/// `<user folder>\MoneyKeep Backups` (backups.md revision 3: Windows
+/// `C:\Users\<name>\MoneyKeep Backups`, macOS and Linux `~/MoneyKeep Backups`). Not in
+/// Documents, which Windows' Controlled folder access may protect.
 pub fn default_folder() -> Option<PathBuf> {
     let dirs = directories::UserDirs::new()?;
-    let docs = dirs.document_dir().unwrap_or(dirs.home_dir());
-    Some(docs.join(format!("{} Backups", mk_core::brand::PRODUCT)))
+    Some(default_folder_in(dirs.home_dir()))
+}
+
+/// The default backup folder for the user folder `home`.
+pub fn default_folder_in(home: &Path) -> PathBuf {
+    home.join(folder_name())
+}
+
+/// The default before revision 3: `Documents\MoneyKeep Backups` (`None` when there is
+/// no documents folder apart from the home folder).
+pub fn old_default_folder() -> Option<PathBuf> {
+    let dirs = directories::UserDirs::new()?;
+    let docs = dirs.document_dir()?;
+    (docs != dirs.home_dir()).then(|| docs.join(folder_name()))
+}
+
+/// Whether `root` holds at least one backup MoneyKeep made (a file matching the name
+/// pattern in a book's subfolder).
+pub fn has_backups(root: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return false;
+    };
+    rd.filter_map(Result::ok).any(|book| {
+        let stem = book.file_name().to_string_lossy().into_owned();
+        std::fs::read_dir(book.path()).is_ok_and(|files| {
+            files.filter_map(Result::ok).any(|f| {
+                f.file_name()
+                    .to_str()
+                    .is_some_and(|n| parse_name(&stem, n).is_some())
+                    && f.metadata().is_ok_and(|m| m.is_file())
+            })
+        })
+    })
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    norm(a) == norm(b)
+}
+
+/// A path for comparing: `\` separators, lower case, no trailing separator.
+fn norm(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// The backup-folder setting after the old-default rule (backups.md revision 3):
+/// empty or the old default `old` → `old` written out when backups were made there,
+/// else `None` (the new default); any other folder is kept.
+pub fn resolve_folder_setting(folder: Option<&str>, old: Option<&Path>) -> Option<String> {
+    let chosen = folder.map(str::trim).filter(|f| !f.is_empty());
+    let Some(old) = old else {
+        return chosen.map(str::to_owned);
+    };
+    match chosen {
+        Some(f) if !same_folder(Path::new(f), old) => Some(f.to_owned()),
+        _ => has_backups(old).then(|| old.display().to_string()),
+    }
+}
+
+/// The folders Windows' Controlled folder access protects by default (Microsoft,
+/// "Protect important folders with controlled folder access",
+/// learn.microsoft.com/defender-endpoint/controlled-folders): Documents, Pictures,
+/// Videos, Music, Favorites and Desktop. Empty on other systems.
+pub fn protected_folders() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let Some(d) = directories::UserDirs::new() else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = [
+        d.document_dir(),
+        d.picture_dir(),
+        d.video_dir(),
+        d.audio_dir(),
+        d.desktop_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(Path::to_path_buf)
+    .collect();
+    out.push(d.home_dir().join("Favorites"));
+    out
+}
+
+fn under(path: &Path, root: &Path) -> bool {
+    let (p, r) = (norm(path), norm(root));
+    !r.is_empty()
+        && (p == r
+            || p.strip_prefix(&r)
+                .is_some_and(|rest| rest.starts_with('\\')))
+}
+
+/// The explanation of a folder Windows blocked (backups.md revision 3): an "access
+/// denied" or "not found" failure in a folder inside one of `protected`.
+pub fn blocked_message(
+    folder: &Path,
+    kind: std::io::ErrorKind,
+    protected: &[PathBuf],
+) -> Option<String> {
+    let denied = matches!(
+        kind,
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    );
+    (denied && protected.iter().any(|r| under(folder, r))).then(|| {
+        format!(
+            "Windows blocked MoneyKeep from writing to {}. This is usually Windows' \
+             ransomware protection (Controlled folder access).",
+            folder.display()
+        )
+    })
+}
+
+/// A failure to write in the backup folder `root`: `backup_blocked` with the
+/// explanation when Windows blocked it, else `backup_folder` in plain words.
+fn folder_error(root: &Path, e: &std::io::Error, env: &BackupEnv) -> CommandError {
+    match blocked_message(root, e.kind(), &env.protected()) {
+        Some(m) => coded(BLOCKED, m),
+        None => coded(
+            "backup_folder",
+            format!("can't write to the backup folder {}: {e}", root.display()),
+        ),
+    }
+}
+
+/// The error code of a folder Windows blocked.
+pub const BLOCKED: &str = "backup_blocked";
+
+/// Try writing (and deleting) a small file in `folder` before it is saved as the
+/// backup folder or the second place (backups.md revision 3). Errors:
+/// `backup_blocked` (Windows blocked it, with the explanation) or `backup_folder`.
+pub fn test_folder(folder: &Path, env: &BackupEnv) -> CommandResult<()> {
+    let name = format!(
+        ".moneykeep-test-{}-{}.tmp",
+        std::process::id(),
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    );
+    let probe = folder.join(name);
+    let written = match env.simulate_folder_error {
+        Some(kind) => Err(std::io::Error::new(kind, "simulated failure")),
+        None => (|| {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)?;
+            f.write_all(b"MoneyKeep checks that it can write here.")?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::remove_file(&probe)
+        })(),
+    };
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&probe);
+        match blocked_message(folder, e.kind(), &env.protected()) {
+            Some(m) => coded(BLOCKED, m),
+            None => coded(
+                "backup_folder",
+                format!("MoneyKeep can't write to {}: {e}", folder.display()),
+            ),
+        }
+    })
+}
+
+/// Copy `src` to `dst` through a handle opened for writing and flush it to disk
+/// before closing (backups.md revision 4: on Windows, flushing needs write access,
+/// so a read-only handle cannot flush). `dst` is created or truncated.
+pub fn copy_flushed(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    let mut from = std::fs::File::open(src)?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dst)?;
+    let n = std::io::copy(&mut from, &mut to)?;
+    to.sync_all()?;
+    Ok(n)
 }
 
 /// Everything a backup needs besides the book: the settings, the local time zone
@@ -172,6 +367,13 @@ pub struct BackupEnv {
     pub now_unix: Option<i64>,
     /// Damage each copy before its check (tests of BK9).
     pub fail_check: bool,
+    /// Fail writing in the backup folder (and the folder test) with this error kind
+    /// (tests of BK17 and BK18).
+    pub simulate_folder_error: Option<std::io::ErrorKind>,
+    /// Fail the copy to the second place after its folder was made (tests of BK21).
+    pub fail_second: bool,
+    /// The folders Windows protects, instead of [`protected_folders`] (tests).
+    pub protected_override: Option<Vec<PathBuf>>,
 }
 
 impl BackupEnv {
@@ -181,7 +383,16 @@ impl BackupEnv {
             utc_offset_secs,
             now_unix: None,
             fail_check: false,
+            simulate_folder_error: None,
+            fail_second: false,
+            protected_override: None,
         }
+    }
+
+    fn protected(&self) -> Vec<PathBuf> {
+        self.protected_override
+            .clone()
+            .unwrap_or_else(protected_folders)
     }
 
     /// The desktop app's backup settings (backup folder, second place) and the local
@@ -540,6 +751,9 @@ pub struct Made {
     pub second_place_path: Option<PathBuf>,
     /// Why the copy to the second place was skipped (not reachable, not writable).
     pub second_place_error: Option<String>,
+    /// The copy to the second place failed for another reason than the folder not
+    /// being there (backups.md revision 4: shown, unlike an unplugged drive).
+    pub second_place_failed: Option<String>,
     pub removed: usize,
 }
 
@@ -554,6 +768,7 @@ impl Made {
             "encrypted": self.encrypted,
             "second_place_path": self.second_place_path.as_ref().map(|p| p.display().to_string()),
             "second_place_error": self.second_place_error,
+            "second_place_failed": self.second_place_failed,
             "removed": self.removed,
         })
     }
@@ -580,12 +795,14 @@ pub fn make(
         )
     })?;
     let dir = root.join(&stem);
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        coded(
-            "backup_folder",
-            format!("can't write to the backup folder {}: {e}", root.display()),
-        )
-    })?;
+    if let Some(kind) = env.simulate_folder_error {
+        return Err(folder_error(
+            &root,
+            &std::io::Error::new(kind, "simulated failure"),
+            env,
+        ));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| folder_error(&root, &e, env))?;
     let unix = env.now_unix();
     let at = env.local(unix);
     let path = free_name(&dir, &stem, at, reason);
@@ -596,12 +813,7 @@ pub fn make(
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| {
-            coded(
-                "backup_folder",
-                format!("can't write to the backup folder {}: {e}", root.display()),
-            )
-        })?;
+        .map_err(|e| folder_error(&root, &e, env))?;
     let written = source
         .write_to(&tmp)
         .map_err(|e| coded("backup_failed", format!("couldn't write the copy: {e}")));
@@ -628,14 +840,19 @@ pub fn make(
     }
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let mut removed = rotate(&dir, &stem, env, Place::Folder);
-    let (mut second_place_path, mut second_place_error) = (None, None);
+    let (mut second_place_path, mut second_place_error, mut second_place_failed) =
+        (None, None, None);
     if let Some(second) = env.settings.second_path() {
-        match copy_to_second(&path, &second, &stem) {
+        match copy_to_second(&path, &second, &stem, env) {
             Ok(p) => {
                 removed += rotate(&second.join(&stem), &stem, env, Place::Second);
                 second_place_path = Some(p);
             }
-            Err(e) => second_place_error = Some(e),
+            Err(SecondErr::Unreachable(e)) => second_place_error = Some(e),
+            Err(SecondErr::Failed(e)) => {
+                second_place_error = Some(e.clone());
+                second_place_failed = Some(e);
+            }
         }
     }
     Ok(Made {
@@ -647,27 +864,54 @@ pub fn make(
         encrypted: source.is_encrypted(),
         second_place_path,
         second_place_error,
+        second_place_failed,
         removed,
     })
 }
 
-/// Copy a finished backup to `<second>\<book>\` (temporary name, then rename). An
-/// unplugged drive (the folder is missing) is skipped quietly.
-fn copy_to_second(backup: &Path, second: &Path, stem: &str) -> Result<PathBuf, String> {
+/// Why a copy to the second place was not made.
+enum SecondErr {
+    /// The folder isn't there (an unplugged drive): skipped quietly.
+    Unreachable(String),
+    /// Anything else: shown (backups.md revision 4).
+    Failed(String),
+}
+
+/// Copy a finished backup to `<second>\<book>\` (temporary name, flushed through a
+/// writable handle, then renamed). An unplugged drive (the folder is missing) is
+/// skipped quietly; other failures are reported as such.
+fn copy_to_second(
+    backup: &Path,
+    second: &Path,
+    stem: &str,
+    env: &BackupEnv,
+) -> Result<PathBuf, SecondErr> {
     if !second.is_dir() {
-        return Err(format!("{} isn't reachable", second.display()));
+        return Err(SecondErr::Unreachable(format!(
+            "{} isn't reachable",
+            second.display()
+        )));
     }
+    let failed = |e: &std::io::Error| {
+        SecondErr::Failed(
+            blocked_message(second, e.kind(), &env.protected()).unwrap_or_else(|| e.to_string()),
+        )
+    };
     let dir = second.join(stem);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = backup.file_name().ok_or("no file name")?;
+    std::fs::create_dir_all(&dir).map_err(|e| failed(&e))?;
+    let name = backup
+        .file_name()
+        .ok_or_else(|| SecondErr::Failed("no file name".into()))?;
     let target = dir.join(name);
     let tmp = temp_name(&target);
-    let done = std::fs::copy(backup, &tmp)
-        .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, &target));
+    let done = if env.fail_second {
+        Err(std::io::Error::other("simulated write failure"))
+    } else {
+        copy_flushed(backup, &tmp).and_then(|_| std::fs::rename(&tmp, &target))
+    };
     if let Err(e) = done {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
+        return Err(failed(&e));
     }
     Ok(target)
 }
@@ -699,8 +943,8 @@ pub fn restore_copy(
     };
     let checked = mk_store::check_backup(backup, unlock).map_err(too_new)?;
     let tmp = temp_name(target);
-    let copied = std::fs::copy(backup, &tmp)
-        .and_then(|_| std::fs::File::open(&tmp)?.sync_all())
+    let copied = copy_flushed(backup, &tmp)
+        .map(|_| ())
         .map_err(|e| StoreError::Io {
             action: "create",
             path: target.display().to_string(),

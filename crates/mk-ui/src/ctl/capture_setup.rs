@@ -673,7 +673,8 @@ fn pair(app: &mut App, ui: &mut Ui) {
                     ui.error_text("The QR code could not be made; type the code below instead.")
                 }
             }
-            super::capture::cant_scan(ui, &code);
+            let pin = super::capture::pin_set(app);
+            super::capture::cant_scan(ui, &code, pin);
             let left = crate::layout::remaining_secs(app.now, until);
             if left > 0 {
                 ui.label(format!("Expires in {}:{:02}", left / 60, left % 60));

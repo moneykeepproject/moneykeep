@@ -733,7 +733,8 @@ fn pair_step(app: &mut App, ui: &mut Ui, w: &Value) {
         Some(p) => {
             ui.label("Scan QR code 2 with the phone (after its certificate is installed). The app asks for the Capture PIN and a name for the phone.");
             qr_block(app, ui, "QR code 2", &p.pair_url);
-            super::capture::cant_scan(ui, &p.code);
+            // Pairing over Wi-Fi always asks for the Capture PIN.
+            super::capture::cant_scan(ui, &p.code, true);
             let left = crate::layout::remaining_secs(app.now, p.until);
             if left > 0 {
                 ui.label(format!("Expires in {}:{:02}", left / 60, left % 60));

@@ -500,3 +500,201 @@ fn backups_are_not_offered_over_mcp() {
         assert!(crate::NOT_OVER_MCP.contains(&c), "{c}");
     }
 }
+
+// ----- revision 3 (default folder, folder tests, Windows blocking) -----------------------
+
+#[test]
+fn backups_bk16_default_folder_and_the_old_default_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    assert_eq!(
+        backups::default_folder_in(home),
+        home.join("MoneyKeep Backups")
+    );
+    let old = home.join("Documents").join("MoneyKeep Backups");
+    // The old default, never written to: the new default.
+    assert_eq!(backups::resolve_folder_setting(None, Some(&old)), None);
+    std::fs::create_dir_all(old.join("Household")).unwrap();
+    std::fs::write(old.join("Household").join("notes.txt"), b"x").unwrap();
+    assert_eq!(
+        backups::resolve_folder_setting(Some(old.to_str().unwrap()), Some(&old)),
+        None,
+        "only MoneyKeep's backups count"
+    );
+    // With a backup there: kept (written out, so the new default doesn't take it).
+    std::fs::write(
+        old.join("Household")
+            .join("Household 2026-11-01 0900 opened.moneykeep"),
+        b"x",
+    )
+    .unwrap();
+    assert_eq!(
+        backups::resolve_folder_setting(None, Some(&old)).as_deref(),
+        old.to_str()
+    );
+    assert_eq!(
+        backups::resolve_folder_setting(Some(old.to_str().unwrap()), Some(&old)).as_deref(),
+        old.to_str()
+    );
+    // A folder the user chose is kept.
+    let mine = home.join("Elsewhere").display().to_string();
+    assert_eq!(
+        backups::resolve_folder_setting(Some(&mine), Some(&old)).as_deref(),
+        Some(mine.as_str())
+    );
+    // An empty setting means the default.
+    let s = BackupSettings::default();
+    assert_eq!(
+        s.folder_path(),
+        backups::default_folder(),
+        "the default is the user folder's"
+    );
+    if let Some(d) = backups::default_folder() {
+        assert!(d.ends_with("MoneyKeep Backups"));
+        assert!(!d.parent().unwrap().ends_with("Documents"));
+    }
+}
+
+#[test]
+fn backups_bk17_choosing_a_folder_tests_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok = dir.path().join("Good");
+    std::fs::create_dir_all(&ok).unwrap();
+    backups::test_folder(&ok, &BackupEnv::default()).unwrap();
+    assert_eq!(
+        std::fs::read_dir(&ok).unwrap().count(),
+        0,
+        "the test file is gone"
+    );
+    // A folder that can't be written (test hook).
+    let env = BackupEnv {
+        simulate_folder_error: Some(std::io::ErrorKind::PermissionDenied),
+        ..BackupEnv::default()
+    };
+    let e = backups::test_folder(&ok, &env).unwrap_err();
+    assert_eq!(e.code(), "backup_folder");
+    assert!(
+        e.to_string().starts_with("MoneyKeep can't write to "),
+        "{e}"
+    );
+    // A real failure: a "folder" that is a file.
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let e = backups::test_folder(&file, &BackupEnv::default()).unwrap_err();
+    assert_eq!(e.code(), "backup_folder", "{e}");
+}
+
+#[test]
+fn backups_bk18_windows_blocking_is_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("Documents");
+    let blocked = docs.join("MoneyKeep Backups");
+    let protected = vec![docs.clone()];
+    let m = backups::blocked_message(&blocked, std::io::ErrorKind::NotFound, &protected).unwrap();
+    assert_eq!(
+        m,
+        format!(
+            "Windows blocked MoneyKeep from writing to {}. This is usually Windows' ransomware protection (Controlled folder access).",
+            blocked.display()
+        )
+    );
+    assert!(
+        backups::blocked_message(&blocked, std::io::ErrorKind::PermissionDenied, &protected)
+            .is_some()
+    );
+    assert!(
+        backups::blocked_message(&blocked, std::io::ErrorKind::Other, &protected).is_none(),
+        "another failure keeps its plain message"
+    );
+    let other = dir.path().join("Documents2").join("B");
+    assert!(
+        backups::blocked_message(&other, std::io::ErrorKind::NotFound, &protected).is_none(),
+        "a folder beside Documents is not inside it"
+    );
+    // Making a backup there (test hook): the explanation, code backup_blocked.
+    let book = dir.path().join("Household.moneykeep");
+    let s = Session::create(&book, "Household", "USD", "test").unwrap();
+    drop(s);
+    let mut env = BackupEnv::new(
+        BackupSettings {
+            folder: Some(blocked.display().to_string()),
+            ..BackupSettings::default()
+        },
+        0,
+    );
+    env.simulate_folder_error = Some(std::io::ErrorKind::NotFound);
+    env.protected_override = Some(protected.clone());
+    let e = backups::back_up_file(&book, None, Reason::Manual, &env).unwrap_err();
+    assert_eq!(e.code(), backups::BLOCKED);
+    assert!(e.to_string().contains("Controlled folder access"), "{e}");
+    let e = backups::test_folder(&blocked, &env).unwrap_err();
+    assert_eq!(e.code(), backups::BLOCKED);
+    // Under another path: the plain message.
+    env.settings.folder = Some(dir.path().join("Plain").display().to_string());
+    let e = backups::back_up_file(&book, None, Reason::Manual, &env).unwrap_err();
+    assert_eq!(e.code(), "backup_folder");
+    assert!(
+        e.to_string()
+            .starts_with("can't write to the backup folder"),
+        "{e}"
+    );
+}
+
+// ----- revision 4 (copies flushed through a writable handle; second-place failures) --------
+
+#[test]
+fn backups_bk20_copies_are_flushed_through_a_writable_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.bin");
+    let dst = dir.path().join("b.bin");
+    std::fs::write(&src, b"backup bytes").unwrap();
+    std::fs::write(&dst, b"a longer file that is replaced").unwrap();
+    assert_eq!(backups::copy_flushed(&src, &dst).unwrap(), 12);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"backup bytes");
+    // The second-place copy and the restore copy go through it (and succeed).
+    let f = fixture();
+    let second = f.dir.path().join("USB");
+    std::fs::create_dir_all(&second).unwrap();
+    let mut env = f.env.clone();
+    env.settings.second_place = Some(second.to_str().unwrap().to_owned());
+    let mut s = Session::create(&f.book(), "Household", "USD", "test").unwrap();
+    s.set_backup_env(env);
+    add_spending(&mut s);
+    let r = s.invoke("book.backup", json!({})).unwrap();
+    assert!(r["second_place_failed"].is_null(), "{r}");
+    let copy = PathBuf::from(r["second_place_path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(r["path"].as_str().unwrap()).unwrap()
+    );
+    let target = f.dir.path().join("Household restored.moneykeep");
+    backups::restore_copy(&copy, &target, None, None).unwrap();
+    let mut restored = Session::open(&target, "test").unwrap();
+    assert_eq!(trial(&mut restored), trial(&mut s));
+}
+
+#[test]
+fn backups_bk21_a_failing_second_place_copy_is_reported() {
+    let f = fixture();
+    let second = f.dir.path().join("USB");
+    std::fs::create_dir_all(&second).unwrap();
+    let mut env = f.env.clone();
+    env.settings.second_place = Some(second.to_str().unwrap().to_owned());
+    env.fail_second = true;
+    let mut s = Session::create(&f.book(), "Household", "USD", "test").unwrap();
+    s.set_backup_env(env.clone());
+    let r = s.invoke("book.backup", json!({})).unwrap();
+    assert!(r["second_place_path"].is_null());
+    assert_eq!(r["second_place_failed"], "simulated write failure", "{r}");
+    assert!(
+        f.files(&second.join("Household")).is_empty(),
+        "no temporary file is left"
+    );
+    // Unplugged is not a failure to show.
+    std::fs::remove_dir_all(&second).unwrap();
+    env.fail_second = false;
+    s.set_backup_env(env);
+    let r = s.invoke("book.backup", json!({})).unwrap();
+    assert!(r["second_place_failed"].is_null(), "{r}");
+    assert!(!r["second_place_error"].is_null());
+}

@@ -699,6 +699,13 @@ fn connection_card(app: &mut App, ui: &mut Ui, c: &Value, id: &str, label: &str,
                 }
             });
         }
+        // connectivity-brokerage.md revision 2: part of the last sync could not be
+        // read while the rest was imported — a yellow line naming what failed.
+        let partial = c.str("partial").to_owned();
+        if !partial.is_empty() && !c.at("last_error").is_object() {
+            ui.tone(Tone::Warning);
+            ui.label(partial);
+        }
         let notice = c.at("ofx").str("notice").to_owned();
         if !notice.is_empty() {
             ui.row(|ui| {

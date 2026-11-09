@@ -248,6 +248,11 @@ pub struct Section {
     pub inv_rows: Vec<InvRow>,
     #[serde(default)]
     pub positions: Vec<Position>,
+    /// The provider's positions could not be read this time (connectivity-brokerage.md
+    /// revision 2): `positions` is empty for that reason, not because nothing is
+    /// held, so the holdings check leaves the securities out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub positions_unread: bool,
     #[serde(default)]
     pub cash_balance: Option<ClosingBalance>,
     #[serde(default)]

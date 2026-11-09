@@ -316,3 +316,60 @@ shaped from the sources; no internet.
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-11-08) — SnapTrade positions endpoint retired; one failing call no longer loses everything (owner report)
+
+Report: a new personal SnapTrade key with Schwab found the accounts, but every sync ended
+with "SnapTrade answered with HTTP 410; MoneyKeep will try again later." No transactions,
+no holdings.
+
+Sources (read 2026-11-08): SnapTrade API reference "List account positions"
+(`AccountInformation_getUserAccountPositions`, `GET /accounts/{accountId}/positions`) —
+marked **deprecated**, pointing to "List all account positions"
+(`AccountInformation_getAllAccountPositions`, `GET /accounts/{accountId}/positions/all`,
+answer `{results: [...]}` with an `instrument` object per position (`kind`, `symbol`,
+`currency`, …), `cash_equivalent`, optional `tax_lots`); SnapTrade's published SDK
+README (snaptrade-python-sdk 13.0.13 on PyPI): the deprecated holdings endpoint answers
+**410 for customers who signed up after May 11, 2026**; the activities endpoint is not
+deprecated, but requests under the legacy `/api/v1` prefix carry a `Deprecation` header;
+rate limits 250/minute per customer and possibly 10/minute per account for personal
+users (honour `Retry-After` on 429).
+
+Cause: MoneyKeep reads positions from the deprecated per-account endpoint, which SnapTrade
+answers with 410 for newer keys. And the sync stops at the first failing call, so the
+activities already read (and the balances) were thrown away too.
+
+### Changes
+
+- **Positions** come from `GET /accounts/{accountId}/positions/all`. Each result maps to
+  a holding: the instrument's symbol (and description, currency, kind), the quantity, the
+  price and average purchase price (field names from the reference). `cash_equivalent`
+  positions count toward cash, not securities. Option, future and other non-security
+  kinds are listed with their kind and skipped for holdings in this version (a note in
+  the sync summary: "2 option positions not imported"). `tax_lots`, when present, are
+  ignored in this version.
+- **Paths** drop the legacy `/api/v1` prefix where SnapTrade's current reference shows
+  paths without it (the signature is computed over the path actually requested). The
+  implementer checks each path used (accounts list, positions/all, balances, activities)
+  against the current reference; any `Deprecation` header in an answer is logged with the
+  path.
+- **Independent calls:** for each account, activities, positions and balances are read
+  separately. A failure of one does not discard the others: what was read is imported,
+  and the connection shows a yellow line naming what failed, e.g. "Holdings couldn't be
+  read (SnapTrade answered 410 for positions). Transactions were imported." The red
+  line stays only when nothing could be read.
+- **410** is reported as "SnapTrade no longer offers this request (<what>). MoneyKeep
+  needs an update." (not "will try again later"), since retrying cannot help.
+- **429** honours `Retry-After`; calls for one account are spaced to stay under 10 per
+  minute.
+
+### Tests (fake SnapTrade server)
+
+19. Positions are read from `/accounts/{id}/positions/all` (`results` with
+    `instrument.symbol`); a cash-equivalent position adds to cash; an option position is
+    counted in the "not imported" note.
+20. Positions answering 410 while activities and balances answer 200: the activities and
+    cash are imported; the connection shows the yellow line naming holdings and the 410
+    wording; no red line.
+21. Every call answering 410: the red line with "SnapTrade no longer offers this request".
+22. A 429 with `Retry-After: 2` waits at least 2 seconds (fake clock) before retrying.

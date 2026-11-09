@@ -1422,3 +1422,69 @@ its tunnel id.
     `ingress: [{"service":"http_status:404"}]`; with other rules they are kept in order
     before the catch-all; a tunnel created by setup is deleted.
 91. A failing undo step is listed with its reason and Retry undo.
+
+## Revision 17 (2026-11-09) — Start over (owner request)
+
+Purpose: one place to remove everything phone capture set up — in Cloudflare, on this
+computer and in MoneyKeep — so someone stuck halfway (or who deleted pieces by hand) can
+begin again from nothing. Books and backups are never touched.
+
+### Where
+
+- **Settings → Phone capture → Start over…**, always available (also while setup is
+  incomplete, broken, or was never finished), and offered on the setup wizard's failure
+  screens ("Stuck? Start over…").
+
+### The preview (nothing changes until confirmed)
+
+A dialog lists, in three groups, what will be removed and where, each with what it is:
+- **In Cloudflare** (only things MoneyKeep recorded as created by its setup, by id): the
+  Access application and its policies, the service token, the DNS record, and the tunnel
+  if setup created it — otherwise only MoneyKeep's ingress rule in that tunnel (the
+  remaining rules kept, ending with the catch-all, revision 16).
+- **On this computer:** the capture server service; the cloudflared service if
+  MoneyKeep installed it, or if the tunnel it runs no longer exists in the account
+  (revision 16) — a cloudflared service for a tunnel that still exists and that MoneyKeep
+  did not install is listed under **Kept**; the Wi-Fi firewall rule; the capture server's
+  data folder (certificates, paired phones, the inbox).
+- **In MoneyKeep:** the Capture PIN, the saved Cloudflare API token, the setup state,
+  phone items not yet collected (counted: "3 expenses from phones not yet collected will
+  be lost — collect them first?" with **Collect now**), the pairing list.
+- **Kept:** books, backups, Cloudflare items MoneyKeep didn't create (other tunnels,
+  records, apps — named when MoneyKeep can see them), the MoneyKeep program.
+When Cloudflare can't be reached or the saved token no longer works, the Cloudflare group
+says so and lists what to delete by hand (with the dashboard place for each:
+Zero Trust → Access → Applications; → Service Auth; DNS → Records; Zero Trust →
+Networks → Tunnels), and the rest still proceeds.
+
+### Confirmation and permission
+
+- The **Start over** button is enabled after typing `START OVER` (case-insensitive).
+- One Windows permission prompt covers the computer part (services, firewall, the
+  capture data folder under the service's account); the dialog says so before it
+  appears. Declining the prompt does the Cloudflare and MoneyKeep parts and lists the
+  computer part as left, with **Try again**.
+
+### Result
+
+- A list of every step with ok / removed / left (with the reason and where to finish by
+  hand). "Phone capture is cleared. Set up phone capture to begin again." with **Set up
+  phone capture**. An audit entry records that Start over ran (not the token or PIN).
+- Phones still holding the old pairing show "This phone is no longer paired" next time
+  and keep their Outbox; pairing again sends it.
+
+### Tests
+
+92. Preview lists the three groups and Kept; nothing changes until confirmed; the
+    button needs `START OVER`.
+93. With a setup-created tunnel: the tunnel, Access app, policies, token and DNS record
+    are deleted (fake Cloudflare); with an existing tunnel only MoneyKeep's rule is
+    removed and the catch-all kept.
+94. A cloudflared service for an existing tunnel not installed by MoneyKeep is kept; for
+    a deleted tunnel it is removed.
+95. Uncollected items are counted and Collect now collects them before clearing.
+96. Cloudflare unreachable (fake server down): the computer and MoneyKeep parts run; the
+    Cloudflare items are listed as left with their dashboard places.
+97. Permission declined: Cloudflare and MoneyKeep parts done; computer part left with
+    Try again.
+98. Books and backups are byte-for-byte unchanged after Start over.

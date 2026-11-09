@@ -2475,3 +2475,21 @@ the treatment in the command so every front end gets the same result) and
      strokes are still there.
 229. Screenshots, light and dark: `start-cards`, `book-settings-presets`,
      `picture-editor`.
+
+## Revision 41 — Reset MoneyKeep settings (2026-11-09, owner request)
+
+- **Settings → Advanced → Reset MoneyKeep settings…** clears the app's own settings on
+  this computer: the recent books list and its card cache (the books themselves stay
+  where they are and can be opened again with Open a book…), window size and layout,
+  theme, start-screen sort, display settings, the tips-panel state, and the backup
+  settings (folder, second place, rotation numbers — existing backup files are kept and
+  the default folder applies again).
+- **Not touched:** books, backup files, anything stored inside books (book settings,
+  pictures, audit), phone capture (it has its own Start over, mobile-capture revision 17).
+- A preview lists both groups; the button needs typing `RESET`. Before resetting, the
+  current settings file is saved as `settings-before-reset-<date>.json` next to it (the
+  dialog shows where), so it can be restored by hand.
+- After the reset MoneyKeep returns to the start screen as on first run.
+- Tests: 230. Reset clears the recent list and display settings, keeps books and backup
+  files, and writes the saved copy; the button needs `RESET`. 231. Screenshots light and
+  dark: `reset-settings`.

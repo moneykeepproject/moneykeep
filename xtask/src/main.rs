@@ -11,7 +11,7 @@
 //!   keep-mcp in release mode, into `dist/MoneyKeep-<version>/` with the licences
 //!   and `version.json`; `--dry-run` lists the steps (release-packaging.md)
 //! - `installer`    (Windows) `release`, then the setup with NSIS's `makensis`:
-//!   `dist/MoneyKeep-Setup-<version>.exe`
+//!   `dist/moneykeep-<version>-windows-x64-setup.exe` and `dist/SHA256SUMS.txt`
 
 #![allow(clippy::print_stdout)]
 

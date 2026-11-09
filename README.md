@@ -14,7 +14,8 @@ other software vendor. See [NOTICE](NOTICE).
 
 ## Install
 
-On Windows, run `MoneyKeep-Setup-<version>.exe`. It installs MoneyKeep for all users
+On Windows, install MoneyKeep with MoneyKeep Launcher, or run
+`moneykeep-<version>-windows-x64-setup.exe` from the release yourself. It installs MoneyKeep for all users
 in `C:\Program Files\MoneyKeep` (Windows asks for administrator permission), with a
 Start menu shortcut and, if you choose, a desktop shortcut. The setup includes the
 phone capture server built together with the app, so there is nothing to build. Run a
@@ -44,7 +45,7 @@ cargo run --release -p moneykeep-app
 ```sh
 cargo xtask release            # dist/MoneyKeep-<version>/ (all programs, licences, version.json)
 cargo xtask release --dry-run  # list the steps and files only
-cargo xtask installer          # Windows: dist/MoneyKeep-Setup-<version>.exe
+cargo xtask installer          # Windows: dist/moneykeep-<version>-windows-x64-setup.exe and dist/SHA256SUMS.txt
 ```
 
 `release` builds the phone app (wasm, with Trunk; both installed when missing), the

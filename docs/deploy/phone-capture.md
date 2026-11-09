@@ -55,8 +55,8 @@ Then: Advanced: phone capture over Cloudflare.
   on each phone.
 - **For an iPhone or iPad: a passcode** on the phone. iOS asks for it to install the
   certificate.
-- **MoneyKeep installed with its setup** (`MoneyKeep-Setup-<version>.exe` on
-  Windows). The setup puts the capture server program (`moneykeep-server`) next to
+- **MoneyKeep installed with its setup** (`moneykeep-<version>-windows-x64-setup.exe` on
+  Windows, or MoneyKeep Launcher). The setup puts the capture server program (`moneykeep-server`) next to
   MoneyKeep, built together with it, so you never build anything. If MoneyKeep says
   the program is missing, or that this copy "was built without its capture server",
   install MoneyKeep with its setup (developers: build with `cargo xtask release`;
@@ -522,7 +522,7 @@ with:
 ```sh
 cargo xtask release              # dist/MoneyKeep-<version>/: the programs, licences, version.json
 cargo xtask release --dry-run    # only lists the steps and files
-cargo xtask installer            # Windows: then dist/MoneyKeep-Setup-<version>.exe (needs NSIS)
+cargo xtask installer            # Windows: then dist/moneykeep-<version>-windows-x64-setup.exe and SHA256SUMS.txt (needs NSIS)
 ```
 
 `release` builds the phone app, the server with the phone app inside, the desktop

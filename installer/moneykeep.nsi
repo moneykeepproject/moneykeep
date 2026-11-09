@@ -11,7 +11,8 @@
 ;   -DSOURCE_DIR=<folder>    dist\MoneyKeep-<version>: the programs, the documents,
 ;                            licence.txt (NOTICE with Windows line ends) and
 ;                            moneykeep.ico (the calculator drawing, made at build time)
-;   -DOUT_FILE=<file>        dist\MoneyKeep-Setup-<version>.exe
+;   -DOUT_FILE=<file>        dist\moneykeep-<version>-windows-x64-setup.exe (the name
+;                            keep-launcher installs; release-packaging.md revision 2)
 ;
 ; Written from the NSIS documentation (https://nsis.sourceforge.io/Docs/): the script
 ; language, Modern UI 2, LogicLib, x64.nsh and FileFunc.nsh, all shipped with NSIS.
@@ -34,6 +35,17 @@
 ;   (its --data), else the current user's, and only when it holds the server's store
 ;   file (release-prep.md §2). Books are never touched: only the
 ;   files Setup installed are deleted.
+;
+; Silent mode (/S, as keep-launcher runs it; release-packaging.md revision 2):
+; - no pages and no questions: the default options (Start menu shortcut on, Desktop
+;   shortcut off; an update leaves the shortcuts that are there alone), the folder
+;   from /D= or, when updating, the installed folder;
+; - MoneyKeep open: it is asked to close (as its window's close button does) and Setup
+;   waits up to 30 s, then stops with exit code 2 ("Close MoneyKeep and try again");
+; - the capture service is stopped and started as in a normal update;
+; - exit code 0 when done, 3 when anything else stopped Setup;
+; - the silent uninstall (QuietUninstallString) removes the program and never the
+;   capture server's data (the question's default, No, is taken without asking).
 
 Unicode true
 ManifestDPIAware true
@@ -74,6 +86,9 @@ SetCompressor /SOLID lzma
 !define CLI_EXE "moneykeep.exe"
 !define MCP_EXE "keep-mcp.exe"
 !define ICON_FILE "moneykeep.ico"
+; Silent mode's exit codes besides 0 (keep-launcher reads them).
+!define EXIT_APP_OPEN 2
+!define EXIT_FAILED 3
 
 ; ----- the setup program --------------------------------------------------------------
 
@@ -186,6 +201,9 @@ Function ${un}CheckAppClosed
       ${Break}
     ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "MoneyKeep is open. Close it (your books are saved as you work), then press Retry." /SD IDCANCEL IDRETRY retry
+    ${If} ${Silent}
+      SetErrorLevel ${EXIT_APP_OPEN}
+    ${EndIf}
     Abort
     retry:
   ${Loop}
@@ -193,6 +211,38 @@ FunctionEnd
 !macroend
 !insertmacro APP_CLOSED_FN ""
 !insertmacro APP_CLOSED_FN "un."
+
+; Silent mode: MoneyKeep open? Ask it to close (taskkill without /F sends its window
+; the close request its close button sends) and wait up to 30 s; still open: stop
+; with exit code 2.
+!macro SILENT_CLOSE_FN un
+Function ${un}SilentCloseApp
+  StrCpy $R5 0
+  ${Do}
+    nsExec::ExecToStack `"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${APP_EXE}" /FO CSV /NH`
+    Pop $0 ; exit code
+    Pop $Haystack
+    StrCpy $Needle "${APP_EXE}"
+    Call ${un}Contains
+    ${If} $Found != 1
+      ${Break}
+    ${EndIf}
+    ${If} $R5 == 0
+      nsExec::ExecToStack `"$SYSDIR\taskkill.exe" /IM ${APP_EXE}`
+      Pop $0
+      Pop $0
+    ${EndIf}
+    ${If} $R5 >= 30
+      SetErrorLevel ${EXIT_APP_OPEN}
+      Quit
+    ${EndIf}
+    Sleep 1000
+    IntOp $R5 $R5 + 1
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro SILENT_CLOSE_FN ""
+!insertmacro SILENT_CLOSE_FN "un."
 
 ; $ServiceProgram = the program the capture service runs (from its ImagePath:
 ; "C:\...\moneykeep-server.exe" service-run --data ...), or "" when not installed.
@@ -267,6 +317,10 @@ FunctionEnd
 ; ----- Setup --------------------------------------------------------------------------
 
 Function .onInit
+  ; Silent: anything that stops Setup before it is done exits 3 (the last section sets 0).
+  ${If} ${Silent}
+    SetErrorLevel ${EXIT_FAILED}
+  ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "MoneyKeep needs 64-bit Windows." /SD IDOK
     Abort
@@ -299,6 +353,9 @@ Function .onInit
     ${Else}
       StrCpy $WelcomeText "${PRODUCT} $OldVersion will be updated to ${VERSION}. Your books and settings are kept.$\r$\n$\r$\n$1"
     ${EndIf}
+  ${EndIf}
+  ${If} ${Silent}
+    Call SilentCloseApp
   ${EndIf}
 FunctionEnd
 
@@ -402,22 +459,36 @@ Section /o "Desktop shortcut" SecDesktop
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${ICON_FILE}" 0
 SectionEnd
 
-; An update with a shortcut turned off removes the one an earlier version made.
+; An update with a shortcut turned off removes the one an earlier version made. A
+; silent update chose nothing, so it leaves the shortcuts that are there alone.
 Section "-Shortcuts turned off"
-  SetShellVarContext all
-  ${IfNot} ${SectionIsSelected} ${SecStartMenu}
-    Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  ${IfNot} ${Silent}
+    SetShellVarContext all
+    ${IfNot} ${SectionIsSelected} ${SecStartMenu}
+      Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+    ${EndIf}
+    ${IfNot} ${SectionIsSelected} ${SecDesktop}
+      Delete "$DESKTOP\${PRODUCT}.lnk"
+    ${EndIf}
   ${EndIf}
-  ${IfNot} ${SectionIsSelected} ${SecDesktop}
-    Delete "$DESKTOP\${PRODUCT}.lnk"
-  ${EndIf}
+SectionEnd
+
+; The last section: Setup got this far, so it succeeded (silent mode's exit code 0).
+Section "-Done"
+  SetErrorLevel 0
 SectionEnd
 
 ; ----- the uninstaller ----------------------------------------------------------------
 
 Function un.onInit
+  ${If} ${Silent}
+    SetErrorLevel ${EXIT_FAILED}
+  ${EndIf}
   SetRegView 64
   ${DisableX64FSRedirection}
+  ${If} ${Silent}
+    Call un.SilentCloseApp
+  ${EndIf}
 FunctionEnd
 
 ; The capture server's program copy in `dir` (Update server's), and the folder if empty.
@@ -487,4 +558,5 @@ Section "Uninstall"
       DetailPrint "Kept $0: it has no ${CAPTURE_MARKER}, so it is not the capture server's data folder."
     ${EndIf}
   ${EndIf}
+  SetErrorLevel 0
 SectionEnd

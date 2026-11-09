@@ -6,10 +6,12 @@
 //!   `dist/`) with the licences and `version.json`. `--dry-run` builds nothing: it
 //!   lists the steps and files and writes only `version.json`.
 //! - `installer [--skip-release]` (Windows): `release`, then `makensis` on
-//!   `installer/moneykeep.nsi`, giving `dist/MoneyKeep-Setup-<version>.exe`; signed
-//!   with `signtool` when `MK_SIGN_THUMBPRINT` (a certificate in the user's store) or
-//!   `MK_SIGN_CERT` (a .pfx without a password, in a file only the user can read) is
-//!   set. A password is never put on a command line (release-prep.md §4).
+//!   `installer/moneykeep.nsi`, giving `dist/moneykeep-<version>-windows-x64-setup.exe`
+//!   (the name keep-launcher installs) and `dist/SHA256SUMS.txt` (release-packaging.md
+//!   revision 2); signed with `signtool` when `MK_SIGN_THUMBPRINT` (a certificate in
+//!   the user's store) or `MK_SIGN_CERT` (a .pfx without a password, in a file only
+//!   the user can read) is set, before the checksums are taken. A password is never
+//!   put on a command line (release-prep.md §4).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -212,8 +214,10 @@ pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, Strin
             println!("    {name}");
         }
         println!("    version.json");
-        println!("  installer (cargo xtask installer, on Windows):");
-        println!("    {}", setup_name(&p.version));
+        println!("  installer (cargo xtask installer, on Windows), in dist:");
+        for name in installer_outputs(&p.version) {
+            println!("    {name}");
+        }
         println!(
             "    sign: {}",
             sign_line(
@@ -364,9 +368,63 @@ pub fn dotted_cmp(x: &str, y: &str) -> std::cmp::Ordering {
         .unwrap_or(std::cmp::Ordering::Equal)
 }
 
-/// The setup's file name.
+/// The setup's file name: `<app>-<version>-<os>-<arch>-setup.exe`, the name
+/// keep-launcher installs (release-packaging.md revision 2).
 pub fn setup_name(version: &str) -> String {
-    format!("MoneyKeep-Setup-{version}.exe")
+    format!("moneykeep-{version}-windows-x64-setup.exe")
+}
+
+/// The checksum list published beside the setup.
+pub const SUMS_FILE: &str = "SHA256SUMS.txt";
+
+/// What `cargo xtask installer` writes into `dist/`: the setup, then the checksums.
+pub fn installer_outputs(version: &str) -> Vec<String> {
+    vec![setup_name(version), SUMS_FILE.to_owned()]
+}
+
+/// The SHA-256 of a file, as lower-case hex.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let Some(chunk) = buf.get(..n).filter(|c| !c.is_empty()) else {
+            break;
+        };
+        hasher.update(chunk);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// `SHA256SUMS.txt`'s text for the files `names` in `dir`: one `<sha256>  <name>`
+/// line each (two spaces, as `sha256sum` writes).
+pub fn sums_text(dir: &Path, names: &[String]) -> Result<String, String> {
+    let mut text = String::new();
+    for name in names {
+        text.push_str(&sha256_file(&dir.join(name))?);
+        text.push_str("  ");
+        text.push_str(name);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// Writes `dir/SHA256SUMS.txt` for the files `names` in `dir`.
+pub fn write_sums(dir: &Path, names: &[String]) -> Result<PathBuf, String> {
+    let sums = dir.join(SUMS_FILE);
+    std::fs::write(&sums, sums_text(dir, names)?)
+        .map_err(|e| format!("cannot write {}: {e}", sums.display()))?;
+    Ok(sums)
 }
 
 /// `makensis`'s arguments (the `-` option form works on Windows and elsewhere).
@@ -629,7 +687,10 @@ pub fn installer(args: &[String]) -> Result<(), String> {
         Some((tool, s)) => sign(tool, s, &setup)?,
         None => println!("Not signed: Windows SmartScreen will warn on other computers."),
     }
+    // After signing: the checksum is of the file that is published.
+    let sums = write_sums(&out, &[setup_name(&p.version)])?;
     println!("\nxtask installer: {}", setup.display());
+    println!("                 {}", sums.display());
     Ok(())
 }
 
@@ -659,7 +720,10 @@ mod tests {
         );
         // release-prep.md §3.
         assert!(p.folder.ends_with("MoneyKeep-0.1.0-alpha.1"), "{p:?}");
-        assert_eq!(setup_name(&p.version), "MoneyKeep-Setup-0.1.0-alpha.1.exe");
+        assert_eq!(
+            setup_name(&p.version),
+            "moneykeep-0.1.0-alpha.1-windows-x64-setup.exe"
+        );
         let names: Vec<&str> = p.files.iter().map(|(_, n)| n.as_str()).collect();
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
             assert!(names.contains(&exe(name).as_str()), "{name}");
@@ -683,10 +747,10 @@ mod tests {
         assert_eq!(version_quad("1.2.3-beta.2+abc").unwrap(), "1.2.3.2");
         assert!(version_quad("1.2").is_err());
         assert!(version_quad("1.2.3-preview.1").is_err());
-        assert_eq!(setup_name("0.9.3"), "MoneyKeep-Setup-0.9.3.exe");
+        assert_eq!(setup_name("0.9.3"), "moneykeep-0.9.3-windows-x64-setup.exe");
         assert_eq!(
             setup_name(env!("CARGO_PKG_VERSION")),
-            "MoneyKeep-Setup-0.1.0-alpha.1.exe"
+            "moneykeep-0.1.0-alpha.1-windows-x64-setup.exe"
         );
     }
 
@@ -806,7 +870,7 @@ mod tests {
                     .map(|(_, v)| OsString::from(*v))
             }
         };
-        let file = Path::new("MoneyKeep-Setup-0.1.0-alpha.1.exe");
+        let file = Path::new("moneykeep-0.1.0-alpha.1-windows-x64-setup.exe");
         let secret = "s3cret-Pa55";
         // A .pfx with its password: refused, telling what to do instead.
         let r = signing_from(env(&[
@@ -830,7 +894,7 @@ mod tests {
         assert!(line.contains("/sha1 ab12CD34"), "{line}");
         assert!(!line.contains(secret) && !line.contains("/p "), "{line}");
         assert!(
-            line.ends_with("MoneyKeep-Setup-0.1.0-alpha.1.exe"),
+            line.ends_with("moneykeep-0.1.0-alpha.1-windows-x64-setup.exe"),
             "{line}"
         );
         // A .pfx without a password (a file only the user can read).
@@ -899,6 +963,122 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stdout)
         );
+    }
+
+    /// RP7: the installer's outputs, as the dry run lists them: the setup under the
+    /// name keep-launcher installs, and the checksum list.
+    #[test]
+    fn rp7_dry_run_lists_the_launcher_setup_name_and_the_checksums() {
+        assert_eq!(
+            installer_outputs(env!("CARGO_PKG_VERSION")),
+            [
+                "moneykeep-0.1.0-alpha.1-windows-x64-setup.exe",
+                "SHA256SUMS.txt"
+            ]
+        );
+        // The launcher's asset name: <app>-<version>-<os>-<arch>-setup.exe, lower case.
+        let name = setup_name("1.2.3-rc.4");
+        let rest = name.strip_suffix("-windows-x64-setup.exe").unwrap();
+        assert_eq!(rest, "moneykeep-1.2.3-rc.4");
+        assert_eq!(name, name.to_lowercase());
+    }
+
+    /// RP8: SHA256SUMS.txt has one `<sha256>  <name>` line per file, with the
+    /// files' own hashes.
+    #[test]
+    fn rp8_sha256sums_lines_match_the_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a-setup.exe"), b"abc").unwrap();
+        std::fs::write(d.path().join("empty.txt"), b"").unwrap();
+        // Bigger than one read, so the chunks are put together right.
+        let big = vec![b'x'; 200_000];
+        std::fs::write(d.path().join("big.bin"), &big).unwrap();
+        let names: Vec<String> = ["a-setup.exe", "empty.txt", "big.bin"]
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect();
+        let sums = write_sums(d.path(), &names).unwrap();
+        assert_eq!(sums, d.path().join("SHA256SUMS.txt"));
+        let text = std::fs::read_to_string(&sums).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // The published SHA-256 test vectors for "abc" and the empty message.
+        assert_eq!(
+            lines.first().copied(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a-setup.exe")
+        );
+        assert_eq!(
+            lines.get(1).copied(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.txt")
+        );
+        use sha2::{Digest, Sha256};
+        let want: String = Sha256::digest(&big)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            lines.get(2).copied(),
+            Some(format!("{want}  big.bin").as_str())
+        );
+        assert_eq!(lines.len(), 3);
+        assert!(text.ends_with('\n') && !text.contains('\r'));
+        assert!(write_sums(d.path(), &["missing.exe".to_owned()]).is_err());
+    }
+
+    /// RP9 (static part; the makensis part is RP6): the script's silent mode. Every
+    /// question has a silent default, the running-app wait and the exit codes are
+    /// there, and the pages' questions are behind `${Silent}`.
+    #[test]
+    fn rp9_installer_script_has_the_silent_mode_paths() {
+        let root = workspace_root().unwrap();
+        let script = std::fs::read_to_string(root.join("installer").join("moneykeep.nsi")).unwrap();
+        let code: Vec<&str> = script
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with(';'))
+            .collect();
+        for line in code.iter().filter(|l| l.starts_with("MessageBox")) {
+            assert!(
+                line.contains("/SD "),
+                "a question without a silent default: {line}"
+            );
+        }
+        // The data question's silent answer is No.
+        assert!(code.iter().any(|l| l.starts_with("MessageBox")
+            && l.contains("capture server's data")
+            && l.contains("/SD IDNO")));
+        let has = |needle: &str| code.iter().any(|l| l.contains(needle));
+        assert!(has("!define EXIT_APP_OPEN 2"));
+        assert!(has("!define EXIT_FAILED 3"));
+        assert!(has("SetErrorLevel ${EXIT_APP_OPEN}"));
+        assert!(has("Function ${un}SilentCloseApp"));
+        assert!(has("${If} $R5 >= 30"), "waits up to 30 s");
+        assert!(
+            has("taskkill.exe\" /IM ${APP_EXE}"),
+            "asks MoneyKeep to close"
+        );
+        assert!(!has("taskkill.exe\" /F"), "never forces MoneyKeep closed");
+        assert!(has("QuietUninstallString"));
+        assert!(has("\"InstallLocation\" \"$INSTDIR\""));
+        // Both .onInit and un.onInit wait for MoneyKeep in silent mode.
+        let body = |name: &str| -> String {
+            let (_, from) = script.split_once(&format!("Function {name}\n")).unwrap();
+            from.split_once("FunctionEnd").unwrap().0.to_owned()
+        };
+        for (init, call) in [
+            (".onInit", "Call SilentCloseApp"),
+            ("un.onInit", "Call un.SilentCloseApp"),
+        ] {
+            let b = body(init);
+            assert!(b.contains("${If} ${Silent}"), "{init}");
+            assert!(b.contains(call), "{init}");
+            assert!(b.contains("SetErrorLevel ${EXIT_FAILED}"), "{init}");
+        }
+        // A silent update leaves the shortcuts alone, and success is 0.
+        let (_, off) = script
+            .split_once("Section \"-Shortcuts turned off\"\n")
+            .unwrap();
+        assert!(off.trim_start().starts_with("${IfNot} ${Silent}"));
+        assert!(script.contains("Section \"-Done\"\n  SetErrorLevel 0\nSectionEnd"));
     }
 
     #[test]

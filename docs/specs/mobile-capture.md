@@ -1546,3 +1546,69 @@ the setup's own status check sends (revision 5) are not added to collection.
 - Test 89c: with a public address saved and the server local, collection uses loopback;
   with a remote server it sends both Access headers; an Access redirect yields the Access
   message, a server 401 the token message.
+
+## Revision 18 (2026-11-09) — a loading screen, and a faster start (owner request)
+
+Report: after the phone's launch logo, about 6 seconds of blank screen, then "Loading…"
+at the top, until the app appears. Owner decisions: a centered loading screen; serve the
+program compressed; shrink it at build time with `wasm-opt` (Binaryen, Apache-2.0 —
+owner approved adding it as a build tool; nothing of it ships in MoneyKeep).
+
+Sources: WHATWG Fetch (`Response.body` streams, `Content-Length`), WebAssembly JS API
+(`instantiateStreaming`), RFC 9110 (content negotiation, `Accept-Encoding`,
+`Content-Encoding`, `Vary`), RFC 7932 (Brotli) / RFC 1952 (gzip), Binaryen `wasm-opt`
+documentation.
+
+### Loading screen (in `index.html`, no script needed to show it)
+
+- Shown the instant the page opens, centered both ways in the visible area (safe-area
+  aware): the app icon (96 px), "MoneyKeep Capture" (title), a status line and a thin
+  progress bar (240 px wide, rounded).
+  - While the program downloads: "Downloading… 45 %" with the bar filled to match (from
+    the streamed byte count against the uncompressed size the server sends in a header,
+    `X-MK-Program-Size`, or the compressed `Content-Length` when that is all there is);
+    an indeterminate bar when no size is known.
+  - While it is being prepared: "Getting ready…" (indeterminate bar).
+  - From the service worker's cache: straight to "Getting ready…".
+- Colours follow the phone's light/dark setting with the app's own page colours (no
+  white flash); text meets 4.5:1.
+- It fades out (150 ms) when the app has drawn its first frame (the app tells the page),
+  and is removed from the page. The old "Loading…" text at the top is removed.
+- A start failure (revision 15) shows its message and **Reload** inside the same centered
+  card.
+- Accessible: `role="status"` with the status text, `aria-busy` until removed.
+
+### Smaller and compressed program
+
+- **Build:** `cargo xtask release` / `installer` (and `dist-capture`) run `wasm-opt -Oz`
+  (keeping the features the build uses) on the phone app's wasm after Trunk. When
+  `wasm-opt` is missing, the build stops with how to get it (`winget install
+  Binaryen` is not available everywhere, so: "Download Binaryen from its GitHub releases
+  and put its bin folder on PATH", with the release page's address), unless
+  `--no-wasm-opt` is given (developers; prints that the program is larger).
+- The release folder records the program's size before and after in `version.json`
+  (`phone_program_bytes`), and the build prints both.
+- **Server:** the embedded phone files are stored with precompressed Brotli and gzip
+  copies made at build time (the program, the JS glue, `index.html`). The server answers
+  with the best encoding the phone accepts (`Accept-Encoding`: `br`, then `gzip`, else
+  identity), sets `Content-Encoding` and `Vary: Accept-Encoding`, and sends
+  `X-MK-Program-Size` (uncompressed size) for the program. Through Cloudflare the
+  precompressed copy is passed on as is.
+- The service worker stores what it fetched; caching and the per-build rules
+  (revision 15) are unchanged.
+
+### Tests
+
+99. `index.html` contains the centered loading card with `role="status"` and no script
+    is needed to show it (static check); the old top "Loading…" is gone.
+100. Progress: a fake fetch streaming a program of known size updates the status to
+     "Downloading… 50 %" halfway, then "Getting ready…"; with no size, the bar is
+     indeterminate (shell.js test).
+101. The card is removed after the app's first-frame signal; a start failure shows the
+     message and Reload in the card.
+102. Server: `Accept-Encoding: br` gets the Brotli copy with `Content-Encoding: br` and
+     `Vary`; `gzip` only gets gzip; none gets identity; bytes decompress to the original;
+     `X-MK-Program-Size` equals the original size.
+103. The build runs `wasm-opt` and records both sizes; with `wasm-opt` missing it stops
+     with the instructions; `--no-wasm-opt` builds with a note.
+104. Screenshots 390×844 light and dark: `phone18-loading-download`, `phone18-loading-ready`.

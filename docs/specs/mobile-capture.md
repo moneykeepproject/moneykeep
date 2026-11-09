@@ -1488,3 +1488,13 @@ Networks → Tunnels), and the rest still proceeds.
 97. Permission declined: Cloudflare and MoneyKeep parts done; computer part left with
     Try again.
 98. Books and backups are byte-for-byte unchanged after Start over.
+
+### Revision 16a (2026-11-09) — a tunnel in another account is not "deleted"
+
+A cloudflared service whose tunnel belongs to **another Cloudflare account** (the
+service's account id differs from the token's) may be a live tunnel the owner uses for
+something else. It is not treated as deleted: the message reads "A cloudflared service on
+this computer runs a tunnel in another Cloudflare account. MoneyKeep leaves it alone
+unless you choose to replace it." with **Leave it** preselected and **Replace it**
+available (with the warning "Anything that tunnel serves will stop working."). Only a
+404 / `deleted_at` in the same account preselects Replace it. Test 89a.

@@ -129,3 +129,33 @@ None new.
 ## Clean-room check
 
 Written from MoneyKeep's own specs, the NSIS documentation and the owner's decisions.
+
+## Revision 2 (2026-11-08) — installable by keep-launcher (owner decision: Windows-only alpha)
+
+Sources: the owner's keep-launcher (`crates/core/src/platform.rs`): every MoneyKeep app
+release names its files `<app>-<version>-<os>-<arch>[-<kind>].<ext>` and carries a
+`SHA256SUMS.txt`; the launcher is extended (same batch) to install a new Windows kind,
+`-setup.exe` (an NSIS setup run silently). NSIS documentation: silent installs (`/S`),
+`IfSilent`, `/D=` install folder.
+
+- **File names:** `cargo xtask installer` writes
+  `dist/moneykeep-<version>-windows-x64-setup.exe` (lower-case app id; e.g.
+  `moneykeep-0.1.0-alpha.1-windows-x64-setup.exe`) and `dist/SHA256SUMS.txt` with one
+  line per published file (`<sha256>  <name>`, two spaces, as `sha256sum` writes).
+  `cargo xtask release` keeps writing `dist/MoneyKeep-<version>/`.
+- **Silent install** (`/S`, used by keep-launcher): no pages; the default options (Start
+  menu shortcut on, Desktop shortcut off); upgrade in place as the normal setup; if
+  MoneyKeep is open, it is asked to close and the setup waits up to 30 s, then fails with
+  exit code 2 (the launcher shows "Close MoneyKeep and try again"); the capture service
+  is stopped and started as usual. Exit code 0 on success, non-zero on any failure.
+  Still per-machine (needs administrator permission — Windows asks).
+- **Silent uninstall** (`QuietUninstallString`, already registered): removes the program;
+  never removes the capture server's data (the question defaults to No and is not asked).
+- **Registration** stays as revision 1 (DisplayName "MoneyKeep", DisplayVersion,
+  Publisher "MoneyKeep Project", InstallLocation, UninstallString, QuietUninstallString);
+  `InstallLocation` must be set (the launcher uses it to find the program).
+- Tests: RP7. The dry run lists `moneykeep-0.1.0-alpha.1-windows-x64-setup.exe` and
+  `SHA256SUMS.txt`. RP8. `SHA256SUMS.txt` lines match the files' hashes (unit test with
+  small files). RP9. The script compiles with `makensis` (when present) and contains the
+  silent-mode paths (static check: `IfSilent`/`${If} ${Silent}` around the pages'
+  questions and the running-app wait).

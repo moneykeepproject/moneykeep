@@ -1498,3 +1498,22 @@ this computer runs a tunnel in another Cloudflare account. MoneyKeep leaves it a
 unless you choose to replace it." with **Leave it** preselected and **Replace it**
 available (with the warning "Anything that tunnel serves will stop working."). Only a
 404 / `deleted_at` in the same account preselects Replace it. Test 89a.
+
+### Revision 16b (2026-11-09) — leftover cloudflared event-log entry (owner report)
+
+Report: after the old service was deleted with `sc.exe delete`, installing failed:
+"cloudflared agent service is installed … Cannot install event logger:
+SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared registry key already
+exists". `sc.exe delete` removes the service but not its Windows event-log source.
+
+- Before `cloudflared service install`, the elevated step removes a stale event-log
+  source key `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared`
+  when no cloudflared service exists.
+- If the install still reports only the event-logger error and the service now exists
+  (`sc query` / service manager), the install counts as successful (logged as a note).
+- Replace it (revision 16), Start over (revision 17) and Remove phone capture remove that
+  key together with the service.
+- Help: the manual clean-up adds
+  `reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared" /f`.
+- Test 89b: with the key present and no service, the step deletes it before installing;
+  an event-logger-only error with the service present counts as installed.

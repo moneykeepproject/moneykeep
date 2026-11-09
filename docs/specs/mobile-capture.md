@@ -1517,3 +1517,32 @@ exists". `sc.exe delete` removes the service but not its Windows event-log sourc
   `reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared" /f`.
 - Test 89b: with the key present and no service, the step deletes it before installing;
   an event-logger-only error with the service present counts as installed.
+
+### Revision 16c (2026-11-09) — collecting after a Cloudflare setup (owner report)
+
+Report: after setting up Cloudflare capture again, phones paired, but **Check now** /
+collecting failed with "The capture server refused the desktop token (or asks for a
+Cloudflare Access sign-in)" in the same book.
+
+Cause: the desktop's collection requests (`/api/v1/desktop/*`, `capture.rs`
+`Endpoint::req`) send only the desktop token. When the saved server address is the public
+Cloudflare address, Cloudflare Access stops them before they reach the server, because
+the Access service-token headers (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) that
+the setup's own status check sends (revision 5) are not added to collection.
+
+- **Same computer:** when the capture server runs on this computer (setup's "This
+  computer" choice, or the service is found locally), MoneyKeep collects through
+  `http://127.0.0.1:8787` (loopback; no Access in the way), whatever address is saved for
+  display.
+- **Through Cloudflare** (the server runs on another computer, or loopback can't be
+  reached): every desktop request carries the stored Access service-token headers in
+  addition to the desktop token.
+- The status line says which way it collected ("Collected through this computer" /
+  "Collected through Cloudflare").
+- An Access refusal (a redirect to `*.cloudflareaccess.com` or a 403 with Access's page)
+  is reported as "Cloudflare Access refused MoneyKeep's service token — set up phone
+  capture again or check the service token in Cloudflare", separately from a refused
+  desktop token (a JSON 401 from the server).
+- Test 89c: with a public address saved and the server local, collection uses loopback;
+  with a remote server it sends both Access headers; an Access redirect yields the Access
+  message, a server 401 the token message.

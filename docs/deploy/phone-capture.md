@@ -605,7 +605,12 @@ bottom lists every Cloudflare call (method, path, result), never a token.
      tunnel's token. An installed `cloudflared` is used; otherwise on Windows the
      official installer is downloaded from Cloudflare's GitHub releases and refused
      unless its signature is valid and issued to Cloudflare, Inc. An existing
-     `cloudflared` service for another tunnel is never replaced;
+     `cloudflared` service for another tunnel that still exists in your account is
+     never replaced (choose **Add to my existing tunnel**). If that service runs a
+     tunnel that no longer exists in your account (for example you deleted it in the
+     dashboard), Install says so and offers **Replace it** (the default) or **Leave
+     it**: Replace removes that service and installs `cloudflared` for the new tunnel
+     in the same Windows permission prompt; Leave keeps Install unavailable;
    - routes the address to the server in the tunnel (an existing tunnel keeps its
      rules; the new one goes before the catch-all) and creates the proxied DNS
      record;
@@ -780,6 +785,33 @@ as JPEG.
 - **Service token:** remove phone capture and set it up again, or create a new token
   in Access, add it to the Service Auth policy and delete the old one.
 
+## Remove phone capture
+
+Settings > Advanced > **Remove phone capture over Cloudflare…** takes away what
+setup made, and nothing else:
+
+- the Access application for the address, its two policies ("MoneyKeep phone
+  capture - allowed people" and "MoneyKeep desktop status - service token") and the
+  service token "MoneyKeep desktop status";
+- the DNS record for the address (only the one MoneyKeep made);
+- the tunnel, when setup created it; for an existing tunnel only MoneyKeep's rule
+  for the address (the other rules stay, in order, before the catch-all
+  `http_status:404`);
+- the capture server service and, when setup installed it, the `cloudflared`
+  service on this computer (one Windows permission prompt).
+
+If something cannot be removed, the list names it with the reason and where to
+remove it by hand, and the rest is still removed; press **Retry undo** to try again.
+Phone capture is not shown as removed while anything is left.
+
+**Cleaning up by hand.** If you deleted things in the Cloudflare dashboard first (the
+tunnel, the application), remove phone capture in MoneyKeep anyway: what is already
+gone counts as removed. To remove a leftover `cloudflared` service yourself, open a
+terminal as administrator and run `cloudflared service uninstall`, or
+`sc.exe stop cloudflared` and then `sc.exe delete cloudflared`. On Linux:
+`sudo cloudflared service uninstall`. A later setup can also replace the service of
+a deleted tunnel for you (Install > **Replace it**).
+
 ## What to back up
 
 Nothing essential: the inbox is temporary, and everything collected is in your book
@@ -809,3 +841,6 @@ be lost; the phone keeps whatever it had not sent.
   service yourself; on Windows its log is `server.log` in the data folder.
 - Install says Windows did not give permission: press **Try again** and accept the
   prompt.
+- Install says "A cloudflared service on this computer runs a tunnel that no longer
+  exists in your Cloudflare account": keep **Replace it** and press **Install**, or
+  see "Remove phone capture" to remove that service by hand.

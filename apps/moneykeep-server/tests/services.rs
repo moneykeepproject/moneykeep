@@ -780,3 +780,119 @@ fn local_address_lists_are_parsed() {
         ("en0", "aa:bb:cc:dd:ee:ff")
     );
 }
+
+// ----- mobile-capture.md revision 16 ----------------------------------------------------------
+
+const OLD_TUNNEL: &str = "0d5c0a2e-6f1b-4c3d-9e8f-112233445566";
+
+/// A tunnel token as Cloudflare hands it out: base64 of `{"a", "t", "s"}`.
+fn token_for(tunnel: &str) -> String {
+    use base64::Engine as _;
+    let json = format!(r#"{{"a":"acc1","t":"{tunnel}","s":"c2VjcmV0LXNlY3JldA=="}}"#);
+    base64::engine::general_purpose::STANDARD.encode(json)
+}
+
+/// Test 88 (this computer): the service's tunnel and account come from its
+/// command line (Windows service, systemd unit, launchd plist), never its secret.
+#[test]
+fn r16_service_tunnel_from_its_command_line() {
+    let token = token_for(OLD_TUNNEL);
+    for line in [
+        format!(
+            "\"C:\\Program Files (x86)\\cloudflared\\cloudflared.exe\" tunnel run --token {token}"
+        ),
+        format!("ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token={token}\n"),
+        format!(
+            "<array>\n<string>/opt/homebrew/bin/cloudflared</string>\n<string>tunnel</string>\n<string>run</string>\n<string>--token</string>\n<string>{token}</string>\n</array>"
+        ),
+    ] {
+        let (t, a) = services::tunnel_of(&line);
+        assert_eq!(t.as_deref(), Some(OLD_TUNNEL), "{line}");
+        assert_eq!(a.as_deref(), Some("acc1"));
+    }
+    // A tunnel id written out (a config-file tunnel).
+    let (t, a) = services::tunnel_of(
+        "cloudflared.exe --config C:\\cf\\config.yml tunnel run 0D5C0A2E-6F1B-4C3D-9E8F-112233445566",
+    );
+    assert_eq!(t.as_deref(), Some(OLD_TUNNEL));
+    assert_eq!(a, None);
+    // Unknown.
+    assert_eq!(
+        services::tunnel_of("cloudflared.exe tunnel run --token NOT-A-TOKEN"),
+        (None, None)
+    );
+    // `services status` reports it.
+    let sm = FakeSm::default();
+    *sm.service.borrow_mut() = Some((
+        State::Running,
+        format!("cloudflared.exe tunnel run --token {token}"),
+    ));
+    let st = services::status(&sm, None);
+    assert_eq!(st.cloudflared_tunnel.as_deref(), Some(OLD_TUNNEL));
+    assert_eq!(st.cloudflared_account.as_deref(), Some("acc1"));
+    assert!(!serde_json::to_string(&st).unwrap().contains(&token));
+}
+
+/// Test 88 (this computer): Replace removes the service of the deleted tunnel and
+/// installs cloudflared for the new one in the same run; a service running any
+/// other tunnel is still never replaced.
+#[test]
+fn r16_replace_the_service_of_a_deleted_tunnel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = token_for(OLD_TUNNEL);
+    let fresh = |sm: &FakeSm| {
+        *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cloudflared.exe"));
+        *sm.service.borrow_mut() = Some((
+            State::Running,
+            format!("\"C:\\cloudflared.exe\" tunnel run --token {old}"),
+        ));
+    };
+    // Named for replacing: replaced.
+    let sm = FakeSm::default();
+    fresh(&sm);
+    let mut p = plan(Some("NEW-TOKEN"));
+    p.replace_cloudflared_tunnel = Some(OLD_TUNNEL.into());
+    let r = apply(
+        &p,
+        &sm,
+        &FakeSig(Ok(SIGNED.into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(r.cloudflared_replaced && r.cloudflared_service);
+    let log = sm.log.borrow().clone();
+    let un = log
+        .iter()
+        .position(|l| l == "uninstall_cloudflared_service");
+    let ins = log.iter().position(|l| l == "install_cloudflared_service");
+    assert!(un.unwrap() < ins.unwrap(), "{log:?}");
+    assert!(
+        sm.service
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("NEW-TOKEN")
+    );
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a == "cloudflared service of a deleted tunnel removed")
+    );
+    // Another tunnel than the one named: not replaced.
+    let sm = FakeSm::default();
+    fresh(&sm);
+    let mut p = plan(Some("NEW-TOKEN"));
+    p.replace_cloudflared_tunnel = Some("11111111-2222-3333-4444-555555555555".into());
+    let r = apply(
+        &p,
+        &sm,
+        &FakeSig(Ok(SIGNED.into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(!r.ok);
+    assert!(r.error.unwrap().contains("it was not replaced"));
+    assert!(!sm.log.borrow().iter().any(|l| l.contains("cloudflared")));
+}

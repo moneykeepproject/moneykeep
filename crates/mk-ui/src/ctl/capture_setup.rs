@@ -65,6 +65,9 @@ pub(crate) struct SetupDialog {
     details_open: bool,
     /// The QR code picture for (text).
     qr: Option<(String, Option<Rc<Picture>>)>,
+    /// Revision 16: a cloudflared service here runs a deleted tunnel: Replace it
+    /// (true, the default) or Leave it.
+    replace: bool,
 }
 
 impl SetupDialog {
@@ -100,6 +103,7 @@ impl Default for SetupDialog {
             finished: None,
             details_open: false,
             qr: None,
+            replace: true,
         }
     }
 }
@@ -169,11 +173,16 @@ pub(crate) fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiEr
             } else if let Some(x) = d.done.get_mut(1) {
                 *x = false;
             }
-            if d.tunnel.is_empty()
-                && v.str("suggest") == "existing"
-                && let Some(t) = v.list("tunnels").first()
-            {
-                d.tunnel = t.str("id").to_owned();
+            if d.tunnel.is_empty() && v.str("suggest") == "existing" {
+                // Revision 16: the tunnel the cloudflared service here runs.
+                let listed = v.list("tunnels");
+                let pick = listed
+                    .iter()
+                    .find(|t| t.str("id") == v.str("suggest_tunnel"))
+                    .or_else(|| listed.first());
+                if let Some(t) = pick {
+                    d.tunnel = t.str("id").to_owned();
+                }
             }
             if d.lan.is_empty() {
                 d.lan = v
@@ -255,6 +264,9 @@ fn plan_args(d: &SetupDialog) -> Value {
         if d.device == "lan" && !d.lan.trim().is_empty() {
             set(&mut a, "lan_address", json!(d.lan.trim()));
         }
+    }
+    if !d.replace {
+        set(&mut a, "replace_service", json!(false));
     }
     a
 }
@@ -592,6 +604,22 @@ fn install(app: &mut App, ui: &mut Ui) {
     ui.label("MoneyKeep will:");
     for a in plan.list("actions") {
         ui.label(format!("• {}", a.as_str().unwrap_or("")));
+    }
+    // Revision 16: a cloudflared service here runs a tunnel that is gone.
+    let service = plan.at("service");
+    if service.str("state") == "deleted" {
+        ui.label(service.str("message"));
+        let before = app.capture.setup.replace;
+        let planning = busy(app, Kind::Plan) || busy(app, Kind::Apply);
+        ui.enabled(!planning);
+        ui.radio(&mut app.capture.setup.replace, true, "Replace it");
+        ui.enabled(!planning);
+        ui.radio(&mut app.capture.setup.replace, false, "Leave it");
+        if app.capture.setup.replace != before {
+            app.capture.setup.error = None;
+            let args = plan_args(&app.capture.setup);
+            start(app, "capture.setup_plan", args, Kind::Plan);
+        }
     }
     let problems = plan.list("problems");
     for p in problems {

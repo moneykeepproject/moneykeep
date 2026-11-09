@@ -341,6 +341,8 @@ impl CaptureHost for SystemHost {
             "install_server": true,
             "allow_lan": req.allow_lan,
             "tunnel_token": req.tunnel_token,
+            // mobile-capture.md revision 16: replaced in this same elevated run.
+            "replace_cloudflared_tunnel": req.replace_cloudflared_tunnel,
         }))?;
         Ok(InstallOutcome {
             desktop_token: token,
@@ -348,6 +350,10 @@ impl CaptureHost for SystemHost {
             actions: actions_of(&report),
             cloudflared_service: report
                 .get("cloudflared_service")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            cloudflared_replaced: report
+                .get("cloudflared_replaced")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })

@@ -13,7 +13,11 @@
 //!   Cloudflare's GitHub releases (download links on
 //!   <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/>),
 //!   refused unless its Authenticode signature is valid and issued to Cloudflare;
-//! - an existing `cloudflared` service running a different tunnel is never replaced.
+//! - an existing `cloudflared` service running a different tunnel is never replaced,
+//!   unless the desktop found that its tunnel no longer exists in the account and
+//!   names that tunnel in the plan (mobile-capture.md revision 16: "Replace it"):
+//!   then it is removed (`cloudflared service uninstall`) in the same elevated run,
+//!   before `cloudflared` is installed for the new tunnel.
 //!
 //! Update server also moves an installation made before the product was renamed
 //! (branding.md step 6): the old-name service, install folder and data folder.
@@ -89,6 +93,13 @@ pub struct Status {
     /// step 6): Update server moves it.
     #[serde(default)]
     pub old_name: bool,
+    /// The tunnel the `cloudflared` service runs (its id), when its command line
+    /// shows it (mobile-capture.md revision 16). Never the token itself.
+    #[serde(default)]
+    pub cloudflared_tunnel: Option<String>,
+    /// The account that tunnel belongs to (the account id in its token), when known.
+    #[serde(default)]
+    pub cloudflared_account: Option<String>,
 }
 
 /// The operating system's service control.
@@ -114,6 +125,11 @@ pub trait ServiceManager {
     fn install_cloudflared_service(&self, exe: &Path, token: &str) -> Result<(), String>;
     /// `cloudflared service uninstall`.
     fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String>;
+    /// Stop and delete the `cloudflared` service without the `cloudflared` program
+    /// (Windows: `sc.exe stop` and `sc.exe delete`), when `service uninstall` failed.
+    fn delete_cloudflared_service(&self) -> Result<(), String> {
+        Err("the cloudflared service can only be removed with cloudflared here".into())
+    }
     /// Add Wi-Fi capture's inbound firewall rule (mobile-capture.md revision 10):
     /// `Ok(true)` when added, `Ok(false)` when this system has no firewall MoneyKeep
     /// manages (the setup explains what to do instead).
@@ -322,6 +338,11 @@ pub struct Plan {
     /// Restart the server's service (Wi-Fi settings changed) when it is installed.
     #[serde(default)]
     pub restart_server: bool,
+    /// Revision 16: the `cloudflared` service found here runs this tunnel, which no
+    /// longer exists in the account; replace it with the one for `tunnel_token`.
+    /// Only a service running exactly this tunnel is replaced.
+    #[serde(default)]
+    pub replace_cloudflared_tunnel: Option<String>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -344,6 +365,9 @@ pub struct Report {
     pub actions: Vec<String>,
     /// `cloudflared` was installed as a service by this run.
     pub cloudflared_service: bool,
+    /// The `cloudflared` service of a deleted tunnel was removed first (revision 16).
+    #[serde(default)]
+    pub cloudflared_replaced: bool,
     pub error: Option<String>,
 }
 
@@ -703,6 +727,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         }
     }
     if let Some(token) = &plan.tunnel_token {
+        let mut replace = false;
         if let Some((_, command_line)) = sm.cloudflared_service() {
             if command_line.contains(token.as_str()) {
                 report
@@ -710,10 +735,16 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
                     .push("cloudflared already runs this tunnel".into());
                 return start_if(plan, sm, report);
             }
-            return Err(
-                "A cloudflared service for another tunnel is already installed on this computer; it was not replaced. Choose \"Add to my existing tunnel\" in MoneyKeep."
-                    .into(),
-            );
+            let runs = tunnel_of(&command_line).0;
+            match (&plan.replace_cloudflared_tunnel, runs) {
+                (Some(want), Some(have)) if *want == have => replace = true,
+                _ => {
+                    return Err(
+                        "A cloudflared service for another tunnel is already installed on this computer; it was not replaced. Choose \"Add to my existing tunnel\" in MoneyKeep."
+                            .into(),
+                    );
+                }
+            }
         }
         let cf = match sm.cloudflared_path() {
             Some(p) => p,
@@ -733,6 +764,21 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
                 );
             }
         };
+        if replace {
+            // Revision 16: `cloudflared service uninstall` removes the Windows
+            // service (Cloudflare's "Run as a service on Windows" page,
+            // <https://developers.cloudflare.com/tunnel/advanced/local-management/as-a-service/windows/>);
+            // stop and delete it directly when that fails.
+            if let Err(first) = sm.uninstall_cloudflared_service(&cf) {
+                sm.delete_cloudflared_service().map_err(|e| {
+                    format!("The cloudflared service of the deleted tunnel could not be removed: {first}; {e}")
+                })?;
+            }
+            report.cloudflared_replaced = true;
+            report
+                .actions
+                .push("cloudflared service of a deleted tunnel removed".into());
+        }
         sm.install_cloudflared_service(&cf, token)?;
         report.cloudflared_service = true;
         report
@@ -921,10 +967,79 @@ pub fn local_addresses() -> Vec<LocalAddress> {
     found
 }
 
+/// The tunnel a `cloudflared` service runs and its account, from the service's
+/// command line (a Windows service's command, a systemd unit or a launchd plist):
+/// the `--token` value, which is base64 of a JSON object whose `t` is the tunnel id
+/// and `a` the account id (the token that "Get a Cloudflare Tunnel token",
+/// `GET /accounts/{account_id}/cfd_tunnel/{tunnel_id}/token`, returns; the spec's
+/// sources: "a tunnel's token identifies its tunnel id"), or else a tunnel id
+/// written out (`tunnel run <id>`). Never returns the token or its secret.
+pub fn tunnel_of(command_line: &str) -> (Option<String>, Option<String>) {
+    use base64::Engine as _;
+    let text = command_line
+        .replace("<string>", " ")
+        .replace("</string>", " ");
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+        .collect();
+    let token = words.iter().enumerate().find_map(|(i, w)| {
+        if *w == "--token" {
+            words.get(i + 1).copied()
+        } else {
+            w.strip_prefix("--token=")
+        }
+    });
+    if let Some(t) = token {
+        let engines = [
+            base64::engine::general_purpose::STANDARD,
+            base64::engine::general_purpose::STANDARD_NO_PAD,
+            base64::engine::general_purpose::URL_SAFE,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        ];
+        let json = engines
+            .iter()
+            .find_map(|e| e.decode(t.as_bytes()).ok())
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        if let Some(v) = json {
+            let field = |k: &str| {
+                v.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|s| !s.is_empty())
+            };
+            if let Some(id) = field("t").filter(|t| is_uuid(t)) {
+                return (Some(id.to_ascii_lowercase()), field("a"));
+            }
+        }
+    }
+    let id = words
+        .iter()
+        .find(|w| is_uuid(w))
+        .map(|w| w.to_ascii_lowercase());
+    (id, None)
+}
+
+/// `8-4-4-4-12` hexadecimal digits.
+fn is_uuid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// `services status` with these service controls (`old`: the controls of the
 /// service from before the rename).
 pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Status {
+    let (cloudflared_tunnel, cloudflared_account) = sm
+        .cloudflared_service()
+        .map(|(_, line)| tunnel_of(&line))
+        .unwrap_or_default();
     Status {
+        cloudflared_tunnel,
+        cloudflared_account,
         old_name: old.is_some_and(|o| o.server_state() != State::NotInstalled),
         program_version: crate::VERSION.to_owned(),
         program_has_app: crate::PhoneApp::embedded().is_some(),
@@ -1601,6 +1716,11 @@ pub mod windows {
         }
         fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String> {
             hidden(exe, &["service", "uninstall"])
+        }
+        fn delete_cloudflared_service(&self) -> Result<(), String> {
+            // A stopped service makes `stop` fail; `delete` decides.
+            let _ = hidden(Path::new("sc.exe"), &["stop", CLOUDFLARED_SERVICE]);
+            hidden(Path::new("sc.exe"), &["delete", CLOUDFLARED_SERVICE])
         }
         fn add_firewall_rule(&self, rule: &FirewallRule) -> Result<bool, String> {
             let script = firewall_script(rule)?;

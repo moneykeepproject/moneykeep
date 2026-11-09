@@ -82,6 +82,16 @@ const PERM_DNS: &str = "Zone · DNS · Edit";
 const PERM_ZONE: &str = "Zone · Zone · Read";
 
 pub mod text {
+    /// Revision 16: the `cloudflared` service here runs a tunnel that is gone.
+    pub const REPLACE_MESSAGE: &str = "A cloudflared service on this computer runs a tunnel that no longer exists in your Cloudflare account. MoneyKeep can replace it with the new tunnel.";
+    /// The plan's and the Details list's step.
+    pub const REPLACE_STEP: &str = "Replace the cloudflared service of a deleted tunnel";
+    /// Why Install is unavailable after Leave it.
+    pub const LEAVE_REASON: &str = "Install is unavailable while the cloudflared service of the deleted tunnel stays on this computer: choose \"Replace it\", or remove that service yourself (see the help: Remove phone capture) and plan again.";
+    /// A service whose tunnel exists (or could not be looked up): as before.
+    pub const OTHER_TUNNEL: &str = "A cloudflared service for another tunnel already runs on this computer; it was not replaced. Choose \"Add to my existing tunnel\".";
+    /// Revision 16: Remove phone capture did not finish.
+    pub const UNDO_INCOMPLETE: &str = "Phone capture was not completely removed.";
     pub const GREEN: &str = "Phone capture is working";
     pub const GREY: &str = "Phone capture is off";
     pub const RED: &str = "Phone capture isn't working: the server isn't running";
@@ -170,6 +180,13 @@ pub struct HostReport {
     /// service or its data folder; branding.md step 6): Update server moves it.
     #[serde(default)]
     pub old_name: bool,
+    /// The tunnel (id) the `cloudflared` service runs, when its command line shows
+    /// it (revision 16).
+    #[serde(default)]
+    pub cloudflared_tunnel: Option<String>,
+    /// The account (id) that tunnel's token belongs to, when known.
+    #[serde(default)]
+    pub cloudflared_account: Option<String>,
 }
 
 /// The error a [`CaptureHost`] returns when the user declined the operating
@@ -198,6 +215,10 @@ pub struct InstallRequest {
     pub client_url: String,
     /// Install `cloudflared` as a service for a new tunnel with this token.
     pub tunnel_token: Option<String>,
+    /// Revision 16 ("Replace it"): the `cloudflared` service here runs this
+    /// tunnel, which no longer exists; remove it in the same elevated step first.
+    #[serde(default)]
+    pub replace_cloudflared_tunnel: Option<String>,
 }
 
 impl std::fmt::Debug for InstallRequest {
@@ -210,6 +231,10 @@ impl std::fmt::Debug for InstallRequest {
             .field(
                 "tunnel_token",
                 &self.tunnel_token.as_ref().map(|_| "(hidden)"),
+            )
+            .field(
+                "replace_cloudflared_tunnel",
+                &self.replace_cloudflared_tunnel,
             )
             .finish_non_exhaustive()
     }
@@ -226,6 +251,9 @@ pub struct InstallOutcome {
     pub actions: Vec<String>,
     /// `cloudflared` was installed as a service by this run.
     pub cloudflared_service: bool,
+    /// The `cloudflared` service of a deleted tunnel was replaced (revision 16).
+    #[serde(default)]
+    pub cloudflared_replaced: bool,
 }
 
 impl std::fmt::Debug for InstallOutcome {
@@ -532,6 +560,9 @@ pub(crate) struct SetupState {
     pub complete: bool,
     #[serde(default)]
     pub details: Vec<Detail>,
+    /// Revision 16: the deleted tunnel whose `cloudflared` service Install replaces.
+    #[serde(default)]
+    pub replace_service: Option<String>,
 }
 
 impl SetupState {
@@ -611,35 +642,103 @@ pub(crate) fn summary(ctx: &Ctx<'_>) -> CommandResult<Value> {
 fn resources(st: &SetupState) -> Vec<String> {
     let mut out = Vec::new();
     if st.installed_server {
-        out.push("The MoneyKeep capture server service on this computer".to_owned());
+        out.push(undo_what(st, RStep::Uninstall, Some(false)));
     }
     if st.installed_cloudflared {
-        out.push("The cloudflared service on this computer".to_owned());
+        out.push(undo_what(st, RStep::Uninstall, Some(true)));
     }
     if st.app.is_some() {
-        out.push(format!("The Access application for {}", st.hostname));
+        out.push(undo_what(st, RStep::App, None));
     }
     if st.allow_policy.is_some() {
-        out.push(format!("The Access policy \"{ALLOW_POLICY_NAME}\""));
+        out.push(undo_what(st, RStep::AllowPolicy, None));
     }
     if st.service_policy.is_some() {
-        out.push(format!("The Access policy \"{SERVICE_POLICY_NAME}\""));
+        out.push(undo_what(st, RStep::ServicePolicy, None));
     }
     if st.service_token.is_some() {
-        out.push(format!("The Access service token \"{SERVICE_TOKEN_NAME}\""));
+        out.push(undo_what(st, RStep::ServiceToken, None));
     }
     if st.dns_record.is_some() {
-        out.push(format!("The DNS record {}", st.hostname));
+        out.push(undo_what(st, RStep::Dns, None));
     }
     match &st.tunnel {
-        Some(t) if t.created => out.push(format!("The tunnel \"{}\"", t.name)),
-        Some(t) if st.ingress => out.push(format!(
-            "The rule for {} in the tunnel \"{}\"",
-            st.hostname, t.name
-        )),
+        Some(t) if t.created => out.push(undo_what(st, RStep::Tunnel, None)),
+        Some(_) if st.ingress => out.push(undo_what(st, RStep::WriteIngress, None)),
         _ => {}
     }
     out
+}
+
+/// What a removal step removes, in words (`cloudflared`: which service, for the
+/// services on this computer; `None` names both).
+fn undo_what(st: &SetupState, step: RStep, cloudflared: Option<bool>) -> String {
+    let tunnel = st.tunnel.as_ref().map_or("", |t| t.name.as_str());
+    match step {
+        RStep::Uninstall => match cloudflared {
+            Some(false) => "The MoneyKeep capture server service on this computer".to_owned(),
+            Some(true) => "The cloudflared service on this computer".to_owned(),
+            None => "The services on this computer".to_owned(),
+        },
+        RStep::App => format!("The Access application for {}", st.hostname),
+        RStep::AllowPolicy => format!("The Access policy \"{ALLOW_POLICY_NAME}\""),
+        RStep::ServicePolicy => format!("The Access policy \"{SERVICE_POLICY_NAME}\""),
+        RStep::ServiceToken => format!("The Access service token \"{SERVICE_TOKEN_NAME}\""),
+        RStep::Dns => format!("The DNS record {}", st.hostname),
+        RStep::Tunnel => format!("The tunnel \"{tunnel}\""),
+        RStep::ReadIngress | RStep::WriteIngress => {
+            format!("The rule for {} in the tunnel \"{tunnel}\"", st.hostname)
+        }
+    }
+}
+
+/// Where to remove what a removal step removes by hand (revision 16).
+fn undo_where(step: RStep) -> &'static str {
+    match step {
+        RStep::Uninstall => {
+            "This computer: see the help, Remove phone capture (cloudflared service uninstall in an administrator terminal)"
+        }
+        RStep::App => "Cloudflare dashboard: Zero Trust > Access > Applications",
+        RStep::AllowPolicy | RStep::ServicePolicy => {
+            "Cloudflare dashboard: Zero Trust > Access > Policies"
+        }
+        RStep::ServiceToken => "Cloudflare dashboard: Zero Trust > Access > Service auth",
+        RStep::Dns => "Cloudflare dashboard: your domain > DNS > Records",
+        RStep::Tunnel | RStep::ReadIngress | RStep::WriteIngress => {
+            "Cloudflare dashboard: Zero Trust > Networks > Tunnels"
+        }
+    }
+}
+
+/// What is still left after a removal that did not finish, with where to remove it.
+fn leftovers(st: &SetupState) -> Vec<Value> {
+    let mut steps: Vec<(RStep, Option<bool>)> = Vec::new();
+    if st.installed_server {
+        steps.push((RStep::Uninstall, Some(false)));
+    }
+    if st.installed_cloudflared {
+        steps.push((RStep::Uninstall, Some(true)));
+    }
+    for (on, step) in [
+        (st.app.is_some(), RStep::App),
+        (st.allow_policy.is_some(), RStep::AllowPolicy),
+        (st.service_policy.is_some(), RStep::ServicePolicy),
+        (st.service_token.is_some(), RStep::ServiceToken),
+        (st.dns_record.is_some(), RStep::Dns),
+        (st.tunnel.as_ref().is_some_and(|t| t.created), RStep::Tunnel),
+        (
+            st.tunnel.as_ref().is_some_and(|t| !t.created) && st.ingress,
+            RStep::WriteIngress,
+        ),
+    ] {
+        if on {
+            steps.push((step, None));
+        }
+    }
+    steps
+        .into_iter()
+        .map(|(step, cf)| json!({"what": undo_what(st, step, cf), "where": undo_where(step)}))
+        .collect()
 }
 
 // ----- commands ----------------------------------------------------------------------------
@@ -774,6 +873,11 @@ pub(crate) struct PlanArgs {
     /// This computer's LAN address for `lan` (detected when omitted).
     #[serde(default)]
     lan_address: Option<String>,
+    /// A `cloudflared` service here runs a tunnel that no longer exists: replace it
+    /// with the new tunnel's (true, the default: "Replace it") or leave it (false:
+    /// Install is unavailable).
+    #[serde(default)]
+    replace_service: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1083,6 +1187,21 @@ pub(crate) struct Mem {
     /// An existing DNS record for the address that MoneyKeep made.
     dns_ours: Option<String>,
     host: HostReport,
+    /// Removal (revision 16): the steps that failed in this run (skipped when the
+    /// next step is chosen), with their reasons.
+    skip: Vec<RStep>,
+    failed: Vec<UndoFailure>,
+}
+
+/// A removal step that failed, in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct UndoFailure {
+    /// What is left.
+    pub what: String,
+    pub reason: String,
+    /// Where to remove it by hand.
+    #[serde(rename = "where")]
+    pub place: String,
 }
 
 impl std::fmt::Debug for Mem {
@@ -1113,7 +1232,14 @@ pub(crate) enum Op {
         verify: String,
         details: Vec<Detail>,
     },
-    /// The plan's reads (DNS, existing tunnel, this computer).
+    /// The plan's first read: this computer (revision 16: the tunnel a
+    /// `cloudflared` service runs decides the next reads).
+    PrepareHost {
+        mem: Mem,
+        args: PlanArgs,
+        apply: bool,
+    },
+    /// The plan's reads (DNS, existing tunnel, the service's tunnel).
     Prepare {
         mem: Mem,
         args: PlanArgs,
@@ -1260,6 +1386,11 @@ struct Plan {
     origin: String,
     actions: Vec<String>,
     problems: Vec<String>,
+    /// Revision 16: the `cloudflared` service here, when it runs a deleted tunnel
+    /// (`{state, message, replace, tunnel}`), else null.
+    service: Value,
+    /// The deleted tunnel whose service Install replaces.
+    replace: Option<String>,
 }
 
 impl Registry {
@@ -1376,49 +1507,13 @@ impl Registry {
                         "Check the Cloudflare token first (step 2: Connect to Cloudflare).",
                     ));
                 }
-                let sub = check_subdomain(a.subdomain.as_deref().unwrap_or("capture"))?;
+                check_subdomain(a.subdomain.as_deref().unwrap_or("capture"))?;
                 check_emails(&a.emails)?;
-                let zone = st.zone.as_ref().map_or("", |z| z.name.as_str());
-                let host = fqdn(&sub, zone);
-                let mut reqs = vec![
-                    cf(
-                        &token,
-                        HttpMethod::Get,
-                        "/zones/{zone}/dns_records",
-                        &[("zone", st.zone_id())],
-                        &format!("?name={host}"),
-                        None,
-                    )
-                    .req,
-                ];
-                if let Some(t) = a.tunnel.as_deref().filter(|t| !t.trim().is_empty()) {
-                    let vars = [("account", st.account_id()), ("tunnel", t.trim())];
-                    reqs.push(
-                        cf(
-                            &token,
-                            HttpMethod::Get,
-                            "/accounts/{account}/cfd_tunnel/{tunnel}",
-                            &vars,
-                            "",
-                            None,
-                        )
-                        .req,
-                    );
-                    reqs.push(
-                        cf(
-                            &token,
-                            HttpMethod::Get,
-                            "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
-                            &vars,
-                            "",
-                            None,
-                        )
-                        .req,
-                    );
-                }
+                // Revision 16: this computer first, so the tunnel a cloudflared
+                // service runs can be looked up with the plan's reads.
                 job(
                     c,
-                    Op::Prepare {
+                    Op::PrepareHost {
                         mem: Mem {
                             token,
                             ..Mem::default()
@@ -1426,7 +1521,7 @@ impl Registry {
                         args: a,
                         apply: name == "capture.setup_apply",
                     },
-                    reqs,
+                    Vec::new(),
                     Some(HostOp::Inspect),
                 )
             }
@@ -1893,7 +1988,22 @@ impl Registry {
                     },
                 )?;
                 let here = host.cloudflared_service.is_some() && !st.installed_cloudflared;
+                // Revision 16: suggest the tunnel the service runs when it is listed;
+                // a service whose tunnel is gone suggests a new tunnel (Install then
+                // offers to replace it).
+                let runs = host.cloudflared_tunnel.as_deref().filter(|t| !t.is_empty());
+                let other_account = host
+                    .cloudflared_account
+                    .as_deref()
+                    .is_some_and(|a| !a.is_empty() && a != account.id);
+                let listed = runs
+                    .filter(|id| !other_account && tunnels.iter().any(|t| str_of(t, "id") == *id));
+                let suggest = match (here, runs, listed) {
+                    (false, _, _) | (true, Some(_), None) => "new",
+                    _ => "existing",
+                };
                 Ok(NetStep::Done(json!({
+                    "suggest_tunnel": listed,
                     "ok": missing.is_empty(),
                     "verify": verify,
                     "accounts": accounts,
@@ -1904,16 +2014,28 @@ impl Registry {
                     "tunnels": tunnels,
                     "team_domain": st.team_domain,
                     "host": host,
-                    "suggest": if here { "existing" } else { "new" },
+                    "suggest": suggest,
                     "token_stored": st.token_ref.is_some(),
                 })))
+            }
+            Op::PrepareHost {
+                mut mem,
+                args,
+                apply,
+            } => {
+                mem.host = host_report(host_out);
+                let st = self.setup_read(store, actor, load)?;
+                let reqs = plan_reads(&st, &args, &mem.token, &mem.host)?;
+                job(c, Op::Prepare { mem, args, apply }, reqs, None)
             }
             Op::Prepare {
                 mut mem,
                 args,
                 apply,
             } => {
-                mem.host = host_report(host_out);
+                if host_out.is_some() {
+                    mem.host = host_report(host_out);
+                }
                 let st = self.setup_read(store, actor, load)?;
                 let plan = plan_of(&st, &args, &responses, &mut mem)?;
                 if !apply {
@@ -1922,6 +2044,7 @@ impl Registry {
                         "url": format!("https://{}", plan.hostname),
                         "actions": plan.actions,
                         "problems": plan.problems,
+                        "service": plan.service,
                         "host": mem.host,
                     })));
                 }
@@ -1948,6 +2071,7 @@ impl Registry {
                             st.ingress = false;
                         }
                         st.origin.clone_from(&plan.origin);
+                        st.replace_service.clone_from(&plan.replace);
                         if let Some(t) = &plan.tunnel {
                             if st.tunnel.as_ref().is_none_or(|old| old.id != t.id) {
                                 st.tunnel = Some(t.clone());
@@ -2045,7 +2169,11 @@ impl Registry {
                 )?;
                 self.setup_next(store, actor, c, mem, &st)
             }
-            Op::Remove { mem, step, call } => {
+            Op::Remove {
+                mut mem,
+                step,
+                call,
+            } => {
                 if step == RStep::Uninstall {
                     match host_out {
                         Some(HostOut::Removed(done)) => {
@@ -2072,17 +2200,15 @@ impl Registry {
                             )?;
                             return self.remove_next(store, actor, c, mem, &st);
                         }
-                        Some(HostOut::Failed(e)) => {
-                            return Err(coded(
-                                "uninstall_failed",
-                                format!("Removing the services from this computer failed: {e}"),
-                            ));
-                        }
-                        _ => {
-                            return Err(coded(
-                                "uninstall_failed",
-                                "Removing the services did not finish.",
-                            ));
+                        // Revision 16: a failed step is listed and the others go on.
+                        other => {
+                            let reason = match other {
+                                Some(HostOut::Failed(e)) => e,
+                                _ => "removing the services did not finish".to_owned(),
+                            };
+                            let st =
+                                self.undo_failed(store, actor, &mut mem, step, reason, None)?;
+                            return self.remove_next(store, actor, c, mem, &st);
                         }
                     }
                 }
@@ -2095,20 +2221,22 @@ impl Registry {
                 // Already gone at Cloudflare counts as removed.
                 let gone = a.status == 404;
                 if !a.ok && !gone {
-                    let d = a.detail(&call);
-                    self.setup_write(
+                    // Revision 16: listed with its reason; the other steps go on.
+                    let reason = format!(
+                        "Cloudflare: {} ({} {})",
+                        a.message, call.method, call.template
+                    );
+                    let st = self.undo_failed(
                         store,
                         actor,
-                        "capture.setup_remove",
-                        json!({"step": format!("{step:?}"), "failed": true}),
-                        &|_, st| {
-                            st.detail(d.clone());
-                            Ok(())
-                        },
+                        &mut mem,
+                        step,
+                        reason,
+                        Some(a.detail(&call)),
                     )?;
-                    return Err(a.error(&call));
+                    return self.remove_next(store, actor, c, mem, &st);
                 }
-                if step == RStep::ReadIngress {
+                if step == RStep::ReadIngress && !gone {
                     let st = self.setup_read(store, actor, load)?;
                     let config = a.result.get("config").cloned().unwrap_or_else(|| json!({}));
                     let next = without_host(&config, &st.hostname);
@@ -2161,8 +2289,9 @@ impl Registry {
                                 st.tunnel = None;
                                 st.ingress = false;
                             }
-                            RStep::WriteIngress => st.ingress = false,
-                            RStep::ReadIngress | RStep::Uninstall => {}
+                            // A tunnel already gone has no rule left either.
+                            RStep::WriteIngress | RStep::ReadIngress => st.ingress = false,
+                            RStep::Uninstall => {}
                         }
                         Ok(())
                     },
@@ -2761,6 +2890,11 @@ impl Registry {
                 } else {
                     None
                 },
+                replace_cloudflared_tunnel: if new_tunnel && !st.installed_cloudflared {
+                    st.replace_service.clone()
+                } else {
+                    None
+                },
             };
             return job(
                 c,
@@ -2792,6 +2926,59 @@ impl Registry {
         })))
     }
 
+    /// A removal step failed (revision 16): its Details line, and the failure kept
+    /// for the end of this run; the step is skipped for the rest of it.
+    fn undo_failed(
+        &self,
+        store: &mut mk_store::Store,
+        actor: &crate::Actor,
+        mem: &mut Mem,
+        step: RStep,
+        reason: String,
+        detail: Option<Detail>,
+    ) -> CommandResult<SetupState> {
+        let d = detail.unwrap_or_else(|| Detail {
+            method: "UNINSTALL".into(),
+            path: "this computer".into(),
+            result: format!("failed: {reason}"),
+        });
+        let st = self.setup_write(
+            store,
+            actor,
+            "capture.setup_remove",
+            json!({"step": format!("{step:?}"), "failed": true}),
+            &|_, st| {
+                st.detail(d.clone());
+                Ok(())
+            },
+        )?;
+        // Reading and writing the tunnel's rules are one step.
+        let key = if step == RStep::WriteIngress {
+            RStep::ReadIngress
+        } else {
+            step
+        };
+        mem.skip.push(key);
+        let what = match step {
+            RStep::Uninstall => undo_what(
+                &st,
+                step,
+                match (st.installed_server, st.installed_cloudflared) {
+                    (true, false) => Some(false),
+                    (false, true) => Some(true),
+                    _ => None,
+                },
+            ),
+            _ => undo_what(&st, step, None),
+        };
+        mem.failed.push(UndoFailure {
+            what,
+            reason: mk_core::text::clean(&reason, 400).text,
+            place: undo_where(step).to_owned(),
+        });
+        Ok(st)
+    }
+
     /// The next removal step, or the end (the setup record is cleared).
     fn remove_next(
         &self,
@@ -2816,7 +3003,9 @@ impl Registry {
                 None,
             )
         };
-        if st.installed_server || st.installed_cloudflared {
+        let skip = mem.skip.clone();
+        let todo = |step: RStep| !skip.contains(&step);
+        if (st.installed_server || st.installed_cloudflared) && todo(RStep::Uninstall) {
             let req = UninstallRequest {
                 server: st.installed_server,
                 cloudflared: st.installed_cloudflared,
@@ -2832,7 +3021,7 @@ impl Registry {
                 Some(HostOp::Uninstall(req)),
             );
         }
-        if let Some(id) = &st.app {
+        if let Some(id) = st.app.as_ref().filter(|_| todo(RStep::App)) {
             return call_step(
                 RStep::App,
                 cf(
@@ -2850,7 +3039,7 @@ impl Registry {
             (RStep::AllowPolicy, &st.allow_policy),
             (RStep::ServicePolicy, &st.service_policy),
         ] {
-            if let Some(id) = id {
+            if let Some(id) = id.as_ref().filter(|_| todo(step)) {
                 return call_step(
                     step,
                     cf(
@@ -2865,7 +3054,11 @@ impl Registry {
                 );
             }
         }
-        if let Some(s) = &st.service_token {
+        if let Some(s) = st
+            .service_token
+            .as_ref()
+            .filter(|_| todo(RStep::ServiceToken))
+        {
             return call_step(
                 RStep::ServiceToken,
                 cf(
@@ -2879,7 +3072,7 @@ impl Registry {
                 mem,
             );
         }
-        if let Some(id) = &st.dns_record {
+        if let Some(id) = st.dns_record.as_ref().filter(|_| todo(RStep::Dns)) {
             return call_step(
                 RStep::Dns,
                 cf(
@@ -2895,7 +3088,7 @@ impl Registry {
         }
         if let Some(tun) = &st.tunnel {
             let vars = [("account", acc.as_str()), ("tunnel", tun.id.as_str())];
-            if tun.created {
+            if tun.created && todo(RStep::Tunnel) {
                 return call_step(
                     RStep::Tunnel,
                     cf(
@@ -2909,7 +3102,7 @@ impl Registry {
                     mem,
                 );
             }
-            if st.ingress {
+            if !tun.created && st.ingress && todo(RStep::ReadIngress) {
                 return call_step(
                     RStep::ReadIngress,
                     cf(
@@ -2923,6 +3116,17 @@ impl Registry {
                     mem,
                 );
             }
+        }
+        // Revision 16: something is left; the setup is kept so Retry undo can
+        // finish it, and the list says what is left and where to remove it by hand.
+        if !mem.failed.is_empty() {
+            return Ok(NetStep::Done(json!({
+                "removed": false,
+                "text": text::UNDO_INCOMPLETE,
+                "failed": mem.failed,
+                "left": leftovers(st),
+                "details": st.details,
+            })));
         }
         // Everything is gone: forget the setup, the server address and its secrets.
         let spec = self.setup_spec("capture.setup_remove")?;
@@ -3227,17 +3431,151 @@ pub(crate) fn with_host(config: &Value, host: &str, service: &str) -> Value {
     out
 }
 
-/// The tunnel configuration without `host`'s rules.
+/// The tunnel configuration without `host`'s rules, the other rules kept in order
+/// and always ending with a catch-all (revision 16: Cloudflare refuses a
+/// configuration without ingress rules, and its last rule must match everything,
+/// such as `{"service": "http_status:404"}` — Cloudflare Tunnel documentation,
+/// <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/>).
 pub(crate) fn without_host(config: &Value, host: &str) -> Value {
     let mut out = config.clone();
+    if !out.is_object() {
+        out = json!({});
+    }
+    let is_catch_all = |r: &Value| r.get("hostname").is_none() && r.get("path").is_none();
+    let rules = list_of(config.get("ingress").unwrap_or(&Value::Null));
+    let catch_all = rules
+        .iter()
+        .rev()
+        .find(|r| is_catch_all(r))
+        .cloned()
+        .unwrap_or_else(|| json!({"service": "http_status:404"}));
+    let mut next: Vec<Value> = rules
+        .into_iter()
+        .filter(|r| !is_catch_all(r) && str_of(r, "hostname") != host)
+        .collect();
+    next.push(catch_all);
     if let Some(o) = out.as_object_mut() {
-        let rules: Vec<Value> = list_of(o.get("ingress").unwrap_or(&Value::Null))
-            .into_iter()
-            .filter(|r| str_of(r, "hostname") != host)
-            .collect();
-        o.insert("ingress".into(), Value::Array(rules));
+        o.insert("ingress".into(), Value::Array(next));
     }
     out
+}
+
+/// The plan's reads: the DNS records for the address; the existing tunnel and its
+/// configuration, when one was chosen; the tunnel a `cloudflared` service here runs,
+/// when it is not this setup's (revision 16).
+fn plan_reads(
+    st: &SetupState,
+    a: &PlanArgs,
+    token: &str,
+    host: &HostReport,
+) -> CommandResult<Vec<HttpRequest>> {
+    let sub = check_subdomain(a.subdomain.as_deref().unwrap_or("capture"))?;
+    let zone = st.zone.as_ref().map_or("", |z| z.name.as_str());
+    let name = fqdn(&sub, zone);
+    let mut reqs = vec![
+        cf(
+            token,
+            HttpMethod::Get,
+            "/zones/{zone}/dns_records",
+            &[("zone", st.zone_id())],
+            &format!("?name={name}"),
+            None,
+        )
+        .req,
+    ];
+    if let Some(t) = a.tunnel.as_deref().filter(|t| !t.trim().is_empty()) {
+        let vars = [("account", st.account_id()), ("tunnel", t.trim())];
+        reqs.push(
+            cf(
+                token,
+                HttpMethod::Get,
+                "/accounts/{account}/cfd_tunnel/{tunnel}",
+                &vars,
+                "",
+                None,
+            )
+            .req,
+        );
+        reqs.push(
+            cf(
+                token,
+                HttpMethod::Get,
+                "/accounts/{account}/cfd_tunnel/{tunnel}/configurations",
+                &vars,
+                "",
+                None,
+            )
+            .req,
+        );
+    } else if let Some(id) = service_tunnel(st, a, host) {
+        // "Get a Cloudflare Tunnel" (Cloudflare API reference,
+        // <https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/methods/get/>):
+        // `deleted_at` is null unless the tunnel was deleted.
+        reqs.push(
+            cf(
+                token,
+                HttpMethod::Get,
+                "/accounts/{account}/cfd_tunnel/{tunnel}",
+                &[("account", st.account_id()), ("tunnel", &id)],
+                "",
+                None,
+            )
+            .req,
+        );
+    }
+    Ok(reqs)
+}
+
+/// The tunnel a `cloudflared` service here runs, when that service is not this
+/// setup's and a new tunnel is planned (revision 16: it is looked up).
+fn service_tunnel(st: &SetupState, a: &PlanArgs, host: &HostReport) -> Option<String> {
+    let existing = a.tunnel.as_deref().is_some_and(|t| !t.trim().is_empty());
+    if existing || host.cloudflared_service.is_none() || st.installed_cloudflared {
+        return None;
+    }
+    host.cloudflared_tunnel.clone().filter(|t| !t.is_empty())
+}
+
+/// What became of the tunnel a `cloudflared` service here runs (revision 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ServiceTunnel {
+    /// Deleted, missing from the account, or in another account: its id.
+    Gone(String),
+    /// Still in the account: its name.
+    Exists(String),
+    /// The service's tunnel is not known, or the lookup failed.
+    Unknown,
+}
+
+/// Judge the lookup of the service's tunnel: a 404 or a `deleted_at` time means
+/// gone; a token from another account is gone from this one.
+pub(crate) fn service_tunnel_state(
+    account: &str,
+    host: &HostReport,
+    answer: Option<&Result<HttpResponse, FetchError>>,
+) -> ServiceTunnel {
+    let Some(id) = host.cloudflared_tunnel.clone().filter(|t| !t.is_empty()) else {
+        return ServiceTunnel::Unknown;
+    };
+    if host
+        .cloudflared_account
+        .as_deref()
+        .is_some_and(|a| !a.is_empty() && !account.is_empty() && a != account)
+    {
+        return ServiceTunnel::Gone(id);
+    }
+    let a = cf_answer(answer);
+    if a.ok {
+        if a.result.get("deleted_at").is_some_and(|d| !d.is_null()) {
+            ServiceTunnel::Gone(id)
+        } else {
+            ServiceTunnel::Exists(str_of(&a.result, "name").to_owned())
+        }
+    } else if a.status == 404 {
+        ServiceTunnel::Gone(id)
+    } else {
+        ServiceTunnel::Unknown
+    }
 }
 
 /// The plan from the reads: what will be made and what stands in the way.
@@ -3253,6 +3591,8 @@ fn plan_of(
     let hostname = fqdn(&sub, zone);
     let mut actions: Vec<String> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
+    let mut service = Value::Null;
+    let mut replace: Option<String> = None;
     let host = mem.host.clone();
     if !host.server_program {
         problems.push(
@@ -3354,13 +3694,33 @@ fn plan_of(
         None => {
             let ours = st.installed_cloudflared;
             if host.cloudflared_service.is_some() && !ours {
-                problems.push(
-                    "A cloudflared service for another tunnel already runs on this computer; it was not replaced. Choose \"Add to my existing tunnel\"."
-                        .into(),
-                );
+                // Revision 16: which tunnel that service runs, and whether it still
+                // exists (looked up with the plan's reads, after the DNS read).
+                let looked_up = service_tunnel(st, a, &host).and(responses.get(1));
+                match service_tunnel_state(st.account_id(), &host, looked_up) {
+                    ServiceTunnel::Gone(id) => {
+                        let yes = a.replace_service.unwrap_or(true);
+                        service = json!({"state": "deleted", "tunnel": id,
+                                         "message": text::REPLACE_MESSAGE, "replace": yes});
+                        if yes {
+                            replace = Some(id);
+                        } else {
+                            problems.push(text::LEAVE_REASON.into());
+                        }
+                    }
+                    ServiceTunnel::Exists(name) if !name.is_empty() => problems.push(format!(
+                        "A cloudflared service for your tunnel \"{name}\" already runs on this computer; it was not replaced. Choose \"Add to my existing tunnel {name}\"."
+                    )),
+                    ServiceTunnel::Exists(_) | ServiceTunnel::Unknown => {
+                        problems.push(text::OTHER_TUNNEL.into());
+                    }
+                }
             }
             if st.tunnel.as_ref().is_none_or(|t| !t.created) {
                 actions.push(format!("Create the tunnel \"{TUNNEL_NAME}\""));
+            }
+            if replace.is_some() {
+                actions.push(text::REPLACE_STEP.into());
             }
             if !ours {
                 if host.cloudflared_installed {
@@ -3423,6 +3783,8 @@ fn plan_of(
         origin,
         actions,
         problems,
+        service,
+        replace,
     })
 }
 
@@ -3481,6 +3843,14 @@ fn absorb(
             if o.cloudflared_service {
                 st.installed_cloudflared = true;
             }
+            if o.cloudflared_replaced {
+                st.detail(Detail {
+                    method: "REPLACE".into(),
+                    path: "this computer".into(),
+                    result: format!("{}: ok", text::REPLACE_STEP),
+                });
+            }
+            st.replace_service = None;
             let lan = st.device == "lan";
             crate::capture::store_server(ctx, &o.local_url, lan, &o.desktop_token)?;
             st.detail(Detail {
@@ -3759,7 +4129,7 @@ pub mod testing {
                     ok(json!({"id": id, "name": name, "token": format!("TUNNEL-TOKEN-{id}"), "status": "inactive"}))
                 }
                 ("GET", ["accounts", _, "cfd_tunnel", id]) => match s.tunnels.get(*id) {
-                    Some((n, _, r)) => ok(json!({"id": id, "name": n, "remote_config": r})),
+                    Some((n, _, r)) => ok(json!({"id": id, "name": n, "remote_config": r, "deleted_at": null})),
                     None => fail(404, 1003, "Tunnel not found"),
                 },
                 ("DELETE", ["accounts", _, "cfd_tunnel", id]) => match s.tunnels.remove(*id) {
@@ -3772,6 +4142,13 @@ pub mod testing {
                     None => fail(404, 1003, "Tunnel not found"),
                 },
                 ("PUT", ["accounts", _, "cfd_tunnel", id, "configurations"]) => match s.tunnels.get_mut(*id) {
+                    // Like Cloudflare (mobile-capture.md revision 16 report): a
+                    // configuration needs ingress rules ending with a catch-all.
+                    Some(_) if !valid_ingress(body.get("config").unwrap_or(&Value::Null)) => fail(
+                        400,
+                        1056,
+                        "Bad Configuration: The tunnel configuration doesn't contain any ingress rules",
+                    ),
                     Some(t) => {
                         t.1 = body.get("config").cloned().unwrap_or(Value::Null);
                         ok(json!({"tunnel_id": id, "config": t.1}))
@@ -3889,6 +4266,13 @@ pub mod testing {
                 _ => fail(404, 7000, "No route for that URI"),
             }
         }
+    }
+
+    /// Ingress rules that end with a rule without hostname and path.
+    fn valid_ingress(config: &Value) -> bool {
+        list_of(config.get("ingress").unwrap_or(&Value::Null))
+            .last()
+            .is_some_and(|r| r.get("hostname").is_none() && r.get("path").is_none())
     }
 
     /// The capture server's health, status and pairing answers.
@@ -4045,6 +4429,19 @@ pub mod testing {
                 if let Some(e) = &s.fail_install {
                     return Err(e.clone());
                 }
+                // Like the real helper: a service for another tunnel is replaced only
+                // when it runs the tunnel named for replacing (revision 16).
+                let mut replaced = false;
+                if req.tunnel_token.is_some() && s.report.cloudflared_service.is_some() {
+                    let runs = s.report.cloudflared_tunnel.clone();
+                    match (&req.replace_cloudflared_tunnel, &runs) {
+                        (Some(want), Some(have)) if want == have => replaced = true,
+                        _ if runs.is_none() && req.replace_cloudflared_tunnel.is_none() => {}
+                        _ => {
+                            return Err("A cloudflared service for another tunnel is already installed on this computer; it was not replaced.".to_owned());
+                        }
+                    }
+                }
                 s.installs.push(req.clone());
                 s.config_text = format!(
                     "listen = \"{}\"\naccess_team_domain = \"{}\"\naccess_aud = \"{}\"\nclient_url = \"{}\"\naccess_service_client_id = \"{}\"\n",
@@ -4052,9 +4449,16 @@ pub mod testing {
                 );
                 s.report.server = ServiceState::Running;
                 let mut actions = vec!["moneykeep-server service installed".to_owned()];
-                if req.tunnel_token.is_some() {
+                if let Some(token) = &req.tunnel_token {
                     s.report.cloudflared_installed = true;
                     s.report.cloudflared_service = Some(ServiceState::Running);
+                    s.report.cloudflared_tunnel = token
+                        .strip_prefix("TUNNEL-TOKEN-")
+                        .map(str::to_owned);
+                    s.report.cloudflared_account = None;
+                    if replaced {
+                        actions.push("cloudflared service of a deleted tunnel removed".into());
+                    }
                     actions.push("cloudflared service installed".into());
                 }
                 let host = req.listen.split(':').next().unwrap_or("127.0.0.1");
@@ -4063,6 +4467,7 @@ pub mod testing {
                     local_url: format!("http://{host}:{SERVER_PORT}"),
                     actions,
                     cloudflared_service: req.tunnel_token.is_some(),
+                    cloudflared_replaced: replaced,
                 })
             })
             .unwrap_or_else(|| Err("fake poisoned".into()))

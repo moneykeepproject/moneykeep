@@ -120,6 +120,11 @@ pub(crate) struct CaptureState {
     /// Its Details are open.
     update_details: bool,
     remove_token: String,
+    /// Revision 16: the last Remove phone capture that did not finish (what failed
+    /// and why, what is left and where), shown with Retry undo.
+    pub(crate) undo: Option<Value>,
+    /// The token typed for Retry undo, when none is stored.
+    undo_token: String,
     /// The last Check answer (revision 8): its text, and whether the Access
     /// application is gone (Create it again is offered).
     pub(crate) access: Option<(String, bool)>,
@@ -264,7 +269,12 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.notify("The capture server was started.");
             app.capture.last_status = None;
         }
+        (Kind::Remove, Ok(v)) if v.at("removed").as_bool() == Some(false) => {
+            app.capture.undo = Some(v);
+            app.generation += 1;
+        }
         (Kind::Remove, Ok(_)) => {
+            app.capture.undo = None;
             app.notify("Phone capture was removed.");
             app.generation += 1;
             app.capture.setup = super::capture_setup::SetupDialog::default();
@@ -1027,6 +1037,59 @@ fn remove_dialog(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Revision 16: a removal that did not finish lists each failed step with its
+/// reason, what is left and where to remove it by hand, and offers Retry undo.
+fn undo_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(v) = app.capture.undo.clone() else {
+        return;
+    };
+    let needs_token = !has_token(app);
+    let working = busy(app, Kind::Remove);
+    let mut retry = false;
+    let mut close = ui.dialog_closed("capture-undo") || ui.key("escape");
+    ui.dialog("capture-undo", "Remove phone capture", 620, |ui| {
+        ui.bold();
+        ui.label(v.str("text"));
+        ui.label("These could not be removed:");
+        for f in v.list("failed") {
+            ui.error_text(format!("• {} — {}", f.str("what"), f.str("reason")));
+        }
+        let left = v.list("left");
+        if !left.is_empty() {
+            ui.label("Still left, and where to remove it by hand:");
+            for l in left {
+                ui.label(format!("• {} — {}", l.str("what"), l.str("where")));
+            }
+        }
+        if needs_token {
+            ui.label("A Cloudflare API token is needed to try again:");
+            ui.width(320);
+            ui.password("Cloudflare API token", &mut app.capture.undo_token);
+        }
+        ui.actions(|ui| {
+            if working {
+                ui.progress("Removing", -1);
+            }
+            close |= ui.button("Close").clicked();
+            let ready = !needs_token || !app.capture.undo_token.trim().is_empty();
+            ui.enabled(ready && !working);
+            retry = ui.primary("Retry undo").clicked();
+        });
+    });
+    if retry {
+        let token = std::mem::take(&mut app.capture.undo_token);
+        let args = if token.trim().is_empty() {
+            json!({})
+        } else {
+            json!({"token": token.trim()})
+        };
+        start(app, "capture.setup_remove", args, Kind::Remove);
+    } else if close {
+        app.capture.undo = None;
+        app.capture.undo_token.clear();
+    }
+}
+
 /// "2026-10-23" of Unix seconds ("—" when unknown).
 pub(crate) fn epoch_date(secs: Option<i64>) -> String {
     match secs {
@@ -1051,6 +1114,7 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     super::capture_wifi::dialogs(app, ui);
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
+    undo_dialog(app, ui);
     update_dialog(app, ui);
     pair_choice_dialog(app, ui);
     pair_dialog(app, ui);

@@ -1118,3 +1118,304 @@ fn no_update_without_update_now() {
     let _ = t.b.try_run("capture.collect", json!({}));
     assert!(t.host.with(|s| s.updates.is_empty()).unwrap());
 }
+
+// ----- mobile-capture.md revision 16 ----------------------------------------------------------
+
+/// The tunnel id the leftover cloudflared service runs (as its token shows it).
+const OLD_TUNNEL: &str = "0d5c0a2e-6f1b-4c3d-9e8f-112233445566";
+
+fn leftover_service(t: &T, tunnel: &str, account: Option<&str>) {
+    t.host.with(|s| {
+        s.report.cloudflared_installed = true;
+        s.report.cloudflared_service = Some(ServiceState::Running);
+        s.report.cloudflared_tunnel = Some(tunnel.into());
+        s.report.cloudflared_account = account.map(str::to_owned);
+    });
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Test 88: a cloudflared service whose tunnel is not in the account → the replace
+/// message, Replace preselected and Install available; Leave keeps Install
+/// unavailable with the reason; Replace happens in the install step itself.
+#[test]
+fn r16_t88_service_of_a_deleted_tunnel_is_replaced() {
+    let mut t = setup_book();
+    leftover_service(&t, OLD_TUNNEL, Some("acc1"));
+    let v = check(&mut t);
+    assert_eq!(v["suggest"], "new", "{v}");
+    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(plan["service"]["state"], "deleted");
+    assert_eq!(plan["service"]["message"], text::REPLACE_MESSAGE);
+    assert_eq!(plan["service"]["replace"], true);
+    assert_eq!(
+        text::REPLACE_MESSAGE,
+        "A cloudflared service on this computer runs a tunnel that no longer exists in your Cloudflare account. MoneyKeep can replace it with the new tunnel."
+    );
+    assert!(strings(&plan["actions"]).contains(&text::REPLACE_STEP.to_owned()));
+    assert!(
+        t.cf.cf_calls()
+            .contains(&format!("GET /accounts/acc1/cfd_tunnel/{OLD_TUNNEL}")),
+        "the service's tunnel is looked up"
+    );
+    // Leave it: Install stays unavailable, with the reason.
+    let mut leave = new_tunnel_args();
+    leave["replace_service"] = json!(false);
+    let plan = t.b.run("capture.setup_plan", leave.clone());
+    assert_eq!(plan["problems"], json!([text::LEAVE_REASON]));
+    assert_eq!(plan["service"]["replace"], false);
+    assert!(!strings(&plan["actions"]).contains(&text::REPLACE_STEP.to_owned()));
+    let e = t.b.err("capture.setup_apply", leave);
+    assert_eq!(e.code(), "setup_blocked");
+    assert!(t.host.with(|s| s.installs.is_empty()).unwrap());
+    // Replace it (the default): one install step replaces the service.
+    let out = apply(&mut t, new_tunnel_args());
+    assert_eq!(out["complete"], true, "{out}");
+    let installs = t.host.with(|s| s.installs.clone()).unwrap();
+    assert_eq!(installs.len(), 1, "one elevated step");
+    assert_eq!(
+        installs[0].replace_cloudflared_tunnel.as_deref(),
+        Some(OLD_TUNNEL)
+    );
+    assert!(installs[0].tunnel_token.is_some());
+    let details = out["details"].as_array().unwrap();
+    assert!(
+        details.iter().any(|d| d["method"] == "REPLACE"
+            && d["result"]
+                .as_str()
+                .unwrap()
+                .starts_with(text::REPLACE_STEP)),
+        "{details:#?}"
+    );
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["setup"]["installed_cloudflared"], true);
+    // A token of another account counts as gone from this one (no lookup needed,
+    // but the answer is the same).
+    let mut t = setup_book();
+    leftover_service(&t, OLD_TUNNEL, Some("other-account"));
+    check(&mut t);
+    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
+    assert_eq!(plan["service"]["state"], "deleted", "{plan}");
+}
+
+/// Test 88 (the lookup): a 404, or a tunnel with `deleted_at`, is gone; a live
+/// tunnel exists; a failed lookup is not known (never replaced).
+#[test]
+fn r16_t88_service_tunnel_lookup() {
+    use crate::capture_setup::{HostReport, ServiceTunnel, service_tunnel_state};
+    use crate::connect::HttpResponse;
+    let host = HostReport {
+        cloudflared_tunnel: Some(OLD_TUNNEL.into()),
+        cloudflared_account: Some("acc1".into()),
+        ..HostReport::default()
+    };
+    let answer = |status: u16, body: Value| {
+        Ok(HttpResponse {
+            status,
+            body: body.to_string().into_bytes(),
+            retry_after: None,
+            deprecation: None,
+        })
+    };
+    let deleted = answer(
+        200,
+        json!({"success": true, "errors": [], "result": {"id": OLD_TUNNEL, "name": "old", "deleted_at": "2026-11-01T10:00:00Z"}}),
+    );
+    assert_eq!(
+        service_tunnel_state("acc1", &host, Some(&deleted)),
+        ServiceTunnel::Gone(OLD_TUNNEL.into())
+    );
+    let missing = answer(
+        404,
+        json!({"success": false, "errors": [{"code": 1003, "message": "Tunnel not found"}], "result": null}),
+    );
+    assert_eq!(
+        service_tunnel_state("acc1", &host, Some(&missing)),
+        ServiceTunnel::Gone(OLD_TUNNEL.into())
+    );
+    let live = answer(
+        200,
+        json!({"success": true, "errors": [], "result": {"id": OLD_TUNNEL, "name": "home", "deleted_at": null}}),
+    );
+    assert_eq!(
+        service_tunnel_state("acc1", &host, Some(&live)),
+        ServiceTunnel::Exists("home".into())
+    );
+    let refused = answer(
+        403,
+        json!({"success": false, "errors": [{"code": 10000, "message": "Authentication error"}], "result": null}),
+    );
+    assert_eq!(
+        service_tunnel_state("acc1", &host, Some(&refused)),
+        ServiceTunnel::Unknown
+    );
+    let unknown = HostReport::default();
+    assert_eq!(
+        service_tunnel_state("acc1", &unknown, Some(&deleted)),
+        ServiceTunnel::Unknown
+    );
+}
+
+/// Test 89: a cloudflared service whose tunnel exists → "Add to my existing tunnel"
+/// (that tunnel suggested), never replaced.
+#[test]
+fn r16_t89_service_of_a_live_tunnel() {
+    let mut t = setup_book();
+    let catch_all = json!({"service": "http_status:404"});
+    t.cf.add_tunnel("tun-other", "other", json!([catch_all]));
+    t.cf.add_tunnel("tun-home", "home", json!([catch_all]));
+    leftover_service(&t, "tun-home", Some("acc1"));
+    let v = check(&mut t);
+    assert_eq!(v["suggest"], "existing");
+    assert_eq!(v["suggest_tunnel"], "tun-home");
+    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
+    let problems = plan["problems"].to_string();
+    assert!(problems.contains("it was not replaced"), "{plan}");
+    assert!(
+        problems.contains("Add to my existing tunnel home"),
+        "{plan}"
+    );
+    assert!(plan["service"].is_null());
+    let e = t.b.err("capture.setup_apply", new_tunnel_args());
+    assert_eq!(e.code(), "setup_blocked");
+    assert!(t.host.with(|s| s.installs.is_empty()).unwrap());
+    // Adding to it works as before.
+    let out = apply(
+        &mut t,
+        json!({"emails": ["owner@example.com"], "tunnel": "tun-home"}),
+    );
+    assert_eq!(out["complete"], true);
+    let installs = t.host.with(|s| s.installs.clone()).unwrap();
+    assert!(installs[0].tunnel_token.is_none());
+    assert!(installs[0].replace_cloudflared_tunnel.is_none());
+}
+
+/// Test 90: removing MoneyKeep's rule always leaves a configuration that ends with
+/// the catch-all: alone on a tunnel without other rules, after the other rules
+/// (in order) otherwise; a tunnel setup created is deleted, not edited.
+#[test]
+fn r16_t90_undo_keeps_a_valid_ingress_configuration() {
+    let catch_all = json!({"service": "http_status:404"});
+    // Unit: no rules at all, only ours, ours among others.
+    let ours = json!({"hostname": "capture.example.com", "service": "http://127.0.0.1:8787"});
+    let a = json!({"hostname": "a.example.com", "service": "http://localhost:1"});
+    let b = json!({"hostname": "b.example.com", "service": "http://localhost:2"});
+    let without = |ingress: Value| {
+        crate::capture_setup::without_host(&json!({"ingress": ingress}), "capture.example.com")
+            ["ingress"]
+            .clone()
+    };
+    assert_eq!(without(json!([])), json!([catch_all]));
+    assert_eq!(without(json!([ours])), json!([catch_all]));
+    assert_eq!(
+        without(json!([a, ours, b, {"service": "http_status:503"}])),
+        json!([a, b, {"service": "http_status:503"}])
+    );
+    assert_eq!(
+        crate::capture_setup::without_host(&json!({}), "capture.example.com")["ingress"],
+        json!([catch_all])
+    );
+    // A tunnel with no other rules (the owner's report): the undo writes only the
+    // catch-all, and Cloudflare accepts it.
+    let mut t = setup_book();
+    t.cf.add_tunnel("tun-bare", "bare", json!([]));
+    check(&mut t);
+    apply(
+        &mut t,
+        json!({"emails": ["owner@example.com"], "tunnel": "tun-bare"}),
+    );
+    let out = t.b.run("capture.setup_remove", json!({}));
+    assert_eq!(out["removed"], true, "{out}");
+    let puts = call_body(&t, "PUT", "/cfd_tunnel/tun-bare/configurations");
+    assert_eq!(
+        puts.last().unwrap()["config"]["ingress"],
+        json!([{"service": "http_status:404"}])
+    );
+    // Other rules are kept in order before the catch-all.
+    let mut t = setup_book();
+    t.cf.add_tunnel("tun-home", "home", json!([a, b, catch_all]));
+    check(&mut t);
+    apply(
+        &mut t,
+        json!({"emails": ["owner@example.com"], "tunnel": "tun-home"}),
+    );
+    t.b.run("capture.setup_remove", json!({}));
+    t.cf.with(|s| {
+        assert_eq!(
+            s.tunnels.get("tun-home").unwrap().1["ingress"],
+            json!([a, b, catch_all])
+        );
+    });
+    // A tunnel this setup created is deleted, its configuration never written.
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    let before = t.cf.cf_calls().len();
+    t.b.run("capture.setup_remove", json!({}));
+    let calls = t.cf.cf_calls()[before..].to_vec();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("DELETE /accounts/acc1/cfd_tunnel/")),
+        "{calls:#?}"
+    );
+    assert!(!calls.iter().any(|c| c.contains("/configurations")));
+}
+
+/// Test 91: a failing undo step is listed with its reason (and where to remove it
+/// by hand); the other steps still run; setup is not shown as removed while
+/// anything is left; Retry undo finishes it.
+#[test]
+fn r16_t91_failed_undo_step_listed_and_retried() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    t.cf.with(|s| {
+        s.granted.remove(PERMISSIONS[4]);
+    });
+    let out = t.b.run("capture.setup_remove", json!({}));
+    assert_eq!(out["removed"], false, "{out}");
+    assert_eq!(out["text"], text::UNDO_INCOMPLETE);
+    let failed = out["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert_eq!(failed[0]["what"], "The DNS record capture.example.com");
+    assert!(
+        failed[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Authentication error"),
+        "{failed:#?}"
+    );
+    assert!(failed[0]["where"].as_str().unwrap().contains("DNS"));
+    assert_eq!(
+        out["left"],
+        json!([{"what": "The DNS record capture.example.com",
+                "where": "Cloudflare dashboard: your domain > DNS > Records"}])
+    );
+    // The other steps ran.
+    t.cf.with(|s| {
+        assert!(s.apps.is_empty() && s.policies.is_empty() && s.service_tokens.is_empty());
+        assert!(s.tunnels.is_empty());
+        assert_eq!(s.dns.len(), 1);
+    });
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["setup"]["started"], true, "not shown as removed");
+    assert_eq!(
+        s["setup"]["resources"],
+        json!(["The DNS record capture.example.com"])
+    );
+    // Retry undo.
+    t.cf.with(|s| s.granted = PERMISSIONS.iter().copied().collect());
+    let out = t.b.run("capture.setup_remove", json!({}));
+    assert_eq!(out["removed"], true, "{out}");
+    t.cf.with(|s| assert!(s.dns.is_empty()));
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["setup"]["started"], false);
+}

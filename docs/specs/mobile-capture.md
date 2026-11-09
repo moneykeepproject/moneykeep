@@ -1364,3 +1364,61 @@ different builds cannot start.
     init).
 87. The phone pairing screen shows "Capture PIN" and the help line; the desktop pairing
     window shows "The phone will also ask for your Capture PIN."
+
+## Revision 16 (2026-11-09) — setting up again after removing a tunnel (owner report)
+
+Report: the owner deleted the old tunnel in Cloudflare and uninstalled the apps to test
+from a clean start. Cloudflare setup then stopped at Install with "A cloudflared service
+for another tunnel already runs on this computer; it was not replaced. Choose 'Add to my
+existing tunnel'", Install greyed out, although that tunnel no longer exists. The undo
+after the failed attempt also failed: `PUT …/cfd_tunnel/{tunnel}/configurations`
+answered "HTTP 400: Bad Configuration: … doesn't contain any ingress rules" (twice).
+
+Sources: Cloudflare Tunnel documentation — remotely-managed tunnel configuration
+(`config.ingress` must end with a catch-all rule such as `{"service": "http_status:404"}`);
+`cloudflared service uninstall` removes the Windows service; a tunnel's token identifies
+its tunnel id.
+
+### A leftover cloudflared service
+
+- When a cloudflared Windows service exists, setup reads which tunnel it runs (the
+  tunnel id in its token / command line) and looks for that tunnel in the account.
+  - **The tunnel still exists:** as today ("Add to my existing tunnel" is offered and
+    preselected; the message explains why).
+  - **The tunnel no longer exists** (deleted in Cloudflare) or belongs to another account:
+    the message reads "A cloudflared service on this computer runs a tunnel that no
+    longer exists in your Cloudflare account. MoneyKeep can replace it with the new
+    tunnel." with **Replace it** (default) and **Leave it** (Install stays unavailable
+    with the reason). Replace stops and removes that service (same elevated step as the
+    install, one Windows permission prompt) and installs cloudflared for the new tunnel.
+- The plan and the Details list show "Replace the cloudflared service of a deleted
+  tunnel" as a step.
+
+### Undo must leave valid settings
+
+- Removing MoneyKeep's ingress rule from a tunnel's configuration always writes a
+  configuration that ends with the catch-all `{"service": "http_status:404"}` (keeping
+  the user's other rules in order). If the tunnel was created by this setup, the undo
+  deletes the tunnel instead of editing it.
+- An undo step that fails is listed with its reason and **Retry undo**; the setup is not
+  shown as cleanly undone while anything is left (the list says what is left and where to
+  remove it by hand in the Cloudflare dashboard).
+
+### Clean start help
+
+- Settings → Phone capture gains **Remove phone capture** guidance in the help
+  (`docs/deploy/phone-capture.md`): what Remove takes away (Access app, policies, service
+  token, DNS record, MoneyKeep's ingress rule or its tunnel, the capture and cloudflared
+  services it installed), and how to clean up by hand after deleting things in the
+  dashboard first: `cloudflared service uninstall` in an administrator terminal, or
+  `sc.exe stop cloudflared` and `sc.exe delete cloudflared`.
+
+### Tests
+
+88. A cloudflared service whose tunnel id is not in the account → the replace message,
+    Replace preselected, Install available; Leave keeps Install unavailable with the reason.
+89. A cloudflared service whose tunnel exists → today's "Add to my existing tunnel".
+90. Undo of an added ingress rule on a tunnel with no other rules writes
+    `ingress: [{"service":"http_status:404"}]`; with other rules they are kept in order
+    before the catch-all; a tunnel created by setup is deleted.
+91. A failing undo step is listed with its reason and Retry undo.

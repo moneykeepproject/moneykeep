@@ -1612,3 +1612,59 @@ documentation.
 103. The build runs `wasm-opt` and records both sizes; with `wasm-opt` missing it stops
      with the instructions; `--no-wasm-opt` builds with a note.
 104. Screenshots 390×844 light and dark: `phone18-loading-download`, `phone18-loading-ready`.
+
+### Can't reach the computer on Wi-Fi (owner report, 2026-11-09)
+
+Report: after reinstalling, phones showed a blank screen on Wi-Fi while the computer
+itself could open `https://<address>:14443`. MoneyKeep's firewall rule was gone
+(uninstall removes it; reinstall doesn't add it back), and Windows had made its own rule,
+"moneykeep-server", when the server first listened. Running **Change address…** again
+fixed it.
+
+- **Loading card:** when the Wi-Fi address doesn't answer within 8 seconds (no response
+  at all, as opposed to an error response), the card shows "Can't reach your computer on
+  this Wi-Fi" and the line "Make sure this phone is on the same Wi-Fi as your computer,
+  and that MoneyKeep is running there." It also shows **Try again**, plus **Use Cloudflare**
+  when a Cloudflare address is paired. The app never stays blank. If the app is in the
+  service worker's cache, it opens offline as in revision 14, and this message shows as
+  the offline banner.
+- **Firewall rule put back:** whenever Wi-Fi capture is turned on and the rule "MoneyKeep
+  capture (Wi-Fi)" is missing or disabled, MoneyKeep puts it back:
+  - **when the installer runs:** silently, as administrator;
+  - **when the app starts:** it asks once with the administrator prompt ("Phones can't
+    reach this computer: the firewall rule is missing. Fix").
+  - The rule is the same one Wi-Fi setup makes: inbound TCP 14443 and 14080, Private and
+    Domain profiles.
+- **Windows' own Block rules:** the Status card checks for inbound rules that name
+  `moneykeep-server.exe` with Action Block (Windows makes these when its "allow access"
+  pop-up is dismissed). It reports "Windows is blocking the capture server" with **Fix**,
+  which removes those Block rules with the administrator prompt. Allow rules made by
+  Windows are left alone.
+- **Network is Public:** when Windows calls the current network Public, the Status card
+  says "Windows treats this network as public, so phones can't connect over Wi-Fi". It
+  links to Windows' network settings (`ms-settings:network-status`). MoneyKeep doesn't
+  change the network type itself.
+- **Start over (revision 17)** removes the rule along with the rest, as now. Wi-Fi setup
+  afterwards makes it again.
+
+### PIN field visible (owner report, 2026-11-09)
+
+- The phone's pairing-code field (and every text field on the phone) has a visible
+  outline. It is 1.5 px in the theme's border colour, at least 3:1 against the
+  background (WCAG 1.4.11). When the field has focus, the outline turns to the accent
+  colour and becomes 2 px. The field is at least 44 px tall and has a visible label
+  above it. Its placeholder reads "6–12 digits".
+
+### Tests (continued)
+
+105. A Wi-Fi address that never answers shows "Can't reach your computer on this Wi-Fi"
+     within 8 seconds, with Try again; with a Cloudflare address paired, Use Cloudflare
+     is offered too (shell.js test with a fake fetch that never resolves).
+106. Firewall check (Windows, using a fake for the firewall calls): a missing rule
+     gives the Fix action and recreates the rule with the right ports and profiles. A
+     Block rule for `moneykeep-server.exe` is reported and removed by Fix, and an Allow
+     rule for it is left alone. A Public network gives the Public message.
+107. The installer script recreates the rule when Wi-Fi capture is set (static check of
+     the script).
+108. Screenshots 390×844 light and dark: `phone18-wifi-unreachable`,
+     `phone18-pair-field` (empty and focused).

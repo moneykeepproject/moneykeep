@@ -126,6 +126,15 @@ fn app_desktop_at179_phone_capture_settings() {
             .all(|b| mk_capture_api::PAIRING_ALPHABET.contains(&b))
     );
     assert!(shows(&h, "Expires in"));
+    // mobile-capture.md test 87: under the code, that the phone asks for the PIN.
+    assert!(shows(&h, "The phone will also ask for your Capture PIN."));
+    let y = |label: &str| {
+        h.query_all_by_label_contains(label)
+            .map(|n| n.rect().min.y)
+            .reduce(f32::min)
+            .unwrap()
+    };
+    assert!(y("Pairing code") < y("The phone will also ask for your Capture PIN."));
     assert!(shows(&h, "https://capture.example.test"));
     assert!(shows(
         &h,

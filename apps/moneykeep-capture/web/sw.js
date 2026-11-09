@@ -1,15 +1,26 @@
-// MoneyKeep capture service worker (mobile-capture.md revisions 3, 6 and 14; W3C
+// MoneyKeep capture service worker (mobile-capture.md revisions 3, 6, 14 and 15; W3C
 // Service Workers). Caches the app shell so the app opens offline and its outbox
 // keeps working; never caches the API: /api/ requests always go to the network.
 // The shell is network-first (revision 6): page loads use the network's answer as
 // it is, a redirect to Cloudflare Access's sign-in included, and fall back to the
 // cached page only when the network fails or (revision 14) answers with status 500
 // or higher — Cloudflare's own error page while the computer is off (530 for a
-// tunnel that is down; 502–504, 520–527); a 4xx is shown as it is; other shell
-// files refresh the cache
-// from ok answers. On activation every other cache is deleted, including the
-// caches of the app from before the rename (branding.md step 7).
-const VERSION = "moneykeep-capture-v4";
+// tunnel that is down; 502–504, 520–527); a 4xx is shown as it is.
+//
+// Revision 15: one cache per build. The cache name carries the build's capture
+// version, which the server writes into this file when it serves it (it replaces
+// the placeholder below). A new build installs a new cache; activation deletes every
+// other cache (other builds' `moneykeep-capture-*` caches and the caches of the app
+// from before the rename, branding.md step 7). The JS glue and the wasm module of a
+// build are served together: both from the network when both answer ok, else both
+// from this build's cache — never one from the network and the other from a cache.
+// When that happened because the network answered with a redirect (Access's
+// sign-in), the page is told (a message with this build) so that, when it is of
+// another build, it reloads once and the browser goes through the sign-in.
+const PREFIX = "moneykeep-capture-";
+const VERSION = "moneykeep-capture-__MK_CAPTURE_VERSION__";
+const BUILD = VERSION.slice(PREFIX.length);
+const CORE = ["/moneykeep-capture.js", "/moneykeep-capture_bg.wasm"];
 const SHELL = [
   "/",
   "/index.html",
@@ -23,9 +34,39 @@ const SHELL = [
   "/icons/icon-512-maskable.png",
   "/icons/apple-touch-icon.png",
 ];
+// A glue request and the module request that follows it share one network round.
+const ROUND_MS = 30000;
+
+function pathOf(url) {
+  return new URL(url, self.location.origin).pathname;
+}
 
 function isApi(url) {
-  return new URL(url, self.location.origin).pathname.startsWith("/api/");
+  return pathOf(url).startsWith("/api/");
+}
+
+// This build's cached copy (never another build's cache).
+function cached(path) {
+  return caches.open(VERSION).then((cache) => cache.match(path));
+}
+
+// An answer usable as the shell file: status 200, not opaque, not a redirect.
+function usable(res) {
+  return (
+    !!res &&
+    res.ok &&
+    res.status === 200 &&
+    res.type !== "opaque" &&
+    res.type !== "opaqueredirect" &&
+    res.redirected !== true
+  );
+}
+
+function isRedirect(res) {
+  return (
+    !!res &&
+    (res.type === "opaqueredirect" || res.redirected === true || (res.status >= 300 && res.status < 400))
+  );
 }
 
 self.addEventListener("install", (event) => {
@@ -49,14 +90,16 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || isApi(request.url)) {
     return;
   }
-  const path = new URL(request.url, self.location.origin).pathname;
+  const path = pathOf(request.url);
   if (!SHELL.includes(path)) {
     return;
   }
   if (request.mode === "navigate") {
     event.respondWith(page(request));
+  } else if (CORE.includes(path)) {
+    event.respondWith(coreFile(event, path));
   } else {
-    event.respondWith(shellFile(request));
+    event.respondWith(shellFile(request, path));
   }
 });
 
@@ -65,7 +108,7 @@ self.addEventListener("fetch", (event) => {
 // network fails or answers with status 500 or higher (revision 14), or the
 // network's answer when nothing is cached.
 function page(request) {
-  const cachedPage = () => caches.match("/index.html").then((hit) => hit || caches.match("/"));
+  const cachedPage = () => cached("/index.html").then((hit) => hit || cached("/"));
   return fetch(request).then(
     (res) => {
       if (res.type !== "opaqueredirect" && res.status >= 500) {
@@ -81,13 +124,71 @@ function page(request) {
   );
 }
 
-// Another shell file: network first; an ok answer (status 200, not opaque)
-// replaces the cached copy; a failed fetch, a redirect or any other status uses the
-// cached copy, or the network's answer when nothing is cached.
-function shellFile(request) {
+// The current network round for the glue and the module: both fetched at once
+// (redirects not followed, so Access's sign-in shows as a redirect).
+let round = null;
+
+function newRound() {
+  const fetchOne = (path) =>
+    fetch(new URL(path, self.location.origin).href, { redirect: "manual" }).then(
+      (res) => ({ res }),
+      (err) => ({ err }),
+    );
+  const answers = Promise.all(CORE.map(fetchOne)).then((list) => {
+    const byPath = new Map(CORE.map((p, i) => [p, list[i]]));
+    return {
+      byPath,
+      ok: list.every((a) => usable(a.res)),
+      redirected: list.some((a) => isRedirect(a.res)),
+    };
+  });
+  return { at: Date.now(), answered: new Set(), told: false, answers };
+}
+
+// The glue or the module (revision 15): from the network when both answered ok,
+// else this build's cached copy (the page told to reload when a redirect was the
+// reason); the network's answer only when this build has nothing cached.
+function coreFile(event, path) {
+  if (!round || round.answered.has(path) || Date.now() - round.at > ROUND_MS) {
+    round = newRound();
+  }
+  const r = round;
+  r.answered.add(path);
+  return r.answers.then((a) => {
+    const net = a.byPath.get(path);
+    if (a.ok) return net.res;
+    return cached(path).then((hit) => {
+      if (hit) {
+        if (a.redirected && !r.told) {
+          r.told = true;
+          tell(event.clientId);
+        }
+        return hit;
+      }
+      if (net.res) return net.res;
+      throw net.err;
+    });
+  });
+}
+
+// Tell the page its shell came from this build's cache because of a redirect.
+function tell(clientId) {
+  if (!clientId || !self.clients || typeof self.clients.get !== "function") return;
+  Promise.resolve(self.clients.get(clientId))
+    .then((client) => {
+      if (client) client.postMessage({ type: "moneykeep-capture-shell", build: BUILD, reason: "redirect" });
+    })
+    .catch(() => {});
+}
+
+// Another shell file (start.js, shell.js, the manifest, the icons): network first;
+// an ok answer (status 200, not opaque) replaces this build's cached copy; a failed
+// fetch, a redirect or any other status uses the cached copy, or the network's
+// answer when nothing is cached.
+function shellFile(request, path) {
   return fetch(request).then(
     (res) => {
-      if (res.ok && res.status === 200 && res.type !== "opaque" && res.type !== "opaqueredirect") {
+      if (usable(res)) {
         const copy = res.clone();
         return caches
           .open(VERSION)
@@ -95,10 +196,10 @@ function shellFile(request) {
           .catch(() => {})
           .then(() => res);
       }
-      return caches.match(request).then((hit) => hit || res);
+      return cached(path).then((hit) => hit || res);
     },
     (err) =>
-      caches.match(request).then((hit) => {
+      cached(path).then((hit) => {
         if (hit) return hit;
         throw err;
       }),

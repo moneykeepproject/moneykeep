@@ -2,6 +2,12 @@
 //! (mobile-capture.md revision 2, section A). They are embedded at build time when
 //! `MK_CAPTURE_DIST` names the built app (`cargo xtask dist-capture`); otherwise the
 //! server answers every page with a short explanation.
+//!
+//! Revision 15: the service worker's cache name and the page carry the build's
+//! capture version. `sw.js` and `index.html` hold the placeholder
+//! [`BUILD_PLACEHOLDER`]; the server replaces it with its capture version (the
+//! phone app is built into the same program, so that is the app's build) when it
+//! takes the files in, so every answer carries it.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -15,6 +21,41 @@ pub const NOT_BUILT: &str = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta ch
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <title>MoneyKeep capture</title></head>\n<body>\n<h1>MoneyKeep capture</h1>\n\
 <p>The phone app wasn't built into this server — run cargo xtask dist-capture</p>\n</body>\n</html>\n";
+
+/// The text `sw.js` and `index.html` carry in place of the build's capture version.
+pub const BUILD_PLACEHOLDER: &str = "__MK_CAPTURE_VERSION__";
+
+/// The files the server writes the capture version into.
+const STAMPED: [&str; 2] = ["/sw.js", "/index.html"];
+
+/// The capture version as it goes into a JS string and an HTML attribute (it is
+/// `x.y.z+hash`; anything else is replaced, so the files can never be broken).
+fn build_text(version: &str) -> String {
+    version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// `bytes` with the placeholder replaced by `version` (unchanged without one).
+fn stamp(bytes: Cow<'static, [u8]>, version: &str) -> Cow<'static, [u8]> {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return bytes;
+    };
+    if !text.contains(BUILD_PLACEHOLDER) {
+        return bytes;
+    }
+    Cow::Owned(
+        text.replace(BUILD_PLACEHOLDER, &build_text(version))
+            .into_bytes(),
+    )
+}
 
 /// The phone app's files by path (`/index.html`, `/moneykeep-capture_bg.wasm`, …).
 #[derive(Clone, Default)]
@@ -37,14 +78,29 @@ impl PhoneApp {
             .iter()
             .map(|(p, b)| ((*p).to_owned(), Cow::Borrowed(*b)))
             .collect();
-        files.contains_key("/index.html").then_some(Self { files })
+        files
+            .contains_key("/index.html")
+            .then(|| Self::stamped(files, crate::CAPTURE_VERSION))
     }
 
-    /// An app made of these files (tests).
+    /// An app made of these files (tests), stamped with this program's capture
+    /// version.
     pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
-        Self {
-            files: files.into_iter().map(|(p, b)| (p, Cow::Owned(b))).collect(),
+        Self::stamped(
+            files.into_iter().map(|(p, b)| (p, Cow::Owned(b))).collect(),
+            crate::CAPTURE_VERSION,
+        )
+    }
+
+    /// The files with the build's capture version written into `sw.js` and
+    /// `index.html` (revision 15).
+    fn stamped(mut files: BTreeMap<String, Cow<'static, [u8]>>, version: &str) -> Self {
+        for path in STAMPED {
+            if let Some(bytes) = files.remove(path) {
+                files.insert(path.to_owned(), stamp(bytes, version));
+            }
         }
+        Self { files }
     }
 
     /// The file for a request path (`/` is `/index.html`) and its content type.
@@ -100,5 +156,48 @@ mod tests {
         assert!(app.get("/../secret").is_none());
         assert!(app.get("/missing.js").is_none());
         assert!(NOT_BUILT.contains("run cargo xtask dist-capture"));
+    }
+
+    /// mobile-capture.md test 84 (the stamp): `sw.js` and `index.html` get the
+    /// capture version in place of the placeholder; other files are left alone; an
+    /// odd character can never break the JS string.
+    #[test]
+    fn at84_build_is_written_into_the_worker_and_the_page() {
+        let sw = format!("const VERSION = \"moneykeep-capture-{BUILD_PLACEHOLDER}\";");
+        let page =
+            format!("<meta name=\"moneykeep-capture-version\" content=\"{BUILD_PLACEHOLDER}\">");
+        let app = PhoneApp::from_files([
+            ("/index.html".to_owned(), page.into_bytes()),
+            ("/sw.js".to_owned(), sw.clone().into_bytes()),
+            ("/start.js".to_owned(), sw.into_bytes()),
+        ]);
+        let text = |p: &str| {
+            String::from_utf8(app.get(p).map(|f| f.1.to_vec()).unwrap_or_default())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            text("/sw.js"),
+            format!(
+                "const VERSION = \"moneykeep-capture-{}\";",
+                crate::CAPTURE_VERSION
+            )
+        );
+        assert!(text("/").contains(&format!("content=\"{}\"", crate::CAPTURE_VERSION)));
+        assert!(
+            text("/start.js").contains(BUILD_PLACEHOLDER),
+            "only sw.js and index.html"
+        );
+        let odd = PhoneApp::stamped(
+            [(
+                "/sw.js".to_owned(),
+                Cow::Owned(BUILD_PLACEHOLDER.as_bytes().to_vec()),
+            )]
+            .into(),
+            "1.0.0+ab\"c</x>",
+        );
+        assert_eq!(
+            odd.get("/sw.js").map(|f| f.1.to_vec()),
+            Some(b"1.0.0+ab-c--x-".to_vec())
+        );
     }
 }

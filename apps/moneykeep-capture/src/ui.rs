@@ -1718,9 +1718,11 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     /// The Capture PIN (revision 10): masked dots (or the digits, with the eye), and a
-    /// digits keypad, so the phone's own keyboard is not needed.
+    /// digits keypad, so the phone's own keyboard is not needed. Revision 15: the
+    /// label "Capture PIN" and a help line saying which PIN it is.
     fn pin_pad(&mut self, ui: &mut Ui) {
-        ui.caption("Capture PIN (the one you chose in MoneyKeep on your computer)");
+        ui.caption(msg::PIN_LABEL);
+        ui.secondary(msg::PIN_HELP);
         let n = self.pin.chars().count();
         ui.row(|ui| {
             ui.next().grow();
@@ -3588,6 +3590,16 @@ mod tests {
         for k in ["0", "1", "9", "Clear PIN", "Name for this phone"] {
             assert!(h.query_by_label(k).is_some(), "{k}");
         }
+        // Test 87: the label and the help line saying which PIN it is.
+        assert!(h.query_by_label("Capture PIN").is_some());
+        assert!(h.query_by_label(msg::PIN_HELP).is_some());
+        assert_eq!(
+            msg::PIN_HELP,
+            "The 6 to 12 digits you chose when you set up phone capture in MoneyKeep. Forgot it? On the computer: Settings → Phone capture → Change PIN…"
+        );
+        let top = |l: &str| h.query_by_label(l).map(|n| n.rect().min.y);
+        assert!(top("Capture PIN") < top(msg::PIN_HELP));
+        assert!(top(msg::PIN_HELP) < top("Capture PIN, 5 digits entered"));
         // The wrong-PIN message.
         h.view().with_app(|a| {
             a.pin = "111111".into();

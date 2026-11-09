@@ -1069,7 +1069,8 @@ fn at26_fragment_never_logged() {
 /// would embed them.
 fn web_files() -> PhoneApp {
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/web");
-    let mut files = vec![("/index.html".to_owned(), b"<!DOCTYPE html>".to_vec())];
+    let index = web.join("../index.html");
+    let mut files = vec![("/index.html".to_owned(), std::fs::read(index).unwrap())];
     for name in ["manifest.webmanifest", "sw.js", "start.js", "shell.js"] {
         files.push((format!("/{name}"), std::fs::read(web.join(name)).unwrap()));
     }
@@ -1329,4 +1330,29 @@ fn m11_trips_wait_are_taken_and_refused() {
     assert_eq!(s, 401);
     // The log has no trip contents.
     assert!(!t.log_text().contains("Client visit"));
+}
+
+/// mobile-capture.md test 84 (served): `sw.js` as the server answers it names this
+/// build's cache (`moneykeep-capture-<capture_version>`), not the placeholder and
+/// not the old `-v4`; the page carries the same build.
+#[test]
+fn at84_service_worker_cache_is_named_for_the_build() {
+    let t = start_full(|_| {}, Some(web_files()));
+    let (s, _, body) = get_full(&t.base(), "/sw.js", &[]);
+    assert_eq!(s, 200);
+    let sw = String::from_utf8(body).unwrap();
+    let name = format!(
+        "const VERSION = \"moneykeep-capture-{}\";",
+        moneykeep_server::CAPTURE_VERSION
+    );
+    assert!(sw.contains(&name), "{name}");
+    assert!(!sw.contains("__MK_CAPTURE_VERSION__"));
+    assert!(!sw.contains("moneykeep-capture-v4"));
+    let (s, _, body) = get_full(&t.base(), "/", &[]);
+    assert_eq!(s, 200);
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains(&format!(
+        "<meta name=\"moneykeep-capture-version\" content=\"{}\">",
+        moneykeep_server::CAPTURE_VERSION
+    )));
 }

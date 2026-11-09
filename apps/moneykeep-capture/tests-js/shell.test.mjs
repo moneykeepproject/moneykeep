@@ -1,17 +1,23 @@
 // mobile-capture.md revision 9, tests 61 and 66: the page fills the visible
 // viewport (index.html's canvas rules and shell.js's resize helper), and the
-// browser's install offer reaches the app at once. Runs web/shell.js with minimal
+// browser's install offer reaches the app at once. Revision 15, tests 85 (the page's
+// side: reload once on the worker's word) and 86 (a failing start shows a message
+// and Reload). Runs web/shell.js with minimal
 // fakes of the browser globals (Node 22 test runner, no packages).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
+  START_FAILED,
   createCapture,
   fitCanvas,
+  onWorkerMessage,
+  pageBuild,
   registerWorker,
   safeInsets,
   setup,
+  startApp,
   viewportSize,
 } from "../web/shell.js";
 
@@ -53,12 +59,50 @@ function observers() {
 }
 
 // A fake window: `inner` its inner size, `vv` its visualViewport (or null).
-function fakeWindow({ inner = [412, 915], vv = null, insets = ["0px", "0px"], sw = true } = {}) {
+// A minimal element (for the start-failure message).
+function element(tag) {
+  const el = target({
+    tag,
+    children: [],
+    attrs: {},
+    style: {},
+    textContent: "",
+    setAttribute(k, v) {
+      el.attrs[k] = v;
+    },
+    appendChild(child) {
+      el.children.push(child);
+      return child;
+    },
+    click() {
+      el.fire("click", {});
+    },
+  });
+  return el;
+}
+
+function fakeWindow({
+  inner = [412, 915],
+  vv = null,
+  insets = ["0px", "0px"],
+  sw = true,
+  build = "0.9.1+bbbbbbbbbbbb",
+  dark = false,
+} = {}) {
   const vars = {};
   const registered = [];
   const { FakeObserver, made } = observers();
   const canvas = { id: "canvas" };
   const probe = { id: "mk-insets" };
+  const body = element("body");
+  const findById = (el, id) => {
+    if (el.id === id) return el;
+    for (const c of el.children || []) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
   const doc = {
     documentElement: {
       style: {
@@ -67,10 +111,17 @@ function fakeWindow({ inner = [412, 915], vv = null, insets = ["0px", "0px"], sw
         },
       },
     },
+    body,
+    createElement: element,
+    querySelector(sel) {
+      if (sel !== 'meta[name="moneykeep-capture-version"]' || build === null) return null;
+      return { getAttribute: (k) => (k === "content" ? build : null) };
+    },
     getElementById(id) {
-      return id === "canvas" ? canvas : id === "mk-insets" ? probe : null;
+      return id === "canvas" ? canvas : id === "mk-insets" ? probe : findById(body, id);
     },
   };
+  const stored = new Map();
   const win = target({
     innerWidth: inner[0],
     innerHeight: inner[1],
@@ -81,19 +132,29 @@ function fakeWindow({ inner = [412, 915], vv = null, insets = ["0px", "0px"], sw
       assert.equal(el, probe);
       return { paddingTop: insets[0], paddingBottom: insets[1] };
     },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (q) => ({ matches: q === "(prefers-color-scheme: dark)" ? dark : false }),
+    location: {
+      reloads: 0,
+      reload() {
+        this.reloads++;
+      },
+    },
+    sessionStorage: {
+      getItem: (k) => (stored.has(k) ? stored.get(k) : null),
+      setItem: (k, v) => stored.set(k, String(v)),
+    },
     navigator: sw
       ? {
-          serviceWorker: {
+          serviceWorker: target({
             register(url, opts) {
               registered.push([url, opts]);
               return Promise.resolve();
             },
-          },
+          }),
         }
       : {},
   });
-  return { win, doc, canvas, vars, registered, observers: made };
+  return { win, doc, canvas, vars, registered, observers: made, stored };
 }
 
 test("AT61: index.html gives the canvas no outline or tap highlight and dynamic viewport size", () => {
@@ -242,4 +303,96 @@ test("the service worker is registered at once, not after load", () => {
   assert.equal(win.handlers.load, undefined, "no load handler");
   const none = fakeWindow({ sw: false });
   assert.equal(registerWorker(none.win), false);
+});
+
+const shellMessage = (build) => ({ type: "moneykeep-capture-shell", build, reason: "redirect" });
+
+test("AT85: the page reloads once when the worker served another build because of a redirect", () => {
+  const { win } = fakeWindow({ build: "0.9.1+bbbbbbbbbbbb" });
+  setup(win);
+  assert.equal(pageBuild(win.document), "0.9.1+bbbbbbbbbbbb");
+  // The worker's message arrives through navigator.serviceWorker.
+  win.navigator.serviceWorker.fire("message", { data: shellMessage("0.9.0+aaaaaaaaaaaa") });
+  assert.equal(win.location.reloads, 1, "reloaded (a navigation, through the sign-in)");
+  // The same again (after the reload, in the same tab): not again.
+  win.navigator.serviceWorker.fire("message", { data: shellMessage("0.9.0+aaaaaaaaaaaa") });
+  assert.equal(win.location.reloads, 1, "only once");
+});
+
+test("AT85: no reload for the page's own build, other messages, or an unknown page build", () => {
+  const { win } = fakeWindow({ build: "0.9.0+aaaaaaaaaaaa" });
+  assert.equal(onWorkerMessage(win, shellMessage("0.9.0+aaaaaaaaaaaa")), false);
+  assert.equal(onWorkerMessage(win, { type: "other", build: "x", reason: "redirect" }), false);
+  assert.equal(onWorkerMessage(win, null), false);
+  assert.equal(win.location.reloads, 0);
+  const bare = fakeWindow({ build: null });
+  assert.equal(pageBuild(bare.doc), null);
+  assert.equal(onWorkerMessage(bare.win, shellMessage("0.9.0+aaaaaaaaaaaa")), false);
+  // Session storage refused (private mode): still once per page load.
+  const locked = fakeWindow();
+  locked.win.sessionStorage = {
+    getItem() {
+      throw new Error("denied");
+    },
+    setItem() {
+      throw new Error("denied");
+    },
+  };
+  assert.equal(onWorkerMessage(locked.win, shellMessage("0.9.0+aaaaaaaaaaaa")), true);
+  assert.equal(onWorkerMessage(locked.win, shellMessage("0.9.0+aaaaaaaaaaaa")), false);
+  assert.equal(locked.win.location.reloads, 1);
+});
+
+test("AT85: index.html carries the build placeholder the server fills in", () => {
+  assert.match(html, /<meta name="moneykeep-capture-version" content="__MK_CAPTURE_VERSION__">/);
+});
+
+test("AT86: a module that fails to start shows the message and Reload", async () => {
+  for (const init of [
+    () => Promise.reject(new WebAssembly.LinkError("import object field is not a Function")),
+    () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    },
+    () => Promise.reject(new WebAssembly.CompileError("expected magic word")),
+  ]) {
+    for (const dark of [false, true]) {
+      const { win, doc } = fakeWindow({ dark });
+      const started = await startApp(win, init);
+      assert.equal(started, false);
+      const box = doc.getElementById("mk-start-failed");
+      assert.ok(box, "the message shows instead of a blank screen");
+      assert.equal(box.attrs.role, "alert");
+      const [text, button] = box.children;
+      assert.equal(text.textContent, START_FAILED);
+      assert.equal(
+        START_FAILED,
+        "MoneyKeep couldn't start. Close the app and open it again while your computer is on.",
+      );
+      assert.equal(button.textContent, "Reload");
+      assert.equal(box.style.background, dark ? "#1f1d1b" : "#f4f2ef");
+      button.click();
+      assert.equal(win.location.reloads, 1, "Reload reloads the page");
+    }
+  }
+});
+
+test("AT86: a module that starts shows nothing (Slint's control-flow exception included)", async () => {
+  for (const init of [
+    () => Promise.resolve({}),
+    () =>
+      Promise.reject(
+        new Error("Using exceptions for control flow, don't mind me. This isn't actually an error!"),
+      ),
+  ]) {
+    const { win, doc } = fakeWindow();
+    assert.equal(await startApp(win, init), true);
+    assert.equal(doc.getElementById("mk-start-failed"), null);
+  }
+});
+
+test("AT86: start.js starts the app through startApp", () => {
+  const start = readFileSync(new URL("../web/start.js", import.meta.url), "utf8");
+  assert.match(start, /import \{ setup, startApp \} from "\.\/shell\.js";/);
+  assert.match(start, /startApp\(window, \(\) => import\("\.\/moneykeep-capture\.js"\)/);
+  assert.ok(!/^import init/m.test(start), "no static import that could fail before the message");
 });

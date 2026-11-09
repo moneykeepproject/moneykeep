@@ -1095,7 +1095,9 @@ fn pair_choice_dialog(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// "Can't scan?" and the pairing code to type (app-desktop revision 38).
+/// "Can't scan?" and the pairing code to type (app-desktop revision 38), and under
+/// it that the phone will also ask for the Capture PIN (mobile-capture.md revision
+/// 15). Used by every pairing window (Wi-Fi and Cloudflare).
 pub(crate) fn cant_scan(ui: &mut Ui, code: &str) {
     ui.bold();
     ui.label("Can't scan?");
@@ -1103,6 +1105,7 @@ pub(crate) fn cant_scan(ui: &mut Ui, code: &str) {
     ui.named(format!("Pairing code {code}"));
     ui.mono();
     ui.big_heading(spaced(code));
+    ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
 }
 
 /// Pair a phone…: with both Wi-Fi capture and Cloudflare capture set up, first the
@@ -1153,6 +1156,7 @@ fn pair_dialog(app: &mut App, ui: &mut Ui) {
                 ui.named(format!("Pairing code {}", p.code));
                 ui.mono();
                 ui.big_heading(spaced(&p.code));
+                ui.label(mk_capture_api::msg::PHONE_ASKS_PIN);
             }
         }
         if left > 0 {

@@ -256,6 +256,13 @@ pub mod msg {
     pub const PIN_NOT_SET: &str =
         "Wi-Fi capture has no Capture PIN yet. Finish Wi-Fi setup in MoneyKeep on your computer.";
     pub const PIN_RULE: &str = "The Capture PIN is 6 to 12 digits.";
+    // Revision 15: say what the PIN is.
+    /// The phone's PIN field label.
+    pub const PIN_LABEL: &str = "Capture PIN";
+    /// The help line under [`PIN_LABEL`].
+    pub const PIN_HELP: &str = "The 6 to 12 digits you chose when you set up phone capture in MoneyKeep. Forgot it? On the computer: Settings → Phone capture → Change PIN…";
+    /// The line under the code in the desktop's pairing windows.
+    pub const PHONE_ASKS_PIN: &str = "The phone will also ask for your Capture PIN.";
     /// The status text while the computer can't be reached (mobile-capture.md
     /// revision 14: no answer, a timeout, or a 5xx such as Cloudflare's error page).
     pub const NOT_REACHABLE: &str = "Your computer isn't reachable";

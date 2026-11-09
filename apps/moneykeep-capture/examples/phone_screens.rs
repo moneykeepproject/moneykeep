@@ -1,6 +1,6 @@
 //! Renders the phone app's Expense, Outbox and Sent tabs, the amount keypad, the
 //! calendar and the Pair screen in light and dark into PNG files for review
-//! (ui-slint.md revision 2, Tests; mobile-capture.md revisions 7–9). Run under a display (or Xvfb)
+//! (ui-slint.md revision 2, Tests; mobile-capture.md revisions 7–9, 10, 14 and 15). Run under a display (or Xvfb)
 //! with `SLINT_BACKEND=winit-software cargo run -p moneykeep-capture --example
 //! phone_screens -- <dir>`. A paired phone with a few published lists; no network.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::indexing_slicing)]
@@ -336,6 +336,19 @@ fn main() {
         }
         v.show().unwrap();
         views.push((v, out.join(format!("phone10-pin-{word}.png"))));
+    }
+    // Revision 15, test 87: the Pair screen's "Capture PIN" label and the help line
+    // saying which PIN it is (nothing typed yet), light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        let v = PhoneView::new(wifi_pair()).unwrap();
+        v.window().set_theme_choice(theme);
+        v.window()
+            .window()
+            .set_size(slint::LogicalSize::new(390.0, 844.0));
+        v.act("Pairing code", 1, "ABCD2345");
+        v.act("Name for this phone", 1, "Anna's Pixel");
+        v.show().unwrap();
+        views.push((v, out.join(format!("phone15-pin-{word}.png"))));
     }
     // Revision 11 (mileage.md M14): the Mileage page with miles and a round trip,
     // and with odometer readings, light and dark.

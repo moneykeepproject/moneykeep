@@ -233,4 +233,7 @@ fn r38_one_pair_a_phone_button_opens_the_qr_flow() {
     };
     assert!(y("Can't scan?") < y("Pairing code ABCD2345"));
     assert!(y("QR code 2:") < y("Can't scan?"));
+    // mobile-capture.md test 87: under the code, that the phone asks for the PIN.
+    assert!(shows(&h, "The phone will also ask for your Capture PIN."));
+    assert!(y("Pairing code ABCD2345") < y("The phone will also ask for your Capture PIN."));
 }

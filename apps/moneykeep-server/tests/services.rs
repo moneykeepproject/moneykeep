@@ -23,6 +23,12 @@ struct FakeSm {
     log: RefCell<Vec<String>>,
     /// Firewall rules present (Windows-like), by name.
     rules: RefCell<Vec<services::FirewallRule>>,
+    /// Revision 16b: cloudflared's event-log source key is present; the install
+    /// fails with this error (after making the service, like cloudflared does).
+    event_log: RefCell<bool>,
+    install_error: RefCell<Option<String>>,
+    /// The key survives removing the service (as after `sc.exe delete`).
+    keep_event_log: RefCell<bool>,
 }
 
 impl ServiceManager for FakeSm {
@@ -90,17 +96,37 @@ impl ServiceManager for FakeSm {
         self.log
             .borrow_mut()
             .push("install_cloudflared_service".into());
+        if *self.event_log.borrow() {
+            // The real cloudflared refuses before making the service.
+            return Err("cloudflared.exe failed: Cannot install event logger: SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\Cloudflared registry key already exists".into());
+        }
         *self.service.borrow_mut() = Some((
             State::Running,
             format!("cloudflared.exe tunnel run --token {token}"),
         ));
-        Ok(())
+        *self.event_log.borrow_mut() = true;
+        match self.install_error.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+    fn delete_cloudflared_event_log(&self) -> Result<bool, String> {
+        let had = *self.event_log.borrow();
+        if had {
+            self.log.borrow_mut().push("delete_event_log".into());
+        }
+        *self.event_log.borrow_mut() = false;
+        Ok(had)
     }
     fn uninstall_cloudflared_service(&self, _: &Path) -> Result<(), String> {
         self.log
             .borrow_mut()
             .push("uninstall_cloudflared_service".into());
         *self.service.borrow_mut() = None;
+        // `cloudflared service uninstall` removes its event-log source too.
+        if !*self.keep_event_log.borrow() {
+            *self.event_log.borrow_mut() = false;
+        }
         Ok(())
     }
 }
@@ -895,4 +921,199 @@ fn r16_replace_the_service_of_a_deleted_tunnel() {
     assert!(!r.ok);
     assert!(r.error.unwrap().contains("it was not replaced"));
     assert!(!sm.log.borrow().iter().any(|l| l.contains("cloudflared")));
+}
+
+/// mobile-capture.md revision 17 (Start over): one plan removes the services, the
+/// firewall rule and empties the data folder; a `cloudflared` service is removed
+/// only while it runs the tunnel the desktop named.
+#[test]
+fn r17_start_over_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("capture-server");
+    std::fs::create_dir_all(data.join("certs")).unwrap();
+    std::fs::write(data.join("server.toml"), b"listen = \"127.0.0.1:8787\"\n").unwrap();
+    std::fs::write(data.join("certs").join("ca.pem"), b"CA").unwrap();
+    std::fs::write(data.join("setup-report.json"), b"{}").unwrap();
+    let token = |t: &str| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .encode(format!("{{\"a\":\"acc1\",\"t\":\"{t}\",\"s\":\"x\"}}"))
+    };
+    let other = "11111111-2222-3333-4444-555555555555";
+    let mine = "0d5c0a2e-6f1b-4c3d-9e8f-112233445566";
+    let sm = FakeSm::default();
+    *sm.server.borrow_mut() = State::Running;
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
+    *sm.service.borrow_mut() = Some((
+        State::Running,
+        format!("cloudflared.exe tunnel run --token {}", token(other)),
+    ));
+    let plan = Plan {
+        data_dir: data.clone(),
+        remove_server: true,
+        remove_cloudflared: true,
+        remove_cloudflared_tunnel: Some(mine.into()),
+        remove_firewall_rule: Some("MoneyKeep phone capture (Wi-Fi)".into()),
+        clear_data_dir: true,
+        ..Plan::default()
+    };
+    let r = apply(
+        &plan,
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(
+        sm.cloudflared_service().is_some(),
+        "another tunnel's service is kept"
+    );
+    assert!(r.actions.iter().any(|a| a.contains("kept")), "{r:?}");
+    assert_eq!(sm.server_state(), State::NotInstalled);
+    assert!(!data.join("server.toml").exists() && !data.join("certs").exists());
+    assert!(
+        data.join("setup-report.json").exists(),
+        "the helper's own report stays"
+    );
+    // The service of the named tunnel goes.
+    *sm.service.borrow_mut() = Some((
+        State::Running,
+        format!("cloudflared.exe tunnel run --token {}", token(mine)),
+    ));
+    let r = apply(
+        &plan,
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(sm.cloudflared_service().is_none());
+}
+
+/// Test 98 (this computer): emptying the data folder touches nothing beside it —
+/// books and backups next to it are byte-for-byte unchanged — and a folder that
+/// is not the capture server's is refused.
+#[test]
+fn r17_t98_clearing_leaves_books_and_backups() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("capture-server");
+    std::fs::create_dir_all(data.join("inbox")).unwrap();
+    std::fs::write(data.join("inbox").join("a.json"), b"{}").unwrap();
+    let book = root.path().join("Household.moneykeep");
+    let backups = root.path().join("MoneyKeep Backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let backup = backups.join("Household 2026-11-09.moneykeep");
+    std::fs::write(&book, b"BOOK BYTES \x00\x01").unwrap();
+    std::fs::write(&backup, b"BACKUP BYTES \x02").unwrap();
+    let n = services::clear_data_dir(&data).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(std::fs::read(&book).unwrap(), b"BOOK BYTES \x00\x01");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"BACKUP BYTES \x02");
+    let e = services::clear_data_dir(&backups).unwrap_err();
+    assert!(e.contains("does not look like"), "{e}");
+    assert!(backup.exists());
+    assert_eq!(
+        services::clear_data_dir(&root.path().join("missing")).unwrap(),
+        0
+    );
+}
+
+/// Test 89b (revision 16b): with cloudflared's event-log key present and no service,
+/// the step deletes it before installing; an install that reports only the
+/// event-logger error while the service now exists counts as installed; another
+/// error still fails; removing the service removes the key too.
+#[test]
+fn r16b_t89b_stale_event_log_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
+    *sm.event_log.borrow_mut() = true;
+    let plan = Plan {
+        data_dir: PathBuf::from("/data/capture-server"),
+        install_server: true,
+        tunnel_token: Some("TOKEN".into()),
+        ..Plan::default()
+    };
+    let r = apply(
+        &plan,
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    let log = sm.log.borrow().clone();
+    let del = log.iter().position(|l| l == "delete_event_log").unwrap();
+    let inst = log
+        .iter()
+        .position(|l| l == "install_cloudflared_service")
+        .unwrap();
+    assert!(del < inst, "{log:?}");
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a.contains("stale cloudflared event-log entry removed"))
+    );
+    // An event-logger-only error with the service present: installed, with a note.
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
+    *sm.install_error.borrow_mut() = Some(
+        "cloudflared.exe failed: Cannot install event logger: SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\Cloudflared registry key already exists".into(),
+    );
+    let r = apply(
+        &plan,
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(r.cloudflared_service);
+    assert!(r.actions.iter().any(|a| a.starts_with("note:")), "{r:?}");
+    // Any other error fails.
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
+    *sm.install_error.borrow_mut() = Some("cloudflared.exe failed: access denied".into());
+    let r = apply(
+        &plan,
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(!r.ok);
+    // Removing the service (Remove, Start over) removes the key with it.
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
+    *sm.service.borrow_mut() = Some((State::Running, "cloudflared.exe tunnel run".into()));
+    *sm.event_log.borrow_mut() = true;
+    *sm.keep_event_log.borrow_mut() = true;
+    let r = apply(
+        &Plan {
+            data_dir: PathBuf::from("/data/capture-server"),
+            remove_cloudflared: true,
+            ..Plan::default()
+        },
+        &sm,
+        &FakeSig(Err("unused".into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(!*sm.event_log.borrow());
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a == "cloudflared event-log entry removed")
+    );
+    assert!(services::event_logger_only(
+        "Cannot install event logger: SYSTEM\\...\\Cloudflared registry key already exists"
+    ));
+    assert_eq!(
+        services::CLOUDFLARED_EVENT_LOG_KEY,
+        r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared"
+    );
 }

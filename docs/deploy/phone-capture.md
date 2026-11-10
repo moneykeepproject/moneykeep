@@ -812,6 +812,23 @@ terminal as administrator and run `cloudflared service uninstall`, or
 `sudo cloudflared service uninstall`. A later setup can also replace the service of
 a deleted tunnel for you (Install > **Replace it**).
 
+After `sc.exe delete cloudflared`, Windows keeps cloudflared's event-log entry, and
+the next `cloudflared service install` fails with "Cannot install event logger … registry
+key already exists". Remove it too (administrator terminal):
+`reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared" /f`.
+MoneyKeep's setup, Replace it, Remove and Start over remove it for you.
+
+**Start over.** Settings > Phone capture > **Start over…** (also offered as "Stuck?
+Start over…" when a setup step fails) removes everything phone capture set up: in
+Cloudflare only what MoneyKeep's setup made (by id), on this computer the capture
+server service, the `cloudflared` service when MoneyKeep installed it or its tunnel
+no longer exists (one for a live tunnel or in another Cloudflare account is kept), the
+Wi-Fi firewall rule and the capture server's data folder, and in MoneyKeep the saved
+Cloudflare token, the Capture PIN and the setup. It shows the list first; type
+`START OVER` to go ahead. Collect waiting phone expenses first (the dialog offers
+**Collect now**). Books and backups are never touched. When Cloudflare can't be
+reached, the rest still runs and the list says what to delete in the dashboard.
+
 ## What to back up
 
 Nothing essential: the inbox is temporary, and everything collected is in your book

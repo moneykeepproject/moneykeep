@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
     CaptureHost, HostReport, InstallOutcome, InstallRequest, LocalAddress, PERMISSION_DECLINED,
-    UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
+    StartOverRequest, UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
@@ -261,6 +261,37 @@ impl SystemHost {
             (None, Ok(())) => Err("the installation gave no report".into()),
         }
     }
+}
+
+/// Empty the capture server's data folder as the user (nothing needed
+/// administrator rights): only a folder named `capture-server` or holding the
+/// server's `server.toml`.
+fn moneykeep_server_clear(dir: &Path) -> Result<usize, String> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("capture-server"));
+    if !named && !has_server(dir) {
+        return Err(format!(
+            "{} does not look like the capture server's data folder; it was not emptied",
+            dir.display()
+        ));
+    }
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 fn actions_of(report: &Value) -> Vec<String> {
@@ -562,6 +593,35 @@ impl CaptureHost for SystemHost {
             "remove_firewall_rule": req.firewall_rule,
         }))?;
         done.extend(actions_of(&report));
+        Ok(done)
+    }
+
+    /// Start over (mobile-capture.md revision 17): the services, the firewall rule
+    /// and the data folder in one `services apply` (one permission prompt on
+    /// Windows when anything needs administrator rights); then the emptied data
+    /// folder itself, best effort.
+    fn start_over(&self, req: &StartOverRequest) -> Result<Vec<String>, String> {
+        let dir = self.active_dir()?.to_path_buf();
+        let mut done = Vec::new();
+        if req.needs_permission() {
+            let report = self.apply(&json!({
+                "data_dir": dir,
+                "remove_server": req.server,
+                "remove_cloudflared": req.cloudflared,
+                "remove_cloudflared_tunnel": req.cloudflared_tunnel,
+                "remove_firewall_rule": req.firewall_rule,
+                "clear_data_dir": req.data_folder,
+            }))?;
+            done.extend(actions_of(&report));
+        } else if req.data_folder {
+            let n = moneykeep_server_clear(&dir)?;
+            done.push(format!(
+                "capture server data folder emptied ({n} items removed)"
+            ));
+        }
+        if req.data_folder && std::fs::remove_dir(&dir).is_ok() {
+            done.push("capture server data folder removed".to_owned());
+        }
         Ok(done)
     }
 

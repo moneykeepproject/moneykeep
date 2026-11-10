@@ -26,7 +26,7 @@ use crate::{CommandError, CommandResult, Ctx, Registry, is_module_enabled};
 
 pub(crate) const MODULE: &str = crate::expenses::MODULE;
 pub(crate) const SERVER_KEY: &str = "capture.server";
-const STATE_KEY: &str = "capture.state";
+pub(crate) const STATE_KEY: &str = "capture.state";
 const COLLECTED_KEY: &str = "capture.collected";
 /// Submission ids remembered as collected (a failed acknowledgement never makes a
 /// second collect create duplicates).
@@ -151,6 +151,10 @@ struct CaptureState {
     /// Why the last collect failed (cleared by the next one that works).
     #[serde(default)]
     last_collect_error: Option<String>,
+    /// Which way the last collect reached the server (revision 16c):
+    /// `this_computer`, `cloudflare` or `direct`.
+    #[serde(default)]
+    last_route: Option<String>,
 }
 
 pub(crate) fn conf(ctx: &Ctx<'_>) -> CommandResult<Option<ServerConf>> {
@@ -253,6 +257,25 @@ pub(crate) fn check_url(url: &str, trusted: bool) -> CommandResult<(String, Stri
     ))
 }
 
+/// Which way desktop requests reach the capture server (revision 16c).
+pub(crate) const ROUTE_THIS_COMPUTER: &str = "this_computer";
+pub(crate) const ROUTE_CLOUDFLARE: &str = "cloudflare";
+pub(crate) const ROUTE_DIRECT: &str = "direct";
+
+/// The status line's words for a route (revision 16c).
+pub fn route_text(route: &str) -> Option<&'static str> {
+    match route {
+        ROUTE_THIS_COMPUTER => Some("Collected through this computer"),
+        ROUTE_CLOUDFLARE => Some("Collected through Cloudflare"),
+        _ => None,
+    }
+}
+
+/// Cloudflare Access stopped a desktop request (revision 16c).
+pub const ACCESS_REFUSED: &str = "Cloudflare Access refused MoneyKeep's service token — set up phone capture again or check the service token in Cloudflare.";
+/// The capture server itself refused the desktop token (a JSON 401).
+pub const TOKEN_REFUSED: &str = "The capture server refused the desktop token. Check the address and token in Settings > Phone capture.";
+
 /// The server and desktop token, ready for requests.
 #[derive(Clone)]
 pub(crate) struct Endpoint {
@@ -260,13 +283,24 @@ pub(crate) struct Endpoint {
     authority: String,
     http: bool,
     token: String,
+    /// Cloudflare Access service-token headers (revision 16c), sent with every
+    /// desktop request through the public address.
+    access: Vec<(String, String)>,
+    pub(crate) route: &'static str,
+    /// Through Cloudflare, when this computer's loopback address can't be reached.
+    pub(crate) fallback: Option<Box<Endpoint>>,
 }
 
 impl std::fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Endpoint")
             .field("base", &self.base)
+            .field("route", &self.route)
             .field("token", &"(hidden)")
+            .field(
+                "access",
+                &self.access.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -280,6 +314,7 @@ impl Endpoint {
         max: usize,
     ) -> HttpRequest {
         let mut headers = vec![("Authorization".to_owned(), format!("Bearer {}", self.token))];
+        headers.extend(self.access.iter().cloned());
         if body.is_some() {
             headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
         }
@@ -310,12 +345,62 @@ pub(crate) fn endpoint(ctx: &Ctx<'_>, c: &Connector) -> CommandResult<Endpoint> 
         code: "not_set_up",
         message: "The desktop token is not stored on this computer; enter it again in Settings > Phone capture.".into(),
     })?;
-    Ok(Endpoint {
-        base,
-        authority,
+    // Revision 16c: Cloudflare Access lets a desktop request through the public
+    // address only with the setup's service token (Cloudflare Access "Service
+    // tokens": the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers,
+    // <https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/>).
+    let setup = crate::capture_setup::load(ctx)?;
+    let access: Vec<(String, String)> = setup
+        .service_token
+        .as_ref()
+        .and_then(|s| {
+            let secret = s
+                .secret_ref
+                .as_ref()
+                .and_then(|r| crate::capture_setup::get_secret(ctx, r).ok().flatten())?;
+            Some(vec![
+                ("CF-Access-Client-Id".to_owned(), s.client_id.clone()),
+                ("CF-Access-Client-Secret".to_owned(), secret),
+            ])
+        })
+        .unwrap_or_default();
+    let host = authority
+        .rsplit_once(':')
+        .filter(|(h, p)| !h.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(authority.as_str(), |(h, _)| h);
+    let (loopback, lan) = is_private_host(host);
+    let public = !loopback && !lan;
+    let through = Endpoint {
+        base: base.clone(),
+        authority: authority.clone(),
         http,
-        token,
-    })
+        token: token.clone(),
+        access: if public { access } else { Vec::new() },
+        route: if loopback {
+            ROUTE_THIS_COMPUTER
+        } else if public && setup.service_token.is_some() {
+            ROUTE_CLOUDFLARE
+        } else {
+            ROUTE_DIRECT
+        },
+        fallback: None,
+    };
+    // The server runs on this computer: loopback, whatever address is saved for
+    // display; Cloudflare only when loopback can't be reached.
+    let here = setup.installed_server || crate::capture_wifi::load(ctx)?.installed;
+    if here && public {
+        let port = crate::capture_setup::SERVER_PORT;
+        return Ok(Endpoint {
+            base: format!("http://127.0.0.1:{port}"),
+            authority: format!("127.0.0.1:{port}"),
+            http: true,
+            token,
+            access: Vec::new(),
+            route: ROUTE_THIS_COMPUTER,
+            fallback: Some(Box::new(through)),
+        });
+    }
+    Ok(through)
 }
 
 // ----- plain commands --------------------------------------------------------------------
@@ -354,6 +439,8 @@ fn settings(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
         "last_collect_at": st.last_collect_at,
         "last_count": st.last_count,
         "last_collect_error": st.last_collect_error,
+        "last_route": st.last_route,
+        "last_route_text": st.last_route.as_deref().and_then(route_text),
         "setup": crate::capture_setup::summary(ctx)?,
         "wifi": crate::capture_wifi::summary(ctx)?,
     }))
@@ -697,6 +784,14 @@ struct PublishArgs {
 fn answer(r: Option<&Result<HttpResponse, FetchError>>, ok: &[u16]) -> CommandResult<Vec<u8>> {
     match r {
         None => Err(rejected("The capture server did not answer.")),
+        // Access answers an unauthenticated request with a redirect to its sign-in
+        // page on `<team>.cloudflareaccess.com`, which the fetcher refuses.
+        Some(Err(FetchError::Refused(m))) if m.contains("cloudflareaccess.com") => {
+            Err(CommandError::Coded {
+                code: "access_refused",
+                message: ACCESS_REFUSED.into(),
+            })
+        }
         Some(Err(e)) => Err(CommandError::Coded {
             code: "unreachable",
             message: format!("The capture server could not be reached: {e}"),
@@ -711,9 +806,15 @@ fn refusal(resp: &HttpResponse) -> CommandError {
         .ok()
         .map(|e| mk_core::text::clean(&e.error.message, 300).text);
     match resp.status {
+        // Revision 16c: the server's own refusal is JSON; Access answers with its
+        // page (HTML) or a redirect.
+        300..=399 | 401 | 403 if server_msg.is_none() => CommandError::Coded {
+            code: "access_refused",
+            message: ACCESS_REFUSED.into(),
+        },
         401 => CommandError::Coded {
             code: "bad_token",
-            message: "The capture server refused the desktop token (or asks for a Cloudflare Access sign-in). Check the address and token in Settings > Phone capture.".into(),
+            message: TOKEN_REFUSED.into(),
         },
         404 => CommandError::NotFound(server_msg.unwrap_or_else(|| "not found".into())),
         s => CommandError::Coded {
@@ -760,6 +861,44 @@ impl Registry {
 
     /// Remember why collecting failed (or that it works again); written only when it
     /// changes, so a server that stays down does not fill the history.
+    /// Which way the last collect reached the server (revision 16c).
+    fn note_route(
+        &self,
+        store: &mut mk_store::Store,
+        actor: &crate::Actor,
+        route: &str,
+    ) -> CommandResult<()> {
+        let current = self.capture_read(store, actor, |ctx| Ok(state(ctx)?.last_route))?;
+        if current.as_deref() == Some(route) {
+            return Ok(());
+        }
+        let spec = self
+            .spec("capture.collect")
+            .ok_or_else(|| CommandError::UnknownCommand("capture.collect".into()))?;
+        let route = route.to_owned();
+        self.execute(
+            store,
+            actor,
+            spec,
+            json!({"route": route}),
+            None,
+            &|ctx, _| {
+                let mut st = state(ctx)?;
+                st.last_route = Some(route.clone());
+                ctx.save_setting(
+                    MODULE,
+                    STATE_KEY,
+                    Some(
+                        &serde_json::to_value(&st)
+                            .map_err(|e| CommandError::Integrity(e.to_string()))?,
+                    ),
+                )?;
+                Ok(Value::Null)
+            },
+        )?;
+        Ok(())
+    }
+
     fn note_collect_error(
         &self,
         store: &mut mk_store::Store,
@@ -951,6 +1090,17 @@ impl Registry {
                 Ok(NetStep::Done(json!({"published": true, "hash": hash})))
             }
             Op::Inbox { ep } => {
+                // Revision 16c: loopback can't be reached: through Cloudflare.
+                if matches!(first, Some(Err(FetchError::Network(_))))
+                    && let Some(next) = ep.fallback.clone()
+                {
+                    let req = next.req(HttpMethod::Get, "/inbox", None, MAX_JSON_ANSWER);
+                    return Ok(NetStep::Fetch(NetJob::many(
+                        NetOp::Capture(Op::Inbox { ep: *next }),
+                        vec![req],
+                        c.fetcher.clone(),
+                    )));
+                }
                 let body = match answer(first, &[200]) {
                     Ok(b) => b,
                     Err(e) => {
@@ -959,6 +1109,7 @@ impl Registry {
                     }
                 };
                 self.note_collect_error(store, actor, None)?;
+                self.note_route(store, actor, ep.route)?;
                 let inbox: Inbox = parse(&body)?;
                 let (done, book_id) = self.capture_read(store, actor, |ctx| {
                     Ok((collected_ids(ctx)?, ctx.tx.info()?.id))
@@ -1040,6 +1191,10 @@ impl Registry {
                         apply_collect(ctx, &ready, &trips, &bytes, today)
                     })?
                 };
+                if let Some(o) = result.as_object_mut() {
+                    o.insert("route".into(), json!(ep.route));
+                    o.insert("route_text".into(), json!(route_text(ep.route)));
+                }
                 let lists = self.capture_read(store, actor, lists_doc)?;
                 let mut acks: Vec<String> = result
                     .get("collected")
@@ -1241,6 +1396,7 @@ fn apply_collect(
         last_collect_at: Some(mk_store::now_rfc3339()?),
         last_count: collected.len() + trip_n,
         last_collect_error: None,
+        last_route: state(ctx)?.last_route,
     };
     ctx.save_setting(
         MODULE,

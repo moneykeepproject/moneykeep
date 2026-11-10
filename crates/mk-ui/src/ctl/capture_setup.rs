@@ -65,9 +65,10 @@ pub(crate) struct SetupDialog {
     details_open: bool,
     /// The QR code picture for (text).
     qr: Option<(String, Option<Rc<Picture>>)>,
-    /// Revision 16: a cloudflared service here runs a deleted tunnel: Replace it
-    /// (true, the default) or Leave it.
-    replace: bool,
+    /// Revision 16: a cloudflared service here runs a deleted tunnel (Replace it
+    /// preselected) or a tunnel in another account (revision 16a: Leave it
+    /// preselected): the owner's choice, once made.
+    replace: Option<bool>,
 }
 
 impl SetupDialog {
@@ -103,7 +104,7 @@ impl Default for SetupDialog {
             finished: None,
             details_open: false,
             qr: None,
-            replace: true,
+            replace: None,
         }
     }
 }
@@ -265,8 +266,8 @@ fn plan_args(d: &SetupDialog) -> Value {
             set(&mut a, "lan_address", json!(d.lan.trim()));
         }
     }
-    if !d.replace {
-        set(&mut a, "replace_service", json!(false));
+    if let Some(r) = d.replace {
+        set(&mut a, "replace_service", json!(r));
     }
     a
 }
@@ -392,9 +393,10 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn error_line(app: &App, ui: &mut Ui) {
-    if let Some(e) = &app.capture.setup.error {
-        ui.error_text(e.clone());
+fn error_line(app: &mut App, ui: &mut Ui) {
+    if let Some(e) = app.capture.setup.error.clone() {
+        ui.error_text(e);
+        super::capture_start_over::stuck(app, ui);
     }
 }
 
@@ -605,17 +607,29 @@ fn install(app: &mut App, ui: &mut Ui) {
     for a in plan.list("actions") {
         ui.label(format!("• {}", a.as_str().unwrap_or("")));
     }
-    // Revision 16: a cloudflared service here runs a tunnel that is gone.
+    // Revision 16: a cloudflared service here runs a tunnel that is gone (Replace
+    // it preselected); revision 16a: one of another account (Leave it preselected,
+    // Replace it with the warning).
     let service = plan.at("service");
-    if service.str("state") == "deleted" {
+    let state = service.str("state");
+    if state == "deleted" || state == "other_account" {
         ui.label(service.str("message"));
-        let before = app.capture.setup.replace;
+        let before = service
+            .at("replace")
+            .as_bool()
+            .unwrap_or(state == "deleted");
+        let mut choice = before;
         let planning = busy(app, Kind::Plan) || busy(app, Kind::Apply);
         ui.enabled(!planning);
-        ui.radio(&mut app.capture.setup.replace, true, "Replace it");
+        ui.radio(&mut choice, true, "Replace it");
+        let warning = service.str("warning");
+        if !warning.is_empty() {
+            ui.secondary(warning);
+        }
         ui.enabled(!planning);
-        ui.radio(&mut app.capture.setup.replace, false, "Leave it");
-        if app.capture.setup.replace != before {
+        ui.radio(&mut choice, false, "Leave it");
+        if choice != before {
+            app.capture.setup.replace = Some(choice);
             app.capture.setup.error = None;
             let args = plan_args(&app.capture.setup);
             start(app, "capture.setup_plan", args, Kind::Plan);

@@ -89,6 +89,10 @@ pub enum AppEvent {
     Watch(bool),
     /// The recent-books list or display settings changed; persist the config.
     ConfigChanged,
+    /// Reset MoneyKeep settings (app-desktop.md revision 41) was confirmed: save the
+    /// current settings file as `copy_name` next to it, then call
+    /// [`crate::ctl::App::finish_settings_reset`] with where it went (or why not).
+    ResetSettings { copy_name: String },
     /// Show a save dialog suggesting `file_name` and write `content` to the chosen file.
     SaveFile { file_name: String, content: String },
     /// Like `SaveFile`, for the recovery key: the dialog suggests a folder other than

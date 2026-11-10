@@ -44,6 +44,7 @@ pub use import::auto_committable;
 mod budgets;
 mod capture;
 pub mod capture_setup;
+pub mod capture_start_over;
 pub mod capture_wifi;
 pub mod modules;
 mod profiles;
@@ -183,6 +184,8 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.setup_check_token",
     "capture.setup_remove",
     "capture.setup_repair",
+    "capture.start_over",
+    "capture.start_over_preview",
     "capture.start_server",
     "capture.update_server",
     "capture.wifi_apply",

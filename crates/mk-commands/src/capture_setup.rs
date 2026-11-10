@@ -46,7 +46,7 @@ use crate::{CommandError, CommandResult, Ctx, Registry};
 /// The only host the setup talks to.
 pub const CLOUDFLARE_HOST: &str = "api.cloudflare.com";
 const CF_BASE: &str = "https://api.cloudflare.com/client/v4";
-const SETUP_KEY: &str = "capture.setup";
+pub(crate) const SETUP_KEY: &str = "capture.setup";
 /// The capture server's port.
 pub const SERVER_PORT: u16 = 8787;
 pub const TUNNEL_NAME: &str = "moneykeep-capture";
@@ -88,6 +88,14 @@ pub mod text {
     pub const REPLACE_STEP: &str = "Replace the cloudflared service of a deleted tunnel";
     /// Why Install is unavailable after Leave it.
     pub const LEAVE_REASON: &str = "Install is unavailable while the cloudflared service of the deleted tunnel stays on this computer: choose \"Replace it\", or remove that service yourself (see the help: Remove phone capture) and plan again.";
+    /// Revision 16a: the `cloudflared` service here runs a tunnel of another
+    /// Cloudflare account (maybe live, serving something else): left alone unless
+    /// the owner chooses to replace it.
+    pub const OTHER_ACCOUNT_MESSAGE: &str = "A cloudflared service on this computer runs a tunnel in another Cloudflare account. MoneyKeep leaves it alone unless you choose to replace it.";
+    /// The warning beside Replace it for that service.
+    pub const OTHER_ACCOUNT_WARNING: &str = "Anything that tunnel serves will stop working.";
+    /// Why Install is unavailable while that service is left alone.
+    pub const OTHER_ACCOUNT_LEAVE_REASON: &str = "Install is unavailable while the cloudflared service for a tunnel in another Cloudflare account stays on this computer: choose \"Replace it\" (anything that tunnel serves will stop working), or set up phone capture in that account instead.";
     /// A service whose tunnel exists (or could not be looked up): as before.
     pub const OTHER_TUNNEL: &str = "A cloudflared service for another tunnel already runs on this computer; it was not replaced. Choose \"Add to my existing tunnel\".";
     /// Revision 16: Remove phone capture did not finish.
@@ -273,6 +281,39 @@ pub struct UninstallRequest {
     pub cloudflared: bool,
 }
 
+/// Start over's part on this computer (mobile-capture.md revision 17), in one
+/// elevated step: what to remove. Nothing else is touched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartOverRequest {
+    /// The capture server's service.
+    #[serde(default)]
+    pub server: bool,
+    /// The `cloudflared` service (MoneyKeep installed it, or its tunnel is gone).
+    #[serde(default)]
+    pub cloudflared: bool,
+    /// Remove that service only while it runs this tunnel (the one the preview
+    /// showed); `None` when its command line does not show a tunnel.
+    #[serde(default)]
+    pub cloudflared_tunnel: Option<String>,
+    /// Wi-Fi capture's firewall rule, by name.
+    #[serde(default)]
+    pub firewall_rule: Option<String>,
+    /// The capture server's data folder (certificates, paired phones, the inbox).
+    #[serde(default)]
+    pub data_folder: bool,
+}
+
+impl StartOverRequest {
+    /// Anything that needs administrator rights (the services, the firewall rule).
+    pub fn needs_permission(&self) -> bool {
+        self.server || self.cloudflared || self.firewall_rule.is_some()
+    }
+    /// Nothing to do on this computer.
+    pub fn is_empty(&self) -> bool {
+        !self.needs_permission() && !self.data_folder
+    }
+}
+
 // ----- Wi-Fi capture on this computer (mobile-capture.md revision 10) ----------------------
 
 /// One of this computer's IPv4 addresses with its network adapter.
@@ -414,6 +455,13 @@ pub trait CaptureHost: Send + Sync {
         let _ = name;
         Err(NO_WIFI_HOST.into())
     }
+    /// Start over (revision 17): remove what `req` names in one step (one
+    /// permission prompt on Windows; [`PERMISSION_DECLINED`] when it was declined).
+    /// Returns what was done, in words.
+    fn start_over(&self, req: &StartOverRequest) -> Result<Vec<String>, String> {
+        let _ = req;
+        Err("This MoneyKeep cannot remove services from this computer.".into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -430,6 +478,8 @@ pub(crate) enum HostOp {
     WifiRemove(WifiRemove),
     /// Revision 12: what a local name leads to on this computer.
     WifiResolve(String),
+    /// Revision 17: Start over's part on this computer.
+    StartOver(StartOverRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -477,6 +527,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
         HostOp::WifiResolve(n) => h
             .resolve_name(n)
             .map_or_else(HostOut::Failed, HostOut::Resolved),
+        HostOp::StartOver(r) => h
+            .start_over(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
 
@@ -566,7 +619,7 @@ pub(crate) struct SetupState {
 }
 
 impl SetupState {
-    fn account_id(&self) -> &str {
+    pub(crate) fn account_id(&self) -> &str {
         self.account.as_ref().map_or("", |a| a.id.as_str())
     }
     fn zone_id(&self) -> &str {
@@ -672,7 +725,7 @@ fn resources(st: &SetupState) -> Vec<String> {
 
 /// What a removal step removes, in words (`cloudflared`: which service, for the
 /// services on this computer; `None` names both).
-fn undo_what(st: &SetupState, step: RStep, cloudflared: Option<bool>) -> String {
+pub(crate) fn undo_what(st: &SetupState, step: RStep, cloudflared: Option<bool>) -> String {
     let tunnel = st.tunnel.as_ref().map_or("", |t| t.name.as_str());
     match step {
         RStep::Uninstall => match cloudflared {
@@ -693,7 +746,7 @@ fn undo_what(st: &SetupState, step: RStep, cloudflared: Option<bool>) -> String 
 }
 
 /// Where to remove what a removal step removes by hand (revision 16).
-fn undo_where(step: RStep) -> &'static str {
+pub(crate) fn undo_where(step: RStep) -> &'static str {
     match step {
         RStep::Uninstall => {
             "This computer: see the help, Remove phone capture (cloudflared service uninstall in an administrator terminal)"
@@ -755,6 +808,8 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.setup_repair"
             | "capture.update_server"
             | "capture.check_access"
+            | "capture.start_over_preview"
+            | "capture.start_over"
     )
 }
 
@@ -832,6 +887,20 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         MODULE,
+        "capture.start_over_preview",
+        "Start over (preview): what removing everything phone capture set up would remove in Cloudflare, on this computer and in MoneyKeep, and what is kept; changes nothing (not offered over MCP)",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.start_over",
+        "Start over: remove everything phone capture set up, in Cloudflare, on this computer and in MoneyKeep; books and backups are never touched (asks Windows for permission once; not offered over MCP)",
+        true,
+        network_only::<crate::capture_start_over::StartOverArgs>,
+    );
+    r.add_in(
+        MODULE,
         "capture.forget_cloudflare_token",
         "Erase MoneyKeep's stored copy of the Cloudflare API token (not offered over MCP)",
         true,
@@ -875,7 +944,8 @@ pub(crate) struct PlanArgs {
     lan_address: Option<String>,
     /// A `cloudflared` service here runs a tunnel that no longer exists: replace it
     /// with the new tunnel's (true, the default: "Replace it") or leave it (false:
-    /// Install is unavailable).
+    /// Install is unavailable). For a tunnel in another Cloudflare account the
+    /// default is false (revision 16a: "Leave it").
     #[serde(default)]
     replace_service: Option<bool>,
 }
@@ -912,7 +982,7 @@ fn invalid(m: impl Into<String>) -> CommandError {
     CommandError::InvalidArgs(m.into())
 }
 
-fn coded(code: &'static str, m: impl Into<String>) -> CommandError {
+pub(crate) fn coded(code: &'static str, m: impl Into<String>) -> CommandError {
     CommandError::Coded {
         code,
         message: m.into(),
@@ -956,7 +1026,7 @@ fn put_secret(ctx: &Ctx<'_>, id: &str, value: &str) -> CommandResult<SecretRef> 
     })
 }
 
-fn delete_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<()> {
+pub(crate) fn delete_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<()> {
     if r.store == "book" {
         ctx.tx.delete_secret(&r.id)?;
     } else if let Some(c) = ctx.connector {
@@ -965,7 +1035,7 @@ fn delete_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<()> {
     Ok(())
 }
 
-fn get_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<Option<String>> {
+pub(crate) fn get_secret(ctx: &Ctx<'_>, r: &SecretRef) -> CommandResult<Option<String>> {
     match ctx.connector {
         Some(c) => crate::connect::get_secret(ctx, c, r),
         None if r.store == "book" => Ok(ctx.tx.get_secret(&r.id)?),
@@ -1047,12 +1117,12 @@ fn check_lan(a: &str) -> CommandResult<String> {
 /// A Cloudflare API request and its path template for the Details list.
 #[derive(Debug, Clone)]
 pub(crate) struct CfCall {
-    req: HttpRequest,
+    pub(crate) req: HttpRequest,
     method: &'static str,
     template: String,
 }
 
-fn cf(
+pub(crate) fn cf(
     token: &str,
     method: HttpMethod,
     template: &str,
@@ -1103,7 +1173,7 @@ pub(crate) struct CfAnswer {
     pub message: String,
 }
 
-fn cf_answer(r: Option<&Result<HttpResponse, FetchError>>) -> CfAnswer {
+pub(crate) fn cf_answer(r: Option<&Result<HttpResponse, FetchError>>) -> CfAnswer {
     match r {
         None => CfAnswer {
             ok: false,
@@ -1167,11 +1237,11 @@ impl CfAnswer {
     }
 }
 
-fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
-fn list_of(v: &Value) -> Vec<Value> {
+pub(crate) fn list_of(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
 
@@ -1180,7 +1250,7 @@ fn list_of(v: &Value) -> Vec<Value> {
 /// Answers kept in memory between the steps of one run (never written).
 #[derive(Clone, Default)]
 pub(crate) struct Mem {
-    token: String,
+    pub(crate) token: String,
     tunnel_token: Option<String>,
     /// The existing tunnel's configuration (`config` object).
     config: Option<Value>,
@@ -1189,8 +1259,11 @@ pub(crate) struct Mem {
     host: HostReport,
     /// Removal (revision 16): the steps that failed in this run (skipped when the
     /// next step is chosen), with their reasons.
-    skip: Vec<RStep>,
-    failed: Vec<UndoFailure>,
+    pub(crate) skip: Vec<RStep>,
+    pub(crate) failed: Vec<UndoFailure>,
+    /// Start over (revision 17): the run's plan, while its Cloudflare part runs
+    /// through the removal steps; the computer and MoneyKeep parts follow.
+    pub(crate) start_over: Option<Box<crate::capture_start_over::Run>>,
 }
 
 /// A removal step that failed, in words.
@@ -1293,6 +1366,21 @@ pub(crate) enum Op {
     Status {
         st: Box<StatusPlan>,
     },
+    /// Start over (revision 17): this computer inspected.
+    StartOverHost {
+        mem: Mem,
+        preview: bool,
+    },
+    /// Start over: the reads answered (Cloudflare, the capture server).
+    StartOverRead {
+        mem: Mem,
+        preview: bool,
+        reads: crate::capture_start_over::Reads,
+    },
+    /// Start over: the part on this computer done (or not).
+    StartOverComputer {
+        mem: Mem,
+    },
     StatusHost {
         partial: Value,
     },
@@ -1360,7 +1448,7 @@ pub(crate) fn job(
     )))
 }
 
-fn host_report(out: Option<HostOut>) -> HostReport {
+pub(crate) fn host_report(out: Option<HostOut>) -> HostReport {
     match out {
         Some(HostOut::Report(r)) => r,
         Some(HostOut::Failed(e)) => HostReport {
@@ -1394,13 +1482,13 @@ struct Plan {
 }
 
 impl Registry {
-    fn setup_spec(&self, name: &str) -> CommandResult<&crate::CommandSpec> {
+    pub(crate) fn setup_spec(&self, name: &str) -> CommandResult<&crate::CommandSpec> {
         self.spec(name)
             .ok_or_else(|| CommandError::UnknownCommand(name.to_owned()))
     }
 
     /// A short read transaction (module `expenses` on).
-    fn setup_read<T>(
+    pub(crate) fn setup_read<T>(
         &self,
         store: &mut mk_store::Store,
         actor: &crate::Actor,
@@ -1542,6 +1630,9 @@ impl Registry {
                     },
                     &st,
                 )
+            }
+            "capture.start_over_preview" | "capture.start_over" => {
+                self.start_over_start(store, actor, c, name, args)
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
             "capture.update_server" => {
@@ -2659,6 +2750,22 @@ impl Registry {
                     "The capture server could not be started.",
                 )),
             },
+            Op::StartOverHost { mem, preview } => {
+                self.start_over_reads(store, actor, c, mem, preview, host_report(host_out))
+            }
+            Op::StartOverRead {
+                mem,
+                preview,
+                reads,
+            } => self.start_over_assessed(store, actor, c, mem, preview, reads, &responses),
+            Op::StartOverComputer { mem } => {
+                let outcome = match host_out {
+                    Some(HostOut::Removed(done)) => Ok(done),
+                    Some(HostOut::Failed(e)) => Err(e),
+                    _ => Err("the part on this computer did not finish".to_owned()),
+                };
+                self.start_over_finish(store, actor, mem, outcome)
+            }
         }
     }
 
@@ -2980,7 +3087,7 @@ impl Registry {
     }
 
     /// The next removal step, or the end (the setup record is cleared).
-    fn remove_next(
+    pub(crate) fn remove_next(
         &self,
         store: &mut mk_store::Store,
         actor: &crate::Actor,
@@ -3116,6 +3223,11 @@ impl Registry {
                     mem,
                 );
             }
+        }
+        // Revision 17: Start over goes on with this computer and MoneyKeep whatever
+        // was left in Cloudflare (the result lists it with where to finish by hand).
+        if mem.start_over.is_some() {
+            return self.start_over_computer(store, actor, c, mem);
         }
         // Revision 16: something is left; the setup is kept so Retry undo can
         // finish it, and the list says what is left and where to remove it by hand.
@@ -3539,16 +3651,20 @@ fn service_tunnel(st: &SetupState, a: &PlanArgs, host: &HostReport) -> Option<St
 /// What became of the tunnel a `cloudflared` service here runs (revision 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ServiceTunnel {
-    /// Deleted, missing from the account, or in another account: its id.
+    /// Deleted or missing from the account (a 404 or `deleted_at`): its id.
     Gone(String),
+    /// Revision 16a: the service's token belongs to another Cloudflare account; the
+    /// tunnel may be live there (its id). Not treated as deleted.
+    OtherAccount(String),
     /// Still in the account: its name.
     Exists(String),
     /// The service's tunnel is not known, or the lookup failed.
     Unknown,
 }
 
-/// Judge the lookup of the service's tunnel: a 404 or a `deleted_at` time means
-/// gone; a token from another account is gone from this one.
+/// Judge the lookup of the service's tunnel: a 404 or a `deleted_at` time in this
+/// account means gone; a token from another account is that account's tunnel
+/// (revision 16a: not "deleted").
 pub(crate) fn service_tunnel_state(
     account: &str,
     host: &HostReport,
@@ -3562,7 +3678,7 @@ pub(crate) fn service_tunnel_state(
         .as_deref()
         .is_some_and(|a| !a.is_empty() && !account.is_empty() && a != account)
     {
-        return ServiceTunnel::Gone(id);
+        return ServiceTunnel::OtherAccount(id);
     }
     let a = cf_answer(answer);
     if a.ok {
@@ -3706,6 +3822,19 @@ fn plan_of(
                             replace = Some(id);
                         } else {
                             problems.push(text::LEAVE_REASON.into());
+                        }
+                    }
+                    // Revision 16a: another account's tunnel is left alone unless
+                    // the owner chooses Replace it (with the warning).
+                    ServiceTunnel::OtherAccount(id) => {
+                        let yes = a.replace_service.unwrap_or(false);
+                        service = json!({"state": "other_account", "tunnel": id,
+                                         "message": text::OTHER_ACCOUNT_MESSAGE,
+                                         "warning": text::OTHER_ACCOUNT_WARNING, "replace": yes});
+                        if yes {
+                            replace = Some(id);
+                        } else {
+                            problems.push(text::OTHER_ACCOUNT_LEAVE_REASON.into());
                         }
                     }
                     ServiceTunnel::Exists(name) if !name.is_empty() => problems.push(format!(
@@ -3930,6 +4059,15 @@ pub mod testing {
         pub devices: Vec<Value>,
         pub pins: Vec<String>,
         pub wifi: Option<Value>,
+        /// Revision 17: Cloudflare can't be reached (the capture server still can).
+        pub cloudflare_down: bool,
+        /// Waiting phone submissions (`desktop/inbox` items; acknowledging one
+        /// removes it, and `desktop/status` counts them).
+        pub inbox: Vec<Value>,
+        /// Revision 16c: this computer's loopback address can't be reached; the
+        /// server refuses the desktop token (a JSON 401).
+        pub loopback_down: bool,
+        pub refuse_desktop_token: bool,
     }
 
     /// A Cloudflare API and capture server answering through [`Fetcher`].
@@ -3973,6 +4111,10 @@ pub mod testing {
                     devices: Vec::new(),
                     pins: Vec::new(),
                     wifi: None,
+                    cloudflare_down: false,
+                    inbox: Vec::new(),
+                    loopback_down: false,
+                    refuse_desktop_token: false,
                 })),
             }
         }
@@ -4081,6 +4223,9 @@ pub mod testing {
             };
             if authority != CLOUDFLARE_HOST {
                 return capture_server(s, method, &authority, &path, &header, body.as_ref());
+            }
+            if s.cloudflare_down {
+                return Err(FetchError::Network("connection timed out".into()));
             }
             if header("Authorization").as_deref() != Some(&format!("Bearer {}", s.token)) {
                 return fail(401, 10000, "Authentication error");
@@ -4285,6 +4430,31 @@ pub mod testing {
         body: Option<&Value>,
     ) -> Result<HttpResponse, FetchError> {
         let local = authority.starts_with("127.0.0.1") || authority.starts_with("192.168.");
+        if s.loopback_down && authority.starts_with("127.0.0.1") {
+            return Err(FetchError::Network("connection refused".into()));
+        }
+        if path.starts_with("/api/v1/desktop/") {
+            // Revision 16c: Cloudflare Access in front of the public address lets
+            // only the service token through; others are sent to its sign-in page
+            // (a redirect the fetcher refuses, as the real one does).
+            let access_ok = s.service_tokens.values().any(|t| {
+                header("CF-Access-Client-Id").as_deref() == Some(str_of(t, "client_id"))
+                    && header("CF-Access-Client-Secret").as_deref()
+                        == Some(str_of(t, "client_secret"))
+            });
+            if !local && !access_ok {
+                return Err(FetchError::Refused(format!(
+                    "a request to {} was refused: only {authority} is allowed",
+                    s.team_domain
+                )));
+            }
+            if s.refuse_desktop_token {
+                return plain(
+                    401,
+                    json!({"error": {"code": "unauthorized", "message": "The desktop token is not valid."}}),
+                );
+            }
+        }
         let mut health = json!({"ok": true, "version": s.server_version});
         if let (Some(cv), Some(o)) = (&s.server_capture_version, health.as_object_mut()) {
             o.insert("capture_version".into(), json!(cv));
@@ -4313,7 +4483,7 @@ pub mod testing {
             }
             ("GET", api::DESKTOP_STATUS_PATH) if s.local_health => plain(
                 200,
-                json!({"waiting": s.waiting, "last_activity": 1_790_000_000, "version": s.server_version,
+                json!({"waiting": s.waiting + s.inbox.len(), "last_activity": 1_790_000_000, "version": s.server_version,
                        "access_problem": s.access_problem, "wifi": s.wifi}),
             ),
             ("PUT", "/api/v1/desktop/pin") if s.local_health => {
@@ -4349,7 +4519,17 @@ pub mod testing {
                     )
                 }
             }
-            ("GET", "/api/v1/desktop/inbox") if s.local_health => plain(200, json!({"items": []})),
+            ("GET", "/api/v1/desktop/inbox") if s.local_health => {
+                plain(200, json!({"items": s.inbox}))
+            }
+            ("POST", p) if s.local_health && p.starts_with("/api/v1/desktop/inbox/") => {
+                let id = p
+                    .trim_start_matches("/api/v1/desktop/inbox/")
+                    .trim_end_matches("/ack")
+                    .to_owned();
+                s.inbox.retain(|i| str_of(i, "id") != id);
+                plain(200, json!({"acknowledged": true}))
+            }
             ("PUT", "/api/v1/desktop/lists") if s.local_health => plain(200, json!({})),
             _ if !s.local_health => Err(FetchError::Network("connection refused".into())),
             _ => plain(
@@ -4386,6 +4566,11 @@ pub mod testing {
         pub names: Vec<(String, Vec<String>)>,
         /// The names looked up.
         pub lookups: Vec<String>,
+        /// Revision 17: Start over's computer part, as asked; the permission prompt
+        /// declined; the capture server's data folder is there.
+        pub start_overs: Vec<StartOverRequest>,
+        pub decline_start_over: bool,
+        pub data_folder: bool,
     }
 
     /// A computer with services, for tests.
@@ -4597,6 +4782,39 @@ pub mod testing {
                 ]
             })
             .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn start_over(&self, req: &StartOverRequest) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.start_overs.push(req.clone());
+                if s.decline_start_over {
+                    return Err(PERMISSION_DECLINED.to_owned());
+                }
+                let mut done = Vec::new();
+                if req.cloudflared && s.report.cloudflared_service.is_some() {
+                    let runs = s.report.cloudflared_tunnel.clone();
+                    if req.cloudflared_tunnel.is_none() || req.cloudflared_tunnel == runs {
+                        s.report.cloudflared_service = None;
+                        s.report.cloudflared_tunnel = None;
+                        s.report.cloudflared_account = None;
+                        done.push("cloudflared service removed".to_owned());
+                    }
+                }
+                if let Some(name) = &req.firewall_rule {
+                    s.firewall_rules.retain(|r| r.name != *name);
+                    done.push(format!("firewall rule \"{name}\" removed"));
+                }
+                if req.server {
+                    s.report.server = ServiceState::NotInstalled;
+                    done.push("capture server service removed".to_owned());
+                }
+                if req.data_folder {
+                    s.data_folder = false;
+                    s.wifi_certs = false;
+                    done.push("capture server data folder removed".to_owned());
+                }
+                Ok(done)
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
         }
         fn resolve_name(&self, name: &str) -> Result<Vec<String>, String> {
             self.with(|s| {

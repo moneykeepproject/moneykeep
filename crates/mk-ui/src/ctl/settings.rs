@@ -45,6 +45,12 @@ pub(crate) struct SettingsState {
     pub drafts_gen: u64,
     pub field_errors: Vec<(String, String)>,
     pub profile: ProfileState,
+    /// Reset MoneyKeep settings (revision 41): the typed confirmation while the
+    /// dialog is open.
+    pub reset: Option<String>,
+    /// The folder of the settings file (the app shell tells it), shown in that
+    /// dialog.
+    pub folder: Option<String>,
 }
 
 /// Settings → Book state.
@@ -183,7 +189,6 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 && (*s != "Mileage" || mileage)
                 && (*s != "Subscriptions" || subscriptions)
                 && (*s != "Projects" || projects)
-                && (*s != "Advanced" || expenses)
         })
         .collect();
     let current = if sections.contains(&app.config.settings_section.as_str()) {
@@ -221,7 +226,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "Mileage" => super::mileage::settings_section(app, ui),
         "Subscriptions" => super::subscriptions::settings_section(app, ui),
         "Projects" => super::projects::settings_section(app, ui),
-        "Advanced" => super::capture::advanced_section(app, ui),
+        "Advanced" => {
+            if expenses {
+                super::capture::advanced_section(app, ui);
+            }
+            reset_card(app, ui);
+        }
         _ => display(app, ui),
     });
 }
@@ -1221,4 +1231,92 @@ fn icon_fields(app: &mut App, ui: &mut Ui, info: &Value, tile: &crate::base::rec
         ui.error_text(e);
     }
     let _ = View::Settings;
+}
+
+// ----- Advanced: Reset MoneyKeep settings (revision 41) ---------------------------------------
+
+/// What Reset MoneyKeep settings clears.
+pub(crate) const RESET_CLEARS: [&str; 6] = [
+    "The recent books list and its card pictures (the books stay where they are; open them again with Open a book…)",
+    "Window size and layout, and the panels you resized",
+    "Theme, text size, fonts and the other display settings; date format and the other operation settings",
+    "The start screen's sort order and the Picture editor's tips panel",
+    "Backup settings: the folder, the second place and how many to keep (backup files are kept; the default folder applies again)",
+    "Locking a book after inactivity",
+];
+
+/// What it does not touch.
+pub(crate) const RESET_KEEPS: [&str; 3] = [
+    "Your books and everything stored inside them (book settings, pictures, history)",
+    "Your backup files",
+    "Phone capture (it has its own Start over in Settings > Phone capture)",
+];
+
+pub(crate) const RESET_LABEL: &str = "Reset MoneyKeep settings…";
+pub(crate) const RESET_WORD: &str = "RESET";
+
+/// The name of the saved copy: `settings-before-reset-<date>.json`.
+pub(crate) fn reset_copy_name(today: &str) -> String {
+    format!("settings-before-reset-{today}.json")
+}
+
+fn reset_card(app: &mut App, ui: &mut Ui) {
+    ui.card("Reset MoneyKeep settings", |ui| {
+        ui.secondary(
+            "Puts MoneyKeep's own settings on this computer back to how they were on first run. Your books and backups are not touched.",
+        );
+        ui.row(|ui| {
+            if ui.button(RESET_LABEL).clicked() {
+                app.settings.reset = Some(String::new());
+            }
+        });
+    });
+}
+
+/// The preview and confirmation (typed `RESET`).
+pub(crate) fn reset_dialog(app: &mut App, ui: &mut Ui) {
+    if app.settings.reset.is_none() {
+        return;
+    }
+    let name = reset_copy_name(&app.today());
+    let place = match &app.settings.folder {
+        Some(f) => format!(
+            "Your current settings are saved first as {name} in {f}, so they can be restored by hand."
+        ),
+        None => format!(
+            "Your current settings are saved first as {name} next to the settings file, so they can be restored by hand."
+        ),
+    };
+    let mut go = false;
+    let mut cancel = ui.dialog_closed("reset-settings") || ui.key("escape");
+    ui.dialog("reset-settings", "Reset MoneyKeep settings", 640, |ui| {
+        ui.bold();
+        ui.label("Cleared on this computer:");
+        for c in RESET_CLEARS {
+            ui.label(format!("• {c}"));
+        }
+        ui.bold();
+        ui.label("Not touched:");
+        for k in RESET_KEEPS {
+            ui.label(format!("• {k}"));
+        }
+        ui.label(place.clone());
+        ui.secondary("MoneyKeep then returns to the start screen as on first run.");
+        ui.label(format!("Type {RESET_WORD} to confirm:"));
+        ui.width(200);
+        let typed = app.settings.reset.get_or_insert_with(String::new);
+        ui.field("Type RESET to confirm", typed);
+        let ready = typed.trim().eq_ignore_ascii_case(RESET_WORD);
+        ui.actions(|ui| {
+            cancel |= ui.button("Cancel").clicked();
+            ui.enabled(ready);
+            go = ui.primary("Reset").clicked();
+        });
+    });
+    if go {
+        app.settings.reset = None;
+        app.emit(AppEvent::ResetSettings { copy_name: name });
+    } else if cancel {
+        app.settings.reset = None;
+    }
 }

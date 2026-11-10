@@ -389,6 +389,8 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
         }
         if let Some(e) = app.capture.wifi.error.clone() {
             ui.error_text(e);
+            // mobile-capture.md revision 17: a way out from a failed setup.
+            super::capture_start_over::stuck(app, ui);
         }
         ui.actions(|ui| {
             let step = app.capture.wifi.step;

@@ -130,6 +130,13 @@ pub trait ServiceManager {
     fn delete_cloudflared_service(&self) -> Result<(), String> {
         Err("the cloudflared service can only be removed with cloudflared here".into())
     }
+    /// Revision 16b: delete `cloudflared`'s Windows event-log source key
+    /// ([`CLOUDFLARED_EVENT_LOG_KEY`]), which `sc.exe delete` leaves behind and which
+    /// makes the next `cloudflared service install` fail. `Ok(true)` when it was
+    /// there and was deleted; other systems have none.
+    fn delete_cloudflared_event_log(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Add Wi-Fi capture's inbound firewall rule (mobile-capture.md revision 10):
     /// `Ok(true)` when added, `Ok(false)` when this system has no firewall MoneyKeep
     /// manages (the setup explains what to do instead).
@@ -302,6 +309,45 @@ fn install_dir_named(folder: &str, lower: &str) -> PathBuf {
     }
 }
 
+/// `cloudflared`'s Windows event-log source (mobile-capture.md revision 16b).
+pub const CLOUDFLARED_EVENT_LOG_KEY: &str =
+    r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared";
+
+/// `cloudflared service install` failed only because its event-log source already
+/// exists (revision 16b: "Cannot install event logger: … registry key already
+/// exists").
+pub fn event_logger_only(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("cannot install event logger") && e.contains("already exists")
+}
+
+/// Install the `cloudflared` service (revision 16b): a stale event-log source is
+/// removed first when no `cloudflared` service exists, and an install that reports
+/// only the event-logger error while the service now exists counts as installed.
+fn install_cloudflared(
+    sm: &dyn ServiceManager,
+    cf: &Path,
+    token: &str,
+    report: &mut Report,
+) -> Result<(), String> {
+    if sm.cloudflared_service().is_none() && sm.delete_cloudflared_event_log()? {
+        report
+            .actions
+            .push("stale cloudflared event-log entry removed".into());
+    }
+    match sm.install_cloudflared_service(cf, token) {
+        Ok(()) => Ok(()),
+        Err(e) if event_logger_only(&e) && sm.cloudflared_service().is_some() => {
+            report.actions.push(
+                "note: cloudflared could not register its event logger (the entry already exists); the service is installed"
+                    .into(),
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// What to do (written by the desktop, read once and deleted).
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
@@ -343,6 +389,14 @@ pub struct Plan {
     /// Only a service running exactly this tunnel is replaced.
     #[serde(default)]
     pub replace_cloudflared_tunnel: Option<String>,
+    /// Revision 17 (Start over): remove the `cloudflared` service (with
+    /// `remove_cloudflared`) only while it runs this tunnel.
+    #[serde(default)]
+    pub remove_cloudflared_tunnel: Option<String>,
+    /// Revision 17: empty the capture server's data folder (certificates, paired
+    /// phones, the inbox), after its service was removed.
+    #[serde(default)]
+    pub clear_data_dir: bool,
 }
 
 impl std::fmt::Debug for Plan {
@@ -673,11 +727,8 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if plan.update_server {
         update(plan, exe, env, report)?;
     }
-    if plan.remove_cloudflared
-        && let Some(cf) = sm.cloudflared_path()
-    {
-        sm.uninstall_cloudflared_service(&cf)?;
-        report.actions.push("cloudflared service removed".into());
+    if plan.remove_cloudflared {
+        remove_cloudflared(plan, sm, report)?;
     }
     if let Some(name) = &plan.remove_firewall_rule
         && sm.remove_firewall_rule(name)?
@@ -689,6 +740,12 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if plan.remove_server && sm.server_state() != State::NotInstalled {
         sm.uninstall_server()?;
         report.actions.push("capture server service removed".into());
+    }
+    if plan.clear_data_dir {
+        let n = clear_data_dir(&plan.data_dir)?;
+        report.actions.push(format!(
+            "capture server data folder emptied ({n} items removed)"
+        ));
     }
     if plan.install_server {
         // The service runs its own copy in the install folder, never the build
@@ -779,13 +836,91 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
                 .actions
                 .push("cloudflared service of a deleted tunnel removed".into());
         }
-        sm.install_cloudflared_service(&cf, token)?;
+        install_cloudflared(sm, &cf, token, report)?;
         report.cloudflared_service = true;
         report
             .actions
             .push("cloudflared installed as a service for the tunnel".into());
     }
     start_if(plan, sm, report)
+}
+
+/// Remove the `cloudflared` service: with `cloudflared service uninstall`, else
+/// stopped and deleted directly (revision 16); with `remove_cloudflared_tunnel`
+/// only while it runs that tunnel (Start over, revision 17).
+fn remove_cloudflared(
+    plan: &Plan,
+    sm: &dyn ServiceManager,
+    report: &mut Report,
+) -> Result<(), String> {
+    let Some((_, line)) = sm.cloudflared_service() else {
+        return Ok(());
+    };
+    if let Some(want) = &plan.remove_cloudflared_tunnel
+        && tunnel_of(&line).0.as_deref() != Some(want.to_ascii_lowercase().as_str())
+    {
+        report
+            .actions
+            .push("cloudflared service kept: it runs another tunnel".into());
+        return Ok(());
+    }
+    let first = match sm.cloudflared_path() {
+        Some(cf) => sm.uninstall_cloudflared_service(&cf),
+        None => Err("cloudflared was not found".to_owned()),
+    };
+    if let Err(first) = first {
+        sm.delete_cloudflared_service()
+            .map_err(|e| format!("The cloudflared service could not be removed: {first}; {e}"))?;
+    }
+    report.actions.push("cloudflared service removed".into());
+    // Revision 16b: its event-log source goes with it.
+    if sm.delete_cloudflared_event_log()? {
+        report
+            .actions
+            .push("cloudflared event-log entry removed".into());
+    }
+    Ok(())
+}
+
+/// The plan and report files of the running helper stay (the desktop deletes them).
+const HELPER_FILES: [&str; 2] = ["setup-plan.json", "setup-report.json"];
+
+/// Empty the capture server's data folder (Start over, revision 17). Only a folder
+/// that is the capture server's (named `capture-server`, or holding its
+/// `server.toml`) is emptied; a missing one counts as empty.
+pub fn clear_data_dir(dir: &Path) -> Result<usize, String> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("capture-server"));
+    if !named && !dir.join("server.toml").is_file() {
+        return Err(format!(
+            "{} does not look like the capture server's data folder; it was not emptied",
+            dir.display()
+        ));
+    }
+    let mut n = 0;
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if HELPER_FILES.iter().any(|h| name.to_str() == Some(*h)) {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let done = if kind.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        done.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 fn start_if(plan: &Plan, sm: &dyn ServiceManager, report: &mut Report) -> Result<(), String> {
@@ -1623,11 +1758,14 @@ pub mod windows {
         if out.status.success() {
             Ok(())
         } else {
-            Err(format!(
-                "{} failed: {}",
-                program.display(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
+            // cloudflared writes some errors to standard output (revision 16b).
+            let err = String::from_utf8_lossy(&out.stderr);
+            let text = if err.trim().is_empty() {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            } else {
+                err.into_owned()
+            };
+            Err(format!("{} failed: {}", program.display(), text.trim()))
         }
     }
 
@@ -1721,6 +1859,14 @@ pub mod windows {
             // A stopped service makes `stop` fail; `delete` decides.
             let _ = hidden(Path::new("sc.exe"), &["stop", CLOUDFLARED_SERVICE]);
             hidden(Path::new("sc.exe"), &["delete", CLOUDFLARED_SERVICE])
+        }
+        fn delete_cloudflared_event_log(&self) -> Result<bool, String> {
+            // `reg query` fails when the key is not there: nothing to delete.
+            let reg = Path::new("reg.exe");
+            if hidden(reg, &["query", CLOUDFLARED_EVENT_LOG_KEY]).is_err() {
+                return Ok(false);
+            }
+            hidden(reg, &["delete", CLOUDFLARED_EVENT_LOG_KEY, "/f"]).map(|()| true)
         }
         fn add_firewall_rule(&self, rule: &FirewallRule) -> Result<bool, String> {
             let script = firewall_script(rule)?;

@@ -348,6 +348,7 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
     super::definitions::dialogs(app, ui);
     super::connections::dialogs(app, ui);
     super::capture::dialogs(app, ui);
+    super::settings::reset_dialog(app, ui);
     super::ai::dialogs(app, ui);
     super::opening::dialogs(app, ui);
     super::inv_more::dialogs(app, ui);

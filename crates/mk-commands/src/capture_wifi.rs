@@ -23,7 +23,7 @@ use crate::connect::{
 };
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
-const WIFI_KEY: &str = "capture.wifi";
+pub(crate) const WIFI_KEY: &str = "capture.wifi";
 const DAY: i64 = 86_400;
 const MAX_JSON: usize = 256 * 1024;
 

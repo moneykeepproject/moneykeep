@@ -17,6 +17,7 @@ mod budget;
 mod calculator;
 mod capture;
 mod capture_setup;
+mod capture_start_over;
 mod capture_wifi;
 mod charts;
 mod connections;
@@ -758,6 +759,57 @@ impl App {
                 self.notify_file_error(false, path, &e);
             }
         }
+    }
+
+    /// The folder holding the settings file (shown by Reset MoneyKeep settings,
+    /// app-desktop.md revision 41).
+    pub fn set_settings_folder(&mut self, folder: impl Into<String>) {
+        self.settings.folder = Some(folder.into());
+    }
+
+    /// Reset MoneyKeep settings (app-desktop.md revision 41), after the app shell
+    /// tried to save the current settings file: `Ok(where the copy is)` resets the
+    /// app's own settings (books, backup files, book contents and phone capture
+    /// are not touched; what the app remembers about backups stays) and returns to
+    /// the start screen as on first run; `Err(why)` changes nothing.
+    pub fn finish_settings_reset(&mut self, saved: Result<String, String>) {
+        let saved = match saved {
+            Ok(p) => p,
+            Err(e) => {
+                self.notify_error(&UiError::new(
+                    "reset_failed",
+                    format!("MoneyKeep settings were not reset: the current settings could not be saved first ({e})."),
+                ));
+                return;
+            }
+        };
+        if self.screen == Screen::Main {
+            self.close_book();
+        }
+        let memo = std::mem::take(&mut self.config.backup_memo);
+        self.config = UserConfig {
+            backup_memo: memo,
+            ..UserConfig::default()
+        };
+        self.pane = rail::PaneState::from_config(&self.config.accounts_pane);
+        self.calc = calculator::CalcState::from_config(&self.config.calculator);
+        self.tile_pictures.clear();
+        self.start = start::StartState::default();
+        let folder = self.settings.folder.take();
+        self.settings = settings::SettingsState {
+            folder,
+            ..settings::SettingsState::default()
+        };
+        self.open_errors.clear();
+        self.screen = Screen::Start;
+        self.view = View::Home;
+        self.back.clear();
+        self.forward.clear();
+        self.generation += 1;
+        self.emit(AppEvent::ConfigChanged);
+        self.notify(format!(
+            "MoneyKeep settings were reset. The old settings were saved as {saved}."
+        ));
     }
 
     pub fn close_book(&mut self) {

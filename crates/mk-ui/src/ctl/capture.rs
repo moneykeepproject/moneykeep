@@ -42,6 +42,9 @@ pub(crate) enum Kind {
     WifiPair,
     WifiChange,
     WifiRemove,
+    // Start over (mobile-capture.md revision 17).
+    StartOverPreview,
+    StartOver,
 }
 
 /// Why the last Update now did not update.
@@ -130,6 +133,8 @@ pub(crate) struct CaptureState {
     pub(crate) access: Option<(String, bool)>,
     /// Wi-Fi capture's setup dialog (revision 10).
     pub(crate) wifi: super::capture_wifi::WifiDialog,
+    /// Start over (revision 17).
+    pub(crate) start_over: super::capture_start_over::StartOver,
 }
 
 impl CaptureState {
@@ -209,6 +214,9 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             | Kind::WifiRemove,
             out,
         ) => super::capture_wifi::finished(app, kind, out),
+        (Kind::StartOverPreview | Kind::StartOver, out) => {
+            super::capture_start_over::finished(app, kind, out);
+        }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
         (Kind::Status { dialog: false }, Err(_)) => {}
         (Kind::Update, Err(e)) if e.code == "confirm_needed" => {
@@ -274,14 +282,8 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.generation += 1;
         }
         (Kind::Remove, Ok(_)) => {
-            app.capture.undo = None;
             app.notify("Phone capture was removed.");
-            app.generation += 1;
-            app.capture.setup = super::capture_setup::SetupDialog::default();
-            app.capture.light = None;
-            app.capture.status_gen = 0;
-            app.capture.url = None;
-            app.capture.devices = None;
+            cleared(app);
         }
         (Kind::Test, Ok(v)) => {
             let n = v.at("devices").as_u64().unwrap_or(0);
@@ -306,7 +308,10 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.notify("The phone was disconnected.");
             app.capture.devices_gen = 0;
         }
-        (Kind::Collect { report }, Ok(v)) => collected(app, report, &v),
+        (Kind::Collect { report }, Ok(v)) => {
+            collected(app, report, &v);
+            super::capture_start_over::collected(app);
+        }
         (Kind::Publish, Ok(v)) => {
             if let Some(h) = v.at("hash").as_str() {
                 app.capture.lists_hash = Some(h.to_owned());
@@ -316,6 +321,21 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         (Kind::Collect { report: false } | Kind::Publish, Err(_)) => {}
         (_, Err(e)) => app.notify_error(&e),
     }
+}
+
+/// Phone capture was removed (or cleared by Start over): forget what this screen
+/// knew about it.
+pub(crate) fn cleared(app: &mut App) {
+    app.capture.undo = None;
+    app.generation += 1;
+    app.capture.setup = super::capture_setup::SetupDialog::default();
+    app.capture.wifi = super::capture_wifi::WifiDialog::default();
+    app.capture.light = None;
+    app.capture.status_gen = 0;
+    app.capture.url = None;
+    app.capture.token.clear();
+    app.capture.devices = None;
+    app.capture.pair = None;
 }
 
 fn collected(app: &mut App, report: bool, v: &Value) {
@@ -472,6 +492,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
     let configured = s.at("configured").as_bool().unwrap_or(false);
     phones(app, ui, configured);
     collecting(app, ui, &s, configured);
+    super::capture_start_over::card(app, ui);
     ui.card(CLOUDFLARE_HEADING, |ui| {
         ui.secondary(
             "For phones that must send from away from home, or networks that keep devices apart. It needs your own domain on Cloudflare; Wi-Fi capture is enough for most people.",
@@ -680,6 +701,10 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
                 "Last collected: {}",
                 crate::fmt::date(at.get(..10).unwrap_or(at))
             ));
+        }
+        // mobile-capture.md revision 16c: which way it collected.
+        if let Some(way) = s.at("last_route_text").as_str() {
+            ui.secondary(format!("{way}."));
         }
     });
 }
@@ -1115,6 +1140,7 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
     undo_dialog(app, ui);
+    super::capture_start_over::dialog(app, ui);
     update_dialog(app, ui);
     pair_choice_dialog(app, ui);
     pair_dialog(app, ui);

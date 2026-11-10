@@ -17,6 +17,52 @@ fn path() -> Option<PathBuf> {
     dir().map(|d| d.join(CONFIG_FILE))
 }
 
+/// The folder holding the settings file (shown by Reset MoneyKeep settings).
+pub fn folder() -> Option<PathBuf> {
+    dir()
+}
+
+/// Reset MoneyKeep settings (app-desktop.md revision 41), in the settings folder
+/// `dir`: first the current settings file is saved as `copy_name` beside it (the
+/// file as it is on disk, else `current`; a name already taken gets ` (2)`, ` (3)`
+/// …), then the default settings are written (keeping only what the app remembers
+/// about backups, `memo`) and the card pictures of the recent books are deleted.
+/// Books and backup files are never touched. Returns where the copy is.
+pub fn reset_in(dir: &Path, copy_name: &str, current: &UserConfig) -> Result<PathBuf, String> {
+    let ok_name = copy_name.starts_with("settings-before-reset-")
+        && copy_name.ends_with(".json")
+        && !copy_name.contains(['/', '\\', ':'])
+        && !copy_name.contains("..");
+    if !ok_name {
+        return Err(format!("{copy_name} is not a settings copy name"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let bytes = match std::fs::read(dir.join(CONFIG_FILE)) {
+        Ok(b) => b,
+        Err(_) => serde_json::to_vec_pretty(current).map_err(|e| e.to_string())?,
+    };
+    let stem = copy_name.trim_end_matches(".json");
+    let mut target = dir.join(copy_name);
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{stem} ({n}).json"));
+        n += 1;
+    }
+    std::fs::write(&target, &bytes)
+        .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+        return Err(format!("{} could not be read back", target.display()));
+    }
+    let fresh = UserConfig {
+        backup_memo: current.backup_memo.clone(),
+        ..UserConfig::default()
+    };
+    let text = serde_json::to_string_pretty(&fresh).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(CONFIG_FILE), text).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(dir.join("book-icons"));
+    Ok(target)
+}
+
 /// The folder of cached book icon pictures (app-desktop.md revision 26).
 pub fn icons_dir() -> Option<PathBuf> {
     dir().map(|d| d.join("book-icons"))
@@ -96,6 +142,66 @@ pub fn save(config: &UserConfig) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// app-desktop.md revision 41 test 230 (the files): the saved copy holds the
+    /// settings file as it was; the recent list, display and backup settings are
+    /// back to the defaults and the card pictures gone; books and backup files are
+    /// byte-for-byte unchanged.
+    #[test]
+    fn t230_reset_saves_a_copy_and_keeps_books_and_backups() {
+        use mk_ui::{RecentBook, Theme};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
+        let books = root.path().join("Books");
+        let backups = root.path().join("MoneyKeep Backups");
+        std::fs::create_dir_all(&books).unwrap();
+        std::fs::create_dir_all(&backups).unwrap();
+        let book = books.join("Household.moneykeep");
+        let backup = backups.join("Household 2026-11-09 0900.moneykeep");
+        std::fs::write(&book, b"SQLite format 3\0 book").unwrap();
+        std::fs::write(&backup, b"SQLite format 3\0 backup").unwrap();
+        let mut c = UserConfig {
+            theme: Theme::Dark,
+            text_size: 150,
+            start_sort: "name".into(),
+            recent: vec![RecentBook {
+                path: book.display().to_string(),
+                tile: None,
+                last_opened: Some("2026-11-09".into()),
+            }],
+            ..UserConfig::default()
+        };
+        c.backup.folder = Some(backups.display().to_string());
+        c.backup.keep_recent = 3;
+        c.backup_memo.made = 7;
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = serde_json::to_string_pretty(&c).unwrap();
+        std::fs::write(dir.join(CONFIG_FILE), &before).unwrap();
+        save_tile_image(
+            &dir.join("book-icons"),
+            &book.display().to_string(),
+            Some(b"png"),
+        );
+        let copy = reset_in(&dir, "settings-before-reset-2026-11-09.json", &c).unwrap();
+        assert_eq!(copy, dir.join("settings-before-reset-2026-11-09.json"));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), before);
+        let after = load_from(&dir);
+        assert!(after.recent.is_empty());
+        assert_eq!(after.theme, Theme::default());
+        assert_eq!(after.text_size, UserConfig::default().text_size);
+        assert_eq!(after.start_sort, "");
+        assert_eq!(after.backup, UserConfig::default().backup);
+        assert_eq!(after.backup_memo.made, 7, "what the app remembers stays");
+        assert!(!dir.join("book-icons").exists());
+        assert_eq!(std::fs::read(&book).unwrap(), b"SQLite format 3\0 book");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"SQLite format 3\0 backup");
+        // A second reset the same day keeps the first copy.
+        let copy2 = reset_in(&dir, "settings-before-reset-2026-11-09.json", &after).unwrap();
+        assert_eq!(copy2, dir.join("settings-before-reset-2026-11-09 (2).json"));
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), before);
+        // Only a settings copy name is accepted.
+        assert!(reset_in(&dir, "../config.json", &after).is_err());
+    }
 
     #[test]
     fn tile_images_are_kept_per_book_and_deleted() {

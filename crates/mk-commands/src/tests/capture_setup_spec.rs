@@ -1196,13 +1196,6 @@ fn r16_t88_service_of_a_deleted_tunnel_is_replaced() {
     );
     let s = t.b.run("capture.settings", json!({}));
     assert_eq!(s["setup"]["installed_cloudflared"], true);
-    // A token of another account counts as gone from this one (no lookup needed,
-    // but the answer is the same).
-    let mut t = setup_book();
-    leftover_service(&t, OLD_TUNNEL, Some("other-account"));
-    check(&mut t);
-    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
-    assert_eq!(plan["service"]["state"], "deleted", "{plan}");
 }
 
 /// Test 88 (the lookup): a 404, or a tunnel with `deleted_at`, is gone; a live
@@ -1260,6 +1253,12 @@ fn r16_t88_service_tunnel_lookup() {
     assert_eq!(
         service_tunnel_state("acc1", &unknown, Some(&deleted)),
         ServiceTunnel::Unknown
+    );
+    // Revision 16a: another account's tunnel is not "deleted", whatever this
+    // account answers.
+    assert_eq!(
+        service_tunnel_state("acc2", &host, Some(&missing)),
+        ServiceTunnel::OtherAccount(OLD_TUNNEL.into())
     );
 }
 
@@ -1418,4 +1417,562 @@ fn r16_t91_failed_undo_step_listed_and_retried() {
     t.cf.with(|s| assert!(s.dns.is_empty()));
     let s = t.b.run("capture.settings", json!({}));
     assert_eq!(s["setup"]["started"], false);
+}
+
+// ----- mobile-capture.md revision 16a and 17 --------------------------------------------------
+
+/// Test 89a: a cloudflared service whose tunnel is in another Cloudflare account is
+/// not treated as deleted: the other-account message, Leave it preselected (Install
+/// unavailable with the reason), Replace it available with the warning and then
+/// replacing that exact service in the install step; only a 404 / `deleted_at` in
+/// the same account preselects Replace it (test 88).
+#[test]
+fn r16a_t89a_tunnel_in_another_account_is_left_alone() {
+    let mut t = setup_book();
+    leftover_service(&t, OLD_TUNNEL, Some("other-account"));
+    let v = check(&mut t);
+    assert_eq!(v["suggest"], "new");
+    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
+    assert_eq!(plan["service"]["state"], "other_account", "{plan}");
+    assert_eq!(plan["service"]["message"], text::OTHER_ACCOUNT_MESSAGE);
+    assert_eq!(
+        text::OTHER_ACCOUNT_MESSAGE,
+        "A cloudflared service on this computer runs a tunnel in another Cloudflare account. MoneyKeep leaves it alone unless you choose to replace it."
+    );
+    assert_eq!(
+        plan["service"]["warning"],
+        "Anything that tunnel serves will stop working."
+    );
+    assert_eq!(plan["service"]["replace"], false, "Leave it preselected");
+    assert_eq!(plan["problems"], json!([text::OTHER_ACCOUNT_LEAVE_REASON]));
+    assert!(!strings(&plan["actions"]).contains(&text::REPLACE_STEP.to_owned()));
+    let e = t.b.err("capture.setup_apply", new_tunnel_args());
+    assert_eq!(e.code(), "setup_blocked");
+    assert!(t.host.with(|s| s.installs.is_empty()).unwrap());
+    // Replace it, chosen: available, and the install replaces exactly that service.
+    let mut replace = new_tunnel_args();
+    replace["replace_service"] = json!(true);
+    let plan = t.b.run("capture.setup_plan", replace.clone());
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(plan["service"]["replace"], true);
+    let out = apply(&mut t, replace);
+    assert_eq!(out["complete"], true, "{out}");
+    let installs = t.host.with(|s| s.installs.clone()).unwrap();
+    assert_eq!(
+        installs[0].replace_cloudflared_tunnel.as_deref(),
+        Some(OLD_TUNNEL)
+    );
+    // Same account, deleted: Replace it preselected (unchanged).
+    let mut t = setup_book();
+    leftover_service(&t, OLD_TUNNEL, Some("acc1"));
+    check(&mut t);
+    let plan = t.b.run("capture.setup_plan", new_tunnel_args());
+    assert_eq!(plan["service"]["state"], "deleted");
+    assert_eq!(plan["service"]["replace"], true);
+}
+
+use crate::capture_start_over::text as so_text;
+
+/// Cloudflare (a new tunnel) and Wi-Fi capture with a PIN, both set up.
+fn both_set_up() -> T {
+    let mut t = setup_book();
+    t.host.with(|s| {
+        s.data_folder = true;
+        s.addresses = vec![crate::capture_setup::LocalAddress {
+            address: "192.168.1.20".into(),
+            adapter: "Wi-Fi".into(),
+            profile: "Private".into(),
+            ..Default::default()
+        }];
+    });
+    check(&mut t);
+    let out = apply(&mut t, new_tunnel_args());
+    assert_eq!(out["complete"], true, "{out}");
+    t.b.run(
+        "capture.wifi_apply",
+        json!({"address": "192.168.1.20", "pin": "246813"}),
+    );
+    t
+}
+
+fn whats(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            x.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| x["what"].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn go(t: &mut T) -> Value {
+    t.b.run("capture.start_over", json!({"confirm": "start over"}))
+}
+
+fn step<'a>(v: &'a Value, what_part: &str) -> &'a Value {
+    v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["what"].as_str().unwrap().contains(what_part))
+        .unwrap_or_else(|| panic!("{what_part} not in {v:#}"))
+}
+
+/// Test 92: the preview lists the three groups and Kept and changes nothing; the
+/// run needs `START OVER` (any case).
+#[test]
+fn r17_t92_preview_changes_nothing_and_needs_the_words() {
+    let mut t = both_set_up();
+    let state = t.b.state();
+    let audit = t.b.audit_len();
+    let calls = t.cf.cf_calls().len();
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    let cloudflare = whats(&p["cloudflare"]["items"]);
+    for part in [
+        "The Access application for capture.example.com",
+        "The Access policy",
+        "The Access service token",
+        "The DNS record capture.example.com",
+        "The tunnel \"moneykeep-capture\"",
+    ] {
+        assert!(cloudflare.iter().any(|c| c.contains(part)), "{part}: {p:#}");
+    }
+    assert!(p["cloudflare"]["problem"].is_null());
+    let computer = whats(&p["computer"]);
+    assert!(
+        computer
+            .iter()
+            .any(|c| c.contains("capture server service")),
+        "{p:#}"
+    );
+    assert!(
+        computer
+            .iter()
+            .any(|c| c.contains("cloudflared service (MoneyKeep installed it)"))
+    );
+    assert!(computer.iter().any(|c| c.contains("Wi-Fi firewall rule")));
+    assert!(computer.iter().any(|c| c.contains("data folder")));
+    assert_eq!(p["permission"], so_text::PERMISSION);
+    let mk = whats(&p["moneykeep"]);
+    assert!(mk.contains(&"The Capture PIN".to_owned()), "{p:#}");
+    assert!(mk.contains(&"The saved Cloudflare API token".to_owned()));
+    assert!(mk.iter().any(|m| m.contains("setup state")));
+    assert!(mk.contains(&"The list of paired phones".to_owned()));
+    let kept = whats(&p["kept"]);
+    assert!(kept.contains(&"Your books".to_owned()) && kept.contains(&"Your backups".to_owned()));
+    assert!(kept.contains(&"The MoneyKeep program".to_owned()));
+    assert_eq!(p["confirm_word"], "START OVER");
+    // Nothing changed: no Cloudflare writes, no host change, no audit entry.
+    assert_eq!(t.b.state(), state);
+    assert_eq!(t.b.audit_len(), audit);
+    assert!(
+        t.cf.cf_calls()[calls..]
+            .iter()
+            .all(|c| c.starts_with("GET ")),
+        "{:?}",
+        &t.cf.cf_calls()[calls..]
+    );
+    assert!(t.host.with(|s| s.start_overs.is_empty()).unwrap());
+    // The words are needed.
+    for wrong in ["", "start", "STARTOVER", "RESET"] {
+        let e = t.b.err("capture.start_over", json!({"confirm": wrong}));
+        assert_eq!(e.code(), "confirm_needed", "{wrong}");
+    }
+    assert_eq!(t.b.state(), state);
+}
+
+/// Test 93: a setup-created tunnel, its Access app, policies, service token and DNS
+/// record are deleted; with an existing tunnel only MoneyKeep's rule is removed and
+/// the catch-all kept. Settings show nothing set up; an audit entry is written
+/// without the token or the PIN.
+#[test]
+fn r17_t93_cloudflare_items_removed() {
+    let mut t = both_set_up();
+    let out = go(&mut t);
+    assert_eq!(out["cleared"], true, "{out:#}");
+    assert_eq!(out["text"], so_text::CLEARED);
+    assert_eq!(
+        so_text::CLEARED,
+        "Phone capture is cleared. Set up phone capture to begin again."
+    );
+    t.cf.with(|s| {
+        assert!(s.tunnels.is_empty() && s.dns.is_empty() && s.apps.is_empty());
+        assert!(s.policies.is_empty() && s.service_tokens.is_empty());
+    });
+    assert_eq!(step(&out, "The DNS record")["result"], "removed");
+    assert_eq!(step(&out, "data folder")["result"], "removed");
+    assert_eq!(step(&out, "Capture PIN")["result"], "removed");
+    let req = t.host.with(|s| s.start_overs.clone()).unwrap();
+    assert_eq!(req.len(), 1, "one elevated step");
+    assert!(req[0].server && req[0].cloudflared && req[0].data_folder);
+    assert!(t.host.with(|s| s.firewall_rules.is_empty()).unwrap());
+    assert_eq!(
+        t.host.with(|s| s.report.server).unwrap(),
+        ServiceState::NotInstalled
+    );
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["configured"], false, "{s:#}");
+    assert_eq!(s["setup"]["started"], false);
+    assert_eq!(s["setup"]["has_cloudflare_token"], false);
+    assert_eq!(s["wifi"]["started"], false);
+    assert_eq!(s["wifi"]["pin_set"], false);
+    let log = t.b.s.audit_entries(5).unwrap();
+    let entry = log
+        .iter()
+        .find(|e| e.command == "capture.start_over")
+        .unwrap();
+    let text = format!("{} {}", entry.args, entry.result);
+    assert!(
+        !text.contains(TEST_TOKEN) && !text.contains("246813") && !text.contains(DESKTOP_TOKEN)
+    );
+    assert_eq!(entry.args["computer"], "removed");
+    // An existing tunnel: only MoneyKeep's rule goes, the catch-all is kept.
+    let mut t = setup_book();
+    let a = json!({"hostname": "a.example.com", "service": "http://localhost:1"});
+    let catch_all = json!({"service": "http_status:404"});
+    t.cf.add_tunnel("tun-home", "home", json!([a, catch_all]));
+    check(&mut t);
+    apply(
+        &mut t,
+        json!({"emails": ["owner@example.com"], "tunnel": "tun-home"}),
+    );
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert!(
+        whats(&p["kept"])
+            .iter()
+            .any(|k| k.contains("Your tunnel \"home\" (only MoneyKeep's rule")),
+        "{p:#}"
+    );
+    let out = go(&mut t);
+    assert_eq!(out["cleared"], true, "{out:#}");
+    t.cf.with(|s| {
+        assert_eq!(
+            s.tunnels.get("tun-home").unwrap().1["ingress"],
+            json!([a, catch_all])
+        );
+    });
+}
+
+/// Test 94: a cloudflared service for an existing tunnel MoneyKeep did not install
+/// is kept; for a deleted tunnel it is removed.
+#[test]
+fn r17_t94_cloudflared_service_kept_or_removed() {
+    // Wi-Fi only, with the owner's own cloudflared for a live tunnel.
+    let mut t = setup_book();
+    t.cf.add_tunnel("tun-home", "home", json!([{"service": "http_status:404"}]));
+    check(&mut t);
+    leftover_service(&t, "tun-home", Some("acc1"));
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert!(
+        whats(&p["kept"]).contains(&"The cloudflared service for your tunnel \"home\"".to_owned()),
+        "{p:#}"
+    );
+    assert!(
+        !whats(&p["computer"])
+            .iter()
+            .any(|c| c.contains("cloudflared"))
+    );
+    go(&mut t);
+    assert!(
+        t.host
+            .with(|s| s.report.cloudflared_service.is_some())
+            .unwrap()
+    );
+    assert!(!t.host.with(|s| s.start_overs[0].cloudflared).unwrap());
+    assert!(t.cf.with(|s| s.tunnels.contains_key("tun-home")).unwrap());
+    // A deleted tunnel's service is removed (exactly that one).
+    let mut t = setup_book();
+    check(&mut t);
+    leftover_service(&t, OLD_TUNNEL, Some("acc1"));
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert!(
+        whats(&p["computer"])
+            .iter()
+            .any(|c| c.contains("its tunnel no longer exists")),
+        "{p:#}"
+    );
+    go(&mut t);
+    let req = t.host.with(|s| s.start_overs[0].clone()).unwrap();
+    assert!(req.cloudflared);
+    assert_eq!(req.cloudflared_tunnel.as_deref(), Some(OLD_TUNNEL));
+    assert!(
+        t.host
+            .with(|s| s.report.cloudflared_service.is_none())
+            .unwrap()
+    );
+    // Revision 16a: another account's tunnel is kept.
+    let mut t = setup_book();
+    check(&mut t);
+    leftover_service(&t, OLD_TUNNEL, Some("other-account"));
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert!(
+        whats(&p["kept"])
+            .iter()
+            .any(|k| k.contains("another Cloudflare account"))
+    );
+    go(&mut t);
+    assert!(
+        t.host
+            .with(|s| s.report.cloudflared_service.is_some())
+            .unwrap()
+    );
+}
+
+fn inbox_item(n: u8) -> Value {
+    json!({
+        "id": format!("{n:032x}"),
+        "client_id": format!("c{n}"),
+        "device_id": format!("{:032x}", 9),
+        "device_name": "Pixel",
+        "submitted_at": 1_790_800_000,
+        "fields": {"date": "2026-10-01", "merchant": format!("Cafe {n}"), "amount": "4.50"},
+        "receipts": [],
+    })
+}
+
+/// Test 95: uncollected items are counted ("3 expenses from phones not yet
+/// collected will be lost — collect them first?") and Collect now collects them
+/// before clearing.
+#[test]
+fn r17_t95_uncollected_items_counted_and_collected() {
+    let mut t = both_set_up();
+    t.cf.with(|s| s.inbox = (1..=3).map(inbox_item).collect());
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert_eq!(p["uncollected"], 3, "{p:#}");
+    assert_eq!(
+        p["uncollected_text"],
+        "3 expenses from phones not yet collected will be lost — collect them first?"
+    );
+    assert!(
+        whats(&p["moneykeep"]).contains(&"3 expenses from phones not yet collected".to_owned())
+    );
+    let count = |t: &mut T| {
+        let v = t.b.run("expense.list", json!({}));
+        v.as_array()
+            .or_else(|| v["expenses"].as_array())
+            .map_or(0, Vec::len)
+    };
+    let before = count(&mut t);
+    let c = t.b.run("capture.collect", json!({}));
+    assert_eq!(c["expenses"], 3, "{c:#}");
+    assert_eq!(count(&mut t), before + 3);
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert_eq!(p["uncollected"], 0);
+    assert!(p["uncollected_text"].is_null());
+    go(&mut t);
+    assert_eq!(
+        count(&mut t),
+        before + 3,
+        "collected expenses stay in the book"
+    );
+}
+
+/// Test 96: Cloudflare unreachable: the computer and MoneyKeep parts run; the
+/// Cloudflare items are listed as left with their dashboard places. The same when
+/// no token is saved.
+#[test]
+fn r17_t96_cloudflare_unreachable() {
+    let mut t = both_set_up();
+    t.cf.with(|s| s.cloudflare_down = true);
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert_eq!(p["cloudflare"]["problem"], so_text::UNREACHABLE, "{p:#}");
+    assert_eq!(p["cloudflare"]["by_hand"], true);
+    let out = go(&mut t);
+    assert_eq!(out["cleared"], false, "{out:#}");
+    assert_eq!(out["text"], so_text::LEFT);
+    for (part, place) in [
+        (
+            "The Access application",
+            "Zero Trust > Access > Applications",
+        ),
+        (
+            "The Access service token",
+            "Zero Trust > Access > Service auth",
+        ),
+        ("The DNS record", "DNS > Records"),
+        ("The tunnel", "Zero Trust > Networks > Tunnels"),
+    ] {
+        let s = step(&out, part);
+        assert_eq!(s["result"], "left", "{part}");
+        assert!(s["where"].as_str().unwrap().contains(place), "{s}");
+        assert!(
+            s["reason"].as_str().unwrap().contains("can't be reached"),
+            "{s}"
+        );
+    }
+    assert_eq!(step(&out, "data folder")["result"], "removed");
+    assert_eq!(step(&out, "Capture PIN")["result"], "removed");
+    assert_eq!(t.host.with(|s| s.start_overs.len()).unwrap(), 1);
+    t.cf.with(|s| assert_eq!(s.dns.len(), 1, "nothing deleted at Cloudflare"));
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["setup"]["started"], false);
+    // No saved token: the same, with the reason.
+    let mut t = both_set_up();
+    t.b.run("capture.forget_cloudflare_token", json!({}));
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert_eq!(p["cloudflare"]["problem"], so_text::NO_TOKEN);
+    let out = go(&mut t);
+    assert_eq!(step(&out, "The DNS record")["result"], "left");
+    assert_eq!(step(&out, "data folder")["result"], "removed");
+}
+
+/// Test 97: the permission prompt declined: Cloudflare and MoneyKeep parts done;
+/// the computer part listed as left with Try again, which finishes it.
+#[test]
+fn r17_t97_permission_declined_then_try_again() {
+    let mut t = both_set_up();
+    t.host.with(|s| s.decline_start_over = true);
+    let out = go(&mut t);
+    assert_eq!(out["cleared"], false, "{out:#}");
+    assert_eq!(out["declined"], true);
+    assert_eq!(out["computer_left"], true);
+    let s = step(&out, "capture server service");
+    assert_eq!(s["result"], "left");
+    assert_eq!(s["reason"], so_text::DECLINED);
+    assert!(s["where"].as_str().unwrap().contains("Try again"));
+    assert_eq!(step(&out, "The DNS record")["result"], "removed");
+    assert_eq!(step(&out, "Capture PIN")["result"], "removed");
+    t.cf.with(|s| assert!(s.dns.is_empty() && s.tunnels.is_empty()));
+    assert_eq!(
+        t.host.with(|s| s.report.server).unwrap(),
+        ServiceState::Running,
+        "nothing changed on this computer"
+    );
+    // Try again: the computer part, including MoneyKeep's own cloudflared service.
+    t.host.with(|s| s.decline_start_over = false);
+    let p = t.b.run("capture.start_over_preview", json!({}));
+    assert!(
+        whats(&p["computer"])
+            .iter()
+            .any(|c| c.contains("cloudflared service (MoneyKeep installed it)")),
+        "{p:#}"
+    );
+    let out = go(&mut t);
+    assert_eq!(out["cleared"], true, "{out:#}");
+    t.host.with(|s| {
+        assert_eq!(s.report.server, ServiceState::NotInstalled);
+        assert!(s.report.cloudflared_service.is_none());
+        assert!(!s.data_folder);
+    });
+}
+
+/// Test 98: the book's contents are unchanged by Start over (only phone capture's
+/// own settings inside it are cleared); backups are files Start over never opens
+/// (moneykeep-server's test 98 checks the data folder clearing leaves files beside
+/// it byte for byte).
+#[test]
+fn r17_t98_book_contents_unchanged() {
+    let mut t = both_set_up();
+    t.b.transfer(
+        "2026-10-02",
+        "Expenses:Groceries",
+        "Assets:Checking",
+        "12.34",
+    );
+    let accounts = t.b.run("account.list", json!({"include_archived": true}));
+    let txns = t.b.run("txn.list", json!({"include_voided": true}));
+    let modules = t.b.run("module.list", json!({}));
+    go(&mut t);
+    assert_eq!(
+        t.b.run("account.list", json!({"include_archived": true})),
+        accounts
+    );
+    assert_eq!(t.b.run("txn.list", json!({"include_voided": true})), txns);
+    assert_eq!(t.b.run("module.list", json!({})), modules);
+}
+
+#[test]
+fn r17_start_over_not_over_mcp() {
+    for name in ["capture.start_over", "capture.start_over_preview"] {
+        assert!(NOT_OVER_MCP.contains(&name), "{name}");
+        assert!(Registry::with_builtins().spec(name).is_some());
+    }
+}
+
+// ----- mobile-capture.md revision 16c --------------------------------------------------------
+
+fn desktop_calls(t: &T) -> Vec<(String, bool)> {
+    t.cf.with(|s| {
+        s.calls
+            .iter()
+            .filter(|c| c.path.starts_with("/api/v1/desktop/inbox"))
+            .map(|c| {
+                let id = c.headers.iter().any(|(k, _)| k == "CF-Access-Client-Id");
+                let secret = c
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k == "CF-Access-Client-Secret");
+                (c.authority.clone(), id && secret)
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Test 89c: with the public address saved and the server on this computer,
+/// collection goes through loopback ("Collected through this computer"); when
+/// loopback can't be reached (or the server is elsewhere) it goes through
+/// Cloudflare with both Access headers; an Access redirect gives the Access
+/// message and a server 401 the token message.
+#[test]
+fn r16c_t89c_collect_through_loopback_or_cloudflare() {
+    let mut t = setup_book();
+    check(&mut t);
+    let out = apply(&mut t, new_tunnel_args());
+    assert_eq!(out["complete"], true, "{out}");
+    t.b.run(
+        "capture.set_server",
+        json!({"url": "https://capture.example.com", "token": DESKTOP_TOKEN}),
+    );
+    let v = t.b.run("capture.collect", json!({}));
+    assert_eq!(v["route"], "this_computer", "{v:#}");
+    assert_eq!(v["route_text"], "Collected through this computer");
+    let calls = desktop_calls(&t);
+    assert_eq!(calls.last().unwrap(), &("127.0.0.1:8787".to_owned(), false));
+    let s = t.b.run("capture.settings", json!({}));
+    assert_eq!(s["last_route_text"], "Collected through this computer");
+    // Loopback can't be reached: through Cloudflare, with both Access headers.
+    t.cf.with(|s| s.loopback_down = true);
+    let v = t.b.run("capture.collect", json!({}));
+    assert_eq!(v["route"], "cloudflare", "{v:#}");
+    assert_eq!(v["route_text"], "Collected through Cloudflare");
+    assert_eq!(
+        desktop_calls(&t).last().unwrap(),
+        &("capture.example.com".to_owned(), true)
+    );
+    // The server elsewhere (not installed here): straight through Cloudflare.
+    t.cf.with(|s| s.loopback_down = false);
+    t.b.s
+        .write(|tx| -> CommandResult<()> {
+            let mut st = tx.get_setting("expenses", "capture.setup")?.unwrap();
+            st["installed_server"] = json!(false);
+            tx.set_setting("expenses", "capture.setup", &st, "test")?;
+            Ok(())
+        })
+        .unwrap();
+    let n = desktop_calls(&t).len();
+    let v = t.b.run("capture.collect", json!({}));
+    assert_eq!(v["route"], "cloudflare", "{v:#}");
+    let calls = desktop_calls(&t);
+    assert_eq!(calls.len(), n + 1, "no loopback attempt: {calls:?}");
+    assert_eq!(calls[n], ("capture.example.com".to_owned(), true));
+    // The service token is gone at Cloudflare's end: Access refuses (redirect).
+    t.cf.with(|s| s.service_tokens.clear());
+    let e = t.b.err("capture.collect", json!({}));
+    assert_eq!(e.code(), "access_refused", "{e}");
+    assert!(
+        e.to_string().contains(crate::capture::ACCESS_REFUSED),
+        "{e}"
+    );
+    // A server 401 (JSON): the desktop token message.
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    t.cf.with(|s| s.refuse_desktop_token = true);
+    let e = t.b.err("capture.collect", json!({}));
+    assert_eq!(e.code(), "bad_token", "{e}");
+    assert!(e.to_string().contains(crate::capture::TOKEN_REFUSED), "{e}");
+    assert!(!e.to_string().contains("Access"));
 }

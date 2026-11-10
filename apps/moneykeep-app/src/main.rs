@@ -53,6 +53,9 @@ impl DesktopApp {
         let control_host = Arc::new(worker.control_host());
         let mut app = mk_ui::ctl::App::new(Box::new(worker), config);
         app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
+        if let Some(dir) = config::folder() {
+            app.set_settings_folder(dir.display().to_string());
+        }
         let book_path = review_start(&mut app);
         // The theme, text size and fonts are in the first view model (no jump).
         let views = Views::new(app)?;
@@ -164,6 +167,18 @@ impl DesktopApp {
             }
             AppEvent::Watch(on) => self.watch(on),
             AppEvent::ConfigChanged => config::save(&self.views.app_mut().config),
+            AppEvent::ResetSettings { copy_name } => {
+                // app-desktop.md revision 41: the copy first; nothing changes
+                // when it can't be saved.
+                let current = self.views.app().config.clone();
+                let saved = match config::folder() {
+                    Some(dir) => config::reset_in(&dir, &copy_name, &current)
+                        .map(|p| p.display().to_string()),
+                    None => Err("no settings folder on this computer".to_owned()),
+                };
+                self.book_path = None;
+                self.views.app_mut().finish_settings_reset(saved);
+            }
             AppEvent::SaveRecoveryKey { file_name, content } => {
                 // Suggest the documents (or home) folder, not the book's folder.
                 let mut dialog = rfd::FileDialog::new().set_file_name(&file_name);

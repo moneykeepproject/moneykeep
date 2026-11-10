@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::App;
 use super::form::set;
-use super::ui::{Column, Ui, col};
+use super::ui::{Column, Tone, Ui, col};
 use super::util::Json;
 
 /// What a background job is for.
@@ -48,6 +48,8 @@ pub(crate) enum Kind {
     // The firewall check and its Fix (mobile-capture.md revision 18).
     FirewallCheck,
     FirewallFix,
+    /// security-review-1 A1: "Remove the old copy".
+    RemoveOldCopy,
 }
 
 /// Why the last Update now did not update.
@@ -283,6 +285,14 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.notify("The capture server was started.");
             app.capture.last_status = None;
         }
+        (Kind::RemoveOldCopy, Ok(_)) => {
+            app.notify(OLD_COPY_REMOVED);
+            if let Some(Value::Object(o)) = app.capture.light.as_mut() {
+                o.remove("old_copy");
+            }
+            app.capture.last_status = None;
+        }
+        (Kind::RemoveOldCopy, Err(e)) => app.notify(e.display()),
         (Kind::Remove, Ok(v)) if v.at("removed").as_bool() == Some(false) => {
             app.capture.undo = Some(v);
             app.generation += 1;
@@ -730,6 +740,37 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
 }
 
 /// The big status light with Check now, Update server and Start server.
+/// security-review-1 A1: the old copy's notice.
+pub(crate) const OLD_COPY_TEXT: &str = "The capture server's data now lives in a folder only the server and administrators can open. A copy of it is still in your user folder.";
+pub(crate) const OLD_COPY_BUTTON: &str = "Remove the old copy";
+pub(crate) const OLD_COPY_REMOVED: &str = "The old copy of the capture server's data was removed.";
+
+/// "Remove the old copy" (security-review-1 A1), for 30 days after the move.
+fn old_copy(app: &mut App, ui: &mut Ui, status: &Value) {
+    let oc = status.at("old_copy");
+    let path = oc.str("path");
+    if path.is_empty() {
+        return;
+    }
+    let removing = busy(app, Kind::RemoveOldCopy);
+    ui.banner(Tone::Accent, |ui| {
+        ui.label(OLD_COPY_TEXT);
+        ui.secondary(path);
+        ui.row(|ui| {
+            ui.enabled(!removing)
+                .tip("Phones stay paired: the capture server no longer uses this copy");
+            if ui.button(OLD_COPY_BUTTON).clicked() {
+                start(
+                    app,
+                    "capture.remove_old_copy",
+                    json!({}),
+                    Kind::RemoveOldCopy,
+                );
+            }
+        });
+    });
+}
+
 fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
     let setup = s.at("setup");
     let status = if app.capture.set_up {
@@ -791,6 +832,7 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
     if app.capture.set_up {
         ui.secondary(super::capture_setup::tooltip(&status));
     }
+    old_copy(app, ui, &status);
 }
 
 /// The last status says the running server is not this build's (release-packaging.md).

@@ -271,8 +271,15 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request, via: Via) {
     let method = req.method().as_str().to_ascii_uppercase();
     let path = req.url().split('?').next().unwrap_or("").to_owned();
     let r = route(&method, &path);
+    let method = crate::log_method(&method);
     // Revision 18: a page file in the coding the phone accepts.
     let (reply, extra) = match &r {
+        // L3: the phone app's files too need a valid Access token when they are
+        // asked for through the tunnel.
+        Route::Page(_) if through_tunnel(&req, via) && !tunnel_access_ok(state, &req) => (
+            error(403, "access_missing", msg::ACCESS_REFUSED),
+            Vec::new(),
+        ),
         Route::Page(p) => page(state, p, header(&req, "Accept-Encoding").as_deref()),
         _ => (process(state, &mut req, &r, via), Vec::new()),
     };
@@ -306,12 +313,56 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request, via: Via) {
     let _ = req.respond(resp);
 }
 
+/// Where a Wi-Fi request is handled (security-review-1 A4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WifiLane {
+    /// A paired phone's request (a valid device token): the Wi-Fi workers.
+    Paired,
+    /// The phone app's files, the health check and pair-info: no body, answered
+    /// from memory, on their own workers.
+    Public,
+    /// Everything else without a valid token (pairing): its own worker, at most
+    /// [`crate::wifi::MAX_UNAUTH`] at a time, the body within 10 seconds.
+    Unauthenticated,
+}
+
+/// Which lane a Wi-Fi request takes (read before its body).
+pub(crate) fn wifi_lane(state: &State, req: &tiny_http::Request) -> WifiLane {
+    let method = req.method().as_str().to_ascii_uppercase();
+    let path = req.url().split('?').next().unwrap_or("").to_owned();
+    match route(&method, &path) {
+        Route::Page(_) | Route::Health | Route::PairInfo => return WifiLane::Public,
+        Route::Pair => return WifiLane::Unauthenticated,
+        _ => {}
+    }
+    let paired = header(req, "Authorization")
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+                .map(|t| t.trim().to_owned())
+        })
+        .filter(|t| api::is_token_shape(t))
+        .and_then(|t| {
+            state
+                .store
+                .lock()
+                .ok()
+                .and_then(|s| s.find_token(&store::token_hash(&t)).ok().flatten())
+        })
+        .is_some_and(|t| !t.revoked && t.kind == "device");
+    if paired {
+        WifiLane::Paired
+    } else {
+        WifiLane::Unauthenticated
+    }
+}
+
 /// The plain-HTTP helper of Wi-Fi capture (revision 10): only the certificate page,
 /// the CA certificate and the iPhone profile (all public); every other path is
 /// redirected to the HTTPS address.
 pub(crate) fn helper(state: &State, req: tiny_http::Request) {
     let started = Instant::now();
-    let method = req.method().as_str().to_ascii_uppercase();
+    let method = crate::log_method(&req.method().as_str().to_ascii_uppercase());
     let path = req.url().split('?').next().unwrap_or("").to_owned();
     let (status, body, ct, location, label): (u16, Vec<u8>, &str, Option<String>, &str) =
         match (state.wifi.as_ref(), method.as_str(), path.as_str()) {
@@ -410,20 +461,57 @@ pub(crate) fn helper(state: &State, req: tiny_http::Request) {
     let _ = req.respond(resp);
 }
 
-/// The caller's address for failure counting: Cloudflare's `CF-Connecting-IP` when
-/// present (requests arrive from cloudflared on loopback), else the peer.
-fn source(state: &State, req: &tiny_http::Request, via: Via) -> String {
+/// Headers Cloudflare's edge adds to every request it sends through the tunnel
+/// (a request from this computer has none of them).
+const CLOUDFLARE_HEADERS: [&str; 6] = [
+    "CF-Connecting-IP",
+    "CF-Ray",
+    "CF-Visitor",
+    "CF-IPCountry",
+    "CDN-Loop",
+    "Cf-Access-Jwt-Assertion",
+];
+
+/// The request came through the tunnel (security-review-1 L3): it arrived on the
+/// loopback listener carrying a header only Cloudflare adds.
+fn through_tunnel(req: &tiny_http::Request, via: Via) -> bool {
+    via == Via::Loopback && CLOUDFLARE_HEADERS.iter().any(|h| header(req, h).is_some())
+}
+
+/// A tunnel request carries an Access token that passes the check.
+fn tunnel_access_ok(state: &State, req: &tiny_http::Request) -> bool {
+    let now = state.clock.now();
+    match (
+        state.verifier.as_ref(),
+        header(req, "Cf-Access-Jwt-Assertion"),
+    ) {
+        (Some(v), Some(t)) => v.verify(&t, now).is_ok(),
+        _ => false,
+    }
+}
+
+/// The caller's address for failure counting (security-review-1 L2): Cloudflare's
+/// `CF-Connecting-IP` only when the request also carried a valid Access token;
+/// other tunnel requests count together as "tunnel" (so they never block this
+/// computer's own requests); else the connection's address.
+fn source(state: &State, req: &tiny_http::Request, via: Via, access_ok: bool) -> String {
     if via == Via::Wifi {
         // The relay connects from a loopback port; the phone's address is known by
         // that port. A `CF-Connecting-IP` header from the network is not believed.
         let port = req.remote_addr().map(|a| a.port());
-        let phone = port.and_then(|p| state.peers.lock().ok().and_then(|m| m.get(&p).copied()));
+        let phone = port.and_then(|p| crate::wifi::peer_ip(&state.peers, p));
         return phone.map_or_else(|| "wifi".into(), |ip| ip.to_string());
     }
-    header(req, "CF-Connecting-IP")
-        .filter(|s| s.len() <= 64)
-        .or_else(|| req.remote_addr().map(|a| a.ip().to_string()))
-        .unwrap_or_else(|| "unknown".into())
+    if through_tunnel(req, via) {
+        if !access_ok {
+            return "tunnel".into();
+        }
+        return header(req, "CF-Connecting-IP")
+            .filter(|s| s.len() <= 64)
+            .unwrap_or_else(|| "tunnel".into());
+    }
+    req.remote_addr()
+        .map_or_else(|| "unknown".into(), |a| a.ip().to_string())
 }
 
 /// A file of the phone app, or the page saying it was not built in. The files are
@@ -498,7 +586,20 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
             l.tidy(now);
         }
     }
-    let src = source(state, req, via);
+    // 1. Cloudflare Access. The desktop usually connects on the loopback address or
+    //    the LAN without Access; a token it does send is still checked. A service
+    //    token's identity (the desktop's status check through the public address) may
+    //    use only the health route and the desktop API. Only the loopback listener
+    //    (behind the tunnel) has the Access check; on the Wi-Fi listener the device
+    //    token is the check (revision 10). Every request that came through the
+    //    tunnel needs a valid Access token, desktop API included (L3).
+    let tunnel = through_tunnel(req, via);
+    let checked = match state.verifier.as_ref().filter(|_| via == Via::Loopback) {
+        Some(v) => header(req, "Cf-Access-Jwt-Assertion").map(|t| v.verify(&t, now)),
+        None => None,
+    };
+    let access_ok = matches!(checked, Some(Ok(_)));
+    let src = source(state, req, via, access_ok);
     let fail = |state: &State| {
         if let Ok(mut l) = state.limits.lock() {
             l.failure(&src, now);
@@ -507,23 +608,26 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
     if state.limits.lock().is_ok_and(|l| l.blocked(&src, now)) {
         return error(429, "too_many_requests", msg::TOO_MANY_REQUESTS);
     }
-
-    // 1. Cloudflare Access. The desktop usually connects on the loopback address or
-    //    the LAN without Access; a token it does send is still checked. A service
-    //    token's identity (the desktop's status check through the public address) may
-    //    use only the health route and the desktop API. Only the loopback listener
-    //    (behind the tunnel) has the Access check; on the Wi-Fi listener the device
-    //    token is the check (revision 10).
-    if let Some(v) = state.verifier.as_ref().filter(|_| via == Via::Loopback) {
-        let identity = match header(req, "Cf-Access-Jwt-Assertion") {
-            Some(t) => match v.verify(&t, now) {
-                Ok(id) => Some(id),
-                Err(e) => {
-                    refuse(state, &e.describe(), now);
-                    fail(state);
-                    return access_refused();
-                }
-            },
+    if tunnel && !access_ok && !matches!(checked, Some(Err(_))) {
+        refuse(
+            state,
+            &format!(
+                "request through the tunnel without a valid Cloudflare Access token on {}",
+                r.template()
+            ),
+            now,
+        );
+        fail(state);
+        return error(403, "access_missing", msg::ACCESS_REFUSED);
+    }
+    if state.verifier.is_some() && via == Via::Loopback {
+        let identity = match checked {
+            Some(Ok(id)) => Some(id),
+            Some(Err(e)) => {
+                refuse(state, &e.describe(), now);
+                fail(state);
+                return access_refused();
+            }
             None if r.service_allowed() => None,
             None => {
                 refuse(

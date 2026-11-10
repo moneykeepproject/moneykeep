@@ -195,7 +195,23 @@ pub struct HostReport {
     /// The account (id) that tunnel's token belongs to, when known.
     #[serde(default)]
     pub cloudflared_account: Option<String>,
+    /// security-review-1 A1: the capture server's data was moved to its protected
+    /// folder and the old copy in the user's folder is still there.
+    #[serde(default)]
+    pub old_copy: Option<OldCopy>,
 }
+
+/// The data folder the capture server moved out of (security-review-1 A1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldCopy {
+    pub path: String,
+    /// When it moved (Unix seconds); "Remove the old copy" is offered for
+    /// [`OLD_COPY_DAYS`] days after.
+    pub moved_at: i64,
+}
+
+/// How long the Status card offers "Remove the old copy" (A1).
+pub const OLD_COPY_DAYS: i64 = 30;
 
 /// The error a [`CaptureHost`] returns when the user declined the operating
 /// system's permission prompt (release-packaging.md: "Not updated — Windows
@@ -304,9 +320,11 @@ pub struct StartOverRequest {
 }
 
 impl StartOverRequest {
-    /// Anything that needs administrator rights (the services, the firewall rule).
+    /// Anything that needs administrator rights (the services, the firewall rule,
+    /// and the data folder, which belongs to the service's own account:
+    /// security-review-1 A1).
     pub fn needs_permission(&self) -> bool {
-        self.server || self.cloudflared || self.firewall_rule.is_some()
+        self.server || self.cloudflared || self.firewall_rule.is_some() || self.data_folder
     }
     /// Nothing to do on this computer.
     pub fn is_empty(&self) -> bool {
@@ -518,6 +536,11 @@ pub trait CaptureHost: Send + Sync {
         let _ = req;
         Err(NO_WIFI_HOST.into())
     }
+    /// security-review-1 A1: remove the old copy of the data folder in the user's
+    /// folder ([`HostReport::old_copy`]). Returns what was done, in words.
+    fn remove_old_copy(&self) -> Result<Vec<String>, String> {
+        Err("There is no old copy to remove.".into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -539,6 +562,8 @@ pub(crate) enum HostOp {
     /// Revision 18: the firewall check (by the rule's name), and its fix.
     FirewallCheck(String),
     FirewallFix(FirewallFix),
+    /// security-review-1 A1: remove the old copy of the data folder.
+    RemoveOldCopy,
 }
 
 #[derive(Debug, Clone)]
@@ -596,6 +621,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
             .map_or_else(HostOut::Failed, HostOut::Firewall),
         HostOp::FirewallFix(r) => h
             .firewall_fix(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::RemoveOldCopy => h
+            .remove_old_copy()
             .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
@@ -877,6 +905,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.check_access"
             | "capture.start_over_preview"
             | "capture.start_over"
+            | "capture.remove_old_copy"
     )
 }
 
@@ -921,6 +950,13 @@ pub(crate) fn register(r: &mut Registry) {
         MODULE,
         "capture.status",
         "Phone capture status light: whether the server runs, the internet address reaches it and collecting works",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.remove_old_copy",
+        "Remove the old copy of the phone capture server's data that stayed in your user folder after it moved to its protected folder (not offered over MCP)",
         false,
         network_only::<crate::builtin::NoArgs>,
     );
@@ -1354,6 +1390,8 @@ impl std::fmt::Debug for Mem {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Op {
+    /// security-review-1 A1: the old copy of the data folder was removed.
+    RemoveOldCopy,
     /// Verify the token; list accounts and zones.
     Check {
         mem: Mem,
@@ -1702,6 +1740,12 @@ impl Registry {
                 self.start_over_start(store, actor, c, name, args)
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
+            "capture.remove_old_copy" => job(
+                c,
+                Op::RemoveOldCopy,
+                Vec::new(),
+                Some(HostOp::RemoveOldCopy),
+            ),
             "capture.update_server" => {
                 let a: UpdateArgs = crate::parse_args(args)?;
                 let (conf, st) = self.setup_read(store, actor, |ctx| {
@@ -2787,6 +2831,13 @@ impl Registry {
                     );
                     o.insert("server_service".into(), json!(host.server));
                     o.insert("old_name".into(), json!(host.old_name));
+                    // security-review-1 A1: "Remove the old copy" for 30 days.
+                    if let Some(oc) = &host.old_copy {
+                        let until = oc.moved_at.saturating_add(OLD_COPY_DAYS * 86_400);
+                        if c.now() < until {
+                            o.insert("old_copy".into(), json!({"path": oc.path, "until": until}));
+                        }
+                    }
                     if host.old_name {
                         // branding.md step 6: first among the problems; the light
                         // is yellow unless the server is down.
@@ -2806,6 +2857,13 @@ impl Registry {
                 }
                 Ok(NetStep::Done(v))
             }
+            Op::RemoveOldCopy => match host_out {
+                Some(HostOut::Removed(done)) => {
+                    Ok(NetStep::Done(json!({"removed": true, "actions": done})))
+                }
+                Some(HostOut::Failed(e)) => Err(coded("remove_failed", e)),
+                _ => Err(coded("remove_failed", "The old copy could not be removed.")),
+            },
             Op::Start => match host_out {
                 Some(HostOut::Started) => Ok(NetStep::Done(json!({"started": true}))),
                 Some(HostOut::Failed(e)) => Err(coded(
@@ -4940,6 +4998,13 @@ pub mod testing {
                     }
                 }
                 Ok(done)
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn remove_old_copy(&self) -> Result<Vec<String>, String> {
+            self.with(|s| match s.report.old_copy.take() {
+                Some(c) => Ok(vec![format!("old copy {} removed", c.path)]),
+                None => Err("There is no old copy to remove.".to_owned()),
             })
             .unwrap_or_else(|| Err("fake poisoned".into()))
         }

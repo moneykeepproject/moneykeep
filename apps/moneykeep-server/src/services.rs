@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use mk_core::{brand, legacy};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 /// The server's Windows service name.
 pub const SERVER_SERVICE: &str = "MoneyKeepCapture";
@@ -100,6 +101,9 @@ pub struct Status {
     /// The account that tunnel belongs to (the account id in its token), when known.
     #[serde(default)]
     pub cloudflared_account: Option<String>,
+    /// The capture server's data folder (security-review-1 A1).
+    #[serde(default)]
+    pub data_dir: Option<String>,
 }
 
 /// The operating system's service control.
@@ -168,6 +172,137 @@ pub trait ServiceManager {
     fn remove_firewall_rule_id(&self, id: &str) -> Result<(), String> {
         let _ = id;
         Err("this system's firewall is not managed by MoneyKeep".into())
+    }
+    /// security-review-1 A1: the server's service command line as its words
+    /// (program first), when installed.
+    fn server_command(&self) -> Option<Vec<String>> {
+        None
+    }
+    /// A1: a folder's owner as a security identifier (`S-1-5-18` …), where MoneyKeep
+    /// checks owners (Windows); `Ok(None)` elsewhere.
+    fn folder_owner(&self, dir: &Path) -> Result<Option<String>, String> {
+        let _ = dir;
+        Ok(None)
+    }
+    /// A1: set a folder's permissions for its use, with inheritance turned off
+    /// (Windows); elsewhere owner-only.
+    fn protect_folder(&self, dir: &Path, use_: FolderUse) -> Result<(), String> {
+        let _ = use_;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("cannot protect {}: {e}", dir.display()))?;
+        }
+        #[cfg(not(unix))]
+        let _ = dir;
+        Ok(())
+    }
+    /// A2: keep `file` open, refusing others write and delete access, until the
+    /// returned guard is dropped.
+    fn hold_file(&self, file: &Path) -> Result<Box<dyn std::any::Any>, String> {
+        hold_read_only(file).map(|f| Box::new(f) as Box<dyn std::any::Any>)
+    }
+    /// L1: `cloudflared --version` (run only after its signature was checked).
+    fn cloudflared_version(&self, exe: &Path) -> Option<String> {
+        let _ = exe;
+        None
+    }
+    /// L1: run the `cloudflared` service with this command line instead of the one
+    /// `service install` wrote, and restart it.
+    fn set_cloudflared_command(&self, exe: &Path, args: &[String]) -> Result<(), String> {
+        let _ = (exe, args);
+        Err("the cloudflared service's command line is not changed on this system".into())
+    }
+}
+
+/// What a folder MoneyKeep protects is for (security-review-1 A1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderUse {
+    /// `%ProgramData%\MoneyKeep`: SYSTEM and Administrators; Users may read it.
+    Machine,
+    /// The capture server's data folder: SYSTEM and Administrators, and modify for
+    /// the service's own account.
+    Data,
+    /// SYSTEM and Administrators only (downloads, the tunnel token).
+    AdminOnly,
+}
+
+/// The share mode the downloaded installer is held with (A2): others may read it,
+/// never write or delete it (`FILE_SHARE_READ`).
+pub const HOLD_SHARE_MODE: u32 = 0x1;
+
+/// Open `file` for reading, letting others only read it (Windows share mode
+/// [`HOLD_SHARE_MODE`]).
+pub fn hold_read_only(file: &Path) -> Result<std::fs::File, String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(HOLD_SHARE_MODE);
+    }
+    o.open(file)
+        .map_err(|e| format!("cannot open {}: {e}", file.display()))
+}
+
+/// The owners a protected folder may already have (A1): SYSTEM, Administrators.
+pub const TRUSTED_OWNERS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
+
+/// A1's refusal.
+pub fn unsafe_folder(dir: &Path) -> String {
+    format!(
+        "The capture server's folder isn't safe to use: {}",
+        dir.display()
+    )
+}
+
+/// A real folder: not a link, junction or other reparse point.
+pub fn is_real_folder(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // FILE_ATTRIBUTE_REPARSE_POINT: links and junctions.
+                if m.file_attributes() & 0x400 != 0 {
+                    return false;
+                }
+            }
+            m.is_dir() && !m.file_type().is_symlink()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Make or check one protected folder (A1): an existing one must be a real folder
+/// owned by SYSTEM or Administrators; then its permissions are set.
+pub fn ensure_protected(
+    sm: &dyn ServiceManager,
+    dir: &Path,
+    use_: FolderUse,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => check_folder(sm, dir)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        Err(e) => return Err(format!("cannot check {}: {e}", dir.display())),
+    }
+    sm.protect_folder(dir, use_)
+}
+
+/// An existing folder is safe to use (A1): real, and owned by SYSTEM or
+/// Administrators where owners are checked.
+pub fn check_folder(sm: &dyn ServiceManager, dir: &Path) -> Result<(), String> {
+    if !is_real_folder(dir) {
+        return Err(unsafe_folder(dir));
+    }
+    match sm.folder_owner(dir) {
+        Ok(None) => Ok(()),
+        Ok(Some(owner)) if TRUSTED_OWNERS.contains(&owner.as_str()) => Ok(()),
+        Ok(Some(_)) | Err(_) => Err(unsafe_folder(dir)),
     }
 }
 
@@ -508,16 +643,25 @@ impl std::fmt::Debug for Legacy<'_> {
 }
 
 /// What `apply` works with: the operating system's pieces (fakes in tests) and the
-/// install folder.
+/// folders.
 pub struct Env<'a> {
     pub sm: &'a dyn ServiceManager,
     pub sig: &'a dyn SignatureChecker,
     pub dl: &'a dyn Downloader,
     pub probe: &'a dyn Probe,
     pub can_download: bool,
+    /// Where downloads go: the helper makes a private folder inside it.
     pub tmp: &'a Path,
     /// Where the server program is installed (the service runs it from here).
     pub install_dir: &'a Path,
+    /// security-review-1 A1: the capture server's data folder ([`data_dir`]). The
+    /// plan cannot name another.
+    pub data_dir: &'a Path,
+    /// A1: MoneyKeep's machine folder (`%ProgramData%\MoneyKeep`), whose folders the
+    /// helper makes and protects; `None` where the server runs as the user.
+    pub machine_dir: Option<&'a Path>,
+    /// A2: run `cloudflared` only after its Authenticode signature was checked.
+    pub check_cloudflared: bool,
     /// The installation from before the rename, moved by Update server.
     pub legacy: Option<Legacy<'a>>,
 }
@@ -526,8 +670,39 @@ impl std::fmt::Debug for Env<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Env")
             .field("install_dir", &self.install_dir)
+            .field("data_dir", &self.data_dir)
             .finish_non_exhaustive()
     }
+}
+
+/// security-review-1 A1: MoneyKeep's machine folder on Windows,
+/// `%ProgramData%\MoneyKeep`; `None` on other systems (the server runs as the user).
+pub fn machine_dir() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    Some(
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
+            .join(brand::FOLDER),
+    )
+}
+
+/// The capture server's data folder: `%ProgramData%\MoneyKeep\capture-server` on
+/// Windows (A1); the user's application data elsewhere (as before).
+pub fn data_dir() -> PathBuf {
+    match machine_dir() {
+        Some(m) => m.join("capture-server"),
+        None => user_data_dir(brand::FOLDER).unwrap_or_else(|| PathBuf::from("capture-server")),
+    }
+}
+
+/// The data folder in the user's application data (Windows: the folder used before
+/// A1, `%LOCALAPPDATA%\MoneyKeep\data\capture-server`).
+pub fn user_data_dir(folder: &str) -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", folder)
+        .map(|d| d.data_local_dir().join("capture-server"))
 }
 
 /// The server program's file name.
@@ -616,10 +791,15 @@ fn install_cloudflared(
     }
 }
 
-/// What to do (written by the desktop, read once and deleted).
+/// What to do (written by the desktop, read once and deleted). Unknown fields are
+/// refused (security-review-1 A3: a plan asking for anything else is refused whole).
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
-    pub data_dir: PathBuf,
+    /// The data folder the desktop expects. The helper always uses its own
+    /// ([`data_dir`], A1) and refuses a plan naming another.
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
     /// Install (or update) the server's service.
     #[serde(default)]
     pub install_server: bool,
@@ -639,10 +819,6 @@ pub struct Plan {
     /// (revision 4, Update server).
     #[serde(default)]
     pub update_server: bool,
-    /// The data folder from before the rename (branding.md step 6): Update server
-    /// moves it to `data_dir` when `data_dir` has no server yet.
-    #[serde(default)]
-    pub legacy_data_dir: Option<PathBuf>,
     /// Add Wi-Fi capture's inbound firewall rule (revision 10).
     #[serde(default)]
     pub firewall_rule: Option<FirewallRule>,
@@ -669,6 +845,32 @@ pub struct Plan {
     /// phones, the inbox), after its service was removed.
     #[serde(default)]
     pub clear_data_dir: bool,
+    /// Revision 17 with A1: remove the emptied data folder itself.
+    #[serde(default)]
+    pub remove_data_dir: bool,
+    /// A1: set the desktop token, given only as its SHA-256 (64 hexadecimal digits);
+    /// a new data folder is made first.
+    #[serde(default)]
+    pub desktop_token_sha256: Option<String>,
+    /// Set that desktop token only when the data folder has none yet (Wi-Fi setup
+    /// keeps the desktop's token otherwise); the report says whether it was set.
+    #[serde(default)]
+    pub desktop_token_only_if_new: bool,
+    /// A1: `configure` (Access and address settings in server.toml).
+    #[serde(default)]
+    pub configure: Option<crate::setup::ConfigureStep>,
+    /// A1: `set-aud`; the report says whether server.toml changed.
+    #[serde(default)]
+    pub set_aud: Option<String>,
+    /// A1: `wifi configure`; the report carries what was made.
+    #[serde(default)]
+    pub wifi_configure: Option<crate::setup::WifiStep>,
+    /// A1: `wifi remove`.
+    #[serde(default)]
+    pub wifi_remove: bool,
+    /// A1: `wifi check` at the end, waiting up to this many seconds.
+    #[serde(default)]
+    pub wifi_check_wait: Option<u64>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -684,11 +886,158 @@ impl std::fmt::Debug for Plan {
     }
 }
 
+/// A3: the refusal when the plan's bytes are not the approved ones.
+pub const PLAN_CHANGED: &str = "The setup plan changed after you approved it. Nothing was changed.";
+
+/// The SHA-256 of `bytes` as 64 lower-case hexadecimal digits.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    crate::store::hex(&sha2::Sha256::digest(bytes))
+}
+
+/// A3: read the plan file once, letting no one write to it meanwhile, and check its
+/// SHA-256 against the one the desktop passed.
+pub fn read_plan(file: &Path, sha256: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut f = hold_read_only(file).map_err(|e| format!("cannot read the plan: {e}"))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read the plan: {e}"))?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(sha256.trim()) {
+        return Err(PLAN_CHANGED.into());
+    }
+    Ok(bytes)
+}
+
+/// Write the report as a new owner-only file: anything already at that name (a
+/// link left there, say) is removed first and never written through.
+pub fn write_report(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(file);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(file)
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// A3: what refuses a plan, before anything is done.
+fn refused(what: &str) -> String {
+    format!(
+        "The setup plan asks for something MoneyKeep's helper doesn't do ({what}). Nothing was changed."
+    )
+}
+
+/// A3: the plan only does what the helper does for MoneyKeep: its own firewall rule
+/// for the Wi-Fi ports and the capture server's program, Block rules for that
+/// program, its own data folder, and the tunnel token it carries.
+pub fn check_plan(plan: &Plan, env: &Env<'_>) -> Result<(), String> {
+    if let Some(d) = &plan.data_dir
+        && d != env.data_dir
+    {
+        return Err(refused(&format!("another data folder, {}", d.display())));
+    }
+    let rule_name = mk_capture_api::FIREWALL_RULE;
+    if let Some(r) = &plan.firewall_rule {
+        if r.name != rule_name {
+            return Err(refused(&format!("another firewall rule, \"{}\"", r.name)));
+        }
+        if r.program.is_some() {
+            return Err(refused("a firewall rule for another program"));
+        }
+        if r.profiles.is_empty() || r.safe_profiles().len() != r.profiles.len() {
+            return Err(refused("a firewall rule for other networks"));
+        }
+        let want = match &plan.wifi_configure {
+            Some(w) => Some((w.https_port, w.http_port)),
+            None => crate::setup::wifi_ports(env.data_dir),
+        };
+        let mut have = r.ports.clone();
+        have.sort_unstable();
+        let ok = want.is_some_and(|(a, b)| {
+            let mut w = vec![a, b];
+            w.sort_unstable();
+            w == have
+        });
+        if !ok {
+            return Err(refused("a firewall rule for other ports"));
+        }
+    }
+    if let Some(n) = &plan.remove_firewall_rule
+        && n != rule_name
+    {
+        return Err(refused(&format!("removing another firewall rule, \"{n}\"")));
+    }
+    if let Some(t) = &plan.tunnel_token
+        && (t.is_empty() || t.len() > 4096 || !t.chars().all(|c| c.is_ascii_graphic()))
+    {
+        return Err(refused("a tunnel token that is not one"));
+    }
+    for id in [
+        &plan.replace_cloudflared_tunnel,
+        &plan.remove_cloudflared_tunnel,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !is_uuid(id) {
+            return Err(refused("a tunnel that is not a tunnel id"));
+        }
+    }
+    if plan
+        .desktop_token_sha256
+        .as_deref()
+        .is_some_and(|h| crate::setup::parse_hash(h).is_none())
+    {
+        return Err(refused("a desktop token hash that is not one"));
+    }
+    Ok(())
+}
+
+/// Read a plan's bytes, check it and carry it out (`services apply`).
+pub fn apply_bytes(bytes: &[u8], exe: &Path, env: &Env<'_>) -> Report {
+    let plan: Plan = match serde_json::from_slice(bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            return Report {
+                error: Some(refused(&format!("the plan is not valid: {e}"))),
+                ..Report::default()
+            };
+        }
+    };
+    apply(&plan, exe, env)
+}
+
 /// What was done (never a token).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub ok: bool,
     pub actions: Vec<String>,
+    /// The data folder used (A1).
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    /// `set_aud`: whether server.toml changed.
+    #[serde(default)]
+    pub aud_changed: Option<bool>,
+    /// `wifi_configure`: what was made (no key).
+    #[serde(default)]
+    pub wifi: Option<serde_json::Value>,
+    /// `wifi_check_wait`: `{"ok": bool, "error": …}`.
+    #[serde(default)]
+    pub wifi_check: Option<serde_json::Value>,
+    /// The data folder had no settings before this run (a new setup).
+    #[serde(default)]
+    pub fresh: bool,
+    /// The plan's desktop token was set.
+    #[serde(default)]
+    pub desktop_token_set: bool,
     /// `cloudflared` was installed as a service by this run.
     pub cloudflared_service: bool,
     /// The `cloudflared` service of a deleted tunnel was removed first (revision 16).
@@ -740,12 +1089,27 @@ pub fn server_args(data_dir: &Path, allow_lan: bool) -> Vec<String> {
     args
 }
 
-/// Carry out a plan. Stops at the first failure.
+/// Carry out a plan after [`check_plan`]. Stops at the first failure.
 pub fn apply(plan: &Plan, exe: &Path, env: &Env<'_>) -> Report {
-    let mut report = Report::default();
+    let mut report = Report {
+        data_dir: Some(env.data_dir.to_path_buf()),
+        ..Report::default()
+    };
+    if let Err(e) = check_plan(plan, env) {
+        report.error = Some(e);
+        return report;
+    }
     match apply_inner(plan, exe, env, &mut report) {
         Ok(()) => report.ok = true,
         Err(e) => report.error = Some(e),
+    }
+    if report.ok
+        && let Some(wait) = plan.wifi_check_wait
+    {
+        report.wifi_check = Some(
+            crate::setup::wifi_check(env.data_dir, wait.min(60))
+                .unwrap_or_else(|e| serde_json::json!({"ok": false, "error": e})),
+        );
     }
     report
 }
@@ -774,20 +1138,339 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The data folder a service command line names (`--data DIR`).
+pub fn data_of(args: &[String]) -> Option<PathBuf> {
+    args.iter()
+        .position(|a| a == "--data")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+}
+
+/// Split a Windows command line into its words (the rules of
+/// `CommandLineToArgvW`: quotes group, backslashes escape only before a quote).
+pub fn split_command_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any, mut slashes) = (false, false, 0usize);
+    for c in line.chars() {
+        match c {
+            '\\' => {
+                slashes += 1;
+                any = true;
+            }
+            '"' => {
+                cur.extend(std::iter::repeat_n('\\', slashes / 2));
+                if slashes % 2 == 1 {
+                    cur.push('"');
+                } else {
+                    quoted = !quoted;
+                }
+                slashes = 0;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                cur.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => {
+                cur.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    cur.extend(std::iter::repeat_n('\\', slashes));
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+/// The data folder the server's service uses now, from its command line.
+pub fn service_data_dir(sm: &dyn ServiceManager) -> Option<PathBuf> {
+    sm.server_command().as_deref().and_then(data_of)
+}
+
+/// A1: the files of a data folder that are moved with it (the store, the inbox
+/// key, the Wi-Fi certificates and their sealed keys, `wifi.json`, the settings).
+pub const KNOWN_FILES: [&str; 10] = [
+    crate::config::CONFIG_FILE,
+    crate::store::DB_FILE,
+    "inbox.sqlite-journal",
+    crate::store::KEY_FILE,
+    crate::store::SEALED_KEY_FILE,
+    crate::wifi::CA_CERT_FILE,
+    crate::wifi::SERVER_CERT_FILE,
+    crate::wifi::INFO_FILE,
+    "wifi-ca-key.sealed",
+    "wifi-tls-key.sealed",
+];
+
+/// A1: the marker left in a data folder the server moved out of: where to and
+/// when (`{"to": …, "at": unix seconds}`). The desktop offers "Remove the old copy"
+/// for [`OLD_COPY_DAYS`] days after.
+pub const MOVED_MARKER: &str = "moved.json";
+/// How long "Remove the old copy" is offered.
+pub const OLD_COPY_DAYS: i64 = 30;
+
+/// What [`copy_known`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub files: Vec<String>,
+    /// Entries that were links (or not plain files), left alone.
+    pub skipped: Vec<String>,
+}
+
+/// A plain file: not a link or other reparse point.
+fn is_plain_file(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    return false;
+                }
+            }
+            m.file_type().is_file()
+        }
+        Err(_) => false,
+    }
+}
+
+/// A1: copy the known files of `from` into `to`, their contents only; an entry
+/// that is a link is never followed (it is skipped and reported).
+pub fn copy_known(from: &Path, to: &Path) -> Result<Copied, String> {
+    let mut done = Copied::default();
+    copy_known_into(from, to, &mut done).map(|()| done)
+}
+
+/// [`copy_known`], recording each copy in `done` as it is made (so a failure can
+/// remove exactly them).
+fn copy_known_into(from: &Path, to: &Path, done: &mut Copied) -> Result<(), String> {
+    if !is_real_folder(from) {
+        return Err(format!(
+            "{} is not a folder (or is a link); nothing was moved",
+            from.display()
+        ));
+    }
+    for name in KNOWN_FILES {
+        let src = from.join(name);
+        if std::fs::symlink_metadata(&src).is_err() {
+            continue;
+        }
+        if !is_plain_file(&src) {
+            done.skipped.push(name.to_owned());
+            continue;
+        }
+        let bytes = Zeroizing::new(
+            std::fs::read(&src).map_err(|e| format!("cannot read {}: {e}", src.display()))?,
+        );
+        // The folder the service names is the one in use: its files win over any
+        // left from an earlier, unfinished move.
+        crate::store::write_private(&to.join(name), &bytes)?;
+        done.files.push(name.to_owned());
+    }
+    Ok(())
+}
+
+/// Remove the copies [`copy_known`] made, and the folder when that leaves it empty.
+fn remove_copies(to: &Path, copied: &Copied) {
+    for f in &copied.files {
+        let _ = std::fs::remove_file(to.join(f));
+    }
+    let _ = std::fs::remove_file(to.join(crate::store::SEALED_KEY_FILE));
+    let _ = std::fs::remove_dir(to);
+}
+
+/// L5: seal a copied plain inbox key where this system can (Windows).
+fn seal_key(dir: &Path) -> Result<(), String> {
+    if crate::store::platform_sealer().is_some() && dir.join(crate::store::KEY_FILE).exists() {
+        crate::store::load_key(dir, crate::KeyHome::File)?;
+    }
+    Ok(())
+}
+
+/// Leave the marker in the folder moved out of (written as a new file, never
+/// through a link).
+fn mark_moved(old: &Path, new: &Path) -> Result<(), String> {
+    let at = crate::Clock::default().now();
+    let v = serde_json::json!({"to": new, "at": at});
+    write_report(&old.join(MOVED_MARKER), v.to_string().as_bytes())
+}
+
+/// A1: when the server's service still uses another data folder (the one in the
+/// user's profile from before), stop it, copy the known files into the protected
+/// data folder, seal the inbox key there, point the service at it and start it.
+/// The old folder is left in place, with [`MOVED_MARKER`].
+fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let sm = env.sm;
+    if env.machine_dir.is_none() || sm.server_state() == State::NotInstalled {
+        return Ok(());
+    }
+    let Some(args) = sm.server_command() else {
+        return Ok(());
+    };
+    let Some(old) = data_of(&args) else {
+        return Ok(());
+    };
+    if old == env.data_dir {
+        return Ok(());
+    }
+    sm.stop_server(std::time::Duration::from_secs(30))?;
+    let mut copied = Copied::default();
+    let restore = |why: String, copied: &Copied| -> Result<(), String> {
+        remove_copies(env.data_dir, copied);
+        let _ = sm.start_server();
+        Err(format!(
+            "{why} The capture server keeps using {}.",
+            old.display()
+        ))
+    };
+    if let Err(e) = copy_known_into(&old, env.data_dir, &mut copied) {
+        return restore(format!("The data folder could not be moved: {e}."), &copied);
+    }
+    for s in &copied.skipped {
+        report.actions.push(format!(
+            "{s} in {} was skipped: it is a link, not a file",
+            old.display()
+        ));
+    }
+    // L5: the inbox key is sealed in its new place.
+    if let Err(e) = seal_key(env.data_dir) {
+        return restore(format!("The inbox key could not be moved: {e}."), &copied);
+    }
+    let exe = sm
+        .server_path()
+        .unwrap_or_else(|| env.install_dir.join(program_name()));
+    let allow_lan = args.iter().any(|a| a == "--allow-lan");
+    if let Err(e) = sm.install_server(&exe, &server_args(env.data_dir, allow_lan)) {
+        let back: Vec<String> = args.iter().skip(1).cloned().collect();
+        let _ = sm.install_server(&exe, &back);
+        return Err(format!(
+            "The capture server could not be moved to its protected folder: {e}. It keeps using {}.",
+            old.display()
+        ));
+    }
+    if let Err(e) = mark_moved(&old, env.data_dir) {
+        report
+            .actions
+            .push(format!("note: the old folder could not be marked: {e}"));
+    }
+    report.actions.push(format!(
+        "capture server data moved to {} ({} files); the old copy in {} is kept for now",
+        env.data_dir.display(),
+        copied.files.len(),
+        old.display()
+    ));
+    Ok(())
+}
+
+/// `services move-data` (the installer, as administrator): only the A1 move.
+pub fn move_data_only(env: &Env<'_>) -> Report {
+    let mut report = Report {
+        data_dir: Some(env.data_dir.to_path_buf()),
+        ..Report::default()
+    };
+    let r = prepare_folders(env, true).and_then(|()| move_data(env, &mut report));
+    match r {
+        Ok(()) => report.ok = true,
+        Err(e) => report.error = Some(e),
+    }
+    report
+}
+
+/// A1: make and protect MoneyKeep's machine folder and the data folder (Windows),
+/// or the user's data folder elsewhere. With `make` false an existing data folder
+/// is only checked (before it is emptied).
+fn prepare_folders(env: &Env<'_>, make: bool) -> Result<(), String> {
+    let sm = env.sm;
+    if !make {
+        if std::fs::symlink_metadata(env.data_dir).is_ok() {
+            check_folder(sm, env.data_dir)?;
+        }
+        return Ok(());
+    }
+    match env.machine_dir {
+        Some(machine) => {
+            ensure_protected(sm, machine, FolderUse::Machine)?;
+            ensure_protected(sm, env.data_dir, FolderUse::Data)
+        }
+        None => {
+            if let Some(parent) = env.data_dir.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+            ensure_protected(sm, env.data_dir, FolderUse::Data)
+        }
+    }
+}
+
+/// A1: the data folder's own steps (the desktop used to run them itself).
+fn data_steps(plan: &Plan, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let dir = env.data_dir;
+    let home = crate::KeyHome::File;
+    if let Some(hash) = &plan.desktop_token_sha256 {
+        report.fresh = !dir.join(crate::config::CONFIG_FILE).is_file();
+        if report.fresh || !plan.desktop_token_only_if_new {
+            crate::setup::set_desktop_token_hash(dir, home, hash, crate::Clock::default().now())?;
+            report.desktop_token_set = true;
+            report.actions.push(if report.fresh {
+                "capture server data folder made, with a desktop token".to_owned()
+            } else {
+                "new desktop token set (the old one no longer works)".to_owned()
+            });
+        }
+    }
+    if let Some(c) = &plan.configure {
+        crate::setup::configure(dir, c)?;
+        report
+            .actions
+            .push("server.toml Access settings written".into());
+    }
+    if let Some(aud) = &plan.set_aud {
+        let changed = crate::setup::set_aud(dir, aud)?;
+        report.aud_changed = Some(changed);
+        if changed {
+            report
+                .actions
+                .push(format!("server.toml access_aud set to {aud}"));
+            // The server reads server.toml when it starts.
+            if env.sm.server_state() != State::NotInstalled {
+                env.sm.stop_server(std::time::Duration::from_secs(30))?;
+                env.sm.start_server()?;
+                report.actions.push("capture server restarted".into());
+            }
+        }
+    }
+    if plan.wifi_remove {
+        report.actions.extend(crate::setup::wifi_remove(dir, home)?);
+    }
+    if let Some(w) = &plan.wifi_configure {
+        report.wifi = Some(crate::setup::wifi_configure(dir, w, home)?);
+    }
+    Ok(())
+}
+
 /// Update server (revision 4): stop the service and wait for its process, keep the
 /// installed program as `.old`, copy the new one in, register the service with the
 /// install-folder path, start it and check its health; on failure put the old
 /// program back and start it.
 fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     if let Some(old) = &env.legacy
-        && (old.sm.server_state() != State::NotInstalled || old_data(plan).is_some())
+        && old.sm.server_state() != State::NotInstalled
     {
         return migrate(plan, exe, env, old, report);
     }
     let sm = env.sm;
     let target = env.install_dir.join(program_name());
     let old = env.install_dir.join(format!("{}.old", program_name()));
-    let args = server_args(&plan.data_dir, plan.allow_lan);
+    let args = server_args(env.data_dir, plan.allow_lan);
     if sm.server_state() != State::NotInstalled {
         sm.stop_server(std::time::Duration::from_secs(30))?;
         report.actions.push("capture server stopped".into());
@@ -816,7 +1499,7 @@ fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result
     if let Err(e) = sm.install_server(&target, &args) {
         return restore(format!("The new server could not be started: {e}."));
     }
-    if !env.probe.healthy(&plan.data_dir) {
+    if !env.probe.healthy(env.data_dir) {
         return restore("The new server did not answer its health check.".into());
     }
     let _ = std::fs::remove_file(&old);
@@ -831,94 +1514,20 @@ fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result
     Ok(())
 }
 
-/// The data folder from before the rename, when it holds a server and the new data
-/// folder does not.
-fn old_data(plan: &Plan) -> Option<&Path> {
-    plan.legacy_data_dir.as_deref().filter(|old| {
-        *old != plan.data_dir
-            && old.join(crate::config::CONFIG_FILE).is_file()
-            && !plan.data_dir.join(crate::config::CONFIG_FILE).is_file()
-    })
-}
-
-/// Files of the desktop's hand-over with the helper, never moved with the data.
-const HANDOVER: [&str; 2] = ["setup-plan.json", "setup-report.json"];
-
-/// Copy the folder `from` into `to` (files already in `to` are kept) and check each
-/// copy byte for byte. Returns the files and folders created, deepest last, so a
-/// failure can remove exactly them.
-fn copy_verified(
-    from: &Path,
-    to: &Path,
-    created: &mut Vec<PathBuf>,
-    depth: usize,
-) -> Result<(), String> {
-    if depth > 16 {
-        return Err(format!("{} is nested too deeply", from.display()));
-    }
-    if !to.exists() {
-        std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
-        created.push(to.to_path_buf());
-    }
-    let entries =
-        std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-        let name = entry.file_name();
-        if depth == 0 && HANDOVER.iter().any(|h| name == *h) {
-            continue;
-        }
-        let (src, dst) = (entry.path(), to.join(&name));
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_dir() {
-            copy_verified(&src, &dst, created, depth + 1)?;
-        } else if kind.is_file() {
-            if dst.exists() {
-                return Err(format!("{} already exists", dst.display()));
-            }
-            std::fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
-            created.push(dst.clone());
-            let same = match (std::fs::read(&src), std::fs::read(&dst)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            };
-            if !same {
-                return Err(format!(
-                    "the copy of {} differs from the original",
-                    src.display()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Remove what [`copy_verified`] created (files first, then the folders it made).
-fn remove_created(created: &[PathBuf]) {
-    for p in created.iter().rev() {
-        if p.is_dir() {
-            let _ = std::fs::remove_dir(p);
-        } else {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-/// Remove `dir` and then its parent folder when that is left empty.
-fn remove_with_empty_parent(dir: &Path) -> std::io::Result<()> {
-    std::fs::remove_dir_all(dir)?;
-    if let Some(parent) = dir.parent() {
-        let _ = std::fs::remove_dir(parent);
-    }
-    Ok(())
+/// The data folder the old-name service uses (A3: the one old folder its command
+/// line names), when it holds a server and is not the data folder.
+fn old_data(env: &Env<'_>, old: &Legacy<'_>) -> Option<PathBuf> {
+    service_data_dir(old.sm)
+        .filter(|d| d != env.data_dir && d.join(crate::config::CONFIG_FILE).is_file())
 }
 
 /// branding.md step 6: Update server over an installation from before the rename.
-/// The old-name service is stopped, the data folder copied and checked, the new
-/// service installed from the new install folder with the same arguments and the new
-/// data folder, started and health-checked; only then are the old service, data
-/// folder and install folder removed. On failure the new service and the copies are
-/// removed and the old service is started again.
+/// The old-name service is stopped, the known files of its data folder copied (A1:
+/// contents only, never through a link), the new service installed from the new
+/// install folder with the new data folder, started and health-checked; only then
+/// are the old service and install folder removed. The old data folder is left in
+/// place with [`MOVED_MARKER`] (the desktop offers to remove it). On failure the
+/// new service is removed and the old service is started again.
 fn migrate(
     plan: &Plan,
     exe: &Path,
@@ -928,18 +1537,18 @@ fn migrate(
 ) -> Result<(), String> {
     let sm = env.sm;
     let old_installed = old.sm.server_state() != State::NotInstalled;
-    let old_data = old_data(plan);
-    let args = server_args(&plan.data_dir, plan.allow_lan);
+    let old_data = old_data(env, old);
+    let args = server_args(env.data_dir, plan.allow_lan);
     if old_installed {
         old.sm.stop_server(std::time::Duration::from_secs(30))?;
         report
             .actions
             .push("the capture server under its old name stopped".into());
     }
-    let mut created = Vec::new();
-    let restore = |why: String, created: &[PathBuf]| -> Result<(), String> {
+    let mut copied = Copied::default();
+    let restore = |why: String, copied: &Copied| -> Result<(), String> {
         let _ = sm.uninstall_server();
-        remove_created(created);
+        remove_copies(env.data_dir, copied);
         if old_installed {
             let _ = old.sm.start_server();
             return Err(format!(
@@ -953,34 +1562,43 @@ fn migrate(
     {
         return restore(
             format!("The capture server could not be stopped: {e}."),
-            &created,
+            &copied,
         );
     }
-    if let Some(from) = old_data {
-        if let Err(e) = copy_verified(from, &plan.data_dir, &mut created, 0) {
+    if let Some(from) = &old_data {
+        if let Err(e) = copy_known_into(from, env.data_dir, &mut copied) {
             return restore(
                 format!("The data folder could not be copied: {e}."),
-                &created,
+                &copied,
             );
+        }
+        for s in &copied.skipped {
+            report.actions.push(format!(
+                "{s} in {} was skipped: it is a link, not a file",
+                from.display()
+            ));
+        }
+        if let Err(e) = seal_key(env.data_dir) {
+            return restore(format!("The inbox key could not be moved: {e}."), &copied);
         }
         report
             .actions
-            .push(format!("data folder copied to {}", plan.data_dir.display()));
+            .push(format!("data folder copied to {}", env.data_dir.display()));
     }
     let target = match install_copy(exe, env.install_dir) {
         Ok(t) => t,
-        Err(e) => return restore(format!("{e}."), &created),
+        Err(e) => return restore(format!("{e}."), &copied),
     };
     if let Err(e) = sm.install_server(&target, &args) {
         return restore(
             format!("The new server could not be started: {e}."),
-            &created,
+            &copied,
         );
     }
-    if !env.probe.healthy(&plan.data_dir) {
+    if !env.probe.healthy(env.data_dir) {
         return restore(
             "The new server did not answer its health check.".into(),
-            &created,
+            &copied,
         );
     }
     // The new installation works: now the old one goes.
@@ -994,18 +1612,14 @@ fn migrate(
             )),
         }
     }
-    if let Some(from) = old_data {
-        match remove_with_empty_parent(from) {
-            Ok(()) => report
-                .actions
-                .push(format!("old data folder {} deleted", from.display())),
-            Err(e) => report.actions.push(format!(
-                "old data folder {} could not be deleted: {e}",
-                from.display()
-            )),
-        }
+    if let Some(from) = &old_data {
+        let _ = mark_moved(from, env.data_dir);
+        report.actions.push(format!(
+            "the old data folder {} is kept for now",
+            from.display()
+        ));
     }
-    if old.install_dir != env.install_dir && old.install_dir.exists() {
+    if old.install_dir != env.install_dir && is_real_folder(old.install_dir) {
         match remove_with_empty_parent(old.install_dir) {
             Ok(()) => report.actions.push(format!(
                 "old install folder {} deleted",
@@ -1023,13 +1637,209 @@ fn migrate(
     Ok(())
 }
 
+/// Remove `dir` and then its parent folder when that is left empty.
+fn remove_with_empty_parent(dir: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir)?;
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+/// A2: the refusal for a `cloudflared` not signed by Cloudflare.
+pub const NOT_CLOUDFLARE_SIGNED: &str = "The cloudflared program on this computer isn't signed by Cloudflare, so MoneyKeep won't run it.";
+
+/// A2: a signer's subject names Cloudflare's organisation exactly: `O=Cloudflare,
+/// Inc.` and `C=US` (the subject Windows reports, e.g. `CN="Cloudflare, Inc.",
+/// O="Cloudflare, Inc.", L=San Francisco, S=California, C=US`).
+pub fn is_cloudflare_signer(subject: &str) -> bool {
+    let parts = dn_parts(subject);
+    let get = |k: &str| {
+        parts
+            .iter()
+            .filter(|(a, _)| a.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+    };
+    get("O") == [CLOUDFLARE_SIGNER] && get("C") == ["US"]
+}
+
+/// The attribute-value pairs of a distinguished name as Windows writes it
+/// (comma-separated, values with commas in double quotes).
+fn dn_parts(dn: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut items = Vec::new();
+    for c in dn.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ',' if !quoted => items.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    items.push(cur);
+    for it in items {
+        if let Some((k, v)) = it.split_once('=') {
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or(v)
+                .replace("\"\"", "\"");
+            out.push((k.trim().to_owned(), v));
+        }
+    }
+    out
+}
+
+/// A2: check `cloudflared`'s signature before running it as administrator.
+fn verify_cloudflared(env: &Env<'_>, cf: &Path) -> Result<(), String> {
+    if !env.check_cloudflared {
+        return Ok(());
+    }
+    match env.sig.signer(cf) {
+        Ok(subject) if is_cloudflare_signer(&subject) => Ok(()),
+        _ => Err(NOT_CLOUDFLARE_SIGNED.into()),
+    }
+}
+
+/// L1: `cloudflared --version` is at least 2025.4.0, which reads the token from a
+/// file (`--token-file`, Cloudflare's "Tunnel run parameters").
+pub fn supports_token_file(version: &str) -> bool {
+    let Some(v) = version
+        .split_whitespace()
+        .skip_while(|w| *w != "version")
+        .nth(1)
+    else {
+        return false;
+    };
+    let n: Vec<u32> = v
+        .split(['.', '-'])
+        .take(3)
+        .map(|p| p.parse().unwrap_or(0))
+        .collect();
+    let at = |i: usize| n.get(i).copied().unwrap_or(0);
+    (at(0), at(1), at(2)) >= (2025, 4, 0)
+}
+
+/// L1: the token file's name: the tunnel id and the account id (neither secret), so
+/// the service's command line still shows which tunnel it runs (revision 16).
+pub fn token_file_name(tunnel: Option<&str>, account: Option<&str>) -> String {
+    match (tunnel, account) {
+        (Some(t), Some(a)) => format!("{t}.{a}.token"),
+        (Some(t), None) => format!("{t}.token"),
+        _ => "tunnel.token".to_owned(),
+    }
+}
+
+/// The folder for the tunnel token (administrators only).
+fn token_dir(machine: &Path) -> PathBuf {
+    machine.join("cloudflared")
+}
+
+/// Remove the token files MoneyKeep wrote.
+fn remove_token_files(env: &Env<'_>) {
+    let Some(machine) = env.machine_dir else {
+        return;
+    };
+    let dir = token_dir(machine);
+    if !is_real_folder(&dir) {
+        return;
+    }
+    if let Ok(list) = std::fs::read_dir(&dir) {
+        for e in list.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "token") && is_plain_file(&p) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// L1: keep the tunnel token off `cloudflared`'s command line when it can read it
+/// from a file: the token goes in a file only administrators can open, and the
+/// service runs `cloudflared tunnel run --token-file FILE`. An older `cloudflared`
+/// keeps the token on its command line (the help says administrators can see it).
+fn token_off_command_line(
+    env: &Env<'_>,
+    cf: &Path,
+    token: &str,
+    report: &mut Report,
+) -> Result<(), String> {
+    let Some(machine) = env.machine_dir else {
+        return Ok(());
+    };
+    let sm = env.sm;
+    if !sm
+        .cloudflared_version(cf)
+        .as_deref()
+        .is_some_and(supports_token_file)
+    {
+        report.actions.push(
+            "note: this cloudflared is older than 2025.4.0, so the tunnel token stays on its service's command line, where administrators of this computer can see it"
+                .into(),
+        );
+        return Ok(());
+    }
+    let dir = token_dir(machine);
+    ensure_protected(sm, &dir, FolderUse::AdminOnly)?;
+    remove_token_files(env);
+    let (tunnel, account) = tunnel_of(&format!("--token {token}"));
+    let file = dir.join(token_file_name(tunnel.as_deref(), account.as_deref()));
+    write_report(&file, token.as_bytes())?;
+    let args = vec![
+        "tunnel".to_owned(),
+        "run".to_owned(),
+        "--token-file".to_owned(),
+        file.display().to_string(),
+    ];
+    match sm.set_cloudflared_command(cf, &args) {
+        Ok(()) => report.actions.push(
+            "the tunnel token is kept in a file only administrators can open, not on cloudflared's command line"
+                .into(),
+        ),
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            report.actions.push(format!(
+                "note: the tunnel token stays on cloudflared's command line ({e})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The `cloudflared` service runs this token: on its command line, or in the token
+/// file its command line names (L1).
+fn runs_token(command_line: &str, token: &str) -> bool {
+    if command_line.contains(token) {
+        return true;
+    }
+    let words = split_command_line(command_line);
+    words
+        .iter()
+        .position(|w| w == "--token-file")
+        .and_then(|i| words.get(i + 1))
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .is_some_and(|t| t.trim() == token)
+}
+
 fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     let (sm, sig, dl, can_download, tmp) = (env.sm, env.sig, env.dl, env.can_download, env.tmp);
+    let emptying = plan.clear_data_dir || plan.remove_data_dir;
+    prepare_folders(env, !emptying)?;
+    if !plan.remove_server && !emptying {
+        move_data(env, report)?;
+    }
+    data_steps(plan, env, report)?;
     if plan.update_server {
         update(plan, exe, env, report)?;
     }
     if plan.remove_cloudflared {
-        remove_cloudflared(plan, sm, report)?;
+        remove_cloudflared(plan, env, report)?;
     }
     if let Some(name) = &plan.remove_firewall_rule
         && sm.remove_firewall_rule(name)?
@@ -1046,10 +1856,18 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         report.actions.push("capture server service removed".into());
     }
     if plan.clear_data_dir {
-        let n = clear_data_dir(&plan.data_dir)?;
+        let n = clear_data_dir(env.data_dir)?;
         report.actions.push(format!(
             "capture server data folder emptied ({n} items removed)"
         ));
+    }
+    if plan.remove_data_dir
+        && is_real_folder(env.data_dir)
+        && std::fs::remove_dir(env.data_dir).is_ok()
+    {
+        report
+            .actions
+            .push("capture server data folder removed".into());
     }
     if plan.install_server {
         // The service runs its own copy in the install folder, never the build
@@ -1058,7 +1876,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
             sm.stop_server(std::time::Duration::from_secs(30))?;
         }
         let installed = install_copy(exe, env.install_dir)?;
-        sm.install_server(&installed, &server_args(&plan.data_dir, plan.allow_lan))?;
+        sm.install_server(&installed, &server_args(env.data_dir, plan.allow_lan))?;
         report
             .actions
             .push("capture server installed as a service that starts with the computer".into());
@@ -1069,9 +1887,8 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     }
     if let Some(rule) = &plan.firewall_rule {
         let mut rule = rule.clone();
-        if rule.program.is_none() {
-            rule.program = sm.server_path();
-        }
+        // A3: only ever for the installed capture server's program.
+        rule.program = sm.server_path();
         if sm.add_firewall_rule(&rule)? {
             let ports: Vec<String> = rule.ports.iter().map(u16::to_string).collect();
             report.actions.push(format!(
@@ -1090,7 +1907,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if let Some(token) = &plan.tunnel_token {
         let mut replace = false;
         if let Some((_, command_line)) = sm.cloudflared_service() {
-            if command_line.contains(token.as_str()) {
+            if runs_token(&command_line, token) {
                 report
                     .actions
                     .push("cloudflared already runs this tunnel".into());
@@ -1098,7 +1915,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
             }
             let runs = tunnel_of(&command_line).0;
             match (&plan.replace_cloudflared_tunnel, runs) {
-                (Some(want), Some(have)) if *want == have => replace = true,
+                (Some(want), Some(have)) if want.eq_ignore_ascii_case(&have) => replace = true,
                 _ => {
                     return Err(
                         "A cloudflared service for another tunnel is already installed on this computer; it was not replaced. Choose \"Add to my existing tunnel\" in MoneyKeep."
@@ -1110,7 +1927,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         let cf = match sm.cloudflared_path() {
             Some(p) => p,
             None if can_download => {
-                download_installer(sm, sig, dl, tmp)?;
+                download_installer(sm, sig, dl, tmp, env.machine_dir.is_some())?;
                 report.actions.push(format!(
                     "cloudflared downloaded from Cloudflare's GitHub releases (signed by {CLOUDFLARE_SIGNER}) and installed"
                 ));
@@ -1125,6 +1942,8 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
                 );
             }
         };
+        // A2: never run a cloudflared that is not Cloudflare's.
+        verify_cloudflared(env, &cf)?;
         if replace {
             // Revision 16: `cloudflared service uninstall` removes the Windows
             // service (Cloudflare's "Run as a service on Windows" page,
@@ -1135,6 +1954,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
                     format!("The cloudflared service of the deleted tunnel could not be removed: {first}; {e}")
                 })?;
             }
+            remove_token_files(env);
             report.cloudflared_replaced = true;
             report
                 .actions
@@ -1145,18 +1965,17 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         report
             .actions
             .push("cloudflared installed as a service for the tunnel".into());
+        token_off_command_line(env, &cf, token, report)?;
     }
     start_if(plan, sm, report)
 }
 
-/// Remove the `cloudflared` service: with `cloudflared service uninstall`, else
-/// stopped and deleted directly (revision 16); with `remove_cloudflared_tunnel`
-/// only while it runs that tunnel (Start over, revision 17).
-fn remove_cloudflared(
-    plan: &Plan,
-    sm: &dyn ServiceManager,
-    report: &mut Report,
-) -> Result<(), String> {
+/// Remove the `cloudflared` service: with `cloudflared service uninstall` (only a
+/// `cloudflared` signed by Cloudflare is run, A2), else stopped and deleted
+/// directly (revision 16); with `remove_cloudflared_tunnel` only while it runs that
+/// tunnel (Start over, revision 17).
+fn remove_cloudflared(plan: &Plan, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let sm = env.sm;
     let Some((_, line)) = sm.cloudflared_service() else {
         return Ok(());
     };
@@ -1169,13 +1988,16 @@ fn remove_cloudflared(
         return Ok(());
     }
     let first = match sm.cloudflared_path() {
-        Some(cf) => sm.uninstall_cloudflared_service(&cf),
+        Some(cf) => {
+            verify_cloudflared(env, &cf).and_then(|()| sm.uninstall_cloudflared_service(&cf))
+        }
         None => Err("cloudflared was not found".to_owned()),
     };
     if let Err(first) = first {
         sm.delete_cloudflared_service()
             .map_err(|e| format!("The cloudflared service could not be removed: {first}; {e}"))?;
     }
+    remove_token_files(env);
     report.actions.push("cloudflared service removed".into());
     // Revision 16b: its event-log source goes with it.
     if sm.delete_cloudflared_event_log()? {
@@ -1191,10 +2013,14 @@ const HELPER_FILES: [&str; 2] = ["setup-plan.json", "setup-report.json"];
 
 /// Empty the capture server's data folder (Start over, revision 17). Only a folder
 /// that is the capture server's (named `capture-server`, or holding its
-/// `server.toml`) is emptied; a missing one counts as empty.
+/// `server.toml`) is emptied; a missing one counts as empty. Links inside are
+/// removed themselves, never followed (`remove_dir_all` does not follow them).
 pub fn clear_data_dir(dir: &Path) -> Result<usize, String> {
-    if !dir.exists() {
+    if std::fs::symlink_metadata(dir).is_err() {
         return Ok(0);
+    }
+    if !is_real_folder(dir) {
+        return Err(unsafe_folder(dir));
     }
     let named = dir
         .file_name()
@@ -1216,8 +2042,11 @@ pub fn clear_data_dir(dir: &Path) -> Result<usize, String> {
         }
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let done = if kind.is_dir() {
+        let done = if kind.is_dir() && is_real_folder(&path) {
             std::fs::remove_dir_all(&path)
+        } else if kind.is_symlink() && path.is_dir() {
+            // A link to a folder: remove the link only.
+            std::fs::remove_dir(&path).or_else(|_| std::fs::remove_file(&path))
         } else {
             std::fs::remove_file(&path)
         };
@@ -1235,29 +2064,59 @@ fn start_if(plan: &Plan, sm: &dyn ServiceManager, report: &mut Report) -> Result
     Ok(())
 }
 
-/// Download the official installer, check its signature, run it. The file is
-/// deleted whatever happens.
+/// Download the official installer into a new folder only administrators can open
+/// (A2: under `%ProgramData%\MoneyKeep\tmp`, never the user's temp folder), hold it
+/// open so no one can change or replace it, check that Cloudflare signed it, run it,
+/// and delete it whatever happens.
 fn download_installer(
     sm: &dyn ServiceManager,
     sig: &dyn SignatureChecker,
     dl: &dyn Downloader,
     tmp: &Path,
+    protect: bool,
 ) -> Result<(), String> {
     let bytes = dl.download(CLOUDFLARED_MSI_URL, MAX_INSTALLER)?;
-    let file = tmp.join("cloudflared-windows-amd64.msi");
-    std::fs::write(&file, &bytes).map_err(|e| format!("cannot save the installer: {e}"))?;
+    std::fs::create_dir_all(tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    if protect {
+        check_folder(sm, tmp)?;
+        sm.protect_folder(tmp, FolderUse::AdminOnly)?;
+    }
+    let dir = tmp.join(format!("cloudflared-{}", crate::store::new_id()?));
+    std::fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    if protect {
+        sm.protect_folder(&dir, FolderUse::AdminOnly)?;
+    }
+    let file = dir.join("cloudflared-windows-amd64.msi");
     let result = (|| {
-        let signer = sig.signer(&file).map_err(|e| {
-            format!("The downloaded cloudflared installer was refused: its signature is not valid ({e}).")
-        })?;
-        if !signer.contains(CLOUDFLARE_SIGNER) {
-            return Err(format!(
-                "The downloaded cloudflared installer was refused: it is signed by {signer}, not {CLOUDFLARE_SIGNER}."
-            ));
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .map_err(|e| format!("cannot save the installer: {e}"))?;
+            f.write_all(&bytes)
+                .and_then(|()| f.sync_all())
+                .map_err(|e| format!("cannot save the installer: {e}"))?;
         }
-        sm.install_cloudflared_package(&file)
+        // Held from the signature check until msiexec has finished.
+        let held = sm.hold_file(&file)?;
+        let checked = (|| {
+            let signer = sig.signer(&file).map_err(|e| {
+                format!("The downloaded cloudflared installer was refused: its signature is not valid ({e}).")
+            })?;
+            if !is_cloudflare_signer(&signer) {
+                return Err(format!(
+                    "The downloaded cloudflared installer was refused: it is signed by {signer}, not {CLOUDFLARE_SIGNER}."
+                ));
+            }
+            sm.install_cloudflared_package(&file)
+        })();
+        drop(held);
+        checked
     })();
     let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir(&dir);
     result
 }
 
@@ -1429,6 +2288,25 @@ pub fn tunnel_of(command_line: &str) -> (Option<String>, Option<String>) {
             w.strip_prefix("--token=")
         }
     });
+    // L1: `--token-file DIR\<tunnel>.<account>.token` (see [`token_file_name`]).
+    let token_file = words.iter().enumerate().find_map(|(i, w)| {
+        if *w == "--token-file" {
+            words.get(i + 1).copied()
+        } else {
+            w.strip_prefix("--token-file=")
+        }
+    });
+    if let Some(f) = token_file {
+        let file = f.rsplit(['\\', '/']).next().unwrap_or(f);
+        let mut parts = file.trim_end_matches(".token").split('.');
+        if let Some(t) = parts.next().filter(|t| is_uuid(t)) {
+            let account = parts
+                .next()
+                .filter(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric()))
+                .map(str::to_owned);
+            return (Some(t.to_ascii_lowercase()), account);
+        }
+    }
     if let Some(t) = token {
         let engines = [
             base64::engine::general_purpose::STANDARD,
@@ -1479,6 +2357,7 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
     Status {
         cloudflared_tunnel,
         cloudflared_account,
+        data_dir: Some(data_dir().display().to_string()),
         old_name: old.is_some_and(|o| o.server_state() != State::NotInstalled),
         program_version: crate::VERSION.to_owned(),
         program_has_app: crate::PhoneApp::embedded().is_some(),
@@ -1525,6 +2404,16 @@ pub fn run(program: &Path, args: &[&str]) -> Result<String, String> {
             err.trim().chars().take(400).collect::<String>()
         ))
     }
+}
+
+/// A program in one of these folders only (never `PATH`).
+pub fn find_in(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    folders.iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
 /// A program on `PATH` or in one of `extra` folders.
@@ -1720,7 +2609,7 @@ impl ServiceManager for Unsupported {
         None
     }
     fn cloudflared_path(&self) -> Option<PathBuf> {
-        find_program("cloudflared", &[])
+        None
     }
     fn cloudflared_service(&self) -> Option<(State, String)> {
         None
@@ -1830,10 +2719,17 @@ pub mod linux {
             program_of(line)
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
-            find_program(
+            // security-review-1 A2: only where Cloudflare's packages install it
+            // (folders only root can change), never PATH.
+            find_in(
                 "cloudflared",
                 &[PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")],
             )
+        }
+        fn server_command(&self) -> Option<Vec<String>> {
+            let unit = std::fs::read_to_string(unit_path(self.unit)?).ok()?;
+            let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+            Some(split_command_line(line))
         }
         fn cloudflared_service(&self) -> Option<(State, String)> {
             let unit = std::fs::read_to_string("/etc/systemd/system/cloudflared.service").ok()?;
@@ -1967,12 +2863,30 @@ pub mod macos {
             ))
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
-            find_program(
+            // security-review-1 A2: only where Homebrew installs it, never PATH.
+            find_in(
                 "cloudflared",
                 &[
                     PathBuf::from("/opt/homebrew/bin"),
                     PathBuf::from("/usr/local/bin"),
                 ],
+            )
+        }
+        fn server_command(&self) -> Option<Vec<String>> {
+            let text = std::fs::read_to_string(plist_path(self.label)?).ok()?;
+            let after = text.split("<key>ProgramArguments</key>").nth(1)?;
+            let array = after.split("</array>").next()?;
+            Some(
+                array
+                    .split("<string>")
+                    .skip(1)
+                    .filter_map(|x| x.split("</string>").next())
+                    .map(|x| {
+                        x.replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&amp;", "&")
+                    })
+                    .collect(),
             )
         }
         fn cloudflared_service(&self) -> Option<(State, String)> {
@@ -2035,19 +2949,20 @@ pub mod windows {
         fn query(name: &str) -> Option<Queried>;
         /// Create the service, or change an existing one's configuration, then start
         /// it.
-        fn install(
-            name: &str,
-            display: &str,
-            description: &str,
-            exe: &Path,
-            args: &[String],
-        ) -> Result<(), String>;
+        fn install(cfg: &InstallConfig) -> Result<(), String>;
         /// Ask the service to stop (no wait).
         fn stop(name: &str) -> Result<(), String>;
         fn start(name: &str) -> Result<(), String>;
         fn delete(name: &str) -> Result<(), String>;
         /// Run a program without a console window; its output.
         fn run_hidden(program: &Path, args: &[&str]) -> Result<std::process::Output, String>;
+        /// The same, with `input` on its standard input (secrets never go on a
+        /// command line).
+        fn run_hidden_input(
+            program: &Path,
+            args: &[&str],
+            input: &[u8],
+        ) -> Result<std::process::Output, String>;
         /// `service-run`: hand control to the Service Control Manager.
         fn run_service(data: PathBuf, allow_lan: bool) -> Result<(), String>;
     }
@@ -2056,6 +2971,209 @@ pub mod windows {
     pub use real::Real as Os;
     #[cfg(not(windows))]
     pub use stand_in::StandIn as Os;
+
+    /// security-review-1 A1: the server's service runs as its own virtual account,
+    /// not LocalSystem.
+    pub const SERVICE_ACCOUNT: &str = "NT SERVICE\\MoneyKeepCapture";
+
+    /// What the server's service is created or changed with (A1).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct InstallConfig {
+        pub name: String,
+        pub display: String,
+        pub description: String,
+        pub exe: PathBuf,
+        pub args: Vec<String>,
+        /// The account it runs as ([`SERVICE_ACCOUNT`]).
+        pub account: String,
+        /// Its service SID type is "unrestricted" (`SERVICE_SID_TYPE_UNRESTRICTED`),
+        /// so `NT SERVICE\MoneyKeepCapture` can be given rights on its folder.
+        pub sid_unrestricted: bool,
+    }
+
+    /// The server's service configuration for this program and command line.
+    pub fn install_config(exe: &Path, args: &[String]) -> InstallConfig {
+        InstallConfig {
+            name: SERVER_SERVICE.to_owned(),
+            display: SERVER_DISPLAY.to_owned(),
+            description: DESCRIPTION.to_owned(),
+            exe: exe.to_path_buf(),
+            args: args.to_vec(),
+            account: SERVICE_ACCOUNT.to_owned(),
+            sid_unrestricted: true,
+        }
+    }
+
+    /// A service's own security identifier (Microsoft: a service SID is
+    /// `S-1-5-80-` and the SHA-1 of the service name in upper case, UTF-16LE, as
+    /// five little-endian 32-bit numbers). The same as `sc.exe showsid NAME`.
+    pub fn service_sid(name: &str) -> String {
+        use sha1::Digest as _;
+        let wide: Vec<u8> = name
+            .to_uppercase()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let h = sha1::Sha1::digest(&wide);
+        let parts: Vec<String> = h
+            .chunks_exact(4)
+            .map(|c| {
+                let b: [u8; 4] = [
+                    c.first().copied().unwrap_or(0),
+                    c.get(1).copied().unwrap_or(0),
+                    c.get(2).copied().unwrap_or(0),
+                    c.get(3).copied().unwrap_or(0),
+                ];
+                u32::from_le_bytes(b).to_string()
+            })
+            .collect();
+        format!("S-1-5-80-{}", parts.join("-"))
+    }
+
+    /// The PowerShell script that gives `dir` exactly its permissions (A1), with
+    /// inheritance from its parent turned off and Administrators as owner:
+    /// SYSTEM and Administrators full control; the service's account modify for the
+    /// data folder; Users may only look into MoneyKeep's machine folder itself.
+    pub fn folder_acl_script(dir: &Path, use_: FolderUse) -> String {
+        let all =
+            "[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'";
+        let here = "[System.Security.AccessControl.InheritanceFlags]::None";
+        let mut rules: Vec<(String, &str, &str)> = vec![
+            ("S-1-5-18".into(), "FullControl", all),
+            ("S-1-5-32-544".into(), "FullControl", all),
+        ];
+        match use_ {
+            FolderUse::Data => rules.push((service_sid(SERVER_SERVICE), "Modify", all)),
+            FolderUse::Machine => rules.push(("S-1-5-32-545".into(), "ReadAndExecute", here)),
+            FolderUse::AdminOnly => {}
+        }
+        let adds: String = rules
+            .iter()
+            .map(|(sid, right, inh)| {
+                format!(
+                    "$a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier '{sid}'), [System.Security.AccessControl.FileSystemRights]'{right}', {inh}, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow))); "
+                )
+            })
+            .collect();
+        format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $a = New-Object System.Security.AccessControl.DirectorySecurity; \
+             $a.SetAccessRuleProtection($true, $false); \
+             $a.SetOwner((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544')); \
+             {adds}Set-Acl -LiteralPath {} -AclObject $a",
+            ps_literal(&dir.display().to_string())
+        )
+    }
+
+    /// The PowerShell script printing a folder's owner as a security identifier.
+    pub fn owner_script(dir: &Path) -> String {
+        format!(
+            "$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath {}).GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+            ps_literal(&dir.display().to_string())
+        )
+    }
+
+    /// L5: the PowerShell script that seals (`protect`) or opens the base64 bytes on
+    /// its standard input with DPAPI for this computer (`LocalMachine` scope) and
+    /// writes the result in base64.
+    pub fn dpapi_script(protect: bool) -> String {
+        format!(
+            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Security; \
+             $d = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); \
+             $e = [Text.Encoding]::UTF8.GetBytes('MoneyKeep capture inbox key'); \
+             [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::{}($d, $e, [Security.Cryptography.DataProtectionScope]::LocalMachine))",
+            if protect { "Protect" } else { "Unprotect" }
+        )
+    }
+
+    /// L5: the inbox key sealed with DPAPI for this computer (through PowerShell;
+    /// the key travels on standard input and output, never a command line). The
+    /// folder's permissions keep everyone but the service and administrators out;
+    /// DPAPI keeps a copy of the file useless on another computer.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Dpapi;
+
+    fn dpapi(protect: bool, data: &[u8]) -> Result<Vec<u8>, String> {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let input = Zeroizing::new(b64.encode(data));
+        let out = Os::run_hidden_input(
+            Path::new("powershell"),
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &dpapi_script(protect),
+            ],
+            input.as_bytes(),
+        )?;
+        if !out.status.success() {
+            return Err("Windows could not seal or open the inbox key".into());
+        }
+        let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        b64.decode(text.as_bytes())
+            .map_err(|_| "Windows gave back a damaged inbox key".to_owned())
+    }
+
+    impl crate::store::KeySealer for Dpapi {
+        fn seal(&self, plain: &[u8]) -> crate::store::StoreResult<Vec<u8>> {
+            dpapi(true, plain)
+        }
+        fn unseal(&self, sealed: &[u8]) -> crate::store::StoreResult<Zeroizing<Vec<u8>>> {
+            dpapi(false, sealed).map(Zeroizing::new)
+        }
+    }
+
+    /// Quote a word for a Windows command line (`CommandLineToArgvW` rules).
+    pub fn quote_arg(a: &str) -> String {
+        if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+            return a.to_owned();
+        }
+        let mut out = String::from('"');
+        let mut slashes = 0usize;
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                    out.push('"');
+                    slashes = 0;
+                }
+                c => {
+                    out.extend(std::iter::repeat_n('\\', slashes));
+                    out.push(c);
+                    slashes = 0;
+                }
+            }
+        }
+        out.extend(std::iter::repeat_n('\\', slashes * 2));
+        out.push('"');
+        out
+    }
+
+    /// The folders `cloudflared`'s Windows installer (MSI) puts it in (A2):
+    /// `%ProgramFiles%\cloudflared` and `%ProgramFiles(x86)%\cloudflared`.
+    pub fn cloudflared_folders() -> Vec<PathBuf> {
+        ["ProgramFiles", "ProgramFiles(x86)"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|p| PathBuf::from(p).join("cloudflared"))
+            .collect()
+    }
+
+    /// Stop a service, wait for it (up to 30 seconds) and start it again.
+    fn restart(name: &str) -> Result<(), String> {
+        let _ = Os::stop(name);
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            match Os::query(name) {
+                Some(q) if q.state == State::Stopped => break,
+                None => break,
+                _ => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+        Os::start(name)
+    }
 
     fn hidden(program: &Path, args: &[&str]) -> Result<(), String> {
         let out = Os::run_hidden(program, args)?;
@@ -2099,7 +3217,41 @@ pub mod windows {
             if self.name != SERVER_SERVICE {
                 return Err("the service with the old name is not installed again".into());
             }
-            Os::install(SERVER_SERVICE, SERVER_DISPLAY, DESCRIPTION, exe, args)
+            Os::install(&install_config(exe, args))
+        }
+        fn server_command(&self) -> Option<Vec<String>> {
+            Os::query(self.name).map(|q| split_command_line(&q.command))
+        }
+        fn folder_owner(&self, dir: &Path) -> Result<Option<String>, String> {
+            powershell_output(&owner_script(dir)).map(|o| Some(o.trim().to_owned()))
+        }
+        fn protect_folder(&self, dir: &Path, use_: FolderUse) -> Result<(), String> {
+            hidden(
+                Path::new("powershell"),
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &folder_acl_script(dir, use_),
+                ],
+            )
+        }
+        fn cloudflared_version(&self, exe: &Path) -> Option<String> {
+            let out = Os::run_hidden(exe, &["--version"]).ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        }
+        fn set_cloudflared_command(&self, exe: &Path, args: &[String]) -> Result<(), String> {
+            // Cloudflare's "Tunnel run parameters": on Windows the service's
+            // parameters are its ImagePath; `sc.exe config … binPath=` sets it.
+            let line: Vec<String> = std::iter::once(exe.display().to_string())
+                .chain(args.iter().cloned())
+                .map(|a| quote_arg(&a))
+                .collect();
+            hidden(
+                Path::new("sc.exe"),
+                &["config", CLOUDFLARED_SERVICE, "binPath=", &line.join(" ")],
+            )?;
+            restart(CLOUDFLARED_SERVICE)
         }
         fn uninstall_server(&self) -> Result<(), String> {
             if Os::query(self.name).is_none() {
@@ -2139,12 +3291,8 @@ pub mod windows {
             Os::query(self.name).and_then(|q| program_of(&q.command))
         }
         fn cloudflared_path(&self) -> Option<PathBuf> {
-            let extra: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
-                .iter()
-                .filter_map(std::env::var_os)
-                .map(|p| PathBuf::from(p).join("cloudflared"))
-                .collect();
-            find_program("cloudflared", &extra)
+            // A2: only where its installer puts it, never PATH or a user folder.
+            find_in("cloudflared", &cloudflared_folders())
         }
         fn cloudflared_service(&self) -> Option<(State, String)> {
             Os::query(CLOUDFLARED_SERVICE).map(|q| (q.state, q.command))
@@ -2307,7 +3455,14 @@ pub mod windows {
             fn query(_: &str) -> Option<Queried> {
                 None
             }
-            fn install(_: &str, _: &str, _: &str, _: &Path, _: &[String]) -> Result<(), String> {
+            fn install(_: &InstallConfig) -> Result<(), String> {
+                Err(WINDOWS_ONLY.into())
+            }
+            fn run_hidden_input(
+                _: &Path,
+                _: &[&str],
+                _: &[u8],
+            ) -> Result<std::process::Output, String> {
                 Err(WINDOWS_ONLY.into())
             }
             fn stop(_: &str) -> Result<(), String> {
@@ -2340,8 +3495,8 @@ pub mod windows {
 
         use windows_service::service::{
             ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
-            ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
-            ServiceType,
+            ServiceExitCode, ServiceInfo, ServiceSidType, ServiceStartType, ServiceState,
+            ServiceStatus, ServiceType,
         };
         use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
         use windows_service::service_manager::{ServiceManager as Scm, ServiceManagerAccess};
@@ -2387,25 +3542,21 @@ pub mod windows {
                 })
             }
 
-            fn install(
-                name: &str,
-                display: &str,
-                description: &str,
-                exe: &Path,
-                args: &[String],
-            ) -> Result<(), String> {
+            fn install(cfg: &InstallConfig) -> Result<(), String> {
                 let manager =
                     scm(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
+                let name = cfg.name.as_str();
                 let info = ServiceInfo {
                     name: OsString::from(name),
-                    display_name: OsString::from(display),
+                    display_name: OsString::from(&cfg.display),
                     service_type: ServiceType::OWN_PROCESS,
                     start_type: ServiceStartType::AutoStart,
                     error_control: ServiceErrorControl::Normal,
-                    executable_path: exe.to_path_buf(),
-                    launch_arguments: args.iter().map(OsString::from).collect(),
+                    executable_path: cfg.exe.clone(),
+                    launch_arguments: cfg.args.iter().map(OsString::from).collect(),
                     dependencies: Vec::new(),
-                    account_name: None,
+                    // security-review-1 A1: its own virtual account (no password).
+                    account_name: Some(OsString::from(&cfg.account)),
                     account_password: None,
                 };
                 let access = ServiceAccess::QUERY_STATUS
@@ -2419,7 +3570,11 @@ pub mod windows {
                     }
                     Err(_) => manager.create_service(&info, access).map_err(err)?,
                 };
-                let _ = svc.set_description(description);
+                if cfg.sid_unrestricted {
+                    svc.set_config_service_sid_info(ServiceSidType::Unrestricted)
+                        .map_err(err)?;
+                }
+                let _ = svc.set_description(&cfg.description);
                 let running = svc
                     .query_status()
                     .is_ok_and(|s| s.current_state != ServiceState::Stopped);
@@ -2455,6 +3610,30 @@ pub mod windows {
                     .args(args)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
+                    .map_err(|e| format!("cannot run {}: {e}", program.display()))
+            }
+
+            fn run_hidden_input(
+                program: &Path,
+                args: &[&str],
+                input: &[u8],
+            ) -> Result<std::process::Output, String> {
+                use std::io::Write;
+                let mut child = std::process::Command::new(program)
+                    .args(args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin
+                        .write_all(input)
+                        .map_err(|e| format!("cannot write to {}: {e}", program.display()))?;
+                }
+                child
+                    .wait_with_output()
                     .map_err(|e| format!("cannot run {}: {e}", program.display()))
             }
 

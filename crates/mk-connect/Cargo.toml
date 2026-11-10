@@ -16,6 +16,10 @@ mk-core.workspace = true
 # Phone capture setup: the capture server's data folder and the helper's JSON.
 directories.workspace = true
 serde_json.workspace = true
+# security-review-1 A1, A3: the desktop token is made here and only its SHA-256
+# goes to the helper, with the plan's SHA-256.
+getrandom.workspace = true
+sha2.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 # HTTPS: ureq over rustls with the ring provider; roots from the operating system's
 # trust store via rustls-native-certs (no bundled root store).

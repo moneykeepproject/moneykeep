@@ -75,8 +75,13 @@ SetCompressor /SOLID lzma
 ; FIREWALL_RULE), as MoneyKeep's phone capture setup installs them.
 !define SERVICE "MoneyKeepCapture"
 !define FIREWALL_RULE "MoneyKeep capture (Wi-Fi)"
-; The capture server's data folder under %LOCALAPPDATA% (crates/mk-connect/src/host.rs:
-; the "MoneyKeep" project's local data folder, then capture-server).
+; The capture server's data folder under %ProgramData% (security-review-1 A1;
+; apps/moneykeep-server/src/services.rs data_dir: %ProgramData%\MoneyKeep\capture-server),
+; MoneyKeep's machine folder there, and the folder the data was in before, under
+; %LOCALAPPDATA% (services.rs user_data_dir: the "MoneyKeep" project's local data
+; folder, then capture-server).
+!define MACHINE_DIR "MoneyKeep"
+!define CAPTURE_MACHINE_DATA "MoneyKeep\capture-server"
 !define CAPTURE_DATA "MoneyKeep\data\capture-server"
 ; The capture server's store file, always in its data folder
 ; (apps/moneykeep-server/src/store.rs, DB_FILE): the folder is removed only with it.
@@ -124,6 +129,8 @@ Var WelcomeText     ; the first page's text
 Var ServiceProgram  ; the program the capture service runs, "" when not installed
 Var ServiceHere     ; 1 when that program is inside the install folder
 Var ServiceWasRunning
+Var ProgramDataDir  ; %ProgramData%
+Var Safe            ; un.SafeFolder: 1 when $0 may be removed
 Var Haystack        ; Contains: is $Needle in $Haystack? -> $Found (1 or 0)
 Var Needle
 Var Found
@@ -431,14 +438,26 @@ Function RepairWifiFirewall
   Call ServiceDataDir
   StrCpy $0 $ServiceData
   ${If} $0 == ""
-    SetShellVarContext current
-    StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}"
-    SetShellVarContext all
+    ReadEnvStr $ProgramDataDir PROGRAMDATA
+    StrCpy $0 "$ProgramDataDir\${CAPTURE_MACHINE_DATA}"
   ${EndIf}
   ${If} ${FileExists} "$0\server.toml"
     DetailPrint "Checking Wi-Fi capture's firewall rule ${FIREWALL_RULE}"
     nsExec::ExecToLog `"$INSTDIR\${SERVER_EXE}" services repair-firewall --data "$0"`
     Pop $1
+  ${EndIf}
+FunctionEnd
+
+; security-review-1 A1: when the capture service still uses the data folder in a
+; user's profile, the server moves it to its protected folder under %ProgramData%
+; and runs under its own account from then on (the old copy is kept; MoneyKeep
+; offers to remove it). Silent, as administrator.
+Function MoveCaptureData
+  Call ServiceProgram
+  ${If} $ServiceProgram != ""
+    DetailPrint "Moving the capture server's data to its protected folder, if needed"
+    nsExec::ExecToLog `"$INSTDIR\${SERVER_EXE}" services move-data`
+    Pop $0
   ${EndIf}
 FunctionEnd
 
@@ -460,6 +479,7 @@ Section "MoneyKeep (required)" SecMain
   File "${SOURCE_DIR}\${ICON_FILE}"
 
   Call StartCaptureService
+  Call MoveCaptureData
   Call RepairWifiFirewall
 
   ; Windows "Installed apps".
@@ -528,6 +548,47 @@ FunctionEnd
   RMDir "${dir}"
 !macroend
 
+; L8 (security-review-1 A1): $Safe = 1 when the folder $0 may be removed: neither it
+; nor its parent is a link or junction (a reparse point), and it is one of the places
+; MoneyKeep keeps the capture server's data (%ProgramData%\MoneyKeep\capture-server, or
+; the current user's %LOCALAPPDATA%\MoneyKeep\data\capture-server).
+Function un.SafeFolder
+  StrCpy $Safe 0
+  ${GetFileAttributes} "$0" "REPARSE_POINT" $1
+  ${If} $1 == 1
+    Return
+  ${EndIf}
+  ${GetParent} "$0" $2
+  ${GetFileAttributes} "$2" "REPARSE_POINT" $1
+  ${If} $1 == 1
+    Return
+  ${EndIf}
+  SetShellVarContext current
+  ${If} $0 == "$ProgramDataDir\${CAPTURE_MACHINE_DATA}"
+  ${OrIf} $0 == "$LOCALAPPDATA\${CAPTURE_DATA}"
+    StrCpy $Safe 1
+  ${EndIf}
+  SetShellVarContext all
+FunctionEnd
+
+; Remove the capture server's data folder $0 (asked once, before: $3 = 1 for Yes) when
+; it is safe (un.SafeFolder) and holds the server's store file; else say why it stays.
+Function un.RemoveCaptureData
+  ${If} ${FileExists} "$0\*.*"
+    Call un.SafeFolder
+    ${If} $Safe != 1
+      DetailPrint "Kept $0: it is a link or junction, or not where MoneyKeep keeps the capture server's data."
+    ${ElseIf} ${FileExists} "$0\${CAPTURE_MARKER}"
+      ${If} $3 == 1
+        DetailPrint "Removing the capture server's data in $0"
+        RMDir /r "$0"
+      ${EndIf}
+    ${Else}
+      DetailPrint "Kept $0: it has no ${CAPTURE_MARKER}, so it is not the capture server's data folder."
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
   Call un.CheckAppClosed
 
@@ -570,22 +631,45 @@ Section "Uninstall"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
 
-  ; The capture server's data (certificates, paired phones, the inbox): the folder
-  ; the service ran with, else the current user's; kept unless the user says Yes,
-  ; and only removed when it holds the server's store file.
+  ; The capture server's data (certificates, paired phones, the inbox): its folder
+  ; under %ProgramData% (or the folder the service ran with), and the old copy in the
+  ; current user's folder (security-review-1 A1). Kept unless the user says Yes; each
+  ; is removed only when it is a real folder in its expected place (L8) and holds the
+  ; server's store file.
+  ReadEnvStr $ProgramDataDir PROGRAMDATA
   StrCpy $0 $ServiceData
   ${If} $0 == ""
-    SetShellVarContext current
-    StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}"
+    StrCpy $0 "$ProgramDataDir\${CAPTURE_MACHINE_DATA}"
   ${EndIf}
-  ${If} ${FileExists} "$0\*.*"
-    ${If} ${FileExists} "$0\${CAPTURE_MARKER}"
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove the capture server's data (certificates and paired phones) in $0?" /SD IDNO IDNO keep_data
-      DetailPrint "Removing the capture server's data in $0"
-      RMDir /r "$0"
-      keep_data:
-    ${Else}
-      DetailPrint "Kept $0: it has no ${CAPTURE_MARKER}, so it is not the capture server's data folder."
+  SetShellVarContext current
+  StrCpy $4 "$LOCALAPPDATA\${CAPTURE_DATA}"
+  SetShellVarContext all
+  ${IfNot} ${FileExists} "$0\${CAPTURE_MARKER}"
+    StrCpy $0 $4
+  ${EndIf}
+  StrCpy $3 0
+  ${If} ${FileExists} "$0\${CAPTURE_MARKER}"
+  ${OrIf} ${FileExists} "$4\${CAPTURE_MARKER}"
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove the capture server's data (certificates and paired phones) in $0?" /SD IDNO IDNO keep_data
+    StrCpy $3 1
+    keep_data:
+  ${EndIf}
+  Call un.RemoveCaptureData
+  ${If} $0 != $4
+    StrCpy $0 $4
+    Call un.RemoveCaptureData
+  ${EndIf}
+  ${If} $3 == 1
+    ; MoneyKeep's machine folder: its download folder, then the folder when empty
+    ; (a cloudflared token file stays: the cloudflared service may still use it).
+    StrCpy $0 "$ProgramDataDir\${MACHINE_DIR}"
+    ${GetFileAttributes} "$0" "REPARSE_POINT" $1
+    ${If} $1 != 1
+      ${GetFileAttributes} "$0\tmp" "REPARSE_POINT" $1
+      ${If} $1 != 1
+        RMDir /r "$0\tmp"
+      ${EndIf}
+      RMDir "$0"
     ${EndIf}
   ${EndIf}
   SetErrorLevel 0

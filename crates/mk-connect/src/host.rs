@@ -2,43 +2,47 @@
 //! server and `cloudflared` on this computer, through the `moneykeep-server`
 //! program installed next to MoneyKeep.
 //!
-//! - `init`/`rotate-desktop-token --json` and `configure` run as the user (the data
-//!   folder is under the user's application data, owner-only, with the inbox key in
-//!   `inbox.key` because the service may run under another account);
-//! - `services apply --plan FILE --report FILE` installs or removes the services. On
-//!   Windows it runs elevated: Windows asks the user for permission once (UAC,
-//!   through PowerShell's `Start-Process -Verb RunAs`). The plan file holds the
-//!   tunnel token only until the helper reads and deletes it; the report holds no
-//!   token.
+//! - Everything that touches the capture server's data folder goes through one
+//!   `services apply --plan FILE --report FILE --plan-sha256 HASH` run
+//!   (security-review-1 A1, A3). On Windows the data folder belongs to the service's
+//!   own account (`%ProgramData%\MoneyKeep\capture-server`) and this program never
+//!   opens it; the helper runs elevated (Windows asks the user for permission once:
+//!   UAC, through PowerShell's `Start-Process -Verb RunAs`).
+//! - The plan is written to MoneyKeep's own folder in the user's application data,
+//!   and its SHA-256 goes on the helper's command line, so the helper refuses a plan
+//!   that changed after the user approved it.
+//! - The desktop token is made here and only its SHA-256 goes in the plan; the
+//!   plan holds the tunnel token only until the helper reads and deletes it; the
+//!   report holds no token.
 
 use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
     CaptureHost, FirewallFix, FirewallState, HostReport, InstallOutcome, InstallRequest,
-    LocalAddress, PERMISSION_DECLINED, StartOverRequest, UninstallRequest, UpdateRequest,
-    WifiOutcome, WifiRemove, WifiRequest,
+    LocalAddress, OLD_COPY_DAYS, OldCopy, PERMISSION_DECLINED, StartOverRequest, UninstallRequest,
+    UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
 
-/// The capture server program and the data folder.
+/// The capture server program and the user's own folders.
 #[derive(Debug, Clone)]
 pub struct SystemHost {
     exe: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
-    /// The data folder from before the rename (branding.md step 6), moved by
-    /// Update server.
-    legacy_data_dir: Option<PathBuf>,
+    /// Where the plan and report files are handed over (MoneyKeep's folder in the
+    /// user's application data).
+    handover: Option<PathBuf>,
+    /// The data folders in the user's application data from before A1 (and from
+    /// before the rename): an old copy is looked for there.
+    old_dirs: Vec<PathBuf>,
 }
 
-fn capture_data_dir(folder: &str) -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", folder)
-        .map(|d| d.data_local_dir().join("capture-server"))
+fn user_dir(folder: &str, leaf: &str) -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", folder).map(|d| d.data_local_dir().join(leaf))
 }
 
-fn has_server(dir: &Path) -> bool {
-    dir.join("server.toml").is_file()
-}
+/// The marker the helper leaves in a folder it moved the data out of.
+const MOVED_MARKER: &str = "moved.json";
 
 impl Default for SystemHost {
     fn default() -> Self {
@@ -96,8 +100,9 @@ pub fn elevation_script(exe: &Path, args: &[String]) -> String {
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    let _ = std::fs::remove_file(path);
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -109,41 +114,81 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     f.write_all(bytes).map_err(|e| e.to_string())
 }
 
+/// SHA-256 as 64 lower-case hexadecimal digits.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A new desktop token (32 random bytes, Base64URL without padding, as the server
+/// makes them) and its SHA-256: only the hash goes to the helper.
+pub fn new_desktop_token() -> Result<(String, String), String> {
+    use base64::Engine as _;
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| format!("no random source: {e}"))?;
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    b.fill(0);
+    let hash = sha256_hex(token.as_bytes());
+    Ok((token, hash))
+}
+
+/// The old copy in `dir`, when the helper moved the data out of it (A1): a real
+/// folder (not a link) holding the marker.
+pub fn old_copy_in(dir: &Path) -> Option<OldCopy> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let text = std::fs::read(dir.join(MOVED_MARKER)).ok()?;
+    let v: Value = serde_json::from_slice(&text).ok()?;
+    let to = v.get("to").and_then(Value::as_str).unwrap_or("");
+    if Path::new(to) == dir {
+        return None;
+    }
+    Some(OldCopy {
+        path: dir.display().to_string(),
+        moved_at: v.get("at").and_then(Value::as_i64)?,
+    })
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 impl SystemHost {
-    /// The installed server program and the standard data folder.
+    /// The installed server program and the standard folders.
     pub fn new() -> Self {
         Self {
             exe: find_server(),
-            data_dir: capture_data_dir(brand::FOLDER),
-            legacy_data_dir: capture_data_dir(legacy::FOLDER),
+            handover: user_dir(brand::FOLDER, "capture-setup"),
+            old_dirs: [brand::FOLDER, legacy::FOLDER]
+                .into_iter()
+                .filter_map(|f| user_dir(f, "capture-server"))
+                .collect(),
         }
     }
 
-    /// A given program and data folder (tests).
-    pub fn with(exe: Option<PathBuf>, data_dir: PathBuf) -> Self {
+    /// A given program and hand-over folder (tests).
+    pub fn with(exe: Option<PathBuf>, handover: PathBuf) -> Self {
         Self {
             exe,
-            data_dir: Some(data_dir),
-            legacy_data_dir: None,
+            handover: Some(handover),
+            old_dirs: Vec::new(),
         }
     }
 
-    /// A given program, data folder and data folder from before the rename (tests).
-    pub fn with_legacy(exe: Option<PathBuf>, data_dir: PathBuf, legacy_data_dir: PathBuf) -> Self {
+    /// The same, looking for an old copy in these folders (tests).
+    pub fn with_old_dirs(exe: Option<PathBuf>, handover: PathBuf, old_dirs: Vec<PathBuf>) -> Self {
         Self {
             exe,
-            data_dir: Some(data_dir),
-            legacy_data_dir: Some(legacy_data_dir),
+            handover: Some(handover),
+            old_dirs,
         }
-    }
-
-    /// The data folder from before the rename while it still holds the server and
-    /// the new one does not (until Update server moves it).
-    fn old_data(&self) -> Option<&Path> {
-        let new = self.data_dir.as_deref()?;
-        self.legacy_data_dir
-            .as_deref()
-            .filter(|old| has_server(old) && !has_server(new))
     }
 
     fn exe(&self) -> Result<&Path, String> {
@@ -153,20 +198,19 @@ impl SystemHost {
         })
     }
 
-    /// The data folder for the plan and report files (always the new one).
+    /// The folder for the plan and report files.
     fn dir(&self) -> Result<&Path, String> {
-        self.data_dir
+        self.handover
             .as_deref()
             .ok_or_else(|| "no application data folder on this computer".to_owned())
     }
 
-    /// The data folder the server uses now: the one from before the rename until
-    /// it is moved.
-    pub fn active_dir(&self) -> Result<&Path, String> {
-        match self.old_data() {
-            Some(old) => Ok(old),
-            None => self.dir(),
-        }
+    /// The old copy of the data folder, within the 30 days it is offered.
+    pub fn old_copy(&self) -> Option<OldCopy> {
+        self.old_dirs
+            .iter()
+            .filter_map(|d| old_copy_in(d))
+            .find(|c| now_secs() < c.moved_at.saturating_add(OLD_COPY_DAYS * 86_400))
     }
 
     fn command(&self, exe: &Path) -> std::process::Command {
@@ -238,14 +282,7 @@ impl SystemHost {
         let _ = std::fs::remove_file(&report_file);
         let bytes = serde_json::to_vec(plan).map_err(|e| e.to_string())?;
         write_private(&plan_file, &bytes)?;
-        let ran = self.elevated(&[
-            "services".to_owned(),
-            "apply".to_owned(),
-            "--plan".to_owned(),
-            plan_file.display().to_string(),
-            "--report".to_owned(),
-            report_file.display().to_string(),
-        ]);
+        let ran = self.elevated(&apply_args(&plan_file, &report_file, &bytes));
         let _ = std::fs::remove_file(&plan_file);
         let report: Option<Value> = std::fs::read(&report_file)
             .ok()
@@ -264,35 +301,19 @@ impl SystemHost {
     }
 }
 
-/// Empty the capture server's data folder as the user (nothing needed
-/// administrator rights): only a folder named `capture-server` or holding the
-/// server's `server.toml`.
-fn moneykeep_server_clear(dir: &Path) -> Result<usize, String> {
-    if !dir.exists() {
-        return Ok(0);
-    }
-    let named = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("capture-server"));
-    if !named && !has_server(dir) {
-        return Err(format!(
-            "{} does not look like the capture server's data folder; it was not emptied",
-            dir.display()
-        ));
-    }
-    let mut n = 0;
-    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let path = entry.path();
-        let removed = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        removed.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
-        n += 1;
-    }
-    Ok(n)
+/// The helper's command line for a plan (security-review-1 A3: with the plan's
+/// SHA-256).
+pub fn apply_args(plan_file: &Path, report_file: &Path, plan: &[u8]) -> Vec<String> {
+    vec![
+        "services".to_owned(),
+        "apply".to_owned(),
+        "--plan".to_owned(),
+        plan_file.display().to_string(),
+        "--report".to_owned(),
+        report_file.display().to_string(),
+        "--plan-sha256".to_owned(),
+        sha256_hex(plan),
+    ]
 }
 
 fn actions_of(report: &Value) -> Vec<String> {
@@ -308,6 +329,10 @@ fn actions_of(report: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn str_of(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
 impl CaptureHost for SystemHost {
     fn inspect(&self) -> HostReport {
         let os = std::env::consts::OS.to_owned();
@@ -318,58 +343,39 @@ impl CaptureHost for SystemHost {
                 ..HostReport::default()
             };
         }
-        let old_data = self.old_data().is_some();
+        let old_copy = self.old_copy();
         match self
             .output(&["services", "status"])
             .and_then(|s| serde_json::from_str::<HostReport>(&s).map_err(|e| e.to_string()))
         {
             Ok(mut r) => {
-                r.old_name |= old_data;
+                r.old_copy = old_copy;
                 r
             }
             Err(e) => HostReport {
                 os,
                 server_program: true,
                 notes: vec![format!("The services could not be checked: {e}")],
+                old_copy,
                 ..HostReport::default()
             },
         }
     }
 
     fn install(&self, req: &InstallRequest) -> Result<InstallOutcome, String> {
-        let dir = self.active_dir()?.to_path_buf();
-        let d = dir.display().to_string();
-        let fresh = !dir.join("server.toml").is_file();
-        let out = if fresh {
-            self.output(&["init", "--data", &d, "--key-file", "--json"])?
-        } else {
-            self.output(&["rotate-desktop-token", "--data", &d, "--key-file", "--json"])?
-        };
-        let token = serde_json::from_str::<Value>(out.trim())
-            .ok()
-            .and_then(|v| {
-                v.get("desktop_token")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .ok_or("moneykeep-server did not report a desktop token")?;
-        self.output(&[
-            "configure",
-            "--data",
-            &d,
-            "--team-domain",
-            &req.team_domain,
-            "--aud",
-            &req.aud,
-            "--listen",
-            &req.listen,
-            "--client-url",
-            &req.client_url,
-            "--service-client-id",
-            &req.service_client_id,
-        ])?;
+        // A1: the helper makes the data folder, sets the desktop token (only its
+        // hash travels), writes the Access settings and installs the services, in
+        // one run.
+        let (token, hash) = new_desktop_token()?;
         let report = self.apply(&json!({
-            "data_dir": dir,
+            "desktop_token_sha256": hash,
+            "configure": {
+                "team_domain": req.team_domain,
+                "aud": req.aud,
+                "listen": req.listen,
+                "client_url": req.client_url,
+                "service_client_id": req.service_client_id,
+            },
             "install_server": true,
             "allow_lan": req.allow_lan,
             "tunnel_token": req.tunnel_token,
@@ -392,9 +398,7 @@ impl CaptureHost for SystemHost {
     }
 
     fn uninstall(&self, req: &UninstallRequest) -> Result<Vec<String>, String> {
-        let dir = self.active_dir()?.to_path_buf();
         let report = self.apply(&json!({
-            "data_dir": dir,
             "remove_server": req.server,
             "remove_cloudflared": req.cloudflared,
         }))?;
@@ -402,15 +406,12 @@ impl CaptureHost for SystemHost {
     }
 
     fn update_server(&self, req: &UpdateRequest) -> Result<Vec<String>, String> {
-        let dir = self.dir()?.to_path_buf();
         // The helper is the newly built program (next to MoneyKeep): it copies
         // itself into the install folder, and moves an installation from before the
         // rename, data folder included (branding.md step 6).
         let report = self.apply(&json!({
-            "data_dir": dir,
             "update_server": true,
             "allow_lan": req.allow_lan,
-            "legacy_data_dir": self.old_data(),
         }))?;
         Ok(actions_of(&report))
     }
@@ -420,35 +421,27 @@ impl CaptureHost for SystemHost {
         aud: &str,
         update: &UpdateRequest,
     ) -> Result<(bool, Vec<String>), String> {
-        // mobile-capture.md revision 8: the server's own `set-aud` rewrites only
-        // `access_aud`, and says whether anything changed; only then is the server
-        // restarted (Update server's path, which reads server.toml at start).
-        let d = self.active_dir()?.display().to_string();
-        let out = self.output(&["set-aud", "--data", &d, "--aud", aud])?;
-        let changed = serde_json::from_str::<Value>(out.trim())
-            .ok()
-            .and_then(|v| v.get("changed").and_then(Value::as_bool))
+        // mobile-capture.md revision 8: `set_aud` rewrites only `access_aud` and
+        // says whether anything changed; the helper then restarts the server so it
+        // reads server.toml again (A1: in the same run, since only the helper may
+        // open the data folder). Its program is not replaced: only Update now does
+        // that (release-packaging.md).
+        let report = self.apply(&json!({
+            "set_aud": aud,
+            "allow_lan": update.allow_lan,
+        }))?;
+        let changed = report
+            .get("aud_changed")
+            .and_then(Value::as_bool)
             .ok_or("moneykeep-server did not say whether server.toml changed")?;
         if !changed {
             return Ok((false, Vec::new()));
         }
-        let mut done = vec![format!("server.toml access_aud set to {aud}")];
-        // Restart the service so it reads server.toml again. Its program is not
-        // replaced: only Update now does that (release-packaging.md).
-        let dir = self.active_dir()?.to_path_buf();
-        let report = self.apply(&json!({
-            "data_dir": dir,
-            "restart_server": true,
-            "allow_lan": update.allow_lan,
-        }))?;
-        done.extend(actions_of(&report));
-        Ok((true, done))
+        Ok((true, actions_of(&report)))
     }
 
     fn start_server(&self) -> Result<(), String> {
-        let dir = self.active_dir()?.to_path_buf();
-        self.apply(&json!({"data_dir": dir, "start_server": true}))
-            .map(|_| ())
+        self.apply(&json!({"start_server": true})).map(|_| ())
     }
 
     // ----- Wi-Fi capture (mobile-capture.md revision 10) -----------------------------
@@ -460,61 +453,24 @@ impl CaptureHost for SystemHost {
     }
 
     fn wifi_install(&self, req: &WifiRequest) -> Result<WifiOutcome, String> {
-        let dir = self.active_dir()?.to_path_buf();
-        let d = dir.display().to_string();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let fresh = !dir.join("server.toml").is_file();
-        // 1. The server's data folder and a desktop token MoneyKeep keeps.
-        let token = if fresh {
-            Some(self.output(&["init", "--data", &d, "--key-file", "--json"])?)
-        } else if req.new_desktop_token {
-            Some(self.output(&["rotate-desktop-token", "--data", &d, "--key-file", "--json"])?)
-        } else {
-            None
-        };
-        let desktop_token = match token {
-            Some(out) => Some(
-                serde_json::from_str::<Value>(out.trim())
-                    .ok()
-                    .and_then(|v| {
-                        v.get("desktop_token")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .ok_or("moneykeep-server did not report a desktop token")?,
-            ),
-            None => None,
-        };
-        // 2. server.toml and the certificates (keys in a sealed file: the service
-        //    may run under another account than the user's credential store).
-        let https = req.https_port.to_string();
-        let http = req.http_port.to_string();
-        let mut args = vec![
-            "wifi",
-            "configure",
-            "--data",
-            &d,
-            "--address",
-            &req.address,
-            "--name",
-            &req.name,
-            "--https-port",
-            &https,
-            "--http-port",
-            &http,
-            "--key-file",
-        ];
-        if !req.computer.is_empty() {
-            args.extend(["--computer", req.computer.as_str()]);
-        }
-        let made: Value = serde_json::from_str(self.output(&args)?.trim())
-            .map_err(|e| format!("moneykeep-server's answer was not understood: {e}"))?;
-        // 3. The service (installed, or restarted to read the new settings) and the
-        //    firewall rule: one permission prompt on Windows.
+        // One helper run (one permission prompt on Windows): the data folder and a
+        // desktop token MoneyKeep keeps (set when the folder is new, or a new one
+        // was asked for), server.toml and the certificates (keys in sealed files:
+        // the service runs under its own account), the service installed or
+        // restarted, the firewall rule, then whether the address answers.
+        let (token, hash) = new_desktop_token()?;
         let installed =
             self.inspect().server != mk_commands::capture_setup::ServiceState::NotInstalled;
         let report = self.apply(&json!({
-            "data_dir": dir,
+            "desktop_token_sha256": hash,
+            "desktop_token_only_if_new": !req.new_desktop_token,
+            "wifi_configure": {
+                "address": req.address,
+                "name": req.name,
+                "https_port": req.https_port,
+                "http_port": req.http_port,
+                "computer": (!req.computer.is_empty()).then_some(&req.computer),
+            },
             "install_server": !installed,
             "restart_server": installed,
             "allow_lan": req.allow_lan,
@@ -523,12 +479,15 @@ impl CaptureHost for SystemHost {
                 "ports": req.firewall.ports,
                 "profiles": req.firewall.profiles,
             },
+            "wifi_check_wait": 20,
         }))?;
+        let made = report.get("wifi").cloned().unwrap_or(Value::Null);
+        let token_set = report.get("desktop_token_set").and_then(Value::as_bool) == Some(true);
         let mut actions = vec![
             if made.get("ca_created").and_then(Value::as_bool) == Some(true) {
                 format!(
                     "certificate authority \"{}\" made",
-                    made.get("ca_name").and_then(Value::as_str).unwrap_or("")
+                    str_of(&made, "ca_name")
                 )
             } else {
                 "certificate authority kept".to_owned()
@@ -541,29 +500,16 @@ impl CaptureHost for SystemHost {
         let more = actions_of(&report);
         let firewall_added = more.iter().any(|a| a.starts_with("firewall rule"));
         actions.extend(more);
-        // 4. Does it answer on the address?
-        let check: Value = self
-            .output(&["wifi", "check", "--data", &d, "--wait", "20"])
-            .ok()
-            .and_then(|o| serde_json::from_str(o.trim()).ok())
-            .unwrap_or(Value::Null);
+        let check = report.get("wifi_check").cloned().unwrap_or(Value::Null);
         let num = |k: &str| made.get(k).and_then(Value::as_i64).unwrap_or(0);
         Ok(WifiOutcome {
-            desktop_token,
+            desktop_token: token_set.then_some(token),
             local_url: format!(
                 "http://127.0.0.1:{}",
                 mk_commands::capture_setup::SERVER_PORT
             ),
-            ca_name: made
-                .get("ca_name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            fingerprint: made
-                .get("fingerprint")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
+            ca_name: str_of(&made, "ca_name"),
+            fingerprint: str_of(&made, "fingerprint"),
             ca_created: made.get("ca_created").and_then(Value::as_bool) == Some(true),
             ca_not_after: num("ca_not_after"),
             cert_not_before: num("cert_not_before"),
@@ -579,49 +525,34 @@ impl CaptureHost for SystemHost {
     }
 
     fn wifi_remove(&self, req: &WifiRemove) -> Result<Vec<String>, String> {
-        let dir = self.active_dir()?.to_path_buf();
-        let d = dir.display().to_string();
-        let out: Value = serde_json::from_str(
-            self.output(&["wifi", "remove", "--data", &d, "--key-file"])?
-                .trim(),
-        )
-        .unwrap_or(Value::Null);
-        let mut done = actions_of(&out);
         let report = self.apply(&json!({
-            "data_dir": dir,
+            "wifi_remove": true,
             "restart_server": true,
             "allow_lan": req.allow_lan,
             "remove_firewall_rule": req.firewall_rule,
         }))?;
-        done.extend(actions_of(&report));
-        Ok(done)
+        Ok(actions_of(&report))
     }
 
     /// Start over (mobile-capture.md revision 17): the services, the firewall rule
     /// and the data folder in one `services apply` (one permission prompt on
-    /// Windows when anything needs administrator rights); then the emptied data
-    /// folder itself, best effort.
+    /// Windows: the data folder belongs to the service's account, A1); then the old
+    /// copy in the user's folder, as the user.
     fn start_over(&self, req: &StartOverRequest) -> Result<Vec<String>, String> {
-        let dir = self.active_dir()?.to_path_buf();
         let mut done = Vec::new();
         if req.needs_permission() {
             let report = self.apply(&json!({
-                "data_dir": dir,
                 "remove_server": req.server,
                 "remove_cloudflared": req.cloudflared,
                 "remove_cloudflared_tunnel": req.cloudflared_tunnel,
                 "remove_firewall_rule": req.firewall_rule,
                 "clear_data_dir": req.data_folder,
+                "remove_data_dir": req.data_folder,
             }))?;
             done.extend(actions_of(&report));
-        } else if req.data_folder {
-            let n = moneykeep_server_clear(&dir)?;
-            done.push(format!(
-                "capture server data folder emptied ({n} items removed)"
-            ));
         }
-        if req.data_folder && std::fs::remove_dir(&dir).is_ok() {
-            done.push("capture server data folder removed".to_owned());
+        if req.data_folder && self.old_dirs.iter().any(|d| old_copy_in(d).is_some()) {
+            done.extend(self.remove_old_copy()?);
         }
         Ok(done)
     }
@@ -636,9 +567,7 @@ impl CaptureHost for SystemHost {
     /// Revision 18: the rule put back and Windows' Block rules removed in one
     /// `services apply` (one permission prompt on Windows).
     fn firewall_fix(&self, req: &FirewallFix) -> Result<Vec<String>, String> {
-        let dir = self.active_dir()?.to_path_buf();
         let report = self.apply(&json!({
-            "data_dir": dir,
             "firewall_rule": req.add_rule.as_ref().map(|r| json!({
                 "name": r.name,
                 "ports": r.ports,
@@ -647,6 +576,26 @@ impl CaptureHost for SystemHost {
             "remove_block_rules": req.remove_block_rules,
         }))?;
         Ok(actions_of(&report))
+    }
+
+    /// A1: the old copy is the user's own folder: removed as the user (no
+    /// permission prompt). Only a real folder holding the helper's marker is
+    /// removed; links inside are removed, never followed.
+    fn remove_old_copy(&self) -> Result<Vec<String>, String> {
+        let mut done = Vec::new();
+        for d in &self.old_dirs {
+            if old_copy_in(d).is_none() {
+                continue;
+            }
+            std::fs::remove_dir_all(d).map_err(|e| {
+                format!("The old copy in {} could not be removed: {e}", d.display())
+            })?;
+            done.push(format!("old copy {} removed", d.display()));
+        }
+        if done.is_empty() {
+            return Err("There is no old copy to remove.".into());
+        }
+        Ok(done)
     }
 
     /// The operating system's resolver (hosts file, the router's or company's DNS),
@@ -696,23 +645,62 @@ mod tests {
         assert!(s.contains("-Verb RunAs -Wait -PassThru"));
     }
 
-    /// branding.md step 6: until Update server moves it, the data folder from before
-    /// the rename is the one in use; the plan and report files go to the new one.
+    /// security-review-1 A3: the helper is given the plan's SHA-256; A1: an old
+    /// copy is found by the helper's marker in a real folder, offered for 30 days
+    /// and removed as the user.
     #[test]
-    fn old_data_folder_is_used_until_moved() {
+    fn sr_a3_plan_hash_and_sr_a1_old_copy() {
+        let args = apply_args(Path::new("p.json"), Path::new("r.json"), b"{}");
+        assert_eq!(args[6], "--plan-sha256");
+        assert_eq!(
+            args[7],
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        );
+        let (token, hash) = new_desktop_token().unwrap();
+        assert_eq!(token.len(), 43);
+        assert_eq!(hash, sha256_hex(token.as_bytes()));
         let root = tempfile::tempdir().unwrap();
-        let (new, old) = (root.path().join("new"), root.path().join("old"));
-        let h = SystemHost::with_legacy(None, new.clone(), old.clone());
-        assert_eq!(h.active_dir().unwrap(), new);
+        let old = root.path().join("capture-server");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("server.toml"), "").unwrap();
-        assert_eq!(h.active_dir().unwrap(), old);
-        assert_eq!(h.old_data(), Some(old.as_path()));
-        assert_eq!(h.dir().unwrap(), new);
-        std::fs::create_dir_all(&new).unwrap();
-        std::fs::write(new.join("server.toml"), "").unwrap();
-        assert_eq!(h.active_dir().unwrap(), new);
-        assert_eq!(h.old_data(), None);
+        let h = SystemHost::with_old_dirs(None, root.path().join("setup"), vec![old.clone()]);
+        assert!(h.old_copy().is_none(), "not moved: no marker");
+        assert!(h.remove_old_copy().is_err());
+        std::fs::write(
+            old.join(MOVED_MARKER),
+            json!({"to": "C:/ProgramData/MoneyKeep/capture-server", "at": now_secs() - 86_400})
+                .to_string(),
+        )
+        .unwrap();
+        let c = h.old_copy().unwrap();
+        assert_eq!(c.path, old.display().to_string());
+        // After 30 days it is no longer offered.
+        std::fs::write(
+            old.join(MOVED_MARKER),
+            json!({"to": "x", "at": now_secs() - 31 * 86_400}).to_string(),
+        )
+        .unwrap();
+        assert!(h.old_copy().is_none());
+        std::fs::write(
+            old.join(MOVED_MARKER),
+            json!({"to": "x", "at": now_secs()}).to_string(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            // A link inside is removed, not followed.
+            let outside = root.path().join("outside.txt");
+            std::fs::write(&outside, "keep").unwrap();
+            std::os::unix::fs::symlink(&outside, old.join("link")).unwrap();
+        }
+        let done = h.remove_old_copy().unwrap();
+        assert!(done[0].contains("removed"), "{done:?}");
+        assert!(!old.exists());
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("outside.txt")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]

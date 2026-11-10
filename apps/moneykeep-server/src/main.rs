@@ -165,7 +165,15 @@ enum ServicesCmd {
         plan: PathBuf,
         #[arg(long)]
         report: PathBuf,
+        /// The plan's SHA-256 (64 hexadecimal digits), from the desktop that wrote
+        /// and approved it; a plan that differs is refused.
+        #[arg(long)]
+        plan_sha256: String,
     },
+    /// Move the capture server's data into its protected folder when its service
+    /// still uses the folder in a user profile (security-review-1 A1; the installer
+    /// runs this as administrator). Prints the report as JSON.
+    MoveData,
     /// Print the firewall check as JSON (mobile-capture.md revision 18): Wi-Fi
     /// capture's rule (ok, missing or disabled), Windows' own Block rules for this
     /// program, and the networks Windows treats as Public. Reads only.
@@ -178,8 +186,9 @@ enum ServicesCmd {
     /// folder's server.toml and the rule is missing or disabled (the installer runs
     /// this as administrator). Prints what was done as JSON.
     RepairFirewall {
+        /// The data folder (default: the service's, security-review-1 A1).
         #[arg(long)]
-        data: PathBuf,
+        data: Option<PathBuf>,
     },
 }
 
@@ -208,74 +217,69 @@ fn configure(
     client_url: Option<String>,
     service_client_id: String,
 ) -> Result<(), String> {
-    let path = data.join(moneykeep_server::config::CONFIG_FILE);
-    let mut config = match std::fs::read_to_string(&path) {
-        Ok(text) => Config::parse(&text)?,
-        Err(_) => Config::default(),
-    };
-    config.access_required = true;
-    config.access_team_domain = team_domain;
-    config.access_aud = aud;
-    config.listen = listen;
-    config.client_url = client_url;
-    config.access_service_client_id = service_client_id;
-    let allow_lan = config
-        .listen
-        .parse::<std::net::SocketAddr>()
-        .is_ok_and(|a| !a.ip().is_loopback());
-    config.check(allow_lan)?;
-    moneykeep_server::store::write_private(
-        &path,
-        moneykeep_server::config::render(&config).as_bytes(),
+    moneykeep_server::setup::configure(
+        data,
+        &moneykeep_server::setup::ConfigureStep {
+            team_domain,
+            aud,
+            listen,
+            client_url,
+            service_client_id,
+        },
     )
 }
 
 fn set_aud(data: &Path, aud: &str) -> Result<(), String> {
-    let path = data.join(moneykeep_server::config::CONFIG_FILE);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let changed = match moneykeep_server::config::with_aud(&text, aud)? {
-        Some(new) => {
-            moneykeep_server::store::write_private(&path, new.as_bytes())?;
-            true
-        }
-        None => false,
-    };
+    let changed = moneykeep_server::setup::set_aud(data, aud)?;
     println!("{}", serde_json::json!({ "changed": changed }));
     Ok(())
 }
 
-fn apply_plan(plan_file: &Path, report_file: &Path) -> Result<(), String> {
-    let text = std::fs::read(plan_file).map_err(|e| format!("cannot read the plan: {e}"))?;
+fn apply_plan(plan_file: &Path, report_file: &Path, sha256: &str) -> Result<(), String> {
+    // security-review-1 A3: the plan is read once, with no write sharing, and must
+    // be the one the desktop approved.
+    let bytes = services::read_plan(plan_file, sha256);
     let _ = std::fs::remove_file(plan_file);
-    let plan: services::Plan =
-        serde_json::from_slice(&text).map_err(|e| format!("the plan is not valid: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tmp = std::env::temp_dir();
     let sm = services::system();
     let old_sm = services::legacy_system();
     let old_install = services::legacy_install_dir();
     let sig = services::signature_checker();
     let install = services::install_dir();
-    let report = services::apply(
-        &plan,
-        &exe,
-        &services::Env {
-            sm: sm.as_ref(),
-            sig: sig.as_ref(),
-            dl: &services::HttpsDownloader,
-            probe: &services::HttpProbe,
-            can_download: cfg!(windows),
-            tmp: &tmp,
-            install_dir: &install,
-            legacy: Some(services::Legacy {
-                sm: old_sm.as_ref(),
-                install_dir: &old_install,
-            }),
+    let data = services::data_dir();
+    let machine = services::machine_dir();
+    let tmp = match &machine {
+        Some(m) => m.join("tmp"),
+        None => std::env::temp_dir(),
+    };
+    let report = match bytes {
+        Err(e) => services::Report {
+            error: Some(e),
+            ..services::Report::default()
         },
-    );
+        Ok(bytes) => services::apply_bytes(
+            &bytes,
+            &exe,
+            &services::Env {
+                sm: sm.as_ref(),
+                sig: sig.as_ref(),
+                dl: &services::HttpsDownloader,
+                probe: &services::HttpProbe,
+                can_download: cfg!(windows),
+                tmp: &tmp,
+                install_dir: &install,
+                data_dir: &data,
+                machine_dir: machine.as_deref(),
+                check_cloudflared: cfg!(windows),
+                legacy: Some(services::Legacy {
+                    sm: old_sm.as_ref(),
+                    install_dir: &old_install,
+                }),
+            },
+        ),
+    };
     let json = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
-    moneykeep_server::store::write_private(report_file, &json)?;
+    services::write_report(report_file, &json)?;
     match report.error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -290,110 +294,29 @@ fn wifi_configure(
     key_file: bool,
     computer: Option<String>,
 ) -> Result<(), String> {
-    use moneykeep_server::wifi;
-    let ip = wifi::check_address(address)?;
-    let name = wifi::check_name(name)?;
-    if !wifi::address_present(ip) {
-        return Err(format!(
-            "This computer does not have the address {ip} now. Check that it is connected to the network, or choose another address."
-        ));
-    }
-    let path = data.join(moneykeep_server::config::CONFIG_FILE);
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let current = Config::parse(&text)
-        .ok()
-        .and_then(|c| c.wifi().ok().flatten());
-    // A port our own running server holds is not "in use by another program".
-    for (port, other) in [(ports.0, ports.1), (ports.1, ports.0)] {
-        let ours = current
-            .as_ref()
-            .is_some_and(|c| c.target.ip == ip && (c.https_port == port || c.http_port == port));
-        if !ours {
-            wifi::check_port(ip, port, other)?;
-        }
-    }
-    let new = moneykeep_server::config::with_wifi(
-        &text,
-        Some((
-            &ip.to_string(),
-            name.as_deref().unwrap_or(""),
-            ports.0,
-            ports.1,
-        )),
+    let v = moneykeep_server::setup::wifi_configure(
+        data,
+        &moneykeep_server::setup::WifiStep {
+            address: address.to_owned(),
+            name: name.to_owned(),
+            https_port: ports.0,
+            http_port: ports.1,
+            computer,
+        },
+        key_home(key_file),
     )?;
-    let secrets = moneykeep_server::secrets::Secrets::open(data, key_home(key_file), None)?;
-    let computer = computer
-        .map(|c| c.trim().to_owned())
-        .filter(|c| !c.is_empty())
-        .unwrap_or_else(wifi::computer_name);
-    let target = wifi::Target { ip, name };
-    let m = wifi::ensure(data, &secrets, &target, &computer, Clock::default().now())?;
-    moneykeep_server::store::write_private(&path, new.as_bytes())?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "address": ip.to_string(),
-            "name": target.name,
-            "https_port": ports.0,
-            "http_port": ports.1,
-            "ca_name": m.info.ca_name,
-            "fingerprint": m.info.fingerprint,
-            "ca_created": m.ca_created,
-            "renewed": m.renewed,
-            "ca_not_after": m.info.ca_not_after,
-            "cert_not_before": m.info.cert_not_before,
-            "cert_not_after": m.info.cert_not_after,
-            "keys": secrets.location(wifi::CA_KEY),
-        })
-    );
+    println!("{v}");
     Ok(())
 }
 
 fn wifi_remove(data: &Path, key_file: bool) -> Result<(), String> {
-    let path = data.join(moneykeep_server::config::CONFIG_FILE);
-    let mut actions = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let new = moneykeep_server::config::with_wifi(&text, None)?;
-        moneykeep_server::store::write_private(&path, new.as_bytes())?;
-        actions.push("Wi-Fi capture turned off in server.toml".to_owned());
-    }
-    let secrets = moneykeep_server::secrets::Secrets::open(data, key_home(key_file), None)?;
-    actions.extend(moneykeep_server::wifi::remove(data, &secrets));
+    let actions = moneykeep_server::setup::wifi_remove(data, key_home(key_file))?;
     println!("{}", serde_json::json!({ "actions": actions }));
     Ok(())
 }
 
 fn wifi_check(data: &Path, wait: u64) -> Result<(), String> {
-    use moneykeep_server::wifi;
-    let text = std::fs::read_to_string(data.join(moneykeep_server::config::CONFIG_FILE))
-        .map_err(|e| format!("cannot read server.toml: {e}"))?;
-    let w = Config::parse(&text)?
-        .wifi()?
-        .ok_or("Wi-Fi capture is not turned on in server.toml")?;
-    let ca = std::fs::read_to_string(data.join(wifi::CA_CERT_FILE))
-        .ok()
-        .and_then(|t| wifi::from_pem(&t))
-        .ok_or("the Wi-Fi certificate authority is missing")?;
-    let addr = std::net::SocketAddr::from((w.target.ip, w.https_port));
-    let started = std::time::Instant::now();
-    let result = loop {
-        let r = wifi::https_get(
-            addr,
-            &w.target.ip.to_string(),
-            &ca,
-            mk_capture_api::HEALTH_PATH,
-        );
-        match r {
-            Ok((200, _)) => break Ok(()),
-            Ok((s, _)) => break Err(format!("the server answered HTTP {s}")),
-            Err(e) if started.elapsed().as_secs() >= wait => break Err(e),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
-        }
-    };
-    println!(
-        "{}",
-        serde_json::json!({ "ok": result.is_ok(), "error": result.err() })
-    );
+    println!("{}", moneykeep_server::setup::wifi_check(data, wait)?);
     Ok(())
 }
 
@@ -486,7 +409,35 @@ fn main() -> ExitCode {
                     .map(|s| println!("{s}"))
                     .map_err(|e| e.to_string())
             }
-            ServicesCmd::Apply { plan, report } => apply_plan(&plan, &report),
+            ServicesCmd::Apply {
+                plan,
+                report,
+                plan_sha256,
+            } => apply_plan(&plan, &report, &plan_sha256),
+            ServicesCmd::MoveData => {
+                let sm = services::system();
+                let sig = services::signature_checker();
+                let install = services::install_dir();
+                let data = services::data_dir();
+                let machine = services::machine_dir();
+                let tmp = std::env::temp_dir();
+                let r = services::move_data_only(&services::Env {
+                    sm: sm.as_ref(),
+                    sig: sig.as_ref(),
+                    dl: &services::HttpsDownloader,
+                    probe: &services::HttpProbe,
+                    can_download: false,
+                    tmp: &tmp,
+                    install_dir: &install,
+                    data_dir: &data,
+                    machine_dir: machine.as_deref(),
+                    check_cloudflared: cfg!(windows),
+                    legacy: None,
+                });
+                serde_json::to_string(&r)
+                    .map(|s| println!("{s}"))
+                    .map_err(|e| e.to_string())
+            }
             ServicesCmd::FirewallCheck { rule } => {
                 let sm = services::system();
                 serde_json::to_string(&services::firewall_check(sm.as_ref(), &rule))
@@ -494,6 +445,9 @@ fn main() -> ExitCode {
                     .map_err(|e| e.to_string())
             }
             ServicesCmd::RepairFirewall { data } => {
+                let data = data
+                    .or_else(|| services::service_data_dir(services::system().as_ref()))
+                    .unwrap_or_else(services::data_dir);
                 let path = data.join(moneykeep_server::config::CONFIG_FILE);
                 match std::fs::read_to_string(&path) {
                     // No server here: nothing to repair.

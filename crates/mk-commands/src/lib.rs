@@ -179,6 +179,7 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.check_access",
     "capture.forget_cloudflare_token",
     "capture.pair_code",
+    "capture.remove_old_copy",
     "capture.set_server",
     "capture.setup_apply",
     "capture.setup_check_token",

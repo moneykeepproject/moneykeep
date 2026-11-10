@@ -863,15 +863,45 @@ mod tests {
             "MB_DEFBUTTON2 \"Also remove the capture server's data (certificates and paired phones) in $0?\" /SD IDNO"
         ));
         assert!(un.contains("StrCpy $0 $ServiceData"));
-        // Without --data: the current user's folder, as before.
-        assert!(un.contains(r#"StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}""#));
+        // security-review-1 A1: without --data, the folder under %ProgramData%; the
+        // old copy in the current user's folder goes with the same answer.
+        assert!(nsi.contains(r#"!define CAPTURE_MACHINE_DATA "MoneyKeep\capture-server""#));
+        assert!(un.contains(r#"StrCpy $0 "$ProgramDataDir\${CAPTURE_MACHINE_DATA}""#));
+        assert!(un.contains(r#"StrCpy $4 "$LOCALAPPDATA\${CAPTURE_DATA}""#));
         // Removed only with the server's store file; otherwise said in the details.
         assert!(nsi.contains(r#"!define CAPTURE_MARKER "inbox.sqlite""#));
         assert_eq!(moneykeep_server_store_file(), "inbox.sqlite");
-        let marker = un.find(r#"${FileExists} "$0\${CAPTURE_MARKER}""#).unwrap();
-        let remove = un.find(r#"RMDir /r "$0""#).unwrap();
-        assert!(marker < remove);
-        assert!(un.contains("DetailPrint \"Kept $0: it has no ${CAPTURE_MARKER}"));
+        let f = &nsi[nsi.find("Function un.RemoveCaptureData").unwrap()..];
+        let f = &f[..f.find("FunctionEnd").unwrap()];
+        let safe = f.find("Call un.SafeFolder").unwrap();
+        let marker = f.find(r#"${FileExists} "$0\${CAPTURE_MARKER}""#).unwrap();
+        let remove = f.find(r#"RMDir /r "$0""#).unwrap();
+        assert!(safe < marker && marker < remove, "{f}");
+        assert!(f.contains("DetailPrint \"Kept $0: it has no ${CAPTURE_MARKER}"));
+        assert!(f.contains("DetailPrint \"Kept $0: it is a link or junction"));
+        // L8: neither the folder nor its parent is a reparse point, and it is one of
+        // the expected places.
+        let f = &nsi[nsi.find("Function un.SafeFolder").unwrap()..];
+        let f = &f[..f.find("FunctionEnd").unwrap()];
+        assert!(
+            f.contains(r#"${GetFileAttributes} "$0" "REPARSE_POINT" $1"#),
+            "{f}"
+        );
+        assert!(f.contains(r#"${GetParent} "$0" $2"#), "{f}");
+        assert!(
+            f.contains(r#"${GetFileAttributes} "$2" "REPARSE_POINT" $1"#),
+            "{f}"
+        );
+        assert!(
+            f.contains(r#"$0 == "$ProgramDataDir\${CAPTURE_MACHINE_DATA}""#),
+            "{f}"
+        );
+        assert!(
+            f.contains(r#"$0 == "$LOCALAPPDATA\${CAPTURE_DATA}""#),
+            "{f}"
+        );
+        // Both folders go through the checks.
+        assert_eq!(un.matches("Call un.RemoveCaptureData").count(), 2);
         // The publisher (release-prep.md §6).
         assert!(nsi.contains(r#"!define PUBLISHER "MoneyKeep Project""#));
     }
@@ -1099,6 +1129,19 @@ mod tests {
         let start = main.find("Call StartCaptureService").unwrap();
         let repair = main.find("Call RepairWifiFirewall").unwrap();
         assert!(files < start && start < repair, "{main}");
+        // security-review-1 A1: the data is moved to its protected folder first.
+        let moved = main.find("Call MoveCaptureData").unwrap();
+        assert!(start < moved && moved < repair, "{main}");
+        let mv = code
+            .split("Function MoveCaptureData")
+            .nth(1)
+            .and_then(|r| r.split("FunctionEnd").next())
+            .unwrap();
+        assert!(
+            mv.contains("\"$INSTDIR\\${SERVER_EXE}\" services move-data"),
+            "{mv}"
+        );
+        assert!(!mv.contains("MessageBox"), "no question: {mv}");
         let uninstall = code.split("Section \"Uninstall\"").nth(1).unwrap();
         assert!(!uninstall.contains("RepairWifiFirewall"));
         // The installer's ServiceDataDir exists for Setup, not only the uninstaller.

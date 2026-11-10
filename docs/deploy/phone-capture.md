@@ -380,12 +380,38 @@ The server only counts as older when the parts it is built from changed (the ser
 the phone app and the code they share): an update that changes only the desktop
 program asks for nothing.
 
+### Where the capture server keeps its data (Windows)
+
+The capture service runs under its own Windows account, `NT SERVICE\MoneyKeepCapture`,
+not as the all-powerful LocalSystem. Its data (the inbox, paired phones, the Wi-Fi
+certificates and their keys, `server.toml`) is in
+`C:\ProgramData\MoneyKeep\capture-server`, a folder only that account, SYSTEM and
+administrators can open. MoneyKeep itself never opens it: it talks to the server over
+the server's own connection, and every change to the folder goes through the one
+Windows permission prompt.
+
+Earlier versions kept the data in your user folder
+(`%LOCALAPPDATA%\MoneyKeep\data\capture-server`). The first time the setup or
+MoneyKeep's service helper runs after an update, it stops the service, copies the
+server's files into the new folder (file contents only; a link there is skipped and
+listed), points the service at the new folder and starts it again. Phones stay paired
+and the Wi-Fi certificate does not change. The old folder is left as it was; for 30
+days Settings > Phone capture > Status offers **Remove the old copy**.
+
+If `C:\ProgramData\MoneyKeep` or the data folder already exists but is a link or
+junction, or is owned by someone other than SYSTEM or Administrators, MoneyKeep
+refuses to use it: "The capture server's folder isn't safe to use: <folder>". Delete
+that folder (as administrator) and run the setup again.
+
 ### Uninstalling MoneyKeep
 
 Settings > Apps > Installed apps > MoneyKeep > Uninstall. The uninstaller removes the
 programs, the shortcuts and the capture service with Wi-Fi capture's firewall rule,
 then asks "Also remove the capture server's data (certificates and paired phones)?"
-(No keeps it, for a later reinstall). Your books are never touched.
+(No keeps it, for a later reinstall). Yes removes the data folder under
+`C:\ProgramData\MoneyKeep` and the old copy in your user folder, if it is still there —
+each only when it is a real folder (not a link or junction) in its usual place;
+otherwise the details say it was kept. Your books are never touched.
 
 ## 9. Troubleshooting
 
@@ -475,6 +501,24 @@ forgot it). After 5 wrong PINs the pairing code ends; make a new code.
   the computer, in the operating system's credential store (or, for the Windows
   service, in an encrypted file in the capture server's data folder); it is never
   sent to a phone or written to a log.
+- **The service's own account (Windows)**: the capture server runs as
+  `NT SERVICE\MoneyKeepCapture` with its data in a folder only it, SYSTEM and
+  administrators can open (see "Where the capture server keeps its data"). The key
+  that encrypts the inbox and the private keys, `inbox.key.sealed`, is sealed by
+  Windows (DPAPI) for this computer, so a copy of the folder is useless elsewhere. On
+  Linux and macOS the server runs as you and `inbox.key` is a file only you can read.
+- **What the administrator helper does**: the Windows permission prompt runs
+  MoneyKeep's helper with a plan that MoneyKeep wrote. The helper checks that the
+  plan is exactly the one MoneyKeep approved (by its SHA-256) and does only
+  MoneyKeep's own things: its firewall rule "MoneyKeep capture (Wi-Fi)" for the
+  capture server's Wi-Fi ports and program, removing Windows' Block rules for that
+  program, its own data folder, its services, and the tunnel token you set up. A
+  plan asking for anything else is refused whole ("Nothing was changed").
+- **Pairing can't hold up the server**: a pairing request must send its data within
+  10 seconds; at most 4 unpaired requests are handled at once (2 from one phone), on
+  their own worker, so paired phones are never kept waiting.
+- **The log** (`server.log` in the data folder) holds no tokens, amounts or
+  merchants; it is replaced at 5 MB, keeping the 3 before it.
 - **What is on the network**: the certificate page (port 14080) serves only the
   certificate page and the public certificate; everything else there redirects to
   HTTPS. The phone app and its API (port 14443) need TLS; the desktop's own API is
@@ -619,13 +663,28 @@ bottom lists every Cloudflare call (method, path, result), never a token.
 5. **Install.** The plan lists what will be created. **Install** asks Windows once
    for permission (UAC) and then:
    - installs `moneykeep-server` as a service that starts with the computer, with
-     its data folder in your application data (owner-only; the inbox key in
-     `inbox.key` there) and keeps the desktop token in MoneyKeep's secrets (in the
-     book if it has a password, otherwise in your computer's credential store);
+     its data folder (Windows: `C:\ProgramData\MoneyKeep\capture-server`, which only
+     the service's own account `NT SERVICE\MoneyKeepCapture`, SYSTEM and
+     administrators can open; Linux and macOS: your application data, owner-only),
+     and keeps the desktop token in MoneyKeep's secrets (in the book if it has a
+     password, otherwise in your computer's credential store);
    - for a new tunnel: creates it, and installs `cloudflared` as a service with the
-     tunnel's token. An installed `cloudflared` is used; otherwise on Windows the
-     official installer is downloaded from Cloudflare's GitHub releases and refused
-     unless its signature is valid and issued to Cloudflare, Inc. An existing
+     tunnel's token. On Windows MoneyKeep runs only the `cloudflared` that
+     Cloudflare's installer puts in `C:\Program Files\cloudflared` (or
+     `C:\Program Files (x86)\cloudflared`), never one found elsewhere, and only after
+     checking that Windows says it is validly signed by Cloudflare, Inc. ("The
+     cloudflared program on this computer isn't signed by Cloudflare, so MoneyKeep
+     won't run it." otherwise). Without one, the official installer is downloaded
+     from Cloudflare's GitHub releases into `C:\ProgramData\MoneyKeep\tmp` (a folder
+     only administrators can open), held so nothing can change it, and installed
+     only when its signature is Cloudflare's. With `cloudflared` 2025.4.0 or later,
+     the tunnel token is kept in a file only administrators can open
+     (`C:\ProgramData\MoneyKeep\cloudflared`), and the `cloudflared` service runs with
+     `--token-file` (Cloudflare's "Tunnel run parameters"). An older `cloudflared`
+     takes the token on its service's command line, where administrators of this
+     computer can see it; on Linux and macOS `cloudflared service install` puts it in
+     the service's settings file, which other people who use the computer may be able
+     to read. Update `cloudflared` to keep it off the command line. An existing
      `cloudflared` service for another tunnel that still exists in your account is
      never replaced (choose **Add to my existing tunnel**). If that service runs a
      tunnel that no longer exists in your account (for example you deleted it in the
@@ -655,7 +714,9 @@ bottom lists every Cloudflare call (method, path, result), never a token.
 On Linux and macOS the same steps install the server as a systemd user service or a
 launchd agent; `cloudflared` must already be installed (Cloudflare's package
 repository, or `brew install cloudflared`) and its service is installed with
-administrator rights (`pkexec` / an administrator prompt).
+administrator rights (`pkexec` / an administrator prompt). MoneyKeep looks for it only
+where those install it (`/usr/local/bin` or `/usr/bin` on Linux; `/opt/homebrew/bin`
+or `/usr/local/bin` on macOS), never elsewhere on your `PATH`.
 
 **Later changes.** Settings > Advanced offers **Change address or emails…**,
 **Repair Cloudflare settings** (sets the Access application's 30-day session and its
@@ -713,12 +774,16 @@ a `config.yml`.
      enable-linger` to start it at boot). Logs: `journalctl --user -u
      moneykeep-capture`.
    - Windows, from an administrator Command Prompt:
-     `sc.exe create MoneyKeepCapture start= auto binPath= "\"C:\path\moneykeep-server.exe\" service-run --data \"C:\path\to\data\" --key-file"`
+     `sc.exe create MoneyKeepCapture start= auto obj= "NT SERVICE\MoneyKeepCapture" binPath= "\"C:\path\moneykeep-server.exe\" service-run --data \"C:\ProgramData\MoneyKeep\capture-server\" --key-file"`,
+     `sc.exe sidtype MoneyKeepCapture unrestricted`, give `NT SERVICE\MoneyKeepCapture`
+     Modify on the data folder (and nobody but SYSTEM and Administrators anything else),
      then `sc.exe start MoneyKeepCapture`. The service logs to `server.log` in the
      data folder.
    - macOS: a LaunchAgent running `moneykeep-server run --data <folder> --key-file`
      with `RunAtLoad` and `KeepAlive`.
 
+   Every request that comes through the tunnel must carry a valid Access token,
+   the desktop API included; requests from this computer itself don't.
    Logs show method, path template, status and timing only — never tokens, merchants
    or amounts. The server listens on `127.0.0.1:8787`; any other address needs
    `--allow-lan`.
@@ -876,7 +941,8 @@ be lost; the phone keeps whatever it had not sent.
   `cloudflared` service runs (Windows Services, `systemctl status cloudflared`) and
   the tunnel shows Healthy in the Cloudflare dashboard.
 - Red light: press **Start server**, or start the "MoneyKeep phone capture server"
-  service yourself; on Windows its log is `server.log` in the data folder.
+  service yourself; on Windows its log is `server.log` in
+  `C:\ProgramData\MoneyKeep\capture-server` (open it as administrator).
 - Install says Windows did not give permission: press **Try again** and accept the
   prompt.
 - Install says "A cloudflared service on this computer runs a tunnel that no longer

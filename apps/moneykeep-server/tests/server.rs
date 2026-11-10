@@ -1455,3 +1455,152 @@ fn t102_precompressed_phone_files() {
     assert_eq!(header_of(&hs, "Vary"), None);
     assert_eq!(body, vec![137, 80, 78, 71]);
 }
+
+/// security-review-1 SR-A5 (L2): a forged `CF-Connecting-IP` without an Access token
+/// is not believed: tunnel requests without a valid token count together, so
+/// changing the header does not escape the failure limit, and they never block this
+/// computer's own requests.
+#[test]
+fn sr_a5_l2_forged_connecting_ip_is_ignored() {
+    let t = start();
+    let mut last = 0;
+    for i in 0..12 {
+        let ip = format!("203.0.113.{i}");
+        let (s, _) = call(
+            &t.base(),
+            "GET",
+            "/api/v1/lists",
+            &[("CF-Connecting-IP", &ip), ("CF-Ray", "8f0c0ffee-LHR")],
+            None,
+        )
+        .unwrap();
+        last = s;
+    }
+    assert_eq!(last, 429, "the forged addresses count as one");
+    // This computer's own (desktop) requests are not affected.
+    let (s, _) = t.desktop("GET", "/devices", None);
+    assert_eq!(s, 200);
+    // With a valid Access token, the header is the phone's address again.
+    let jwt = t.jwt();
+    let (s, _) = call(
+        &t.base(),
+        "GET",
+        "/api/v1/health",
+        &[
+            ("CF-Connecting-IP", "198.51.100.7"),
+            ("Cf-Access-Jwt-Assertion", &jwt),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s, 200);
+}
+
+/// SR-A5 (L3): every route reached through the tunnel needs a valid Access token:
+/// the desktop API (with the desktop token) and the phone app's files get 403
+/// without one; from this computer the desktop API works as before.
+#[test]
+fn sr_a5_l3_tunnel_routes_need_access() {
+    let t = start();
+    let bearer = format!("Bearer {}", t.desktop);
+    for headers in [
+        vec![("CF-Ray", "8f0c0ffee-LHR")],
+        vec![("CF-Connecting-IP", "198.51.100.7")],
+        vec![("CDN-Loop", "cloudflare")],
+    ] {
+        let mut h = headers.clone();
+        h.push(("Authorization", &bearer));
+        let (s, body) = call(&t.base(), "GET", "/api/v1/desktop/devices", &h, None).unwrap();
+        assert_eq!(s, 403, "{headers:?}");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["code"], "access_missing");
+        let (s, _) = call(&t.base(), "GET", "/", &headers, None).unwrap();
+        assert_eq!(s, 403, "page through the tunnel: {headers:?}");
+    }
+    // With a valid token through the tunnel, the desktop API answers.
+    let jwt = t.jwt();
+    let (s, _) = call(
+        &t.base(),
+        "GET",
+        "/api/v1/desktop/devices",
+        &[
+            ("CF-Ray", "8f0c0ffee-LHR"),
+            ("Cf-Access-Jwt-Assertion", &jwt),
+            ("Authorization", &bearer),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s, 200);
+    let (s, _) = call(
+        &t.base(),
+        "GET",
+        "/",
+        &[
+            ("CF-Ray", "8f0c0ffee-LHR"),
+            ("Cf-Access-Jwt-Assertion", &jwt),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s, 200);
+    // From this computer, as before.
+    let (s, _) = t.desktop("GET", "/devices", None);
+    assert_eq!(s, 200);
+    // Access off (Wi-Fi only): nothing comes through a tunnel.
+    let w = start_with(|c| c.access_required = false);
+    let wb = format!("Bearer {}", w.desktop);
+    let (s, _) = call(
+        &w.base(),
+        "GET",
+        "/api/v1/desktop/devices",
+        &[("CF-Ray", "x"), ("Authorization", &wb)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s, 403);
+}
+
+/// SR-A5 (L6): `server.log` rotates at 5 MB keeping 3 old files; a logged method is
+/// at most 16 printable characters.
+#[test]
+fn sr_a5_l6_log_rotates() {
+    assert_eq!(moneykeep_server::LOG_ROTATE_BYTES, 5 * 1024 * 1024);
+    assert_eq!(moneykeep_server::LOG_KEEP, 3);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    std::fs::write(&path, vec![b'x'; 5 * 1024 * 1024]).unwrap();
+    let log = moneykeep_server::file_log(&path);
+    log("after the limit");
+    let rotated = dir.path().join("server.log.1");
+    assert_eq!(std::fs::metadata(&rotated).unwrap().len(), 5 * 1024 * 1024);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("after the limit\n")
+    );
+    // Three old files are kept, the oldest dropped.
+    let small = moneykeep_server::file_log_sized(&path, 10);
+    for i in 0..6 {
+        small(&format!("line {i}"));
+    }
+    for n in 1..=3 {
+        assert!(dir.path().join(format!("server.log.{n}")).is_file(), "{n}");
+    }
+    assert!(!dir.path().join("server.log.4").exists());
+    assert_eq!(
+        moneykeep_server::log_method("GET\u{1}\nAAAAAAAAAAAAAAAAAAAAAAAA"),
+        "GETAAAAAAAAAAAAA"
+    );
+    // A request's method is logged that way.
+    let t = start();
+    let _ = call(
+        &t.base(),
+        "PROPFINDXXXXXXXXXXXXXXXXXX",
+        "/api/v1/health",
+        &[],
+        None,
+    );
+    let logs = t.logs.lock().unwrap().join("\n");
+    assert!(!logs.contains("PROPFINDXXXXXXXXXX"), "{logs}");
+}

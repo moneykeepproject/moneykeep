@@ -555,3 +555,121 @@ fn r18_pair_info_names_the_cloudflare_address() {
         json!({"pin_required": true, "way": "wifi", "cloudflare_url": "https://capture.example.com"})
     );
 }
+
+/// A TLS connection to the Wi-Fi listener that has sent `bytes` and stays open.
+fn tls_open(
+    w: &W,
+    bytes: &[u8],
+) -> rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream> {
+    use std::io::Write;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(w.ca())).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let conn = rustls::ClientConnection::new(
+        Arc::new(config),
+        ServerName::try_from("127.0.0.1".to_owned()).unwrap(),
+    )
+    .unwrap();
+    let tcp = std::net::TcpStream::connect(w.running.wifi_addr().unwrap()).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut s = rustls::StreamOwned::new(conn, tcp);
+    s.write_all(bytes).unwrap();
+    s.flush().unwrap();
+    s
+}
+
+/// The server closed the connection (or answered and closed): how long it took.
+fn closed_after(
+    s: &mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+) -> Duration {
+    use std::io::Read;
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => return started.elapsed(),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// A pair request whose (large) body never comes: it reaches a worker.
+const IDLE_PAIR: &[u8] = b"POST /api/v1/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 50000\r\n\r\n";
+/// The same with a small body (the HTTP server waits for it itself).
+const IDLE_SMALL_PAIR: &[u8] = b"POST /api/v1/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n";
+
+/// security-review-1 SR-A4: two pair requests whose body never comes do not block a
+/// paired phone's upload, which succeeds within 2 seconds; a third unauthenticated
+/// request from the same address is closed at once; a body that does not arrive in
+/// 10 seconds is closed (large or small).
+#[test]
+fn sr_a4_pairing_cannot_stall_the_server() {
+    let w = start_wifi(false);
+    let (s, _) = w.desktop("PUT", "/pin", Some(json!({"pin": "246813"})));
+    assert_eq!(s, 200);
+    let code = w.code();
+    let (s, v) = w.pair(&code, Some("246813"));
+    assert_eq!(s, 201, "{v}");
+    let token = v["device_token"].as_str().unwrap().to_owned();
+    let opened = std::time::Instant::now();
+    let mut a = tls_open(&w, IDLE_PAIR);
+    let mut b = tls_open(&w, IDLE_PAIR);
+    let mut d = tls_open(&w, IDLE_SMALL_PAIR);
+    std::thread::sleep(Duration::from_millis(500));
+    // The Wi-Fi workers are free: a paired upload goes through.
+    let today =
+        mk_capture_api::format_date(mk_capture_api::today_from_unix(Clock::default().now(), 0));
+    let trip = json!({"client_id": "8d2f1b6c-3e4a-4b5c-9d6e-7f8091a2b3c4", "date": today,
+        "vehicle_id": "veh-1", "purpose_kind": "charity", "purpose": "Food pantry delivery",
+        "from_place": "Home", "to_place": "St. Mark's", "miles": "8.5"});
+    let t = std::time::Instant::now();
+    let (s, v) = w.tls("POST", "/api/v1/trips", Some(&token), Some(trip));
+    assert_eq!(s, 201, "{v}");
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    // A third unauthenticated request from this address: closed at once.
+    let mut c = tls_open(&w, IDLE_PAIR);
+    let took = closed_after(&mut c);
+    assert!(
+        took < Duration::from_secs(2),
+        "{took:?} {:?}",
+        w.logs.lock().unwrap()
+    );
+    // The idle bodies are closed after 10 seconds.
+    for s in [&mut a, &mut b, &mut d] {
+        closed_after(s);
+        let waited = opened.elapsed();
+        assert!(
+            waited >= Duration::from_secs(9) && waited < Duration::from_secs(13),
+            "{waited:?}"
+        );
+    }
+    // Pairing works again afterwards.
+    let code = w.code();
+    let (s, v) = w.pair(&code, Some("246813"));
+    assert_eq!(s, 201, "{v}");
+}
+
+/// SR-A4: at most 4 unauthenticated requests at a time, 2 from one address; a fifth
+/// is refused, and a place is given back when one ends.
+#[test]
+fn sr_a4_gate_limits() {
+    let gate = wifi::Gate::new();
+    let ip = |n: u8| std::net::IpAddr::from([192, 168, 1, n]);
+    let one = gate.admit(ip(1)).unwrap();
+    let _two = gate.admit(ip(1)).unwrap();
+    assert!(gate.admit(ip(1)).is_none(), "two from one address");
+    let _three = gate.admit(ip(2)).unwrap();
+    let _four = gate.admit(ip(3)).unwrap();
+    assert_eq!(gate.open(), wifi::MAX_UNAUTH);
+    assert!(gate.admit(ip(4)).is_none(), "the fifth is refused");
+    drop(one);
+    assert!(gate.admit(ip(4)).is_some());
+    assert_eq!(wifi::UNAUTH_BODY_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(wifi::MAX_UNAUTH_PER_ADDRESS, 2);
+}

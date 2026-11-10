@@ -35,9 +35,65 @@ struct FakeSm {
     rules_disabled: RefCell<bool>,
     other_rules: RefCell<Vec<services::FoundRule>>,
     networks: RefCell<Vec<services::NetProfile>>,
+    /// The service's command line (program first).
+    command: RefCell<Option<Vec<String>>>,
+    /// security-review-1 A1: folder owners (security identifiers) by path; folders
+    /// protected, with their use.
+    owners: RefCell<Vec<(PathBuf, String)>>,
+    protected: RefCell<Vec<(PathBuf, services::FolderUse)>>,
+    /// L1: `cloudflared --version`, and the command lines set for its service.
+    cf_version: RefCell<Option<String>>,
+    cf_commands: RefCell<Vec<Vec<String>>>,
+    /// A2: holding the installer, its signature check, msiexec, the release.
+    events: std::rc::Rc<RefCell<Vec<String>>>,
+}
+
+/// Logs its release (A2: the installer is held until msiexec has finished).
+struct Held {
+    _file: std::fs::File,
+    events: std::rc::Rc<RefCell<Vec<String>>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.events.borrow_mut().push("release".into());
+    }
 }
 
 impl ServiceManager for FakeSm {
+    fn folder_owner(&self, dir: &Path) -> Result<Option<String>, String> {
+        Ok(self
+            .owners
+            .borrow()
+            .iter()
+            .find(|(p, _)| p == dir)
+            .map(|(_, o)| o.clone())
+            .or_else(|| Some("S-1-5-32-544".into())))
+    }
+    fn protect_folder(&self, dir: &Path, use_: services::FolderUse) -> Result<(), String> {
+        self.protected.borrow_mut().push((dir.to_path_buf(), use_));
+        Ok(())
+    }
+    fn hold_file(&self, file: &Path) -> Result<Box<dyn std::any::Any>, String> {
+        // The real hold: read only, others may only read (FILE_SHARE_READ).
+        let f = services::hold_read_only(file)?;
+        self.events.borrow_mut().push("hold".into());
+        Ok(Box::new(Held {
+            _file: f,
+            events: self.events.clone(),
+        }))
+    }
+    fn cloudflared_version(&self, _: &Path) -> Option<String> {
+        self.cf_version.borrow().clone()
+    }
+    fn set_cloudflared_command(&self, exe: &Path, args: &[String]) -> Result<(), String> {
+        let line: Vec<String> = std::iter::once(exe.display().to_string())
+            .chain(args.iter().cloned())
+            .collect();
+        *self.service.borrow_mut() = Some((State::Running, line.join(" ")));
+        self.cf_commands.borrow_mut().push(args.to_vec());
+        Ok(())
+    }
     fn add_firewall_rule(&self, rule: &services::FirewallRule) -> Result<bool, String> {
         services::firewall_script(rule)?;
         self.rules.borrow_mut().retain(|r| r.name != rule.name);
@@ -108,6 +164,11 @@ impl ServiceManager for FakeSm {
             args.join(" ")
         ));
         *self.path.borrow_mut() = Some(exe.to_path_buf());
+        *self.command.borrow_mut() = Some(
+            std::iter::once(exe.display().to_string())
+                .chain(args.iter().cloned())
+                .collect(),
+        );
         // The program the service now runs: a broken one does not start.
         let broken = std::fs::read(exe).is_ok_and(|b| b == b"BROKEN");
         if broken && *self.fail_start.borrow() {
@@ -124,6 +185,9 @@ impl ServiceManager for FakeSm {
     }
     fn server_path(&self) -> Option<PathBuf> {
         self.path.borrow().clone()
+    }
+    fn server_command(&self) -> Option<Vec<String>> {
+        self.command.borrow().clone()
     }
     fn uninstall_server(&self) -> Result<(), String> {
         self.log.borrow_mut().push("uninstall_server".into());
@@ -142,6 +206,7 @@ impl ServiceManager for FakeSm {
     }
     fn install_cloudflared_package(&self, installer: &Path) -> Result<(), String> {
         assert!(installer.is_file(), "the installer exists while it is run");
+        self.events.borrow_mut().push("msiexec".into());
         self.log.borrow_mut().push("install_package".into());
         *self.cloudflared.borrow_mut() = Some(PathBuf::from(
             "C:/Program Files/cloudflared/cloudflared.exe",
@@ -191,7 +256,9 @@ struct FakeSig(Result<String, String>);
 
 impl SignatureChecker for FakeSig {
     fn signer(&self, file: &Path) -> Result<String, String> {
-        assert!(file.is_file());
+        // The downloaded installer exists while it is checked (the fake's
+        // cloudflared.exe is only a name).
+        assert!(file.is_file() || !file.to_string_lossy().ends_with(".msi"));
         self.0.clone()
     }
 }
@@ -213,11 +280,25 @@ const SIGNED: &str =
 
 fn plan(tunnel: Option<&str>) -> Plan {
     Plan {
-        data_dir: PathBuf::from("/data/capture"),
         install_server: true,
         tunnel_token: tunnel.map(str::to_owned),
         ..Plan::default()
     }
+}
+
+/// Wi-Fi capture on in the test data folder's server.toml (default ports).
+fn wifi_on(tmp: &Path) {
+    let dir = tmp.join("capture-server");
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = moneykeep_server::Config {
+        wifi_address: "192.168.1.20".into(),
+        ..moneykeep_server::Config::default()
+    };
+    std::fs::write(
+        dir.join("server.toml"),
+        moneykeep_server::config::render(&c),
+    )
+    .unwrap();
 }
 
 /// Healthy when the service runs.
@@ -251,6 +332,9 @@ fn run_apply(
             can_download,
             tmp,
             install_dir: install,
+            data_dir: &tmp.join("capture-server"),
+            machine_dir: None,
+            check_cloudflared: false,
             legacy: None,
         },
     )
@@ -306,7 +390,10 @@ fn at24_installer_signature_checked() {
         assert!(!log.iter().any(|l| l == "install_package"), "{log:?}");
         assert!(!log.iter().any(|l| l == "install_cloudflared_service"));
         assert_eq!(
-            std::fs::read_dir(tmp.path()).unwrap().count(),
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != "capture-server")
+                .count(),
             0,
             "installer deleted"
         );
@@ -329,7 +416,13 @@ fn at24_installer_signature_checked() {
             "install_cloudflared_service".to_owned()
         ]
     );
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != "capture-server")
+            .count(),
+        0
+    );
     // No download where it is not allowed (Linux and macOS): a clear message.
     let sm = FakeSm::default();
     let work = tempfile::tempdir().unwrap();
@@ -408,7 +501,10 @@ fn plan_install_remove_start() {
     assert!(r.ok, "{r:?}");
     let first = sm.log.borrow()[0].clone();
     assert!(
-        first.contains("--data /data/capture --key-file --allow-lan"),
+        first.contains(&format!(
+            "--data {} --key-file --allow-lan",
+            tmp.path().join("capture-server").display()
+        )),
         "{first}"
     );
     let report_json = serde_json::to_string(&r).unwrap();
@@ -417,7 +513,6 @@ fn plan_install_remove_start() {
     // Remove both.
     let r = apply(
         &Plan {
-            data_dir: PathBuf::from("/data/capture"),
             remove_server: true,
             remove_cloudflared: true,
             ..Plan::default()
@@ -486,7 +581,6 @@ fn at37_service_runs_the_install_folder_copy() {
     *sm.path.borrow_mut() = Some(exe.clone());
     std::fs::write(&exe, b"VERSION-2").unwrap();
     let update = Plan {
-        data_dir: PathBuf::from("/data/capture"),
         update_server: true,
         ..Plan::default()
     };
@@ -526,7 +620,6 @@ fn at38_update_and_rollback() {
     *sm.server.borrow_mut() = State::Running;
     *sm.path.borrow_mut() = Some(target.clone());
     let update = Plan {
-        data_dir: PathBuf::from("/data/capture"),
         update_server: true,
         ..Plan::default()
     };
@@ -631,6 +724,17 @@ fn old_install() -> OldInstall {
     let old_sm = FakeSm::default();
     *old_sm.server.borrow_mut() = State::Running;
     *old_sm.path.borrow_mut() = Some(old_install.join(services::program_name()));
+    // A3: the old folder is the one the old service's command line names.
+    *old_sm.command.borrow_mut() = Some(vec![
+        old_install
+            .join(services::program_name())
+            .display()
+            .to_string(),
+        "service-run".into(),
+        "--data".into(),
+        old_data.display().to_string(),
+        "--key-file".into(),
+    ]);
     OldInstall {
         new_install: work.path().join("new-name/capture"),
         new_data: work.path().join("new-name-data/capture-server"),
@@ -643,10 +747,8 @@ fn old_install() -> OldInstall {
 
 fn migrate(o: &OldInstall, sm: &FakeSm, exe: &Path) -> services::Report {
     let plan = Plan {
-        data_dir: o.new_data.clone(),
         update_server: true,
         allow_lan: true,
-        legacy_data_dir: Some(o.old_data.clone()),
         ..Plan::default()
     };
     services::apply(
@@ -660,6 +762,9 @@ fn migrate(o: &OldInstall, sm: &FakeSm, exe: &Path) -> services::Report {
             can_download: false,
             tmp: o.work.path(),
             install_dir: &o.new_install,
+            data_dir: &o.new_data,
+            machine_dir: None,
+            check_cloudflared: false,
             legacy: Some(services::Legacy {
                 sm: &o.old_sm,
                 install_dir: &o.old_install,
@@ -691,10 +796,8 @@ fn branding_at8_update_migrates_the_old_name_installation() {
     );
     assert!(installed.contains("--key-file --allow-lan"), "{installed}");
     assert_eq!(std::fs::read(o.new_data.join("inbox.key")).unwrap(), b"KEY");
-    assert_eq!(
-        std::fs::read(o.new_data.join("inbox/receipt-1.jpg")).unwrap(),
-        vec![7u8; 4096]
-    );
+    // security-review-1 A1: only the known files move.
+    assert!(!o.new_data.join("inbox/receipt-1.jpg").exists());
     assert!(
         !o.new_data.join("setup-plan.json").exists(),
         "hand-over files stay behind"
@@ -705,7 +808,12 @@ fn branding_at8_update_migrates_the_old_name_installation() {
         ["stop_server".to_owned(), "uninstall_server".to_owned()]
     );
     assert_eq!(o.old_sm.server_state(), State::NotInstalled);
-    assert!(!o.old_data.exists());
+    // A1: the old data folder is left in place, marked as moved.
+    assert!(o.old_data.join("inbox.key").is_file());
+    let marker: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(o.old_data.join(services::MOVED_MARKER)).unwrap())
+            .unwrap();
+    assert_eq!(marker["to"], o.new_data.display().to_string());
     assert!(!o.old_install.exists());
     assert!(
         !o.work.path().join("old-name").exists(),
@@ -796,8 +904,8 @@ fn at71_firewall_rule_private_and_domain_only() {
     // Through a plan: added after the service, with its program.
     let sm = FakeSm::default();
     let tmp = tempfile::tempdir().unwrap();
+    wifi_on(tmp.path());
     let p = Plan {
-        data_dir: PathBuf::from("/data/capture"),
         install_server: true,
         firewall_rule: Some(services::FirewallRule {
             profiles: vec!["Private".into(), "Domain".into()],
@@ -822,7 +930,6 @@ fn at71_firewall_rule_private_and_domain_only() {
     let added = sm.rules.borrow()[0].clone();
     assert!(added.program.is_some(), "limited to the installed server");
     let p = Plan {
-        data_dir: PathBuf::from("/data/capture"),
         remove_firewall_rule: Some("MoneyKeep capture (Wi-Fi)".into()),
         ..Plan::default()
     };
@@ -985,8 +1092,7 @@ fn r16_replace_the_service_of_a_deleted_tunnel() {
 #[test]
 fn r17_start_over_plan() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("capture-server");
+    let data = tmp.path().join("capture-server");
     std::fs::create_dir_all(data.join("certs")).unwrap();
     std::fs::write(data.join("server.toml"), b"listen = \"127.0.0.1:8787\"\n").unwrap();
     std::fs::write(data.join("certs").join("ca.pem"), b"CA").unwrap();
@@ -1006,11 +1112,10 @@ fn r17_start_over_plan() {
         format!("cloudflared.exe tunnel run --token {}", token(other)),
     ));
     let plan = Plan {
-        data_dir: data.clone(),
         remove_server: true,
         remove_cloudflared: true,
         remove_cloudflared_tunnel: Some(mine.into()),
-        remove_firewall_rule: Some("MoneyKeep phone capture (Wi-Fi)".into()),
+        remove_firewall_rule: Some(mk_capture_api::FIREWALL_RULE.into()),
         clear_data_dir: true,
         ..Plan::default()
     };
@@ -1088,7 +1193,6 @@ fn r16b_t89b_stale_event_log_key() {
     *sm.cloudflared.borrow_mut() = Some(PathBuf::from("C:/cf/cloudflared.exe"));
     *sm.event_log.borrow_mut() = true;
     let plan = Plan {
-        data_dir: PathBuf::from("/data/capture-server"),
         install_server: true,
         tunnel_token: Some("TOKEN".into()),
         ..Plan::default()
@@ -1149,7 +1253,6 @@ fn r16b_t89b_stale_event_log_key() {
     *sm.keep_event_log.borrow_mut() = true;
     let r = apply(
         &Plan {
-            data_dir: PathBuf::from("/data/capture-server"),
             remove_cloudflared: true,
             ..Plan::default()
         },
@@ -1262,7 +1365,6 @@ fn t106_firewall_check_and_repair() {
     // Fix (a plan): the Block rule goes; an Allow rule named in the plan is left.
     let tmp = tempfile::tempdir().unwrap();
     let p = Plan {
-        data_dir: PathBuf::from("/data/capture"),
         remove_block_rules: vec!["{block-tcp}".into(), "{allow-udp}".into()],
         ..Plan::default()
     };
@@ -1326,4 +1428,699 @@ fn t106_windows_firewall_json_is_read() {
         services::firewall_remove_id_script("{a'b}"),
         "Remove-NetFirewallRule -Name '{a''b}' -ErrorAction Stop"
     );
+}
+
+// ----- security-review-1 Batch A ------------------------------------------------------
+
+/// A signature check that notes when it ran (with the fake's events).
+struct EventSig {
+    events: std::rc::Rc<RefCell<Vec<String>>>,
+    result: Result<String, String>,
+}
+
+impl SignatureChecker for EventSig {
+    fn signer(&self, file: &Path) -> Result<String, String> {
+        assert!(file.is_file() || !file.to_string_lossy().ends_with(".msi"));
+        self.events.borrow_mut().push(format!(
+            "signature {}",
+            file.file_name().unwrap().to_string_lossy()
+        ));
+        self.result.clone()
+    }
+}
+
+/// An environment as on Windows: MoneyKeep's machine folder (a stand-in for
+/// `%ProgramData%\MoneyKeep`) and the signature check of `cloudflared`.
+fn windows_env<'a>(
+    sm: &'a FakeSm,
+    sig: &'a dyn SignatureChecker,
+    dl: &'a FakeDl,
+    probe: &'a dyn Probe,
+    root: &'a Path,
+    machine: &'a Path,
+    data: &'a Path,
+) -> Env<'a> {
+    Env {
+        sm,
+        sig,
+        dl,
+        probe,
+        can_download: true,
+        tmp: root,
+        install_dir: root,
+        data_dir: data,
+        machine_dir: Some(machine),
+        check_cloudflared: true,
+        legacy: None,
+    }
+}
+
+/// SR-A1: the service runs as its own virtual account with its data under
+/// ProgramData; the folders are protected (inheritance off: SYSTEM, Administrators,
+/// and the service's account for its data); a junction or a folder owned by Users
+/// is refused; the move copies the known files, skips a link and leaves the old
+/// folder in place.
+#[test]
+fn sr_a1_service_account_data_folder_and_move() {
+    use services::windows;
+    // The service's configuration.
+    let cfg = windows::install_config(Path::new("C:/x/moneykeep-server.exe"), &["a".into()]);
+    assert_eq!(cfg.account, "NT SERVICE\\MoneyKeepCapture");
+    assert!(cfg.sid_unrestricted);
+    // Service SIDs as Windows makes them (TrustedInstaller's is well known).
+    assert_eq!(
+        windows::service_sid("TrustedInstaller"),
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+    );
+    let svc = windows::service_sid("MoneyKeepCapture");
+    let data_acl = windows::folder_acl_script(
+        Path::new("C:/ProgramData/MoneyKeep/capture-server"),
+        services::FolderUse::Data,
+    );
+    assert!(
+        data_acl.contains("SetAccessRuleProtection($true, $false)"),
+        "{data_acl}"
+    );
+    assert!(data_acl.contains(
+        "SetOwner((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'))"
+    ));
+    assert!(
+        data_acl
+            .contains("'S-1-5-18'), [System.Security.AccessControl.FileSystemRights]'FullControl'")
+    );
+    assert!(data_acl.contains(
+        "'S-1-5-32-544'), [System.Security.AccessControl.FileSystemRights]'FullControl'"
+    ));
+    assert!(data_acl.contains(&format!(
+        "'{svc}'), [System.Security.AccessControl.FileSystemRights]'Modify'"
+    )));
+    assert!(!data_acl.contains("S-1-5-32-545"), "nothing for Users");
+    let machine_acl = windows::folder_acl_script(
+        Path::new("C:/ProgramData/MoneyKeep"),
+        services::FolderUse::Machine,
+    );
+    assert!(machine_acl.contains("'S-1-5-32-545'), [System.Security.AccessControl.FileSystemRights]'ReadAndExecute', [System.Security.AccessControl.InheritanceFlags]::None"));
+    assert!(!machine_acl.contains(&svc));
+    let admin_acl = windows::folder_acl_script(
+        Path::new("C:/ProgramData/MoneyKeep/tmp"),
+        services::FolderUse::AdminOnly,
+    );
+    assert!(!admin_acl.contains("S-1-5-32-545") && !admin_acl.contains(&svc));
+    assert!(windows::owner_script(Path::new("C:/a'b")).contains("-LiteralPath 'C:/a''b'"));
+
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("ProgramData/MoneyKeep");
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
+    let data = machine.join("capture-server");
+    let work = tempfile::tempdir().unwrap();
+    let exe = built(work.path(), b"NEW");
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    // A new installation: the folders are made and protected, the service gets
+    // the data folder under ProgramData.
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    let env = windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data);
+    let r = services::apply(
+        &Plan {
+            install_server: true,
+            ..Plan::default()
+        },
+        &exe,
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        *sm.protected.borrow(),
+        [
+            (machine.clone(), services::FolderUse::Machine),
+            (data.clone(), services::FolderUse::Data)
+        ]
+    );
+    let args = sm.server_command().unwrap();
+    assert_eq!(services::data_of(&args).unwrap(), data);
+    assert_eq!(r.data_dir.as_deref(), Some(data.as_path()));
+    // A folder owned by Users is refused.
+    sm.owners
+        .borrow_mut()
+        .push((data.clone(), "S-1-5-32-545".into()));
+    let r = services::apply(&Plan::default(), &exe, &env);
+    assert_eq!(
+        r.error.unwrap(),
+        format!(
+            "The capture server's folder isn't safe to use: {}",
+            data.display()
+        )
+    );
+    sm.owners.borrow_mut().clear();
+    // A junction (a link here) is refused, whoever owns it.
+    #[cfg(unix)]
+    {
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
+        let r = services::apply(&Plan::default(), &exe, &env);
+        assert!(r.error.unwrap().contains("isn't safe to use"), "link");
+        std::fs::remove_file(&data).unwrap();
+    }
+
+    // The move: the service still uses the folder in the user's profile.
+    let old = root
+        .path()
+        .join("Users/pat/AppData/Local/MoneyKeep/data/capture-server");
+    std::fs::create_dir_all(&old).unwrap();
+    for (f, b) in [
+        ("server.toml", &b"listen = \"127.0.0.1:8787\"\n"[..]),
+        ("inbox.sqlite", b"STORE"),
+        ("wifi.json", b"{}"),
+        ("wifi-ca.crt", b"CA"),
+        ("wifi-ca-key.sealed", b"SEALED"),
+        ("notes.txt", b"not ours"),
+    ] {
+        std::fs::write(old.join(f), b).unwrap();
+    }
+    let secret = root.path().join("secret.txt");
+    std::fs::write(&secret, b"SOMEONE ELSE'S").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, old.join("inbox.key")).unwrap();
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    sm.install_server(
+        Path::new("C:/Program Files/MoneyKeep/capture/moneykeep-server.exe"),
+        &services::server_args(&old, true),
+    )
+    .unwrap();
+    sm.log.borrow_mut().clear();
+    let env = windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data);
+    let r = services::apply(
+        &Plan {
+            start_server: true,
+            ..Plan::default()
+        },
+        &exe,
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    for f in [
+        "server.toml",
+        "inbox.sqlite",
+        "wifi.json",
+        "wifi-ca.crt",
+        "wifi-ca-key.sealed",
+    ] {
+        assert_eq!(
+            std::fs::read(data.join(f)).unwrap(),
+            std::fs::read(old.join(f)).unwrap(),
+            "{f}"
+        );
+    }
+    assert!(!data.join("notes.txt").exists(), "only the known files");
+    #[cfg(unix)]
+    {
+        assert!(!data.join("inbox.key").exists(), "a link is not followed");
+        assert!(
+            r.actions
+                .iter()
+                .any(|a| a.contains("inbox.key") && a.contains("skipped")),
+            "{r:?}"
+        );
+    }
+    // The service now uses the protected folder, with its other arguments.
+    assert_eq!(sm.log.borrow()[0], "stop_server");
+    let args = sm.server_command().unwrap();
+    assert_eq!(services::data_of(&args).unwrap(), data);
+    assert!(args.iter().any(|a| a == "--allow-lan"));
+    // The old folder is left, marked.
+    assert!(old.join("inbox.sqlite").is_file());
+    let marker: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(old.join(services::MOVED_MARKER)).unwrap()).unwrap();
+    assert_eq!(marker["to"], data.display().to_string());
+    assert!(r.actions.iter().any(|a| a.contains("moved to")), "{r:?}");
+    // A second run does not move again.
+    let r = services::apply(&Plan::default(), &exe, &env);
+    assert!(
+        r.ok && !r.actions.iter().any(|a| a.contains("moved to")),
+        "{r:?}"
+    );
+}
+
+/// SR-A1: Windows service command lines are read back word by word.
+#[test]
+fn sr_a1_command_lines_are_split() {
+    let line = r#""C:\Program Files\MoneyKeep\capture\moneykeep-server.exe" service-run --data "C:\Users\Pat Smith\AppData\Local\MoneyKeep\data\capture-server" --key-file"#;
+    let w = services::split_command_line(line);
+    assert_eq!(w.len(), 5, "{w:?}");
+    assert_eq!(
+        services::data_of(&w).unwrap(),
+        PathBuf::from(r"C:\Users\Pat Smith\AppData\Local\MoneyKeep\data\capture-server")
+    );
+    assert_eq!(
+        services::split_command_line(r#"a "b\"c" d\\e"#),
+        ["a", "b\"c", "d\\\\e"]
+    );
+    let q = services::windows::quote_arg(r"C:\Program Files\x\");
+    assert_eq!(services::split_command_line(&q), [r"C:\Program Files\x\"]);
+}
+
+/// SR-A2: only Cloudflare's own cloudflared is run: the signer must be exactly
+/// Cloudflare's organisation; a cloudflared that is not is refused before it runs;
+/// the downloaded installer is held (others may only read it) from its signature
+/// check until msiexec has finished, in a folder MoneyKeep protects; cloudflared is
+/// looked for only in the given folders, never PATH.
+#[test]
+fn sr_a2_only_cloudflares_cloudflared() {
+    assert!(services::is_cloudflare_signer(SIGNED));
+    assert!(services::is_cloudflare_signer(
+        "O=\"Cloudflare, Inc.\", C=US"
+    ));
+    for bad in [
+        "CN=\"Cloudflare, Inc.\", O=\"Cloudflare, Inc. Evil\", C=US",
+        "O=\"Cloudflare, Inc.\", C=GB",
+        "CN=\"O=Cloudflare, Inc.\", O=Someone, C=US",
+        "O=Cloudflare, C=US",
+        "",
+    ] {
+        assert!(!services::is_cloudflare_signer(bad), "{bad}");
+    }
+    assert_eq!(
+        services::HOLD_SHARE_MODE,
+        0x1,
+        "FILE_SHARE_READ only: no write or delete sharing"
+    );
+    // Never PATH: only the folders given.
+    let dir = tempfile::tempdir().unwrap();
+    let name = if cfg!(windows) {
+        "cloudflared.exe"
+    } else {
+        "cloudflared"
+    };
+    std::fs::write(dir.path().join(name), b"x").unwrap();
+    assert!(services::find_in("cloudflared", &[]).is_none());
+    assert_eq!(
+        services::find_in("cloudflared", &[dir.path().to_path_buf()]).unwrap(),
+        dir.path().join(name)
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("MoneyKeep");
+    let data = machine.join("capture-server");
+    let work = tempfile::tempdir().unwrap();
+    let exe = built(work.path(), b"NEW");
+    let dl = FakeDl::default();
+    // An installed cloudflared not signed by Cloudflare is not run.
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from(
+        "C:/Program Files/cloudflared/cloudflared.exe",
+    ));
+    let probe = FakeProbe(&sm);
+    let sig = FakeSig(Ok("CN=Someone, O=Someone, C=US".into()));
+    let env = windows_env(&sm, &sig, &dl, &probe, &machine, &machine, &data);
+    let r = services::apply(&plan(Some("TOKEN-A")), &exe, &env);
+    assert_eq!(r.error.unwrap(), services::NOT_CLOUDFLARE_SIGNED);
+    assert!(
+        !sm.log
+            .borrow()
+            .iter()
+            .any(|l| l.contains("cloudflared_service"))
+    );
+    // Removing it does not run it either: the service is deleted directly.
+    *sm.service.borrow_mut() = Some((
+        State::Running,
+        "cloudflared.exe tunnel run --token X".into(),
+    ));
+    let r = services::apply(
+        &Plan {
+            remove_cloudflared: true,
+            ..Plan::default()
+        },
+        &exe,
+        &env,
+    );
+    assert!(
+        !sm.log
+            .borrow()
+            .iter()
+            .any(|l| l == "uninstall_cloudflared_service")
+    );
+    assert!(
+        r.error.unwrap().contains("could not be removed"),
+        "the fake has no sc.exe"
+    );
+    // The download: held from the check until msiexec has finished.
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    let sig = EventSig {
+        events: sm.events.clone(),
+        result: Ok(SIGNED.into()),
+    };
+    let tmp = machine.join("tmp");
+    let env = Env {
+        tmp: &tmp,
+        ..windows_env(&sm, &sig, &dl, &probe, &machine, &machine, &data)
+    };
+    let r = services::apply(&plan(Some("TOKEN-A")), &exe, &env);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        *sm.events.borrow(),
+        [
+            "hold",
+            "signature cloudflared-windows-amd64.msi",
+            "msiexec",
+            "release",
+            "signature cloudflared.exe"
+        ]
+    );
+    // In MoneyKeep's protected tmp folder, in a folder of its own, removed after.
+    let protected: Vec<_> = sm
+        .protected
+        .borrow()
+        .iter()
+        .map(|(p, u)| (p.clone(), *u))
+        .collect();
+    assert!(
+        protected.contains(&(tmp.clone(), services::FolderUse::AdminOnly)),
+        "{protected:?}"
+    );
+    assert!(protected.iter().any(|(p, u)| p.parent() == Some(tmp.as_path()) && *u == services::FolderUse::AdminOnly));
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+}
+
+/// SR-A3: a plan whose hash does not match is refused with nothing changed; a plan
+/// naming another firewall rule, another port, another program or another folder is
+/// refused whole, as is a plan asking for something the helper does not do.
+#[test]
+fn sr_a3_plan_hash_and_what_it_may_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("setup-plan.json");
+    let bytes = br#"{"install_server": true}"#;
+    std::fs::write(&file, bytes).unwrap();
+    let good = services::sha256_hex(bytes);
+    assert_eq!(services::read_plan(&file, &good).unwrap(), bytes);
+    assert_eq!(
+        services::read_plan(&file, &services::sha256_hex(b"other")).unwrap_err(),
+        services::PLAN_CHANGED
+    );
+    assert_eq!(
+        services::PLAN_CHANGED,
+        "The setup plan changed after you approved it. Nothing was changed."
+    );
+    // The report is a new file: a link left at its name is replaced, not written
+    // through.
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, b"KEEP").unwrap();
+        let report = dir.path().join("setup-report.json");
+        std::os::unix::fs::symlink(&target, &report).unwrap();
+        services::write_report(&report, b"{}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"KEEP");
+        assert_eq!(std::fs::read(&report).unwrap(), b"{}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    wifi_on(tmp.path());
+    let rule = |name: &str, ports: Vec<u16>| services::FirewallRule {
+        name: name.into(),
+        ports,
+        profiles: vec!["Private".into(), "Domain".into()],
+        program: None,
+    };
+    let refused = |p: &Plan| {
+        let sm = FakeSm::default();
+        let r = apply(
+            p,
+            &sm,
+            &FakeSig(Ok(SIGNED.into())),
+            &FakeDl::default(),
+            tmp.path(),
+        );
+        assert!(!r.ok);
+        assert!(
+            sm.log.borrow().is_empty(),
+            "nothing changed: {:?}",
+            sm.log.borrow()
+        );
+        assert!(sm.rules.borrow().is_empty());
+        r.error.unwrap()
+    };
+    let e = refused(&Plan {
+        install_server: true,
+        firewall_rule: Some(rule("Open everything", vec![14443, 14080])),
+        ..Plan::default()
+    });
+    assert!(
+        e.contains("another firewall rule") && e.contains("Nothing was changed"),
+        "{e}"
+    );
+    let e = refused(&Plan {
+        install_server: true,
+        firewall_rule: Some(rule(mk_capture_api::FIREWALL_RULE, vec![14443, 3389])),
+        ..Plan::default()
+    });
+    assert!(e.contains("other ports"), "{e}");
+    let e = refused(&Plan {
+        install_server: true,
+        firewall_rule: Some(services::FirewallRule {
+            program: Some(PathBuf::from("C:/Windows/System32/cmd.exe")),
+            ..rule(mk_capture_api::FIREWALL_RULE, vec![14443, 14080])
+        }),
+        ..Plan::default()
+    });
+    assert!(e.contains("another program"), "{e}");
+    let e = refused(&Plan {
+        firewall_rule: Some(services::FirewallRule {
+            profiles: vec!["Private".into(), "Public".into()],
+            ..rule(mk_capture_api::FIREWALL_RULE, vec![14443, 14080])
+        }),
+        ..Plan::default()
+    });
+    assert!(e.contains("other networks"), "{e}");
+    let e = refused(&Plan {
+        install_server: true,
+        data_dir: Some(PathBuf::from("C:/Users/Public")),
+        ..Plan::default()
+    });
+    assert!(e.contains("another data folder"), "{e}");
+    let e = refused(&Plan {
+        remove_firewall_rule: Some("Remote Desktop".into()),
+        ..Plan::default()
+    });
+    assert!(e.contains("removing another firewall rule"), "{e}");
+    // Anything else (an unknown request) is refused whole.
+    let sm = FakeSm::default();
+    let work = tempfile::tempdir().unwrap();
+    let exe = built(work.path(), b"NEW");
+    let probe = FakeProbe(&sm);
+    let sig = FakeSig(Ok(SIGNED.into()));
+    let dl = FakeDl::default();
+    let data = tmp.path().join("capture-server");
+    let env = Env {
+        sm: &sm,
+        sig: &sig,
+        dl: &dl,
+        probe: &probe,
+        can_download: false,
+        tmp: tmp.path(),
+        install_dir: work.path(),
+        data_dir: &data,
+        machine_dir: None,
+        check_cloudflared: false,
+        legacy: None,
+    };
+    let r = services::apply_bytes(
+        br#"{"install_server": true, "legacy_data_dir": "C:/Windows"}"#,
+        &exe,
+        &env,
+    );
+    assert!(r.error.unwrap().contains("unknown field"));
+    assert!(sm.log.borrow().is_empty());
+    // The right rule passes, for the installed server's program.
+    let r = services::apply_bytes(
+        &serde_json::to_vec(&serde_json::json!({
+            "install_server": true,
+            "firewall_rule": {"name": mk_capture_api::FIREWALL_RULE, "ports": [14080, 14443], "profiles": ["Private", "Domain"]},
+        }))
+        .unwrap(),
+        &exe,
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(sm.rules.borrow()[0].program, sm.server_path());
+}
+
+/// L1: with a cloudflared that reads its token from a file (2025.4.0 or later), the
+/// token goes in a file only administrators can open and the service's command line
+/// names the file (and so still shows the tunnel); an older one keeps the token on
+/// its command line and says so.
+#[test]
+fn l1_tunnel_token_off_the_command_line() {
+    assert!(services::supports_token_file(
+        "cloudflared version 2025.4.0 (built 2025-04-09-1200 UTC)"
+    ));
+    assert!(services::supports_token_file(
+        "cloudflared version 2025.11.1 (built x)"
+    ));
+    assert!(!services::supports_token_file(
+        "cloudflared version 2025.2.1 (built x)"
+    ));
+    assert!(!services::supports_token_file("garbage"));
+    let tunnel = "0d5c0a2e-6f1b-4c3d-9e8f-112233445566";
+    let token = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(format!(
+            "{{\"a\":\"acc1\",\"t\":\"{tunnel}\",\"s\":\"secret\"}}"
+        ))
+    };
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("MoneyKeep");
+    let data = machine.join("capture-server");
+    let work = tempfile::tempdir().unwrap();
+    let exe = built(work.path(), b"NEW");
+    let dl = FakeDl::default();
+    let sig = FakeSig(Ok(SIGNED.into()));
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from(
+        "C:/Program Files/cloudflared/cloudflared.exe",
+    ));
+    *sm.cf_version.borrow_mut() = Some("cloudflared version 2025.4.0 (built x)".into());
+    let probe = FakeProbe(&sm);
+    let env = windows_env(&sm, &sig, &dl, &probe, &machine, &machine, &data);
+    let r = services::apply(&plan(Some(&token)), &exe, &env);
+    assert!(r.ok, "{r:?}");
+    let file = machine
+        .join("cloudflared")
+        .join(format!("{tunnel}.acc1.token"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), token);
+    assert_eq!(
+        *sm.cf_commands.borrow(),
+        [vec![
+            "tunnel".to_owned(),
+            "run".to_owned(),
+            "--token-file".to_owned(),
+            file.display().to_string()
+        ]]
+    );
+    assert!(
+        sm.protected
+            .borrow()
+            .contains(&(machine.join("cloudflared"), services::FolderUse::AdminOnly))
+    );
+    let (_, line) = sm.cloudflared_service().unwrap();
+    assert!(!line.contains(&token));
+    assert_eq!(
+        services::tunnel_of(&line),
+        (Some(tunnel.to_owned()), Some("acc1".to_owned()))
+    );
+    // The same tunnel again: already running it.
+    let r = services::apply(&plan(Some(&token)), &exe, &env);
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a == "cloudflared already runs this tunnel"),
+        "{r:?}"
+    );
+    // Removing the service removes the token file.
+    let r = services::apply(
+        &Plan {
+            remove_cloudflared: true,
+            ..Plan::default()
+        },
+        &exe,
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(!file.exists());
+    // An older cloudflared: the token stays on its command line, and the report says
+    // administrators can see it.
+    let sm = FakeSm::default();
+    *sm.cloudflared.borrow_mut() = Some(PathBuf::from(
+        "C:/Program Files/cloudflared/cloudflared.exe",
+    ));
+    *sm.cf_version.borrow_mut() = Some("cloudflared version 2024.12.2 (built x)".into());
+    let probe = FakeProbe(&sm);
+    let env = windows_env(&sm, &sig, &dl, &probe, &machine, &machine, &data);
+    let r = services::apply(&plan(Some(&token)), &exe, &env);
+    assert!(r.ok, "{r:?}");
+    assert!(sm.cf_commands.borrow().is_empty());
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| a.contains("administrators of this computer can see it"))
+    );
+}
+
+/// A sealer for the test (Windows uses DPAPI).
+struct XorSealer;
+
+impl moneykeep_server::store::KeySealer for XorSealer {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+        Ok([
+            b"SEALED:".as_slice(),
+            &plain.iter().map(|b| b ^ 0x5a).collect::<Vec<_>>(),
+        ]
+        .concat())
+    }
+    fn unseal(&self, sealed: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+        let body = sealed.strip_prefix(b"SEALED:").ok_or("not sealed")?;
+        Ok(zeroize::Zeroizing::new(
+            body.iter().map(|b| b ^ 0x5a).collect(),
+        ))
+    }
+}
+
+/// L5: with a sealer, the inbox key file is never plain text: a new key is written
+/// sealed, and a plain `inbox.key` from before is sealed and removed; the same key
+/// comes back.
+#[test]
+fn l5_inbox_key_is_sealed() {
+    use moneykeep_server::store::{self, KEY_FILE, SEALED_KEY_FILE};
+    let dir = tempfile::tempdir().unwrap();
+    let k1 = store::load_key_with(
+        dir.path(),
+        moneykeep_server::KeyHome::File,
+        Some(&XorSealer),
+    )
+    .unwrap();
+    assert!(!dir.path().join(KEY_FILE).exists());
+    let sealed = std::fs::read(dir.path().join(SEALED_KEY_FILE)).unwrap();
+    assert!(sealed.starts_with(b"SEALED:"));
+    let k2 = store::load_key_with(
+        dir.path(),
+        moneykeep_server::KeyHome::File,
+        Some(&XorSealer),
+    )
+    .unwrap();
+    assert_eq!(*k1, *k2);
+    // A plain key from before.
+    let old = tempfile::tempdir().unwrap();
+    let plain = store::load_key_with(old.path(), moneykeep_server::KeyHome::File, None).unwrap();
+    let text = std::fs::read_to_string(old.path().join(KEY_FILE)).unwrap();
+    let again = store::load_key_with(
+        old.path(),
+        moneykeep_server::KeyHome::File,
+        Some(&XorSealer),
+    )
+    .unwrap();
+    assert_eq!(*plain, *again);
+    assert!(
+        !old.path().join(KEY_FILE).exists(),
+        "the plain file is gone"
+    );
+    let sealed = std::fs::read(old.path().join(SEALED_KEY_FILE)).unwrap();
+    assert!(!sealed.windows(text.len()).any(|w| w == text.as_bytes()));
+    assert_eq!(
+        *store::load_key_with(
+            old.path(),
+            moneykeep_server::KeyHome::File,
+            Some(&XorSealer)
+        )
+        .unwrap(),
+        *plain
+    );
+    // The DPAPI script reads the key on standard input, for this computer.
+    let s = services::windows::dpapi_script(true);
+    assert!(s.contains("[Console]::In.ReadToEnd()"));
+    assert!(s.contains("DataProtectionScope]::LocalMachine"));
+    assert!(s.contains("ProtectedData]::Protect("));
+    assert!(services::windows::dpapi_script(false).contains("ProtectedData]::Unprotect("));
 }

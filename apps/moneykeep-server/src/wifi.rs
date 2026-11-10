@@ -26,7 +26,7 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use mk_capture_api as api;
@@ -675,9 +675,123 @@ pub fn server_config(resolver: Arc<Resolver>) -> Result<Arc<rustls::ServerConfig
     Ok(Arc::new(c))
 }
 
-/// The phones' addresses by the relay's local port on the loopback connection to
-/// the request handler (so failure counting sees the phone, not the relay).
-pub type Peers = Arc<Mutex<HashMap<u16, IpAddr>>>;
+/// One phone connection on the Wi-Fi listener, by the relay's local port on the
+/// loopback connection to the request handler.
+#[derive(Debug)]
+pub struct Peer {
+    /// The phone's address (so failure counting sees the phone, not the relay).
+    pub ip: IpAddr,
+    /// The phone's side of the connection, to close it.
+    stream: TcpStream,
+    /// Close the connection at this time (security-review-1 A4: an unauthenticated
+    /// request's body must arrive within [`UNAUTH_BODY_TIMEOUT`]).
+    deadline: Option<Instant>,
+}
+
+/// The phone connections being relayed.
+pub type Peers = Arc<Mutex<HashMap<u16, Peer>>>;
+
+/// How long an unauthenticated request may take to send its body (A4).
+pub const UNAUTH_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Unauthenticated requests handled at once, in all (A4).
+pub const MAX_UNAUTH: usize = 4;
+/// Unauthenticated requests handled at once from one address (A4).
+pub const MAX_UNAUTH_PER_ADDRESS: usize = 2;
+/// The TLS handshake must be done in this time.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The phone's address on the connection relayed from `port`.
+pub fn peer_ip(peers: &Peers, port: u16) -> Option<IpAddr> {
+    peers.lock().ok().and_then(|m| m.get(&port).map(|p| p.ip))
+}
+
+/// Close the connection relayed from `port` now.
+pub fn close_peer(peers: &Peers, port: u16) {
+    if let Ok(m) = peers.lock()
+        && let Some(p) = m.get(&port)
+    {
+        let _ = p.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// Close the connection relayed from `port` at `deadline` (or never, with `None`).
+pub fn set_deadline(peers: &Peers, port: u16, deadline: Option<Instant>) {
+    if let Ok(mut m) = peers.lock()
+        && let Some(p) = m.get_mut(&port)
+    {
+        p.deadline = deadline;
+    }
+}
+
+/// Close the connections whose deadline has passed; how many were closed.
+pub fn sweep(peers: &Peers) -> usize {
+    let now = Instant::now();
+    let Ok(mut m) = peers.lock() else {
+        return 0;
+    };
+    let mut n = 0;
+    for p in m.values_mut() {
+        if p.deadline.is_some_and(|d| now >= d) {
+            let _ = p.stream.shutdown(Shutdown::Both);
+            p.deadline = None;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Admits unauthenticated requests (A4): at most [`MAX_UNAUTH`] at a time, and
+/// [`MAX_UNAUTH_PER_ADDRESS`] from one address.
+#[derive(Debug, Default)]
+pub struct Gate {
+    open: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// An admitted unauthenticated request; its place is given back when dropped.
+#[derive(Debug)]
+pub struct Ticket {
+    gate: Arc<Gate>,
+    ip: IpAddr,
+}
+
+impl Gate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// A place for a request from `ip`, or `None` when the limits are reached.
+    pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Ticket> {
+        let mut m = self.open.lock().ok()?;
+        let total: usize = m.values().sum();
+        let mine = m.get(&ip).copied().unwrap_or(0);
+        if total >= MAX_UNAUTH || mine >= MAX_UNAUTH_PER_ADDRESS {
+            return None;
+        }
+        m.insert(ip, mine + 1);
+        Some(Ticket {
+            gate: self.clone(),
+            ip,
+        })
+    }
+
+    /// Requests admitted now.
+    pub fn open(&self) -> usize {
+        self.open.lock().map(|m| m.values().sum()).unwrap_or(0)
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.gate.open.lock()
+            && let Some(n) = m.get_mut(&self.ip)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&self.ip);
+            }
+        }
+    }
+}
 
 /// Accept TLS connections until `stopping`; each is relayed to `backend`.
 pub fn accept_loop(
@@ -742,19 +856,33 @@ fn relay(
     peers: &Peers,
 ) -> std::io::Result<()> {
     tcp.set_nonblocking(false)?;
-    tcp.set_read_timeout(Some(IDLE))?;
+    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     tcp.set_write_timeout(Some(IDLE))?;
     let _ = tcp.set_nodelay(true);
     let mut conn = rustls::ServerConnection::new(config.clone()).map_err(io_err)?;
     let mut t = tcp.try_clone()?;
+    let started = Instant::now();
     while conn.is_handshaking() {
+        if started.elapsed() >= HANDSHAKE_TIMEOUT {
+            return Err(io_err("the TLS handshake took too long"));
+        }
         conn.complete_io(&mut t)?;
     }
+    tcp.set_read_timeout(Some(IDLE))?;
     let inner = TcpStream::connect_timeout(&backend, Duration::from_secs(5))?;
     inner.set_read_timeout(Some(IDLE))?;
     let port = inner.local_addr()?.port();
     if let Ok(mut p) = peers.lock() {
-        p.insert(port, peer.ip());
+        p.insert(
+            port,
+            Peer {
+                ip: peer.ip(),
+                stream: tcp.try_clone()?,
+                // A4: a request must arrive (headers, and a small body, which the
+                // HTTP server reads itself) within the unauthenticated timeout.
+                deadline: Some(Instant::now() + UNAUTH_BODY_TIMEOUT),
+            },
+        );
     }
     // Data the phone sent with the end of the handshake is already decrypted.
     let mut early: Vec<u8> = Vec::new();

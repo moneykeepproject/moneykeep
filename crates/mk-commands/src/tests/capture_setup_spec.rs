@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::capture_setup::testing::{DESKTOP_TOKEN, FakeCloudflare, FakeHost, TEST_TOKEN};
-use crate::capture_setup::{PERMISSIONS, ServiceState, text};
+use crate::capture_setup::{OLD_COPY_DAYS, OldCopy, PERMISSIONS, ServiceState, text};
 use crate::connect::{Connector, MemorySecrets};
 
 struct T {
@@ -507,6 +507,48 @@ fn at27_status_light() {
     // Module off: grey.
     t.b.run("module.disable", json!({"module": "expenses"}));
     assert_eq!(status(&mut t)["state"], "grey");
+}
+
+/// security-review-1 A1: after the capture server's data moved to its protected
+/// folder, the status offers "Remove the old copy" for 30 days; removing it clears
+/// the offer.
+#[test]
+fn sr_a1_status_offers_removing_the_old_copy() {
+    let mut t = setup_book();
+    check(&mut t);
+    apply(&mut t, new_tunnel_args());
+    let v = status(&mut t);
+    assert!(v.get("old_copy").is_none(), "{v}");
+    let now = 1_790_812_800;
+    t.host.with(|s| {
+        s.report.old_copy = Some(OldCopy {
+            path: "C:\\Users\\Pat\\AppData\\Local\\MoneyKeep\\data\\capture-server".into(),
+            moved_at: now - 86_400,
+        });
+    });
+    let v = status(&mut t);
+    assert_eq!(
+        v["old_copy"]["path"],
+        "C:\\Users\\Pat\\AppData\\Local\\MoneyKeep\\data\\capture-server"
+    );
+    assert_eq!(
+        v["old_copy"]["until"],
+        now - 86_400 + OLD_COPY_DAYS * 86_400
+    );
+    let out = t.b.run("capture.remove_old_copy", json!({}));
+    assert_eq!(out["removed"], true, "{out}");
+    assert!(status(&mut t).get("old_copy").is_none());
+    // Not offered after 30 days.
+    t.host.with(|s| {
+        s.report.old_copy = Some(OldCopy {
+            path: "x".into(),
+            moved_at: now - 31 * 86_400,
+        });
+    });
+    assert!(status(&mut t).get("old_copy").is_none());
+    let e = t.b.try_run("capture.remove_old_copy", json!({}));
+    assert!(e.is_ok(), "the fake still has it: {e:?}");
+    assert!(t.b.try_run("capture.remove_old_copy", json!({})).is_err());
 }
 
 /// AT30: Remove phone capture deletes exactly what setup created and uninstalls the

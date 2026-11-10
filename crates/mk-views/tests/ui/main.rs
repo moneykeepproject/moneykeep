@@ -46,6 +46,7 @@ mod backups;
 mod branding;
 mod capture_r16;
 mod capture_r17;
+mod capture_sra;
 mod capture_wifi_r10;
 mod capture_wifi_r12;
 mod common;

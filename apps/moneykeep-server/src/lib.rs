@@ -19,6 +19,7 @@ pub mod pin;
 pub mod precompress;
 pub mod secrets;
 pub mod services;
+pub mod setup;
 pub mod store;
 pub mod testing;
 pub mod wifi;
@@ -62,15 +63,43 @@ pub fn stderr_log() -> Log {
     Arc::new(|line: &str| eprintln!("{line}"))
 }
 
-/// Log lines appended to a file (the Windows service has no console). Lines hold no
-/// tokens, bodies, amounts or merchants.
+/// `server.log` is rotated when it reaches this size (security-review-1 L6).
+pub const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
+/// Old logs kept: `server.log.1` (newest) to `server.log.3`.
+pub const LOG_KEEP: usize = 3;
+
+/// Move `path` to `path.1`, `path.1` to `path.2` and so on, dropping the oldest.
+pub fn rotate_log(path: &Path) {
+    let name = |n: usize| {
+        let mut p = path.as_os_str().to_owned();
+        p.push(format!(".{n}"));
+        PathBuf::from(p)
+    };
+    let _ = std::fs::remove_file(name(LOG_KEEP));
+    for n in (1..LOG_KEEP).rev() {
+        let _ = std::fs::rename(name(n), name(n + 1));
+    }
+    let _ = std::fs::rename(path, name(1));
+}
+
+/// Log lines appended to a file (the Windows service has no console), rotated at
+/// [`LOG_ROTATE_BYTES`] keeping [`LOG_KEEP`] old files. Lines hold no tokens,
+/// bodies, amounts or merchants.
 pub fn file_log(path: &Path) -> Log {
+    file_log_sized(path, LOG_ROTATE_BYTES)
+}
+
+/// [`file_log`] rotating at `limit` bytes (tests).
+pub fn file_log_sized(path: &Path, limit: u64) -> Log {
     let path = path.to_path_buf();
     let lock = Arc::new(Mutex::new(()));
     Arc::new(move |line: &str| {
         use std::io::Write;
         let _guard = lock.lock();
         let secs = Clock::default().now();
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= limit) {
+            rotate_log(&path);
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -79,6 +108,15 @@ pub fn file_log(path: &Path) -> Log {
             let _ = writeln!(f, "{secs} {line}");
         }
     })
+}
+
+/// A request method as logged (L6): at most 16 printable ASCII characters.
+pub fn log_method(method: &str) -> String {
+    method
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(16)
+        .collect()
 }
 
 /// The server's clock (Unix seconds), adjustable in tests.
@@ -173,6 +211,8 @@ pub(crate) struct State {
     pub wifi: Option<WifiRuntime>,
     /// Phones' addresses behind the Wi-Fi relay, by its loopback port.
     pub peers: wifi::Peers,
+    /// Unauthenticated Wi-Fi requests handled now (security-review-1 A4).
+    pub gate: Arc<wifi::Gate>,
     pub pin_cost: pin::Cost,
 }
 
@@ -281,6 +321,61 @@ fn renew(state: &State) -> Result<bool, String> {
         m.info.cert_not_after
     ));
     Ok(m.renewed)
+}
+
+/// Hand a Wi-Fi request to its lane (security-review-1 A4).
+fn dispatch_wifi(
+    state: &Arc<State>,
+    req: tiny_http::Request,
+    public: &std::sync::mpsc::SyncSender<tiny_http::Request>,
+) {
+    let lane = api::wifi_lane(state, &req);
+    if lane != api::WifiLane::Unauthenticated
+        && let Some(port) = req.remote_addr().map(|a| a.port())
+    {
+        // The connection carries a request now: no deadline (the idle timeout
+        // still applies).
+        wifi::set_deadline(&state.peers, port, None);
+    }
+    match lane {
+        api::WifiLane::Paired => api::handle(state, req, api::Via::Wifi),
+        api::WifiLane::Public => {
+            if let Err(std::sync::mpsc::TrySendError::Full(req)) = public.try_send(req) {
+                // Too many at once: close it rather than wait.
+                if let Some(port) = req.remote_addr().map(|a| a.port()) {
+                    wifi::close_peer(&state.peers, port);
+                }
+            }
+        }
+        api::WifiLane::Unauthenticated => {
+            let port = req.remote_addr().map(|a| a.port());
+            let ip = port.and_then(|p| wifi::peer_ip(&state.peers, p));
+            let ticket = ip.and_then(|ip| state.gate.admit(ip));
+            let (Some(port), Some(ticket)) = (port, ticket) else {
+                (state.log)("wifi: too many unauthenticated requests; connection closed");
+                if let Some(port) = port {
+                    wifi::close_peer(&state.peers, port);
+                }
+                return;
+            };
+            wifi::set_deadline(
+                &state.peers,
+                port,
+                Some(std::time::Instant::now() + wifi::UNAUTH_BODY_TIMEOUT),
+            );
+            let state2 = state.clone();
+            let spawned = std::thread::Builder::new()
+                .name("capture-wifi-unauth".into())
+                .spawn(move || {
+                    api::handle(&state2, req, api::Via::Wifi);
+                    wifi::set_deadline(&state2.peers, port, None);
+                    drop(ticket);
+                });
+            if spawned.is_err() {
+                wifi::close_peer(&state.peers, port);
+            }
+        }
+    }
 }
 
 /// Bind the Wi-Fi listeners and start their threads; false when the address is not
@@ -450,6 +545,7 @@ pub fn start(opts: Options) -> Result<Running, String> {
         access_problem: Mutex::new(None),
         wifi: wifi_rt,
         peers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        gate: wifi::Gate::new(),
         pin_cost: opts.pin_cost,
     });
     let stopping = Arc::new(AtomicBool::new(false));
@@ -469,15 +565,43 @@ pub fn start(opts: Options) -> Result<Running, String> {
         if let Ok(mut x) = extra.lock() {
             x.push(inner.clone());
         }
+        // security-review-1 A4: the Wi-Fi workers serve paired phones; the phone
+        // app's files go to their own workers, and unauthenticated requests
+        // (pairing) each get a worker of their own within the gate's limits, so
+        // neither can keep a paired phone waiting.
+        let (public_tx, public_rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(64);
+        let public_rx = Arc::new(Mutex::new(public_rx));
+        for i in 0..2 {
+            let (rx, state, stopping) = (public_rx.clone(), state.clone(), stopping.clone());
+            threads.push(
+                std::thread::Builder::new()
+                    .name(format!("capture-wifi-public-{i}"))
+                    .spawn(move || {
+                        while !stopping.load(Ordering::SeqCst) {
+                            let next = match rx.lock() {
+                                Ok(r) => r.recv_timeout(Duration::from_millis(500)),
+                                Err(_) => break,
+                            };
+                            match next {
+                                Ok(req) => api::handle(&state, req, api::Via::Wifi),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    })
+                    .map_err(|e| format!("cannot start a worker thread: {e}"))?,
+            );
+        }
         for i in 0..2 {
             let (inner, state, stopping) = (inner.clone(), state.clone(), stopping.clone());
+            let public_tx = public_tx.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name(format!("capture-wifi-{i}"))
                     .spawn(move || {
                         while !stopping.load(Ordering::SeqCst) {
                             match inner.recv_timeout(Duration::from_millis(500)) {
-                                Ok(Some(req)) => api::handle(&state, req, api::Via::Wifi),
+                                Ok(Some(req)) => dispatch_wifi(&state, req, &public_tx),
                                 Ok(None) => {}
                                 Err(_) => break,
                             }
@@ -501,6 +625,10 @@ pub fn start(opts: Options) -> Result<Running, String> {
                     let mut ticks = 0u32;
                     while !stopping2.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(250));
+                        // A4: unauthenticated requests whose body is late.
+                        if wifi::sweep(&state2.peers) > 0 {
+                            (state2.log)("wifi: closed a connection whose request body did not arrive in time");
+                        }
                         ticks += 1;
                         if ticks < 240 {
                             continue;

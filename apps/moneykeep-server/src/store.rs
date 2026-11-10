@@ -121,15 +121,68 @@ fn decode_key(text: &str) -> StoreResult<Zeroizing<[u8; 32]>> {
     Ok(Zeroizing::new(arr))
 }
 
+/// The inbox key sealed by the operating system (security-review-1 L5): on Windows
+/// with DPAPI for the machine, so the service's own account can open it and a copy
+/// of the file taken elsewhere cannot.
+pub const SEALED_KEY_FILE: &str = "inbox.key.sealed";
+
+/// Seals and opens the inbox key file (security-review-1 L5). Windows: DPAPI with
+/// machine scope ([`crate::services::windows::Dpapi`]); elsewhere there is none and
+/// `inbox.key` stays an owner-only file.
+pub trait KeySealer: Send + Sync {
+    fn seal(&self, plain: &[u8]) -> StoreResult<Vec<u8>>;
+    fn unseal(&self, sealed: &[u8]) -> StoreResult<Zeroizing<Vec<u8>>>;
+}
+
+/// This system's sealer, if it has one.
+pub fn platform_sealer() -> Option<&'static dyn KeySealer> {
+    if cfg!(windows) {
+        Some(&crate::services::windows::Dpapi)
+    } else {
+        None
+    }
+}
+
 /// Load the inbox key, creating it on first use.
 pub fn load_key(dir: &Path, home: KeyHome) -> StoreResult<Zeroizing<[u8; 32]>> {
+    load_key_with(dir, home, platform_sealer())
+}
+
+fn write_sealed(dir: &Path, sealer: &dyn KeySealer, text: &str) -> StoreResult<()> {
+    let sealed = sealer.seal(text.as_bytes())?;
+    write_private(&dir.join(SEALED_KEY_FILE), &sealed)
+}
+
+/// [`load_key`] with a given sealer. With one, the key file is never plain text: a
+/// plain `inbox.key` left from before is sealed and then removed.
+pub fn load_key_with(
+    dir: &Path,
+    home: KeyHome,
+    sealer: Option<&dyn KeySealer>,
+) -> StoreResult<Zeroizing<[u8; 32]>> {
     let file = dir.join(KEY_FILE);
+    let sealed_file = dir.join(SEALED_KEY_FILE);
+    if let Some(sealer) = sealer
+        && sealed_file.exists()
+    {
+        let blob = std::fs::read(&sealed_file)
+            .map_err(|e| format!("cannot read {}: {e}", sealed_file.display()))?;
+        let plain = sealer.unseal(&blob)?;
+        let text = Zeroizing::new(String::from_utf8_lossy(&plain).into_owned());
+        return decode_key(&text);
+    }
     if file.exists() {
         let text = Zeroizing::new(
             std::fs::read_to_string(&file)
                 .map_err(|e| format!("cannot read {}: {e}", file.display()))?,
         );
-        return decode_key(&text);
+        let key = decode_key(&text)?;
+        if let Some(sealer) = sealer {
+            write_sealed(dir, sealer, text.trim())?;
+            std::fs::remove_file(&file)
+                .map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
+        }
+        return Ok(key);
     }
     let entry = match home {
         KeyHome::Auto => keyring::Entry::new(brand::CREDENTIAL_SERVICE, &keyring_id(dir)).ok(),
@@ -148,14 +201,19 @@ pub fn load_key(dir: &Path, home: KeyHome) -> StoreResult<Zeroizing<[u8; 32]>> {
         e.set_password(&text).is_ok() && e.get_password().ok().as_deref() == Some(text.as_str())
     });
     if !in_store {
-        write_private(&file, text.as_bytes())?;
+        match sealer {
+            Some(sealer) => write_sealed(dir, sealer, &text)?,
+            None => write_private(&file, text.as_bytes())?,
+        }
     }
     Ok(key)
 }
 
 /// Where the inbox key is kept, in words.
 pub fn key_location(dir: &Path) -> &'static str {
-    if dir.join(KEY_FILE).exists() {
+    if dir.join(SEALED_KEY_FILE).exists() {
+        "inbox.key.sealed file (sealed by Windows for this computer)"
+    } else if dir.join(KEY_FILE).exists() {
         "inbox.key file"
     } else {
         "credential store"

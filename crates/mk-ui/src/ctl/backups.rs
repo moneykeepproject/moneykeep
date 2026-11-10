@@ -63,7 +63,16 @@ pub(crate) struct BackupState {
     /// The last copy to the second place failed (not an unplugged drive; backups.md
     /// revision 4): the reason.
     second_failure: Option<String>,
+    /// A password was just added and this many earlier backups aren't protected:
+    /// the question is shown (security-review-1 B2).
+    unprotected_ask: Option<usize>,
 }
+
+/// The answers to the question about earlier plain backups, and the Home note's
+/// buttons (security-review-1 B2).
+pub(crate) const PROTECT_THEM: &str = "Protect them now";
+pub(crate) const DELETE_THEM: &str = "Delete them";
+pub(crate) const KEEP_THEM: &str = "Keep them";
 
 /// A folder that could not be written when it was chosen (backups.md revision 3).
 #[derive(Debug, Clone)]
@@ -435,6 +444,112 @@ fn listed(app: &mut App) -> Option<Vec<Value>> {
     app.backups.list.as_ref().map(|(_, _, r)| r.clone())
 }
 
+/// How many of the open book's backups (both places) aren't password-protected.
+fn unprotected_count(app: &mut App) -> usize {
+    listed(app).map_or(0, |rows| {
+        rows.iter()
+            .filter(|r| r.at("encrypted").as_bool() == Some(false))
+            .count()
+    })
+}
+
+/// "3 earlier backups of this book aren't password-protected."
+pub(crate) fn unprotected_question(n: usize) -> String {
+    if n == 1 {
+        "1 earlier backup of this book isn't password-protected.".to_owned()
+    } else {
+        format!("{n} earlier backups of this book aren't password-protected.")
+    }
+}
+
+/// The Home note: "3 backups of Household aren't password-protected."
+fn unprotected_note(n: usize, book: &str) -> String {
+    if n == 1 {
+        format!("1 backup of {book} isn't password-protected.")
+    } else {
+        format!("{n} backups of {book} aren't password-protected.")
+    }
+}
+
+/// A password was just added to the open book: ask about its earlier plain backups.
+pub(crate) fn after_password_added(app: &mut App) {
+    app.backups.list = None;
+    let n = unprotected_count(app);
+    app.backups.unprotected_ask = (n > 0).then_some(n);
+}
+
+/// Protect them now or Delete them (`book.protect_backups`,
+/// `book.delete_unprotected_backups`).
+fn handle_unprotected(app: &mut App, protect: bool) {
+    let cmd = if protect {
+        "book.protect_backups"
+    } else {
+        "book.delete_unprotected_backups"
+    };
+    let r = app.backend.invoke(cmd, serde_json::json!({}));
+    app.backups.list = None;
+    match r {
+        Ok(v) => {
+            let done = v.at("done").as_u64().unwrap_or(0);
+            let failed = v.at("failed").as_array().cloned().unwrap_or_default();
+            let what = if done == 1 { "backup" } else { "backups" };
+            let mut text = if protect {
+                format!("Protected {done} earlier {what} with this book's password.")
+            } else {
+                format!("Deleted {done} earlier {what} that weren't password-protected.")
+            };
+            if let Some(first) = failed.first() {
+                text.push_str(&format!(
+                    " {} couldn't be changed: {}",
+                    failed.len(),
+                    first.at("reason").as_str().unwrap_or_default()
+                ));
+            }
+            app.notify(text);
+        }
+        Err(e) => app.notify_error(&e),
+    }
+}
+
+/// The question after a password was added (security-review-1 B2).
+fn unprotected_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(n) = app.backups.unprotected_ask else {
+        return;
+    };
+    let mut answer: Option<&'static str> = None;
+    if ui.dialog_closed("unprotected-backups") || ui.key("escape") {
+        answer = Some(KEEP_THEM);
+    }
+    ui.dialog("unprotected-backups", "Earlier backups", 520, |ui| {
+        ui.group(|ui| {
+            ui.label(unprotected_question(n));
+            ui.secondary(
+                "Protect them now writes each one again with the new password and then deletes the unprotected copy.",
+            );
+        });
+        ui.actions(|ui| {
+            if ui.button(KEEP_THEM).clicked() {
+                answer = Some(KEEP_THEM);
+            }
+            if ui.button(DELETE_THEM).clicked() {
+                answer = Some(DELETE_THEM);
+            }
+            ui.spacer();
+            if ui.primary(PROTECT_THEM).clicked() {
+                answer = Some(PROTECT_THEM);
+            }
+        });
+    });
+    let Some(a) = answer else { return };
+    app.backups.unprotected_ask = None;
+    match a {
+        PROTECT_THEM => handle_unprotected(app, true),
+        DELETE_THEM => handle_unprotected(app, false),
+        // Keep them: the Home note stays until they are protected or deleted.
+        _ => {}
+    }
+}
+
 /// One Home → Attention notice.
 #[derive(Debug, Clone)]
 pub(crate) struct Notice {
@@ -506,6 +621,22 @@ pub(crate) fn notices(app: &mut App) -> Vec<Notice> {
             buttons: vec!["Choose a second place…", "Not now", "Don't ask again"],
         });
     }
+    // Earlier backups that aren't password-protected (security-review-1 B2): only
+    // for a protected book, and not while the question is still asked.
+    if app.backups.unprotected_ask.is_none() {
+        let n = unprotected_count(app);
+        if n > 0 && app.backend.protection().0 {
+            let book = app
+                .book_name()
+                .or_else(|| app.security.book_path.as_deref().map(stem_of))
+                .unwrap_or_else(|| "this book".to_owned());
+            out.push(Notice {
+                key: "unprotected",
+                text: unprotected_note(n, &book),
+                buttons: vec![PROTECT_THEM, DELETE_THEM],
+            });
+        }
+    }
     if prefs.warn_days > 0
         && app.backups.running == 0
         && let Some(rows) = listed(app)
@@ -556,6 +687,8 @@ pub(crate) fn attention(app: &mut App, ui: &mut Ui) -> bool {
 
 fn notice_action(app: &mut App, key: &str, button: &str) {
     match button {
+        PROTECT_THEM => handle_unprotected(app, true),
+        DELETE_THEM => handle_unprotected(app, false),
         "Back up now" => start(app, "manual"),
         "Choose backup folder…" => app.emit(AppEvent::ChooseBackupFolder { second: false }),
         "Choose a second place…" | "Choose…" => {
@@ -1163,6 +1296,11 @@ fn card_dialog(app: &mut App, ui: &mut Ui) {
 }
 
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    // After the recovery key is shown and saved.
+    if app.backups.unprotected_ask.is_some() && app.security.recovery_key.is_none() {
+        unprotected_dialog(app, ui);
+        return;
+    }
     if app.backups.help.is_some() {
         help_dialog(app, ui);
         return;
@@ -1498,6 +1636,22 @@ impl App {
             .into_iter()
             .map(|n| (n.text, n.buttons.iter().map(|b| (*b).to_owned()).collect()))
             .collect()
+    }
+
+    /// Ask the question about the open book's earlier plain backups now, as after a
+    /// password is added (screen reviews).
+    pub fn review_unprotected_question(&mut self) {
+        after_password_added(self);
+    }
+
+    /// Open About MoneyKeep (screen reviews).
+    pub fn open_about_for_review(&mut self) {
+        super::about::open(self);
+    }
+
+    /// The question about earlier plain backups, when it is asked (tests and review).
+    pub fn unprotected_backups_question(&self) -> Option<String> {
+        self.backups.unprotected_ask.map(unprotected_question)
     }
 
     /// The Home Attention backup notices (tests and review): their texts.

@@ -49,6 +49,25 @@ impl KdfParams {
     };
 }
 
+impl KdfParams {
+    /// The most memory a book may ask for: 1 GiB (security-review-1 L4).
+    pub const MAX_MEMORY_KIB: u32 = 1024 * 1024;
+    /// The most iterations and lanes: four times what MoneyKeep writes
+    /// ([`KdfParams::DEFAULT`]).
+    pub const MAX_ITERATIONS: u32 = 4 * Self::DEFAULT.iterations;
+    pub const MAX_PARALLELISM: u32 = 4 * Self::DEFAULT.parallelism;
+
+    /// Whether these are settings MoneyKeep could have made: at least
+    /// [`KdfParams::TEST`]'s, at most 1 GiB of memory and four times the default
+    /// iterations and lanes (security-review-1 L4).
+    pub fn is_bounded(&self) -> bool {
+        (Self::TEST.memory_kib..=Self::MAX_MEMORY_KIB).contains(&self.memory_kib)
+            && (Self::TEST.iterations..=Self::MAX_ITERATIONS).contains(&self.iterations)
+            && (Self::TEST.parallelism..=Self::MAX_PARALLELISM).contains(&self.parallelism)
+            && self.memory_kib >= 8 * self.parallelism
+    }
+}
+
 impl Default for KdfParams {
     fn default() -> Self {
         Self::DEFAULT
@@ -133,6 +152,9 @@ pub fn check_password_rules(p: &str) -> StoreResult<()> {
 }
 
 pub(crate) fn derive(password: &str, kdf: KdfParams, salt: &[u8; 16]) -> StoreResult<Key> {
+    if !kdf.is_bounded() {
+        return Err(StoreError::UnusualKdf);
+    }
     let pw = normalise_password(password);
     let params =
         Params::new(kdf.memory_kib, kdf.iterations, kdf.parallelism, Some(32)).map_err(|e| {
@@ -288,6 +310,11 @@ pub(crate) fn parse(b: &[u8]) -> StoreResult<(Header, usize)> {
         iterations: u32_at(b, &mut at)?,
         parallelism: u32_at(b, &mut at)?,
     };
+    // Bounded before anything is derived: a file asking for terabytes of memory is
+    // refused, not attempted (security-review-1 L4).
+    if !kdf.is_bounded() {
+        return Err(StoreError::UnusualKdf);
+    }
     let mut salt = [0u8; 16];
     salt.copy_from_slice(take(b, &mut at, 16)?);
     let count = *take(b, &mut at, 1)?.first().ok_or_else(damaged)?;
@@ -467,6 +494,71 @@ mod tests {
         let a = derive("caf\u{e9} au lait", KdfParams::TEST, &salt).unwrap();
         let b = derive("  cafe\u{301} au lait ", KdfParams::TEST, &salt).unwrap();
         assert_eq!(*a, *b);
+    }
+
+    /// security-review-1 SR-B5 (L4): settings outside what MoneyKeep writes are
+    /// refused when the header is read, before any key is derived.
+    #[test]
+    fn sr_b5_l4_unusual_kdf_settings_are_refused_before_deriving() {
+        let data_key = random_key().unwrap();
+        let mut h = Header {
+            kdf: KdfParams::TEST,
+            salt: random::<16>().unwrap(),
+            slots: Vec::new(),
+        };
+        let pk = derive("correct horse battery", h.kdf, &h.salt).unwrap();
+        h.slots
+            .push(wrap(&h, SlotKind::Password, &pk, &data_key).unwrap());
+        let file = encode(&h, &data_key, b"image bytes").unwrap();
+        // memory_kib, iterations, parallelism follow the magic, version and algorithm.
+        let with = |at: usize, v: u32| {
+            let mut f = file.clone();
+            f[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            f
+        };
+        let (mem, iters, lanes) = (11, 15, 19);
+        // 4 TiB (the most a u32 of KiB can say).
+        let huge = with(mem, u32::MAX);
+        let e = parse(&huge).unwrap_err();
+        assert!(matches!(e, StoreError::UnusualKdf), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "This book's password settings aren't ones MoneyKeep makes."
+        );
+        let over = KdfParams::MAX_MEMORY_KIB + 1;
+        assert!(matches!(
+            parse(&with(mem, over)),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(parse(&with(mem, KdfParams::MAX_MEMORY_KIB)).is_ok());
+        assert!(matches!(
+            parse(&with(iters, 13)),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(matches!(
+            parse(&with(iters, 0)),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(parse(&with(iters, 12)).is_ok());
+        assert!(matches!(
+            parse(&with(lanes, 5)),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(matches!(
+            parse(&with(lanes, 0)),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(parse(&with(lanes, 4)).is_ok());
+        // Deriving refuses them too.
+        let k = KdfParams {
+            memory_kib: u32::MAX,
+            ..KdfParams::TEST
+        };
+        assert!(matches!(
+            derive("x", k, &h.salt),
+            Err(StoreError::UnusualKdf)
+        ));
+        assert!(KdfParams::DEFAULT.is_bounded() && KdfParams::TEST.is_bounded());
     }
 
     #[test]

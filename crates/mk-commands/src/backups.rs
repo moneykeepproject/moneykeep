@@ -480,7 +480,14 @@ impl Entry {
             "reason": self.reason.as_str(),
             "size": self.size,
             "place": self.place.as_str(),
+            "encrypted": self.is_encrypted(),
         })
+    }
+
+    /// Whether the backup file is password-protected (an unreadable file counts as
+    /// protected: it is not offered for protecting).
+    pub fn is_encrypted(&self) -> bool {
+        mk_store::book_kind(&self.path).map_or(true, |k| k == mk_store::BookKind::Encrypted)
     }
 }
 
@@ -717,6 +724,19 @@ fn temp_name(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!(".{name}.part"))
 }
 
+/// A temporary name beside `final_path` that no earlier attempt left behind
+/// (`.<name>.<process>-<time>.part`).
+fn unique_temp_name(final_path: &Path) -> PathBuf {
+    let name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    final_path.with_file_name(format!(".{name}.{}-{nanos}.part", std::process::id()))
+}
+
 /// A free name in `dir` for a new backup.
 fn free_name(dir: &Path, stem: &str, at: PrimitiveDateTime, reason: Reason) -> PathBuf {
     let mut n = 1;
@@ -927,12 +947,37 @@ pub struct Restored {
 /// it; the backup and the original book are never changed. A backup made by a newer
 /// MoneyKeep is refused (`too_new`); an encrypted one needs its password
 /// (`password_required`, `wrong_password`) unless `open_book` is the same book.
+///
+/// The copy never replaces a file (security-review-1 B1): `target` is reserved by
+/// creating it, the copy is written under a temporary name and moved into place
+/// with a move that refuses to replace; if the name was taken in the meantime, the
+/// copy goes to the next free name (`… restored … (2).moneykeep`), which
+/// [`Restored::path`] gives.
 pub fn restore_copy(
     backup: &Path,
     target: &Path,
     secret: Option<&Secret>,
     open_book: Option<&BackupSource>,
 ) -> CommandResult<Restored> {
+    restore_copy_with(backup, target, secret, open_book, |_| {})
+}
+
+/// [`restore_copy`], calling `during` with the reserved name while the copy is
+/// written (tests: another program taking the name meanwhile).
+pub fn restore_copy_with(
+    backup: &Path,
+    target: &Path,
+    secret: Option<&Secret>,
+    open_book: Option<&BackupSource>,
+    during: impl FnOnce(&Path),
+) -> CommandResult<Restored> {
+    let io = |e: &std::io::Error| {
+        CommandError::from(StoreError::Io {
+            action: "create",
+            path: target.display().to_string(),
+            message: e.to_string(),
+        })
+    };
     if target.exists() {
         return Err(StoreError::AlreadyExists(target.display().to_string()).into());
     }
@@ -942,33 +987,146 @@ pub fn restore_copy(
         (None, None) => Unlock::None,
     };
     let checked = mk_store::check_backup(backup, unlock).map_err(too_new)?;
-    let tmp = temp_name(target);
-    let copied = copy_flushed(backup, &tmp)
-        .map(|_| ())
-        .map_err(|e| StoreError::Io {
-            action: "create",
-            path: target.display().to_string(),
-            message: e.to_string(),
-        });
-    let again = copied.map_err(CommandError::from).and_then(|()| {
+    let reserved = mk_store::newfile::reserve(target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            StoreError::AlreadyExists(target.display().to_string()).into()
+        } else {
+            io(&e)
+        }
+    })?;
+    let tmp = unique_temp_name(target);
+    let copied = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|_| copy_flushed(backup, &tmp))
+        .map_err(|e| io(&e));
+    during(reserved.path());
+    let checked_copy = copied.and_then(|_| {
         let unlock = checked.key.as_ref().map_or(Unlock::None, Unlock::Key);
         mk_store::check_backup(&tmp, unlock).map_err(too_new)?;
-        std::fs::rename(&tmp, target).map_err(|e| {
-            CommandError::from(StoreError::Io {
-                action: "create",
-                path: target.display().to_string(),
-                message: e.to_string(),
-            })
-        })
+        Ok(())
     });
-    if let Err(e) = again {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+    let placed = match checked_copy {
+        Ok(()) => reserved.fill_from(&tmp).map_err(|e| io(&e)),
+        Err(e) => {
+            reserved.release();
+            Err(e)
+        }
+    };
+    match placed {
+        Ok(path) => Ok(Restored {
+            path,
+            encrypted: checked.encrypted,
+        }),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    Ok(Restored {
-        path: target.to_path_buf(),
-        encrypted: checked.encrypted,
-    })
+}
+
+// ----- earlier plain backups of a protected book (security-review-1 B2) ------------------
+
+/// The backups of `book` in the backup folder and the second place that aren't
+/// password-protected, newest first.
+pub fn unprotected(book: &Path, env: &BackupEnv) -> Vec<Entry> {
+    list(book, env)
+        .into_iter()
+        .filter(|e| !e.is_encrypted())
+        .collect()
+}
+
+/// "3 earlier backups of this book aren't password-protected."
+pub fn unprotected_text(n: usize) -> String {
+    if n == 1 {
+        "1 earlier backup of this book isn't password-protected.".to_owned()
+    } else {
+        format!("{n} earlier backups of this book aren't password-protected.")
+    }
+}
+
+/// What Protect them now or Delete them did.
+#[derive(Debug, Clone, Default)]
+pub struct Handled {
+    /// Backups now encrypted (Protect) or deleted (Delete).
+    pub done: Vec<PathBuf>,
+    /// Backups left as they were, with the reason.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+impl Handled {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "done": self.done.len(),
+            "paths": self.done.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "failed": self.failed.iter().map(|(p, why)| json!({
+                "path": p.display().to_string(),
+                "reason": why,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Protect them now: each plain backup of `book` is written again encrypted like
+/// `source` (the open, protected book: same header and data key, so it opens with
+/// the book's password and recovery key), the encrypted copy is checked, then it
+/// takes the plain copy's place (the plain file is gone once this returns). A
+/// backup that fails is left as it was and reported.
+pub fn protect(source: &BackupSource, book: &Path, env: &BackupEnv) -> CommandResult<Handled> {
+    if !source.is_encrypted() {
+        return Err(coded(
+            "not_encrypted",
+            "this book isn't password-protected; add a password first",
+        ));
+    }
+    let mut out = Handled::default();
+    for e in unprotected(book, env) {
+        match protect_one(source, &e.path) {
+            Ok(()) => out.done.push(e.path),
+            Err(why) => out.failed.push((e.path, why)),
+        }
+    }
+    Ok(out)
+}
+
+fn protect_one(source: &BackupSource, plain: &Path) -> Result<(), String> {
+    let enc = source.protecting(plain).map_err(|e| e.to_string())?;
+    let tmp = unique_temp_name(plain);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let done = enc
+        .write_to(&tmp)
+        .and_then(|()| enc.check(&tmp).map(|_| ()))
+        .map_err(|e| format!("the protected copy failed its check: {e}"))
+        .and_then(|()| {
+            // Still the plain backup that was protected (not replaced meanwhile).
+            match mk_store::book_kind(plain) {
+                Ok(mk_store::BookKind::Plain) => {
+                    std::fs::rename(&tmp, plain).map_err(|e| e.to_string())
+                }
+                _ => Err("the backup changed while it was protected".to_owned()),
+            }
+        });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Delete them: the plain backups of `book` are deleted (the protected ones stay).
+pub fn delete_unprotected(book: &Path, env: &BackupEnv) -> Handled {
+    let mut out = Handled::default();
+    for e in unprotected(book, env) {
+        match std::fs::remove_file(&e.path) {
+            Ok(()) => out.done.push(e.path),
+            Err(err) => out.failed.push((e.path, err.to_string())),
+        }
+    }
+    out
 }
 
 fn too_new(e: StoreError) -> CommandError {
@@ -1012,7 +1170,18 @@ pub(crate) struct RestoreArgs {
     pub target: String,
 }
 
-pub(crate) const COMMANDS: [&str; 3] = ["book.backup", "book.backups", "book.restore_copy"];
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoArgs {}
+
+pub(crate) const COMMANDS: [&str; 6] = [
+    "book.backup",
+    "book.backups",
+    "book.restore_copy",
+    "book.unprotected_backups",
+    "book.protect_backups",
+    "book.delete_unprotected_backups",
+];
 
 pub(crate) fn is_backup(name: &str) -> bool {
     COMMANDS.contains(&name)
@@ -1042,6 +1211,21 @@ pub(crate) fn register(r: &mut crate::Registry) {
         r,
         "book.restore_copy",
         "Copy a backup to a new file and check it (restore never replaces a book)",
+    );
+    add::<ListArgs>(
+        r,
+        "book.unprotected_backups",
+        "List a book's backups that aren't password-protected, newest first",
+    );
+    add::<NoArgs>(
+        r,
+        "book.protect_backups",
+        "Protect the open book's earlier plain backups with its password (each is encrypted, checked, then the plain copy deleted)",
+    );
+    add::<NoArgs>(
+        r,
+        "book.delete_unprotected_backups",
+        "Delete the open book's backups that aren't password-protected",
     );
 }
 
@@ -1100,6 +1284,36 @@ pub(crate) fn run(
                 source.as_ref(),
             )?;
             Ok(json!({"path": r.path.display().to_string(), "encrypted": r.encrypted}))
+        }
+        "book.unprotected_backups" => {
+            let a: ListArgs = crate::parse_args(args)?;
+            let book = match a.book {
+                Some(b) => PathBuf::from(b),
+                None => store
+                    .path()
+                    .map(Path::to_path_buf)
+                    .ok_or_else(|| CommandError::InvalidArgs("give a book file".into()))?,
+            };
+            let rows: Vec<Value> = unprotected(&book, env)
+                .iter()
+                .map(|e| e.to_json(env))
+                .collect();
+            Ok(
+                json!({"count": rows.len(), "message": unprotected_text(rows.len()), "backups": rows}),
+            )
+        }
+        "book.protect_backups" | "book.delete_unprotected_backups" => {
+            let _: NoArgs = crate::parse_args(args)?;
+            let book = store
+                .path()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| coded("backup_failed", "this book has no file"))?;
+            let done = if name == "book.protect_backups" {
+                protect(&store.backup_source()?, &book, env)?
+            } else {
+                delete_unprotected(&book, env)
+            };
+            Ok(done.to_json())
         }
         _ => Err(CommandError::UnknownCommand(name.to_owned())),
     }

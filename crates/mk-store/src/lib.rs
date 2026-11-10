@@ -9,6 +9,7 @@ pub mod crypt;
 mod encrypted;
 mod ledger;
 mod migrations;
+pub mod newfile;
 
 use std::path::{Path, PathBuf};
 
@@ -75,6 +76,11 @@ pub enum StoreError {
 
     #[error("the book is open in another MoneyKeep window or process")]
     BookInUse,
+
+    /// The key-derivation settings in the file are outside what MoneyKeep writes
+    /// (security-review-1 L4); refused before any key is derived.
+    #[error("This book's password settings aren't ones MoneyKeep makes.")]
+    UnusualKdf,
 
     #[error("{0}")]
     InvalidPassword(String),

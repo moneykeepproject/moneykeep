@@ -101,7 +101,11 @@ impl App {
         match self.backend.security(SecurityOp::SaveUnencryptedCopy {
             path: path.to_owned(),
         }) {
-            Ok(_) => self.notify(format!("Saved an unencrypted copy at {path}")),
+            // The name may have been taken meanwhile: the copy then has the next one.
+            Ok(at) => {
+                let at = at.unwrap_or_else(|| path.to_owned());
+                self.notify(format!("Saved an unencrypted copy at {at}"));
+            }
             Err(e) => self.notify_error(&e),
         }
     }
@@ -526,6 +530,8 @@ fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     DialogKind::Protect => {
                         app.notify("This book is now password protected.");
                         app.show_recovery_key(key);
+                        // Then: earlier backups that aren't protected (security-review-1 B2).
+                        super::backups::after_password_added(app);
                     }
                     DialogKind::ChangePassword => app.notify("Password changed."),
                     DialogKind::NewRecoveryKey => app.show_recovery_key(key),

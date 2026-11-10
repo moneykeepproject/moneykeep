@@ -307,12 +307,17 @@ fn cli_encrypt_passwd_recovery_decrypt_remove() {
     let book = dir.path().join("plain.moneykeep");
     let book_s = book.to_str().unwrap();
     run_ok(&["init", book_s, "--name", "Plain"]);
+    // Backups the password commands make go here (security-review-1 L7).
+    let bf = dir.path().join("Backups");
+    let bf = bf.to_str().unwrap();
     let newpw = dir.path().join("new.txt");
     std::fs::write(&newpw, "first passphrase here\n").unwrap();
     let out = bin()
         .args([
             "encrypt",
             book_s,
+            "--backup-folder",
+            bf,
             "--new-password-file",
             newpw.to_str().unwrap(),
         ])
@@ -334,6 +339,8 @@ fn cli_encrypt_passwd_recovery_decrypt_remove() {
         .args([
             "passwd",
             book_s,
+            "--backup-folder",
+            bf,
             "--new-password-file",
             newpw.to_str().unwrap(),
         ])
@@ -350,6 +357,8 @@ fn cli_encrypt_passwd_recovery_decrypt_remove() {
         .args([
             "decrypt",
             book_s,
+            "--backup-folder",
+            bf,
             "--out",
             copy.to_str().unwrap(),
             "--recovery-key",
@@ -368,7 +377,7 @@ fn cli_encrypt_passwd_recovery_decrypt_remove() {
             .starts_with(b"SQLite format 3\0")
     );
     let out = bin()
-        .args(["remove-encryption", book_s, "--yes"])
+        .args(["remove-encryption", book_s, "--yes", "--backup-folder", bf])
         .env("MONEYKEEP_PASSWORD", "second passphrase here")
         .output()
         .unwrap();
@@ -559,4 +568,96 @@ fn backups_backup_and_list_from_the_command_line() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["reason"], "manual");
     assert_eq!(list[0]["path"], path);
+}
+
+/// security-review-1 SR-B5 (L7) and SR-B2 on the command line: `encrypt` (adding a
+/// password) makes the before-update backup first, then says how many earlier
+/// backups aren't protected and offers `moneykeep backups protect <book>`.
+#[test]
+fn sr_b5_l7_and_sr_b2_password_add_backs_up_first_and_offers_protect() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("Household.moneykeep");
+    let book_s = book.to_str().unwrap();
+    let bf = dir.path().join("Backups");
+    let bf = bf.to_str().unwrap();
+    run_ok(&["init", book_s, "--name", "Household"]);
+    run_ok(&["backup", book_s, "--folder", bf]);
+    run_ok(&["backup", book_s, "--folder", bf]);
+    let newpw = dir.path().join("new.txt");
+    std::fs::write(&newpw, "first passphrase here\n").unwrap();
+    let out = bin()
+        .args([
+            "encrypt",
+            book_s,
+            "--no-recovery-key",
+            "--backup-folder",
+            bf,
+        ])
+        .args(["--new-password-file", newpw.to_str().unwrap()])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // The backup first: made from the book before the password was added.
+    assert_eq!(v["backup"]["reason"], "before-update", "{v}");
+    assert_eq!(v["backup"]["encrypted"], false, "{v}");
+    let made = std::path::PathBuf::from(v["backup"]["path"].as_str().unwrap());
+    assert!(
+        std::fs::read(&made)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
+    assert!(std::fs::read(&book).unwrap().starts_with(b"MCBOOKE1"));
+    // The count and the offer.
+    assert_eq!(v["unprotected_backups"]["count"], 3, "{v}");
+    assert_eq!(
+        v["unprotected_backups"]["message"],
+        "3 earlier backups of this book aren't password-protected."
+    );
+    let protect = v["unprotected_backups"]["protect"].as_str().unwrap();
+    assert!(
+        protect.starts_with("moneykeep backups protect "),
+        "{protect}"
+    );
+    assert!(stderr.contains("3 earlier backups of this book aren't password-protected."));
+    assert!(stderr.contains("moneykeep backups protect"), "{stderr}");
+    // moneykeep backups protect <book>.
+    let out = bin()
+        .args(["backups", "protect", book_s, "--folder", bf])
+        .env("MONEYKEEP_PASSWORD", "first passphrase here")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["done"], 3, "{r}");
+    let list = run_ok(&["backups", book_s, "--folder", bf]);
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|b| b["encrypted"] == true), "{list:?}");
+    // A failed backup stops the password change: nothing is changed.
+    let blocked = dir.path().join("not-a-folder");
+    std::fs::write(&blocked, b"a file").unwrap();
+    let before = std::fs::read(&book).unwrap();
+    std::fs::write(&newpw, "second passphrase here\n").unwrap();
+    let out = bin()
+        .args([
+            "passwd",
+            book_s,
+            "--backup-folder",
+            blocked.to_str().unwrap(),
+        ])
+        .args(["--new-password-file", newpw.to_str().unwrap()])
+        .env("MONEYKEEP_PASSWORD", "first passphrase here")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "backup_failed", "{err}");
+    assert_eq!(std::fs::read(&book).unwrap(), before);
 }

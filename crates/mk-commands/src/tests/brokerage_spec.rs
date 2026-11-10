@@ -1147,7 +1147,10 @@ fn rev2_test22_retry_after_and_spacing_per_account() {
         })
         .unwrap();
     // The 429 (first request) was retried no sooner than Retry-After.
-    assert_eq!(urls[0], urls[1], "the same request again");
+    // The same request again, signed fresh (security-review-1 B3).
+    let path = |u: &str| u.split('?').next().unwrap().to_owned();
+    assert_eq!(path(&urls[0]), path(&urls[1]), "the same request again");
+    assert_eq!(timestamp_of(&urls[1]), timestamp_of(&urls[0]) + 2);
     assert!(times[1] - times[0] >= 2000, "{times:?}");
     // Calls for the account are at least 6 seconds apart (under 10 a minute).
     let mine: Vec<u64> = urls
@@ -1189,4 +1192,86 @@ fn rev2_deprecation_headers_are_logged_with_the_path() {
     p.fake.with(|s| s.deprecation = None);
     let resp = crate::connect::Fetcher::send(&p.fake, &req).unwrap();
     assert_eq!(resp.deprecation.as_deref(), Some("@1781222400"));
+}
+
+// ----- security-review-1 B3: each request signed when sent ------------------------------
+
+/// The `timestamp` query parameter of a request URL.
+fn timestamp_of(url: &str) -> i64 {
+    url.split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix("timestamp="))
+        .and_then(|v| v.parse().ok())
+        .unwrap()
+}
+
+#[test]
+fn sr_b3_requests_are_signed_when_sent() {
+    let mut p = snap_book();
+    snap_connect(&mut p);
+    let before = p.fake.requests().len();
+    // Two 429s with Retry-After 30: the third try of the accounts request goes out
+    // a fake minute after the first.
+    p.fake.with(|s| {
+        s.throttle = 2;
+        s.retry_after = 30;
+    });
+    set_now(&mut p.b, NOW + 86_400);
+    let r = snap_sync(&mut p);
+    assert_eq!(r["status"], "active", "{r}");
+    let (reqs, times) = p
+        .fake
+        .with(|s| (s.requests.clone(), s.times.clone()))
+        .unwrap();
+    let reqs = &reqs[before..];
+    let times = &times[before..];
+    assert!(reqs.iter().all(|(_, ok)| *ok), "every signature checked");
+    let (first, third) = (&reqs[0].0, &reqs[2].0);
+    assert!(first.contains("/accounts/all") && third.contains("/accounts/all"));
+    assert_eq!(times[2] - times[0], 60_000, "a fake minute apart");
+    assert_eq!(timestamp_of(first), NOW + 86_400);
+    assert_eq!(timestamp_of(third), NOW + 86_400 + 60);
+    // Each retry was re-signed: the timestamps differ, so do the URLs.
+    assert_ne!(reqs[0].0, reqs[1].0);
+    assert_ne!(reqs[1].0, reqs[2].0);
+    // Later pages and parts carry the time they were sent (spacing advances the
+    // clock between an account's calls).
+    for ((url, _), at) in reqs.iter().zip(times) {
+        let passed = i64::try_from((*at - times[0]) / 1000).unwrap();
+        assert_eq!(timestamp_of(url), NOW + 86_400 + passed, "{url}");
+    }
+}
+
+#[test]
+fn sr_b3_a_401_is_a_rejected_key_only_when_refused_twice() {
+    // Refused once: the same request signed fresh gets through.
+    let mut p = snap_book();
+    p.fake.with(|s| s.refuse = 1);
+    let c = snap_connect(&mut p);
+    assert!(c["id"].is_string(), "{c}");
+    let reqs = p.fake.requests();
+    assert!(reqs[0].0.contains("/accounts/all") && reqs[1].0.contains("/accounts/all"));
+    p.fake.with(|s| s.refuse = 1);
+    set_now(&mut p.b, NOW + 86_400);
+    let r = snap_sync(&mut p);
+    assert_eq!(r["status"], "active", "{r}");
+    // Refused twice: the personal key was rejected.
+    p.fake.with(|s| s.refuse = 2);
+    set_now(&mut p.b, NOW + 2 * 86_400);
+    let before = p.fake.requests().len();
+    let r = snap_sync(&mut p);
+    assert_eq!(r["status"], "needs_attention", "{r}");
+    assert_eq!(
+        p.fake.requests().len() - before,
+        2,
+        "tried twice, then stopped"
+    );
+    // On connecting too.
+    let mut q = snap_book();
+    q.fake.with(|s| s.refuse = 2);
+    let e = q.b.err(
+        "connect.add",
+        json!({"provider": "snaptrade", "client_id": "TESTCLIENT", "consumer_key": "test-consumer-key"}),
+    );
+    assert_eq!(e.code(), "credential_rejected", "{e}");
+    assert_eq!(q.fake.requests().len(), 2);
 }

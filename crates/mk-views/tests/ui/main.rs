@@ -55,6 +55,7 @@ mod opening_balances;
 mod options_bonds_crypto;
 mod projects;
 mod release_packaging;
+mod security_review_b;
 mod subscriptions;
 mod table_columns;
 mod ui_slint;

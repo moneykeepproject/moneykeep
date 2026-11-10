@@ -3,8 +3,9 @@
 //! - `release [--dry-run] [--out DIR]`: the phone app (wasm, Trunk), then the capture
 //!   server with it embedded, the desktop app, the CLI and keep-mcp, all in release
 //!   mode from this checkout, copied into `DIR/MoneyKeep-<version>/` (default
-//!   `dist/`) with the licences and `version.json`. `--dry-run` builds nothing: it
-//!   lists the steps and files and writes only `version.json`.
+//!   `dist/`) with the licences, `THIRD-PARTY-LICENSES.txt` (security-review-1 B4) and
+//!   `version.json`. `--dry-run` builds nothing: it lists the steps and files and
+//!   writes only `version.json` and `THIRD-PARTY-LICENSES.txt`.
 //! - `installer [--skip-release]` (Windows): `release`, then `makensis` on
 //!   `installer/moneykeep.nsi`, giving `dist/moneykeep-<version>-windows-x64-setup.exe`
 //!   (the name keep-launcher installs) and `dist/SHA256SUMS.txt` (release-packaging.md
@@ -156,6 +157,10 @@ pub fn plan(root: &Path, out: &Path) -> Result<Plan, String> {
         ),
         format!("copy the programs and documents into {}", folder.display()),
         format!(
+            "write {} (every crate compiled into the programs, from cargo metadata and the crates' licence files)",
+            crate::licences::FILE
+        ),
+        format!(
             "write version.json (capture version over: {})",
             paths.join(", ")
         ),
@@ -230,6 +235,7 @@ pub fn run_release(
         for (_, name) in &p.files {
             println!("    {name}");
         }
+        println!("    {}", crate::licences::FILE);
         println!("    version.json");
         println!("  installer (cargo xtask installer, on Windows), in dist:");
         for name in installer_outputs(&p.version) {
@@ -242,6 +248,8 @@ pub fn run_release(
                 Path::new(&setup_name(&p.version))
             )
         );
+        let (t, n) = crate::licences::write(root, &p.folder, &p.version)?;
+        println!("wrote {} ({n} crates)", t.display());
         let v = write_version(&p)?;
         println!(
             "wrote {} (capture_version {})",
@@ -297,6 +305,8 @@ pub fn run_release(
         std::fs::copy(src, p.folder.join(name))
             .map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
     }
+    let (t, n) = crate::licences::write(root, &p.folder, &p.version)?;
+    println!("wrote {} ({n} crates)", t.display());
     write_version(&p)?;
     if let Some(s) = p.phone_program {
         println!("{}", s.line());
@@ -764,9 +774,48 @@ mod tests {
             assert!(names.contains(&d), "{d}");
         }
         assert!(p.steps.iter().any(|s| s.contains("trunk build --release")));
-        // Nothing but version.json was made.
-        let made: Vec<_> = std::fs::read_dir(&p.folder).unwrap().flatten().collect();
-        assert_eq!(made.len(), 1);
+        // Nothing but version.json and THIRD-PARTY-LICENSES.txt was made.
+        let mut made: Vec<String> = std::fs::read_dir(&p.folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        made.sort();
+        assert_eq!(made, ["THIRD-PARTY-LICENSES.txt", "version.json"]);
+        sr_b4_third_party_licences(&p.folder);
+    }
+
+    /// security-review-1 SR-B4: the dry run's THIRD-PARTY-LICENSES.txt lists every
+    /// crate `cargo metadata` gives for the shipped programs (this platform's
+    /// programs and the phone app on wasm), with its licence, and licence texts.
+    fn sr_b4_third_party_licences(folder: &Path) {
+        let text = std::fs::read_to_string(folder.join(crate::licences::FILE)).unwrap();
+        assert!(text.contains("\r\n"), "Windows line ends");
+        let text = text.replace("\r\n", "\n");
+        let root = workspace_root().unwrap();
+        let host = crate::licences::host_triple().unwrap();
+        let programs: Vec<&str> = PROGRAMS.iter().map(|(p, _)| *p).collect();
+        let mut expected = Vec::new();
+        for (target, roots) in [
+            (host.as_str(), programs),
+            (crate::licences::PHONE.1, vec![crate::licences::PHONE.0]),
+        ] {
+            let meta = crate::licences::metadata(&root, target).unwrap();
+            let ids = crate::licences::reached(&meta, &roots).unwrap();
+            assert!(ids.len() > 100, "{target}: {}", ids.len());
+            expected.extend(crate::licences::crates_of(&meta, &ids));
+        }
+        for c in &expected {
+            let line = format!("\n{} {}: {}", c.name, c.version, c.licence);
+            assert!(text.contains(&line), "{line:?} is listed");
+        }
+        for name in ["slint", "rusqlite", "serde", "argon2", "wasm-bindgen"] {
+            assert!(expected.iter().any(|c| c.name == name), "{name}");
+        }
+        assert!(text.contains("Licence texts shipped by the crates"));
+        assert!(text.contains("Permission is hereby granted"));
+        assert!(text.contains("Apache License"));
+        assert!(text.contains("Royalty-free"), "Slint's own licence text");
     }
 
     #[test]
@@ -994,6 +1043,7 @@ mod tests {
         for doc in DOCUMENTS {
             std::fs::copy(root.join(doc), src.join(doc)).unwrap();
         }
+        std::fs::write(src.join(crate::licences::FILE), b"crates").unwrap();
         std::fs::write(src.join("version.json"), b"{}").unwrap();
         std::fs::write(src.join("licence.txt"), licence_text(&root).unwrap()).unwrap();
         std::fs::write(src.join("moneykeep.ico"), mk_ui::app_icon_ico()).unwrap();
@@ -1209,6 +1259,27 @@ mod tests {
             .unwrap();
         assert!(off.trim_start().starts_with("${IfNot} ${Silent}"));
         assert!(script.contains("Section \"-Done\"\n  SetErrorLevel 0\nSectionEnd"));
+    }
+
+    /// security-review-1 SR-B4: the installer script installs THIRD-PARTY-LICENSES.txt
+    /// beside the programs (About opens it there) and the uninstaller removes it.
+    #[test]
+    fn sr_b4_the_installer_installs_the_third_party_licences() {
+        let nsi =
+            std::fs::read_to_string(workspace_root().unwrap().join("installer/moneykeep.nsi"))
+                .unwrap();
+        assert!(nsi.contains(r#"File "${SOURCE_DIR}\THIRD-PARTY-LICENSES.txt""#));
+        assert!(nsi.contains(r#"Delete "$INSTDIR\THIRD-PARTY-LICENSES.txt""#));
+        // In the same section as the programs.
+        let file = nsi
+            .find(r#"File "${SOURCE_DIR}\THIRD-PARTY-LICENSES.txt""#)
+            .unwrap();
+        let notice = nsi.find(r#"File "${SOURCE_DIR}\NOTICE""#).unwrap();
+        let before = nsi.get(notice..file).unwrap();
+        assert!(
+            !before.contains("SectionEnd"),
+            "installed with the documents"
+        );
     }
 
     #[test]

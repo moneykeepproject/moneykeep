@@ -18,7 +18,7 @@ pub(crate) const THIRD_PARTY: &[(&str, &str)] = &[
     ),
     (
         "Other Rust libraries",
-        "MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, BSL-1.0 or Unicode-3.0 (see ATTRIBUTION.md)",
+        "MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, BSL-1.0 or Unicode-3.0 (each with its licence text under Third-party licences)",
     ),
 ];
 

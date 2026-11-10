@@ -8,10 +8,16 @@
 //!
 //! Allowed places:
 //!
-//! - **Reference-product names**: the internal provenance records only:
-//!   `docs/clean-room.md`, the pull request checklist, the forbidden-source rule
-//!   (section 1 of `AGENTS.md`, and `CLAUDE.md`), and the **Sources** section of each
-//!   spec in `docs/specs/` (public documentation cited by its real title).
+//! - **Reference-product names**: the provenance records only, which are the
+//!   **Sources** section of each spec in `docs/specs/` (public documentation cited
+//!   by its real title). Since security-review-1 L13 (owner decision D4) the agent and
+//!   clean-room documents (`AGENTS.md`, `CLAUDE.md`, the pull request checklist and
+//!   `docs/clean-room.md`) say "commercial finance products" instead, and the names
+//!   fail there like anywhere else.
+//! - **The reference products' file-format names** (their proprietary formats):
+//!   never in those four documents, which say "their proprietary file formats"
+//!   (L13); elsewhere (the roadmap, the specs) they name formats MoneyKeep does not
+//!   read, and are not checked.
 //! - **The earlier product name** (and its definition file extension): nowhere.
 //!   The compatibility constants (`mk_core::legacy`, the phone app's `legacy`
 //!   module) build it from parts, and the rename spec writes it with a middle dot,
@@ -33,6 +39,9 @@ pub enum Kind {
     Template,
     /// The reference products and their vendor.
     Reference,
+    /// The reference products' proprietary file formats (checked in the agent and
+    /// clean-room documents only).
+    Format,
 }
 
 /// A name to look for: its parts (joined at run time), its kind, and whether it must
@@ -75,18 +84,26 @@ const NAMES: &[Name] = &[
         kind: Kind::Reference,
         whole_word: true,
     },
+    Name {
+        parts: &["q", "df"],
+        kind: Kind::Format,
+        whole_word: true,
+    },
+    Name {
+        parts: &["q", "bw"],
+        kind: Kind::Format,
+        whole_word: true,
+    },
 ];
 
-/// Files where reference-product names may appear anywhere.
-const PROVENANCE_FILES: &[&str] = &[
-    "docs/clean-room.md",
-    ".github/pull_request_template.md",
+/// The agent and clean-room documents (security-review-1 L13, D4): no reference
+/// product, vendor or file-format name, anywhere in them.
+pub const CLEAN_ROOM_FILES: &[&str] = &[
+    "AGENTS.md",
     "CLAUDE.md",
+    ".github/pull_request_template.md",
+    "docs/clean-room.md",
 ];
-
-/// Files where reference-product names may appear only under one heading (the
-/// heading's text start; the section ends at the next heading of the same level).
-const PROVENANCE_SECTIONS: &[(&str, &str)] = &[("AGENTS.md", "## 1. Clean-room protocol")];
 
 /// The heading of a spec's Sources section.
 const SOURCES: &str = "## Sources";
@@ -146,17 +163,10 @@ fn heading_level(line: &str) -> Option<usize> {
 
 /// Whether a reference-product name is allowed on line `index` of `path`.
 fn reference_allowed(path: &str, lines: &[&str], index: usize) -> bool {
-    if PROVENANCE_FILES.contains(&path) {
-        return true;
+    if CLEAN_ROOM_FILES.contains(&path) {
+        return false;
     }
-    let heading = if path.starts_with("docs/specs/") && path.ends_with(".md") {
-        Some(SOURCES)
-    } else {
-        PROVENANCE_SECTIONS
-            .iter()
-            .find(|(p, _)| *p == path)
-            .map(|(_, h)| *h)
-    };
+    let heading = (path.starts_with("docs/specs/") && path.ends_with(".md")).then_some(SOURCES);
     let Some(heading) = heading else {
         return false;
     };
@@ -178,8 +188,12 @@ pub fn findings(path: &str, content: &[u8]) -> Vec<Finding> {
     let allowed = |kind: Kind, lines: &[&str], index: usize| match kind {
         Kind::OldName | Kind::Template => false,
         Kind::Reference => reference_allowed(path, lines, index),
+        Kind::Format => !CLEAN_ROOM_FILES.contains(&path),
     };
     for kind in kinds_in(path.as_bytes()) {
+        if kind == Kind::Format {
+            continue;
+        }
         out.push(Finding {
             path: path.to_owned(),
             line: 0,
@@ -238,7 +252,10 @@ fn describe(kind: Kind) -> &'static str {
         }
         Kind::Template => "the earlier template project's name",
         Kind::Reference => {
-            "a reference-product name (allowed only in the provenance records and spec Sources)"
+            "a reference-product name (allowed only in spec Sources; the agent and clean-room documents say \"commercial finance products\")"
+        }
+        Kind::Format => {
+            "a reference product's file-format name (the agent and clean-room documents say \"their proprietary file formats\")"
         }
     }
 }
@@ -315,25 +332,61 @@ mod tests {
     }
 
     #[test]
-    fn reference_names_only_in_provenance_records() {
+    fn reference_names_only_in_spec_sources() {
         let product = name(&["Quick", "Books"]);
         let line = format!("Never read {product} source.\n");
-        assert!(findings("docs/clean-room.md", line.as_bytes()).is_empty());
-        assert!(findings(".github/pull_request_template.md", line.as_bytes()).is_empty());
         assert_eq!(findings("README.md", line.as_bytes()).len(), 1);
-        // AGENTS.md: section 1 only.
-        let agents = format!(
-            "# AGENTS\n## 1. Clean-room protocol\n- {line}### Sub\n{line}## 2. Architecture\n{line}"
-        );
-        let f = findings("AGENTS.md", agents.as_bytes());
-        assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), [7]);
         // Specs: the Sources section only.
         let spec = format!("# Spec\n## Sources\n| 1 | {line}## Behaviour\n{line}");
         let f = findings("docs/specs/x.md", spec.as_bytes());
         assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), [5]);
         // Never the old product name or the template there.
         let old = format!("{}\n", name(&["money", "craft"]));
-        assert_eq!(findings("docs/clean-room.md", old.as_bytes()).len(), 1);
+        assert_eq!(
+            findings("docs/specs/x.md", format!("## Sources\n{old}").as_bytes()).len(),
+            1
+        );
+    }
+
+    /// security-review-1 SR-B5 (L13): the names check fails if a product name, the
+    /// vendor's name or a file-format name is put back into the agent and
+    /// clean-room documents, wherever in them (section 1 of AGENTS.md included).
+    #[test]
+    fn sr_b5_l13_names_cannot_return_to_the_clean_room_documents() {
+        let lines = [
+            format!("- Never read {} source.\n", name(&["Quick", "en"])),
+            format!("- Never read {} source.\n", name(&["Quick", "Books"])),
+            format!("- No {} trademarks.\n", name(&["In", "tuit"])),
+            format!(
+                "- Not their file formats ({}, {}).\n",
+                name(&["Q", "DF"]),
+                name(&["Q", "BW"])
+            ),
+        ];
+        for path in CLEAN_ROOM_FILES {
+            for line in &lines {
+                let text = format!("# Doc\n## 1. Clean-room protocol\n## Sources\n{line}");
+                let f = findings(path, text.as_bytes());
+                assert!(!f.is_empty(), "{path}: {line}");
+                assert!(f.iter().all(|f| f.line == 4), "{path}: {f:?}");
+            }
+            // The D4 wording passes.
+            let d4 = "Never read source code of commercial finance products, or reverse-engineer \
+                      their proprietary file formats; no trademarks of commercial finance products.\n";
+            assert!(findings(path, d4.as_bytes()).is_empty(), "{path}");
+        }
+        // The real files pass as they are now.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for path in CLEAN_ROOM_FILES {
+            let text = std::fs::read(root.join(path)).unwrap();
+            assert_eq!(findings(path, &text), [], "{path}");
+        }
+        // File-format names elsewhere (the roadmap) are not checked; spec Sources
+        // keep the product names.
+        let fmt = format!("No {} import.\n", name(&["Q", "DF"]));
+        assert!(findings("ROADMAP.md", fmt.as_bytes()).is_empty());
+        let src = format!("## Sources\n| 1 | {} FAQ |\n", name(&["Quick", "en"]));
+        assert!(findings("docs/specs/import-qif.md", src.as_bytes()).is_empty());
     }
 
     #[test]

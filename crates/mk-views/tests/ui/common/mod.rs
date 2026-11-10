@@ -84,7 +84,14 @@ fn err(e: &mk_commands::CommandError) -> UiError {
 impl Backend for LocalBackend {
     fn invoke(&mut self, command: &str, args: Value) -> Result<Value, UiError> {
         match self.session.as_mut() {
-            Some(s) => s.invoke(command, args).map_err(|e| err(&e)),
+            Some(s) => {
+                // The backup commands run with the test's backup folder, as the app's
+                // session has its backup settings.
+                if let Ok(env) = backup_env() {
+                    s.set_backup_env(env);
+                }
+                s.invoke(command, args).map_err(|e| err(&e))
+            }
             None => Err(UiError::new("no_book", "No book is open.")),
         }
     }
@@ -304,7 +311,7 @@ impl Backend for LocalBackend {
             SecurityOp::Verify { current } => s.verify_secret(&to_secret(&current)).map(|()| None),
             SecurityOp::SaveUnencryptedCopy { path } => s
                 .save_unencrypted_copy(std::path::Path::new(&path))
-                .map(|()| None),
+                .map(|p| Some(p.display().to_string())),
             SecurityOp::RemoveEncryption { current } => {
                 s.remove_encryption(&to_secret(&current)).map(|()| None)
             }

@@ -256,8 +256,9 @@ impl Session {
         Ok(self.store.remove_recovery_key(current, &actor)?)
     }
 
-    /// Write a plain copy of the book to another path.
-    pub fn save_unencrypted_copy(&mut self, path: &Path) -> CommandResult<()> {
+    /// Write a plain copy of the book to another path, never replacing a file (a
+    /// name taken meanwhile gets the next free name); returns where the copy is.
+    pub fn save_unencrypted_copy(&mut self, path: &Path) -> CommandResult<std::path::PathBuf> {
         Ok(self.store.save_unencrypted_copy(path)?)
     }
 

@@ -42,6 +42,10 @@ struct Cli {
     /// first line of this file.
     #[arg(long, global = true)]
     new_password_file: Option<PathBuf>,
+    /// Make every backup this command makes in this folder only (not the desktop
+    /// app's backup folder and second place).
+    #[arg(long, global = true)]
+    backup_folder: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -228,9 +232,13 @@ enum Cmd {
         folder: Option<PathBuf>,
     },
     /// List a book's backups, newest first (registry command book.backups); the book
-    /// is not opened.
+    /// is not opened. `backups protect <book>` protects the earlier plain backups of
+    /// a password-protected book.
+    #[command(args_conflicts_with_subcommands = true)]
     Backups {
-        path: PathBuf,
+        #[command(subcommand)]
+        action: Option<BackupsCmd>,
+        path: Option<PathBuf>,
         /// Look in this backup folder instead of the app's setting.
         #[arg(long)]
         folder: Option<PathBuf>,
@@ -242,6 +250,23 @@ enum Cmd {
         limit: u32,
     },
 }
+
+#[derive(Subcommand)]
+enum BackupsCmd {
+    /// Protect a password-protected book's earlier backups that aren't
+    /// password-protected (registry command book.protect_backups): each is written
+    /// again encrypted with the book's password, checked, then the plain copy is
+    /// deleted.
+    Protect {
+        path: PathBuf,
+        /// Look in this backup folder instead of the app's setting.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+    },
+}
+
+/// `--backup-folder`, for every backup this run makes.
+static BACKUP_FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -369,9 +394,14 @@ fn networked() -> Registry {
     r
 }
 
-/// The backup settings: the desktop app's (`backup` in its config), or `folder`.
+/// The backup settings: the desktop app's (`backup` in its config), or `folder`;
+/// with `--backup-folder`, that folder only.
 fn backup_env(folder: Option<&Path>) -> mk_commands::backups::BackupEnv {
     let mut settings = mk_commands::backups::BackupSettings::from_app_config();
+    if let Some(only) = BACKUP_FOLDER.get() {
+        settings.folder = Some(only.display().to_string());
+        settings.second_place = None;
+    }
     if let Some(f) = folder {
         settings.folder = Some(f.display().to_string());
     }
@@ -398,7 +428,37 @@ fn invoke(
         .map_err(|e| e.to_json())
 }
 
+/// Before a password change rewrites the book: the before-update backup, as the app
+/// makes one when it opens a book (security-review-1 L7). If it fails, nothing is
+/// changed (`backup_failed`). Skipped when opening already made one.
+fn backup_first(
+    session: &mut Session,
+    path: &Path,
+    made_on_open: Option<mk_commands::backups::Made>,
+) -> Result<Value, Value> {
+    if let Some(m) = made_on_open {
+        return Ok(m.to_json());
+    }
+    let env = backup_env(None);
+    let (source, stamp) = session.backup_capture().map_err(|e| e.to_json())?;
+    let made =
+        mk_commands::backups::before_update_backup(&source, path, &env).map_err(|e| e.to_json())?;
+    session.mark_backed_up(stamp);
+    Ok(made.to_json())
+}
+
+/// Open a book for a password command, then make the backup first (L7).
+fn password_session(path: &Path, secret: Option<&Secret>) -> Result<(Session, Value), Value> {
+    let (mut session, made) =
+        Session::open_backed_up(path, "cli", secret, &backup_env(None)).map_err(|e| e.to_json())?;
+    let backup = backup_first(&mut session, path, made)?;
+    Ok((session, backup))
+}
+
 fn run(cli: Cli) -> Result<Value, Value> {
+    if let Some(f) = cli.backup_folder.clone() {
+        let _ = BACKUP_FOLDER.set(f);
+    }
     let registry = Registry::with_builtins();
     let secrets = Secrets {
         password_file: cli.password_file,
@@ -461,48 +521,59 @@ fn run(cli: Cli) -> Result<Value, Value> {
             path,
             no_recovery_key,
         } => {
-            let mut session = Session::open(&path, "cli").map_err(|e| e.to_json())?;
             let pw = s.new_password()?;
+            let (mut session, backup) = password_session(&path, None)?;
             let key = session
                 .encrypt(&pw, !no_recovery_key)
                 .map_err(|e| e.to_json())?;
-            Ok(
-                json!({ "encrypted": path.display().to_string(), "recovery_key": key,
-                "note": "Earlier unencrypted copies of this file may remain on the disk until overwritten." }),
-            )
+            let mut out = json!({ "encrypted": path.display().to_string(), "recovery_key": key,
+                "note": "Earlier unencrypted copies of this file may remain on the disk until overwritten.",
+                "backup": backup });
+            // Earlier backups are still plain (security-review-1 B2).
+            let n = mk_commands::backups::unprotected(&path, &backup_env(None)).len();
+            if n > 0 {
+                let protect = format!("moneykeep backups protect \"{}\"", path.display());
+                let message = mk_commands::backups::unprotected_text(n);
+                eprintln!("{message} To protect them with the new password, run: {protect}");
+                if let Some(o) = out.as_object_mut() {
+                    o.insert(
+                        "unprotected_backups".into(),
+                        json!({ "count": n, "message": message, "protect": protect }),
+                    );
+                }
+            }
+            Ok(out)
         }
         Cmd::Passwd { path } => {
             let current = s.current(&path)?;
-            let mut session =
-                Session::open_with(&path, "cli", Some(&current)).map_err(|e| e.to_json())?;
             let pw = s.new_password()?;
+            let (mut session, backup) = password_session(&path, Some(&current))?;
             session
                 .change_password(&current, &pw)
                 .map_err(|e| e.to_json())?;
-            Ok(json!({ "password_changed": path.display().to_string() }))
+            Ok(json!({ "password_changed": path.display().to_string(), "backup": backup }))
         }
         Cmd::RecoveryKey { path, remove } => {
             let current = s.current(&path)?;
-            let mut session =
-                Session::open_with(&path, "cli", Some(&current)).map_err(|e| e.to_json())?;
+            let (mut session, backup) = password_session(&path, Some(&current))?;
             if remove {
                 session
                     .remove_recovery_key(&current)
                     .map_err(|e| e.to_json())?;
-                Ok(json!({ "recovery_key": null }))
+                Ok(json!({ "recovery_key": null, "backup": backup }))
             } else {
                 let key = session
                     .new_recovery_key(&current)
                     .map_err(|e| e.to_json())?;
-                Ok(json!({ "recovery_key": key }))
+                Ok(json!({ "recovery_key": key, "backup": backup }))
             }
         }
         Cmd::Decrypt { path, out } => {
             let mut session = s.session(&path, "cli")?;
-            session
+            let at = session
                 .save_unencrypted_copy(&out)
                 .map_err(|e| e.to_json())?;
-            Ok(json!({ "unencrypted_copy": out.display().to_string() }))
+            Ok(json!({ "unencrypted_copy": at.display().to_string() }))
         }
         Cmd::RemoveEncryption { path, yes } => {
             if !yes {
@@ -525,12 +596,11 @@ fn run(cli: Cli) -> Result<Value, Value> {
                 }
             }
             let current = s.current(&path)?;
-            let mut session =
-                Session::open_with(&path, "cli", Some(&current)).map_err(|e| e.to_json())?;
+            let (mut session, backup) = password_session(&path, Some(&current))?;
             session
                 .remove_encryption(&current)
                 .map_err(|e| e.to_json())?;
-            Ok(json!({ "decrypted": path.display().to_string() }))
+            Ok(json!({ "decrypted": path.display().to_string(), "backup": backup }))
         }
         Cmd::Commands { path } => {
             let specs = match path {
@@ -670,7 +740,22 @@ fn run(cli: Cli) -> Result<Value, Value> {
                 )
                 .map_err(|e| e.to_json())
         }
-        Cmd::Backups { path, folder } => {
+        Cmd::Backups {
+            action: Some(BackupsCmd::Protect { path, folder }),
+            ..
+        } => {
+            let mut session = s.session(&path, "cli")?;
+            session.set_backup_env(backup_env(folder.as_deref()));
+            session
+                .invoke("book.protect_backups", json!({}))
+                .map_err(|e| e.to_json())
+        }
+        Cmd::Backups {
+            action: None,
+            path,
+            folder,
+        } => {
+            let path = path.ok_or_else(|| error("invalid_args", "give a book file"))?;
             let env = backup_env(folder.as_deref());
             Ok(Value::Array(
                 mk_commands::backups::list(&path, &env)

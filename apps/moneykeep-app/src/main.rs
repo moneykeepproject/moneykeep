@@ -382,6 +382,11 @@ impl DesktopApp {
                         .watch_reported(&format!("Couldn't open the folder {path}: {e}"));
                 }
             }
+            AppEvent::OpenThirdPartyLicences => {
+                if let Err(e) = open_third_party_licences() {
+                    self.views.app_mut().watch_reported(&e);
+                }
+            }
             AppEvent::ChooseBackupFile => {
                 let mut dialog =
                     rfd::FileDialog::new().add_filter(BOOK_FILTER, &[brand::BOOK_EXTENSION]);
@@ -884,6 +889,30 @@ fn open_folder(dir: &std::path::Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// `THIRD-PARTY-LICENSES.txt` beside this program (security-review-1 B4), opened
+/// with the system's viewer for text files.
+fn open_third_party_licences() -> Result<(), String> {
+    let file = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("THIRD-PARTY-LICENSES.txt")))
+        .filter(|f| f.is_file())
+        .ok_or_else(|| {
+            "The third-party licences file isn't installed beside MoneyKeep (it comes with the installer and cargo xtask release).".to_owned()
+        })?;
+    let program = if cfg!(target_os = "windows") {
+        "notepad"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(&file)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {}: {e}", file.display()))
 }
 
 fn open_link(url: &str) -> Result<(), String> {

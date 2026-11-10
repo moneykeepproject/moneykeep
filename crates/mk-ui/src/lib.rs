@@ -102,6 +102,8 @@ pub enum SecurityOp {
     Verify {
         current: UiSecret,
     },
+    /// Write an unencrypted copy to `path` (never replacing a file); the answer is
+    /// where the copy went (the next free name if `path` was taken meanwhile).
     SaveUnencryptedCopy {
         path: String,
     },
@@ -196,7 +198,8 @@ pub trait Backend {
     fn protection(&self) -> (bool, bool) {
         (false, false)
     }
-    /// Run a key operation on the open book.
+    /// Run a key operation on the open book. The answer is the new recovery key,
+    /// or for [`SecurityOp::SaveUnencryptedCopy`] the copy's path.
     fn security(&mut self, _op: SecurityOp) -> Result<Option<String>, UiError> {
         Err(unsupported())
     }

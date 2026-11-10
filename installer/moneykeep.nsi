@@ -475,6 +475,9 @@ Section "MoneyKeep (required)" SecMain
   File "${SOURCE_DIR}\LICENSE-MIT"
   File "${SOURCE_DIR}\NOTICE"
   File "${SOURCE_DIR}\ATTRIBUTION.md"
+  ; Every crate compiled into the programs with its licence (security-review-1 B4);
+  ; About MoneyKeep → Third-party licences opens it.
+  File "${SOURCE_DIR}\THIRD-PARTY-LICENSES.txt"
   File "${SOURCE_DIR}\version.json"
   File "${SOURCE_DIR}\${ICON_FILE}"
 
@@ -619,6 +622,7 @@ Section "Uninstall"
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\ATTRIBUTION.md"
+  Delete "$INSTDIR\THIRD-PARTY-LICENSES.txt"
   Delete "$INSTDIR\version.json"
   Delete "$INSTDIR\${ICON_FILE}"
   !insertmacro REMOVE_CAPTURE_COPY "$INSTDIR\capture"

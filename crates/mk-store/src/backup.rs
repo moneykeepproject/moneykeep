@@ -201,6 +201,31 @@ impl BackupSource {
     }
 }
 
+impl BackupSource {
+    /// A plain backup file of this (now password-protected) book, to be written
+    /// encrypted with this book's header and data key, so it opens with the book's
+    /// password (security-review-1 B2, Protect them now). The plain file is checked
+    /// first (its kind, integrity and version) and not changed. Errors:
+    /// `NotEncrypted` when this book is not protected, `InvalidPassword` when the
+    /// file is already encrypted.
+    pub fn protecting(&self, plain: &Path) -> StoreResult<BackupSource> {
+        let Inner::Encrypted { header, key, .. } = &self.0 else {
+            return Err(StoreError::NotEncrypted);
+        };
+        if book_kind(plain)? != BookKind::Plain {
+            return Err(StoreError::InvalidPassword(format!(
+                "{} is already password-protected",
+                plain.display()
+            )));
+        }
+        check_backup(plain, Unlock::None)?;
+        let conn = Connection::open_with_flags(plain, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| StoreError::from(e).file_level("open", plain))?;
+        let image = Zeroizing::new(conn.serialize(MAIN_DB)?.to_vec());
+        Ok(encrypted_source(header, key, &image))
+    }
+}
+
 /// Check a backup file before it is restored: its kind, its key (for an encrypted
 /// one), its integrity and its version (a backup made by a newer MoneyKeep is
 /// refused with [`StoreError::TooNew`]).

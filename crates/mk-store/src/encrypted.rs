@@ -448,8 +448,11 @@ impl Store {
         self.rekey(header, actor, "book.recovery_key_changed")
     }
 
-    /// Write a plain SQLite copy to another path.
-    pub fn save_unencrypted_copy(&mut self, target: &Path) -> StoreResult<()> {
+    /// Write a plain SQLite copy to another path, which must not exist. The name is
+    /// reserved first and the copy moved into it without replacing anything
+    /// (security-review-1 B1): if the name was taken meanwhile, the copy goes to the
+    /// next free name (`… (2).moneykeep`). Returns where the copy is.
+    pub fn save_unencrypted_copy(&mut self, target: &Path) -> StoreResult<PathBuf> {
         let own = self.path.clone();
         let same = own.as_ref().is_some_and(|p| {
             p == target
@@ -461,9 +464,35 @@ impl Store {
                 "choose a different file; the copy cannot replace the book itself".into(),
             ));
         }
-        if target.exists() {
-            return Err(StoreError::AlreadyExists(target.display().to_string()));
+        let tag = crypt::random::<6>()?
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let reserved = crate::newfile::reserve(target).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                StoreError::AlreadyExists(target.display().to_string())
+            } else {
+                io_err("create", target, &e)
+            }
+        })?;
+        let tmp = sibling(target, &format!(".tmp-{tag}"));
+        let placed = match self.write_unencrypted_image(&tmp) {
+            Ok(()) => reserved
+                .fill_from(&tmp)
+                .map_err(|e| io_err("create", target, &e)),
+            Err(e) => {
+                reserved.release();
+                Err(e)
+            }
+        };
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
+        placed
+    }
+
+    /// The unencrypted copy's bytes, written to a new file `tmp`.
+    fn write_unencrypted_image(&mut self, tmp: &Path) -> StoreResult<()> {
         // The copy is not protected: credentials stay behind (connectivity.md).
         let image = image_of(&self.conn)?;
         let mut copy = memory_connection()?;
@@ -473,8 +502,14 @@ impl Store {
         copy.pragma_update(None, "secure_delete", "ON")?;
         copy.execute("DELETE FROM secret", [])?;
         let image = image_of(&copy)?;
-        std::fs::write(target, &*image).map_err(|e| io_err("create", target, &e))?;
-        Ok(())
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp)
+            .map_err(|e| io_err("create", tmp, &e))?;
+        f.write_all(&image)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| io_err("create", tmp, &e))
     }
 
     /// Convert the open plain book into an encrypted one in place. Returns the

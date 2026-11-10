@@ -18,6 +18,7 @@
 #![allow(clippy::print_stdout)]
 
 mod layering;
+mod licences;
 mod names;
 mod release;
 mod wasm_opt;

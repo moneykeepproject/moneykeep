@@ -129,6 +129,7 @@ impl CommandError {
             Self::Store(StoreError::WrongPassword) => "wrong_password",
             Self::Store(StoreError::BookDamaged(_)) => "book_damaged",
             Self::Store(StoreError::BookInUse) => "book_in_use",
+            Self::Store(StoreError::UnusualKdf) => "unusual_kdf",
             Self::Store(StoreError::NotABook) => "not_a_book",
             Self::Store(StoreError::InvalidPassword(_) | StoreError::NotEncrypted) => {
                 "invalid_args"
@@ -175,6 +176,8 @@ pub type CommandResult<T> = Result<T, CommandError>;
 /// are for local front ends only (listing them is a read).
 pub const NOT_OVER_MCP: &[&str] = &[
     "book.backup",
+    "book.delete_unprotected_backups",
+    "book.protect_backups",
     "book.restore_copy",
     "capture.check_access",
     "capture.forget_cloudflare_token",

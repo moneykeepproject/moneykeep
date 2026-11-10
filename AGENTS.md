@@ -13,13 +13,13 @@ version, which you must follow:
   products and prior art through use and public docs; writes only `docs/specs/`) or an
   **implementer** (writes code from `docs/specs/` and public standards only). Never both
   for the same feature area.
-- **Implementers never read** source code of Quicken, QuickBooks, any proprietary
-  product, or any project listed under "Prior art" in `docs/clean-room.md`, whatever
-  its licence (GPL, AGPL, LGPL, BSL, source-available, MIT or BSD).
-- **Never** decompile, disassemble or reverse-engineer target binaries or proprietary
-  file formats (QDF, QBW).
-- **Never** copy Intuit trademarks, icons, artwork, report layouts, help text or UI
-  wording.
+- **Implementers never read** source code of commercial finance products, any
+  proprietary product, or any project listed under "Prior art" in `docs/clean-room.md`,
+  whatever its licence (GPL, AGPL, LGPL, BSL, source-available, MIT or BSD).
+- **Never** decompile, disassemble or reverse-engineer target binaries or their
+  proprietary file formats.
+- **Never** copy trademarks of commercial finance products, or their icons, artwork,
+  report layouts, help text or UI wording.
 - **Never** scrape or automate bank websites (browser automation is out of scope:
   institutions' terms of use prohibit it).
 - If you are an AI agent and you are given, or come across, forbidden material: stop,

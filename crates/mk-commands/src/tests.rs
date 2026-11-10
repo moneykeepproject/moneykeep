@@ -44,6 +44,7 @@ mod reports_spec;
 mod rules_spec;
 mod sales_spec;
 mod schedules_spec;
+mod security_review_spec;
 mod statements_spec;
 mod subscriptions_spec;
 mod txns_spec;

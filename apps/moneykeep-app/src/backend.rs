@@ -137,7 +137,7 @@ fn security(
         SecurityOp::Verify { current } => session.verify_secret(&secret(&current)).map(|()| None),
         SecurityOp::SaveUnencryptedCopy { path } => session
             .save_unencrypted_copy(std::path::Path::new(&path))
-            .map(|()| None),
+            .map(|p| Some(p.display().to_string())),
         SecurityOp::RemoveEncryption { current } => {
             session.remove_encryption(&secret(&current)).map(|()| None)
         }

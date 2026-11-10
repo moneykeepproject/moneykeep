@@ -1,5 +1,6 @@
 //! The About MoneyKeep dialog (ui-slint.md): name, tag line, version and build,
-//! MoneyKeep's licence, the project's page (release-prep.md §5), the third-party licences, and Slint's AboutSlint widget
+//! MoneyKeep's licence, the project's page (release-prep.md §5), the third-party
+//! components with a link to `THIRD-PARTY-LICENSES.txt` (security-review-1 B4), and Slint's AboutSlint widget
 //! (Slint Royalty-free License 2.0, section 2(a)). Reachable from the top bar's
 //! "i" button and the start screen's "About" link.
 
@@ -17,6 +18,7 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
     }
     let mut close = ui.dialog_closed("about");
     let mut open_page = false;
+    let mut open_licences = false;
     ui.dialog("about", "About MoneyKeep", 460, |ui| {
         ui.group(|ui| {
             ui.next().bold();
@@ -29,9 +31,14 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
                 open_page = true;
             }
         });
-        ui.card("Third-party licences", |ui| {
+        ui.card("Third-party components", |ui| {
             for (name, licence) in THIRD_PARTY {
                 ui.label(format!("{name}: {licence}"));
+            }
+            // Every crate with its licence text, installed beside the programs
+            // (security-review-1 B4).
+            if ui.link("Third-party licences").clicked() {
+                open_licences = true;
             }
         });
         ui.group(|ui| ui.about_slint());
@@ -41,6 +48,9 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+    if open_licences {
+        app.emit(AppEvent::OpenThirdPartyLicences);
+    }
     if open_page {
         app.emit(AppEvent::OpenLink {
             url: mk_core::brand::PROJECT_PAGE.to_owned(),

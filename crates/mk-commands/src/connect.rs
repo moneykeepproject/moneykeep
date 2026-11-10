@@ -1315,6 +1315,9 @@ pub struct NetJob {
     ofx: Vec<crate::ofx_conn::OfxJob>,
     /// SnapTrade reads.
     snap: Vec<crate::snap_conn::SnapJob>,
+    /// The SnapTrade connect check (key, Unix seconds): signed when sent, its answer
+    /// is the job's first response.
+    snap_check: Option<(crate::snap_conn::Key, i64)>,
     fetcher: std::sync::Arc<dyn Fetcher>,
     /// A phone capture action on this computer, run after the requests.
     host: Option<(
@@ -1363,6 +1366,7 @@ impl NetJob {
             processors: Vec::new(),
             ofx: Vec::new(),
             snap: Vec::new(),
+            snap_check: None,
             fetcher,
             host: None,
         }
@@ -1380,9 +1384,22 @@ impl NetJob {
             processors: Vec::new(),
             ofx: Vec::new(),
             snap: Vec::new(),
+            snap_check: None,
             fetcher,
             host: None,
         }
+    }
+
+    /// The SnapTrade connect check (security-review-1 B3: signed when sent).
+    fn snap_check(
+        op: NetOp,
+        key: crate::snap_conn::Key,
+        now: i64,
+        fetcher: std::sync::Arc<dyn Fetcher>,
+    ) -> Self {
+        let mut job = Self::many(op, Vec::new(), fetcher);
+        job.snap_check = Some((key, now));
+        job
     }
 
     /// Requests followed by an action on this computer (phone capture setup).
@@ -1423,6 +1440,15 @@ impl NetJob {
         }
         let fetcher = self.fetcher.clone();
         let mut send = |r: HttpRequest| fetch_one(&fetcher, &r, cancel);
+        if let Some((key, now)) = &self.snap_check {
+            match crate::snap_conn::check(key, *now, &mut send, fetcher.as_ref()) {
+                Some(r) => out.responses.push(r),
+                None => {
+                    out.cancelled = true;
+                    return out;
+                }
+            }
+        }
         for job in &self.processors {
             let r = crate::processors::run(job, &mut send);
             if matches!(r, Err(crate::processors::ProcError::Cancelled)) {
@@ -1654,15 +1680,15 @@ impl Registry {
                     )?;
                     let c = self.connector.as_ref().ok_or_else(no_network)?;
                     let home = self.read_phase(store, actor, |ctx| secret_home(ctx, c))?;
-                    let req = crate::snap_conn::accounts_request(&key, c.now());
-                    return Ok(NetStep::Fetch(NetJob::single(
+                    return Ok(NetStep::Fetch(NetJob::snap_check(
                         NetOp::SnapVerify {
                             conn: mk_core::Id::<()>::new().to_string(),
                             home: home.into(),
                             label: a.label,
-                            key,
+                            key: key.clone(),
                         },
-                        req,
+                        key,
+                        c.now(),
                         c.fetcher.clone(),
                     )));
                 }
@@ -2261,6 +2287,7 @@ fn plan_sync(
         processors,
         ofx,
         snap,
+        snap_check: None,
         fetcher: c.fetcher.clone(),
         host: None,
     })

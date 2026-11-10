@@ -158,6 +158,10 @@ pub enum AppEvent {
     ChooseBackupFolder { second: bool },
     /// Open a folder in the system's file manager (Settings → Backups, Open folder).
     OpenFolder { path: String },
+    /// Open `THIRD-PARTY-LICENSES.txt`, installed beside the programs, in the
+    /// system's text viewer (About MoneyKeep → Third-party licences,
+    /// security-review-1 B4).
+    OpenThirdPartyLicences,
     /// Show an "open file" dialog for a backup file; the app calls
     /// [`crate::ctl::App::restore_from_file`].
     ChooseBackupFile,

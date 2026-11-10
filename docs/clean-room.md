@@ -6,7 +6,7 @@ technical merit.
 
 ## Roles
 
-**Spec writers** may study the target products (Quicken, QuickBooks) and prior-art
+**Spec writers** may study the target products (commercial finance products) and prior-art
 projects by using them, reading their public documentation, and reading published
 format specifications. They write behaviour-only specs in `docs/specs/`: inputs,
 outputs, rules, edge cases. Specs never contain code, pseudo-code transcribed from
@@ -34,13 +34,14 @@ and does not implement it.
 
 ## Forbidden inputs
 
-- Source code of Quicken, QuickBooks or any proprietary product, including leaked code.
+- Source code of commercial finance products or any proprietary product, including leaked code.
 - Source code of any prior-art project below, whatever its licence. Prior art is studied
   only through documentation, published formats and behaviour. No code is copied,
   translated or ported.
-- Decompilation, disassembly or reverse engineering of target binaries or proprietary
-  file formats (QDF, QBW). Migration goes only through the vendors' export formats.
-- Intuit trademarks, icons, artwork, report layouts, help text or UI wording.
+- Decompilation, disassembly or reverse engineering of target binaries or their
+  proprietary file formats. Migration goes only through the vendors' export formats.
+- Trademarks of commercial finance products, or their icons, artwork, report layouts,
+  help text or UI wording.
 - Browser automation or scraping of bank websites.
 - Any file a contributor cannot trace to a permitted source.
 
@@ -115,7 +116,7 @@ only to `docs/specs/`.
 |---|---|---|
 | Phase 0 scaffold | n/a (no target behaviour) | Claude session, 2026-10-18 |
 | Phase 1 ledger core (`ledger-accounts`, `ledger-transactions`, `ledger-balances`, `ledger-audit-undo`, `mcp-server`) | Claude session 2026-10-18 (spec-writer; sources: open accounting textbook, ISO 4217, MCP spec; no target observation, no prior-art source) | Claude implementer subagent session, 2026-10-18 (inputs: docs/specs only + public standards) |
-| Phase 2a import (`import-pipeline`, `import-qif`, `import-csv`, `import-rules`, `reconciliation`, `import-ofx`) | Claude session 2026-10-18 (spec-writer; sources: QIF public descriptions (Wikipedia, Intuit 1997 FAQ), RFC 4180, OFX 2.2 specification (FDX), open accounting textbook; no product observed, no implementation source read) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
+| Phase 2a import (`import-pipeline`, `import-qif`, `import-csv`, `import-rules`, `reconciliation`, `import-ofx`) | Claude session 2026-10-18 (spec-writer; sources: QIF public descriptions (Wikipedia, the vendor's 1997 FAQ; cited by title in `import-qif.md`), RFC 4180, OFX 2.2 specification (FDX), open accounting textbook; no product observed, no implementation source read) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 | Phase 2c desktop app (`ledger-register`, `app-desktop`) | Claude session 2026-10-18 (spec-writer; sources: egui/eframe/egui_kittest documentation, open accounting textbook, MoneyKeep's own design; no target product screens, screenshots or terminology consulted) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Phase 2b scheduling, budgets, reports (`scheduled-transactions`, `budgets`, `reports`, `app-desktop` rev. 4) | Claude session 2026-10-19 (spec-writer; sources: ISO 8601 calendar, OpenStax accounting and managerial accounting textbooks, RFC 4180, MoneyKeep's own design; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
 | Phase 2d encryption at rest (`book-encryption`, `app-desktop` rev. 6) | Claude session 2026-10-19 (spec-writer; sources: RFC 8439, XChaCha CFRG draft, RFC 9106, OWASP Password Storage Cheat Sheet, SQLite serialize docs, libsqlite3-sys docs; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public library docs) |
@@ -126,7 +127,7 @@ only to `docs/specs/`.
 | Phase 3c performance, wash sales, corporate actions (`investments-advanced`, `app-desktop` rev. 13) | Claude session 2026-10-20 (spec-writer; sources: IRS Publication 550, Form 8949 instructions, Form 8937, CFA GIPS TWR / Modified Dietz, OpenStax Principles of Finance, rust_decimal docs; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 | Phase 4a business sales (`business-sales`, `app-desktop` rev. 14) | Claude session 2026-10-20 (spec-writer; sources: OpenStax Principles of Accounting (receivables, aging, sales tax), ISO 32000-1 standard fonts; owner plan request; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 | Phase 4b business purchases (`business-purchases`, `app-desktop` rev. 15) | Claude session 2026-10-21 (spec-writer; sources: OpenStax Principles of Accounting, IRS Instructions for Forms 1099-MISC and 1099-NEC, NATP article on the 2026 $2,000 threshold; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
-| Phase 4c dimensions, nonprofit reports, statements, templates, IIF (`business-dimensions`, `app-desktop` rev. 16) | Claude session 2026-10-21 (spec-writer; sources: OpenStax, FASB ASU 2016-14 summaries (Deloitte, CPA Journal), Intuit public IIF overview article, ISO 32000-1 image XObjects; no target product observed; no import kit or product files consulted) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
+| Phase 4c dimensions, nonprofit reports, statements, templates, IIF (`business-dimensions`, `app-desktop` rev. 16) | Claude session 2026-10-21 (spec-writer; sources: OpenStax, FASB ASU 2016-14 summaries (Deloitte, CPA Journal), the vendor's public IIF overview article (cited by title in `business-dimensions.md`), ISO 32000-1 image XObjects; no target product observed; no import kit or product files consulted) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 | Phase 5a connectivity and SimpleFIN (`connectivity`, `app-desktop` rev. 17) | Claude session 2026-10-21 (spec-writer; sources: SimpleFIN protocol v2 and v1, RFC 9110/7617/8446, keyring crate docs; no target product observed) | Claude implementer subagent session (inputs: docs/specs only + public standards) |
 | Phase 5b payment processors (`connectivity-processors`, `app-desktop` rev. 18) | Claude session 2026-10-21 (spec-writer; sources: Stripe, Square and PayPal public API references (endpoint details left to the implementer from those references), OpenStax; no target product observed) | Claude implementer subagent session (inputs: docs/specs + vendor API documentation) |
 | Phase 5c OFX Direct Connect and SnapTrade (`connectivity-brokerage`, `app-desktop` rev. 19) | Claude session 2026-10-21 (spec-writer; sources: OFX 2.2 specification, SnapTrade public documentation read 2026-10-21; no target product or prior-art library observed — third-party Schwab and IBKR client libraries found in searches were deliberately not opened) | Claude implementer subagent session (inputs: docs/specs + OFX 2.2 + SnapTrade documentation) |
@@ -159,5 +160,5 @@ re-implement from the spec with a different implementer.
 ## Limits
 
 This protocol reduces legal risk but is not legal advice. Have a lawyer review it,
-along with the Intuit end-user licence terms for any product used to observe
-behaviour, before the first public release.
+along with the end-user licence terms of any commercial finance product used to
+observe behaviour, before the first public release.

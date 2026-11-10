@@ -116,9 +116,40 @@ pub(crate) fn request(k: &Key, path: &str, extra: &str, now: i64) -> HttpRequest
     }
 }
 
-/// The accounts request (connect check and every sync).
+/// The path of the accounts request (connect check and every sync).
+const ACCOUNTS_PATH: &str = "/accounts/all";
+
+/// The accounts request, signed at `now` (tests).
+#[cfg(test)]
 pub(crate) fn accounts_request(k: &Key, now: i64) -> HttpRequest {
-    request(k, "/accounts/all", "", now)
+    request(k, ACCOUNTS_PATH, "", now)
+}
+
+/// The connect check: the accounts request, signed when sent, a `401` tried once
+/// more signed fresh (security-review-1 B3). `None` when cancelled.
+pub(crate) fn check(
+    key: &Key,
+    now: i64,
+    send: &mut Send<'_>,
+    clock: &dyn crate::connect::Fetcher,
+) -> Option<Result<HttpResponse, FetchError>> {
+    let mut c = Caller::new(send, clock, key, now);
+    match c.call(&Unsigned::new(ACCOUNTS_PATH, ""), None) {
+        Ok(body) => Some(Ok(HttpResponse {
+            status: 200,
+            body,
+            retry_after: None,
+            deprecation: None,
+        })),
+        Err(CallErr::Cancelled) => None,
+        Err(CallErr::Fetch(e)) => Some(Err(e)),
+        Err(CallErr::Status(status, body)) => Some(Ok(HttpResponse {
+            status,
+            body,
+            retry_after: None,
+            deprecation: None,
+        })),
+    }
 }
 
 /// "SnapTrade no longer offers this request (positions). MoneyKeep needs an
@@ -268,14 +299,63 @@ enum CallErr {
     Cancelled,
 }
 
-/// Sends requests: spaced per account, `429` + `Retry-After` honoured (waiting with
-/// no transaction open), `Deprecation` headers noted.
+/// A request not signed yet: its path and the query parameters before `clientId`
+/// and `timestamp` (security-review-1 B3: the timestamp and signature are made each
+/// time it is sent).
+#[derive(Debug, Clone)]
+struct Unsigned {
+    path: String,
+    extra: String,
+}
+
+impl Unsigned {
+    fn new(path: impl Into<String>, extra: impl Into<String>) -> Self {
+        Unsigned {
+            path: path.into(),
+            extra: extra.into(),
+        }
+    }
+}
+
+/// Sends requests: each signed when sent (retries and later pages too), spaced per
+/// account, `429` + `Retry-After` honoured (waiting with no transaction open), a
+/// `401` tried once more signed fresh, `Deprecation` headers noted.
 struct Caller<'a, 'b> {
     send: &'a mut Send<'b>,
     clock: &'a dyn crate::connect::Fetcher,
+    key: &'a Key,
+    /// Unix seconds when the job started, and the clock then (milliseconds).
+    start: (i64, u64),
     /// The last call per remote account (clock milliseconds).
     last: BTreeMap<String, u64>,
     deprecations: Vec<String>,
+}
+
+impl<'a, 'b> Caller<'a, 'b> {
+    fn new(
+        send: &'a mut Send<'b>,
+        clock: &'a dyn crate::connect::Fetcher,
+        key: &'a Key,
+        now: i64,
+    ) -> Self {
+        let start = (now, clock.clock_ms());
+        Caller {
+            send,
+            clock,
+            key,
+            start,
+            last: BTreeMap::new(),
+            deprecations: Vec::new(),
+        }
+    }
+
+    /// Unix seconds now: the job's start time plus the time passed on the clock.
+    fn now(&self) -> i64 {
+        let passed = self.clock.clock_ms().saturating_sub(self.start.1) / 1000;
+        self.start
+            .0
+            .saturating_add(i64::try_from(passed).unwrap_or(i64::MAX))
+    }
 }
 
 fn path_of(url: &str) -> &str {
@@ -294,9 +374,13 @@ impl Caller<'_, '_> {
         }
     }
 
-    fn call(&mut self, req: &HttpRequest, account: Option<&str>) -> Result<Vec<u8>, CallErr> {
-        for attempt in 0..=MAX_RETRIES {
+    fn call(&mut self, u: &Unsigned, account: Option<&str>) -> Result<Vec<u8>, CallErr> {
+        let mut refused_once = false;
+        let mut attempt = 0;
+        loop {
             self.space(account);
+            // Signed now, so a retry or a later page never carries an old timestamp.
+            let req = request(self.key, &u.path, &u.extra, self.now());
             let r = match (self.send)(req.clone()) {
                 None => return Err(CallErr::Cancelled),
                 Some(Err(e)) => return Err(CallErr::Fetch(e)),
@@ -315,19 +399,25 @@ impl Caller<'_, '_> {
                 return Ok(r.body);
             }
             if r.status == 429 && attempt < MAX_RETRIES {
+                attempt += 1;
                 let wait = r.retry_after.unwrap_or(2).min(MAX_WAIT);
                 self.clock.wait(wait.saturating_mul(1000));
                 continue;
             }
+            // A 401 counts as a rejected key only when the same request, signed
+            // fresh, is refused a second time (security-review-1 B3).
+            if r.status == 401 && !refused_once {
+                refused_once = true;
+                continue;
+            }
             return Err(CallErr::Status(r.status, r.body));
         }
-        Err(CallErr::Status(429, Vec::new()))
     }
 
     /// One part's call: the answer, or the failure to note (`Err(None)`: cancelled).
     fn part(
         &mut self,
-        req: &HttpRequest,
+        req: &Unsigned,
         account: &str,
         part: Part,
     ) -> Result<Vec<u8>, Option<Failure>> {
@@ -366,13 +456,8 @@ pub(crate) fn run(
     send: &mut Send<'_>,
     clock: &dyn crate::connect::Fetcher,
 ) -> SnapResult {
-    let mut c = Caller {
-        send,
-        clock,
-        last: BTreeMap::new(),
-        deprecations: Vec::new(),
-    };
-    let accounts = match c.call(&accounts_request(&job.key, job.now), None) {
+    let mut c = Caller::new(send, clock, &job.key, job.now);
+    let accounts = match c.call(&Unsigned::new(ACCOUNTS_PATH, ""), None) {
         Ok(b) => match st::accounts(&b) {
             Ok(a) => a,
             Err(e) => return SnapResult::Parse(e.to_string()),
@@ -404,12 +489,7 @@ pub(crate) fn run(
                 job.end,
                 st::PAGE
             );
-            let req = request(
-                &job.key,
-                &format!("/accounts/{id}/activities"),
-                &extra,
-                job.now,
-            );
+            let req = Unsigned::new(format!("/accounts/{id}/activities"), extra);
             let body = match c.part(&req, remote, Part::Activities) {
                 Ok(b) => b,
                 Err(None) => return SnapResult::Cancelled,
@@ -448,12 +528,7 @@ pub(crate) fn run(
         .zip(cash_eq.iter_mut())
     {
         let id = crate::connect::query_escape(remote);
-        let req = request(
-            &job.key,
-            &format!("/accounts/{id}/positions/all"),
-            "",
-            job.now,
-        );
+        let req = Unsigned::new(format!("/accounts/{id}/positions/all"), "");
         match c.part(&req, remote, Part::Positions) {
             Ok(b) => match st::positions(&b, &job.base) {
                 Ok(p) => {
@@ -472,7 +547,7 @@ pub(crate) fn run(
     // balances give no cash in the book's currency.
     for (((_, remote, _), d), ce) in job.accounts.iter().zip(data.iter_mut()).zip(cash_eq) {
         let id = crate::connect::query_escape(remote);
-        let req = request(&job.key, &format!("/accounts/{id}/balances"), "", job.now);
+        let req = Unsigned::new(format!("/accounts/{id}/balances"), "");
         match c.part(&req, remote, Part::Balances) {
             Ok(b) => match st::cash(&b, &job.base) {
                 Ok(cash) => d.cash = cash.or(ce),
@@ -958,6 +1033,9 @@ pub struct FakeSnapState {
     /// Answer this many requests with 429 and `Retry-After` first.
     pub throttle: usize,
     pub retry_after: u64,
+    /// Answer this many requests with 401 first (a refusal that a fresh signature
+    /// gets past).
+    pub refuse: usize,
     /// Answer every request with this status (and body).
     pub status: Option<(u16, String)>,
     /// Answer one kind of request (`accounts`, `activities`, `positions`, `balances`)
@@ -1074,6 +1152,13 @@ impl crate::connect::Fetcher for FakeSnaptrade {
             return answer(
                 401,
                 json!({"detail": "Unable to verify signature sent", "status_code": 401, "code": "1076"}),
+            );
+        }
+        if s.refuse > 0 {
+            s.refuse -= 1;
+            return answer(
+                401,
+                json!({"detail": "Unable to verify signature sent", "status_code": 401}),
             );
         }
         if let Some((code, body)) = s.status.clone() {

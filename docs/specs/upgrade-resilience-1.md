@@ -150,6 +150,23 @@ message instead of silently making new keys.
   covered by the Windows CI job (U3); if `ChangeServiceConfig` refuses, the helper
   deletes and recreates the service with the same settings.
 
+### U1.9 A stale collection error doesn't outlive the problem (owner testing, 2026-11-10)
+
+After Install the server again succeeded, the Status card kept showing "Collecting from
+the server failed: … actively refused it (os error 10061)" until MoneyKeep was
+restarted: the stored `last_collect_error` is cleared only by a successful collection,
+and Check now doesn't collect.
+
+- **Check now** runs a collection (when collecting is on for this book) before it
+  evaluates the status, so a fixed problem clears at once.
+- A successful Install the server again, Start the server, Update server or move
+  starts a collection right away.
+- The collection error line shows when it happened ("Collecting from the server failed
+  at 18:12: …"), and an error older than the latest passing health check is shown as a
+  grey note under the status, not as the status itself.
+- Test UR-11: with a stored collection error and a healthy server, Check now collects
+  and the card turns green; after a fake successful reinstall a collection is started.
+
 ## Batch U2 — phone app
 
 - **M8, one build at a time:** each build's cache is filled at install and never written

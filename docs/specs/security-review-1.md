@@ -112,6 +112,44 @@
 - **L6:** `server.log` rotates at 5 MB, keeping 3 old files. Logged method text is
   limited to 16 printable characters.
 
+### A6. When the capture service is missing (found in owner testing, 2026-11-10)
+
+After Batch A was installed, the `MoneyKeepCapture` service did not exist (it was
+already gone before Setup ran, so `services move-data` did nothing). The data was still
+in the user's old folder, `%LOCALAPPDATA%\MoneyKeep\data\capture-server`, with its
+Wi-Fi certificate, pairings and an inbox that may hold expenses not yet collected. The
+Status card showed "the server isn't running" with only Check now, and the firewall Fix
+was refused ("a firewall rule for other ports"), because the helper looks for the Wi-Fi
+ports only in `server.toml` in the new folder.
+
+- **Detecting it:** the Status check tells "not installed" apart from "stopped". When
+  the service is not installed and a capture-server data folder with `server.toml`
+  exists (the new folder, or the user's old folder), the card shows "Phone capture
+  isn't working: the capture server isn't installed" and a primary button **Install the
+  server again**. When the service is installed but stopped, the card offers **Start
+  the server** (one permission prompt) in addition to Check now.
+- **Install the server again:** one helper plan, one permission prompt. It prepares and
+  protects the new folder as A1 does. When the new folder has no `server.toml` and the
+  user's old folder has one, the old folder's known files are copied in (A1 rules: no
+  links, refused junctions, inbox key sealed), and the old folder is marked as moved,
+  so the 30-day **Remove the old copy** offer applies. The service is then installed
+  with the virtual account and the new folder, started and health-checked. The Wi-Fi
+  firewall rule is recreated in the same plan. On failure nothing in the old folder
+  changes and the service is removed again; the card shows the error.
+- **Where the old folder may be:** A3 allows a plan to name a source folder only when it
+  is the helper's own `%LOCALAPPDATA%\MoneyKeep\data\capture-server` (the helper runs
+  elevated as the same user) or the folder from before the rename; any other folder is
+  refused whole.
+- **Ports for the firewall rule (A3):** the helper takes the expected ports from, in
+  order, the plan's Wi-Fi step, `server.toml` in the new folder, then `server.toml` in
+  the allowed source folder. A Fix plan is never refused only because the data has not
+  moved yet.
+- **Order of problems:** while the service is not installed, the firewall banner is not
+  shown; reinstalling recreates the rule. A Fix button is never offered for a problem
+  the helper would refuse.
+- **Setup (installer):** unchanged when the service is missing; it doesn't install a
+  service the user had removed. The desktop app makes the offer above.
+
 ## Batch B — book data, connections, packaging, housekeeping
 
 ### B1. Restore never replaces a file (M4)
@@ -231,6 +269,19 @@ MoneyKeep.
   - L2: a forged `CF-Connecting-IP` without an Access token is ignored.
   - L3: a desktop route through the tunnel without an Access token gets 403.
   - L6: `server.log` rotates at 5 MB.
+- **SR-A6:**
+  - With no service and `server.toml` only in the old user folder, the card shows "the
+    capture server isn't installed" with Install the server again, and no firewall
+    banner.
+  - Install the server again copies the old folder's files into the new one, seals the
+    inbox key, marks the old folder moved, installs the service with the virtual account
+    and the new folder, recreates the firewall rule with the old folder's ports, and
+    the Wi-Fi pairing and inbox items are still there afterwards.
+  - A plan naming any other source folder is refused whole.
+  - A firewall Fix plan with `server.toml` only in the old folder is accepted with its
+    ports.
+  - A stopped (installed) service shows Start the server, which starts it.
+  - A failed install leaves the old folder untouched and no service behind.
 - **SR-B1:** restore when the target name appears during the copy writes `(2)` and
   leaves the other file byte for byte.
 - **SR-B2:** adding a password with 3 plain backups shows the count. Protect now leaves 3

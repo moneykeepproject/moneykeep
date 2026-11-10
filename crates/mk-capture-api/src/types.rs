@@ -21,6 +21,11 @@ pub struct PairInfo {
     pub pin_required: bool,
     /// `wifi` or `cloudflare`.
     pub way: String,
+    /// On the Wi-Fi address: the computer's Cloudflare address, when phone capture
+    /// over Cloudflare is set up too (revision 18: **Use Cloudflare** on the loading
+    /// screen when the Wi-Fi address doesn't answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare_url: Option<String>,
 }
 
 /// The desktop sets the Capture PIN (`PUT /api/v1/desktop/pin`, revision 10). The

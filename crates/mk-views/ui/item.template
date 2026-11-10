@@ -125,6 +125,9 @@ component Field inherits VerticalLayout {
 // theme; this one draws with the theme: a fill of its own (`Theme.field`), the
 // main text colour whether or not it has focus, the muted colour for the
 // placeholder, and focus adds the accent border only.
+// Revision 18: the outline is always visible — 1.5 px in the field border colour
+// (3:1 or more against the card, WCAG 1.4.11), 2 px in the accent with focus — and
+// the field is at least 44 px tall (52 px: Theme.field-height on the phone).
 component TouchField inherits VerticalLayout {
     in property <ItemVm> item;
     property <string> model-text: item.value;
@@ -139,7 +142,7 @@ component TouchField inherits VerticalLayout {
         min-height: Theme.field-height;
         border-radius: Theme.radius-small;
         background: item.enabled ? Theme.field : Theme.surface-alt;
-        border-width: ti.has-focus ? 2px : 1px;
+        border-width: ti.has-focus ? 2px : 1.5px;
         border-color: ti.has-focus ? Theme.accent : Theme.field-border;
         opacity: item.enabled ? 1 : 0.6;
         // A tap anywhere in the box, its padding too, puts the cursor in it.
@@ -245,7 +248,7 @@ component TouchMultiField inherits VerticalLayout {
         horizontal-stretch: item.grow ? 1 : 0;
         border-radius: Theme.radius-small;
         background: item.enabled ? Theme.field : Theme.surface-alt;
-        border-width: ti.has-focus ? 2px : 1px;
+        border-width: ti.has-focus ? 2px : 1.5px;
         border-color: ti.has-focus ? Theme.accent : Theme.field-border;
         opacity: item.enabled ? 1 : 0.6;
         clip: true;

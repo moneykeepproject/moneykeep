@@ -14,8 +14,9 @@
 use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
-    CaptureHost, HostReport, InstallOutcome, InstallRequest, LocalAddress, PERMISSION_DECLINED,
-    StartOverRequest, UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
+    CaptureHost, FirewallFix, FirewallState, HostReport, InstallOutcome, InstallRequest,
+    LocalAddress, PERMISSION_DECLINED, StartOverRequest, UninstallRequest, UpdateRequest,
+    WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
@@ -623,6 +624,29 @@ impl CaptureHost for SystemHost {
             done.push("capture server data folder removed".to_owned());
         }
         Ok(done)
+    }
+
+    /// Revision 18: `services firewall-check` (reads only, no permission prompt).
+    fn firewall_check(&self, rule_name: &str) -> Result<FirewallState, String> {
+        let out = self.output(&["services", "firewall-check", "--rule", rule_name])?;
+        serde_json::from_str(&out)
+            .map_err(|e| format!("the firewall check was not understood: {e}"))
+    }
+
+    /// Revision 18: the rule put back and Windows' Block rules removed in one
+    /// `services apply` (one permission prompt on Windows).
+    fn firewall_fix(&self, req: &FirewallFix) -> Result<Vec<String>, String> {
+        let dir = self.active_dir()?.to_path_buf();
+        let report = self.apply(&json!({
+            "data_dir": dir,
+            "firewall_rule": req.add_rule.as_ref().map(|r| json!({
+                "name": r.name,
+                "ports": r.ports,
+                "profiles": r.profiles,
+            })),
+            "remove_block_rules": req.remove_block_rules,
+        }))?;
+        Ok(actions_of(&report))
     }
 
     /// The operating system's resolver (hosts file, the router's or company's DNS),

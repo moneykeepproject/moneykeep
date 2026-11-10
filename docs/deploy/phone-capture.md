@@ -410,6 +410,27 @@ then asks "Also remove the capture server's data (certificates and paired phones
 - Some mesh or range-extender systems put devices on separate networks; connect the
   phone to the main router's Wi-Fi.
 
+**"Can't reach your computer on this Wi-Fi"** (the phone's loading screen, or the
+yellow note in the app when it opened from what it keeps)
+
+- The phone got no answer at all within 8 seconds. Check the points above: the same
+  Wi-Fi, the computer on, MoneyKeep running there. **Try again** loads the app
+  again; **Use Cloudflare** (shown when phone capture over Cloudflare is set up too)
+  opens the app through your Cloudflare address instead.
+- On the computer, Settings > Phone capture > Status checks the firewall and says
+  what it finds:
+  - "Phones can't reach this computer: the firewall rule is missing." — press
+    **Fix** (Windows asks for permission). MoneyKeep also asks once when it starts,
+    and Setup puts the rule back by itself when MoneyKeep is installed again
+    (uninstalling removes it).
+  - "Windows is blocking the capture server" — Windows made its own rule that
+    blocks `moneykeep-server.exe` (this happens when its "allow access" pop-up is
+    closed without allowing). **Fix** removes that Block rule; Windows' Allow rules
+    are left alone.
+  - "Windows treats this network as public, so phones can't connect over Wi-Fi" —
+    **Open network settings** and set this network's profile type to **Private
+    network**. MoneyKeep doesn't change it itself.
+
 **"Your connection is not private" / "This Connection Is Not Private"**
 
 - The certificate is not installed, or not trusted: repeat section 4. On iPhone the

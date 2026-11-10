@@ -268,6 +268,13 @@ pub mod msg {
     pub const NOT_REACHABLE: &str = "Your computer isn't reachable";
     /// The line under [`NOT_REACHABLE`].
     pub const NOT_REACHABLE_DETAIL: &str = "It may be off, asleep or offline. You can keep adding expenses and trips — they wait in the Outbox and send by themselves when it's back.";
+    /// Revision 18: a Wi-Fi phone whose computer doesn't answer at all (the loading
+    /// screen, and the offline banner when the app opened from its cache).
+    pub const WIFI_UNREACHABLE: &str = "Can't reach your computer on this Wi-Fi";
+    /// The line under [`WIFI_UNREACHABLE`].
+    pub const WIFI_UNREACHABLE_DETAIL: &str = "Make sure this phone is on the same Wi-Fi as your computer, and that MoneyKeep is running there.";
+    /// Revision 18: the Capture PIN field's placeholder.
+    pub const PIN_PLACEHOLDER: &str = "6–12 digits";
     /// The Outbox note for a Cloudflare phone while the computer can't be reached.
     pub const SEND_WHEN_ON: &str = "Will send when your computer is on and connected";
     /// The note on the forms while the lists are the ones kept from the last load:

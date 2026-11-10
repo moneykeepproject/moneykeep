@@ -1,6 +1,6 @@
 //! Renders the phone app's Expense, Outbox and Sent tabs, the amount keypad, the
 //! calendar and the Pair screen in light and dark into PNG files for review
-//! (ui-slint.md revision 2, Tests; mobile-capture.md revisions 7–9, 10, 14 and 15). Run under a display (or Xvfb)
+//! (ui-slint.md revision 2, Tests; mobile-capture.md revisions 7–9, 10, 14, 15 and 18). Run under a display (or Xvfb)
 //! with `SLINT_BACKEND=winit-software cargo run -p moneykeep-capture --example
 //! phone_screens -- <dir>`. A paired phone with a few published lists; no network.
 #![allow(clippy::unwrap_used, clippy::print_stdout, clippy::indexing_slicing)]
@@ -426,6 +426,48 @@ fn main() {
             ));
         }
     }
+    // Revision 18, test 108: the Capture PIN field with its outline, empty and
+    // focused (a tap on it), light and dark. MK_PIN_TAP="x,y" moves the tap.
+    let tap = std::env::var("MK_PIN_TAP")
+        .ok()
+        .and_then(|t| {
+            let (x, y) = t.split_once(',')?;
+            Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+        })
+        .unwrap_or((150.0, 412.0));
+    let mut taps = Vec::new();
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        for shot in ["empty", "focused"] {
+            let v = PhoneView::new(wifi_pair()).unwrap();
+            v.window().set_theme_choice(theme);
+            v.window()
+                .window()
+                .set_size(slint::LogicalSize::new(390.0, 844.0));
+            v.act("Pairing code", 1, "ABCD2345");
+            v.act("Name for this phone", 1, "Anna's Pixel");
+            v.show().unwrap();
+            if shot == "focused" {
+                taps.push(v.clone());
+            }
+            views.push((v, out.join(format!("phone18-pair-field-{shot}-{word}.png"))));
+        }
+    }
+    slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(tap.0, tap.1);
+        for v in &taps {
+            let w = v.window().window();
+            w.dispatch_event(WindowEvent::PointerMoved { position });
+            w.dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            w.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+        }
+    });
     // An optional second argument keeps only the shots whose file name starts
     // with it.
     if let Some(only) = std::env::args().nth(2) {

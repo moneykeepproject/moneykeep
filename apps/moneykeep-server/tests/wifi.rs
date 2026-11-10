@@ -190,6 +190,10 @@ struct W {
 }
 
 fn start_wifi(access: bool) -> W {
+    start_wifi_with(access, None)
+}
+
+fn start_wifi_with(access: bool, client_url: Option<&str>) -> W {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Clock::default());
     let desktop = moneykeep_server::init(dir.path(), KeyHome::File, clock.now())
@@ -203,6 +207,7 @@ fn start_wifi(access: bool) -> W {
         wifi_address: "127.0.0.1".into(),
         wifi_https_port: free_port(),
         wifi_http_port: free_port(),
+        client_url: client_url.map(str::to_owned),
         ..Config::default()
     };
     let logs = Arc::new(Mutex::new(Vec::new()));
@@ -536,4 +541,17 @@ fn m11_trips_over_the_wifi() {
     assert_eq!(s, 200);
     let (_, list) = w.tls("GET", "/api/v1/trips", Some(&token), None);
     assert_eq!(list["done"][0]["status"], "taken");
+}
+
+/// Revision 18: on the Wi-Fi address, pair-info names the computer's Cloudflare
+/// address (for Use Cloudflare on the phone's loading screen) when there is one.
+#[test]
+fn r18_pair_info_names_the_cloudflare_address() {
+    let w = start_wifi_with(true, Some("https://capture.example.com"));
+    let (s, v) = w.tls("GET", "/api/v1/pair-info", None, None);
+    assert_eq!(s, 200);
+    assert_eq!(
+        v,
+        json!({"pin_required": true, "way": "wifi", "cloudflare_url": "https://capture.example.com"})
+    );
 }

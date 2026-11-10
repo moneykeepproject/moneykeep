@@ -78,6 +78,11 @@ tempfile = "3"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 zeroize = "1"
+# The phone app's files, served compressed (mobile-capture.md revision 18): Brotli
+# (BSD-3-Clause AND MIT) and gzip through flate2 (MIT OR Apache-2.0, its pure-Rust
+# miniz_oxide back end).
+brotli = { version = "8", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.3"
 unicode-normalization = "0.1"
 fs4 = { version = "0.13", features = ["sync"] }
@@ -143,6 +148,17 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.zune-jpeg]
+opt-level = 3
+
+# The capture server's build script compresses the phone app (revision 18): Brotli at
+# quality 11 over the wasm program is slow unoptimised.
+[profile.dev.package.brotli]
+opt-level = 3
+
+[profile.release.package.brotli]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
 opt-level = 3
 
 # Receipt pictures (expenses.md): scaling, turning and JPEG encoding of

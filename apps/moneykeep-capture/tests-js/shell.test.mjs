@@ -393,6 +393,8 @@ test("AT86: a module that starts shows nothing (Slint's control-flow exception i
 test("AT86: start.js starts the app through startApp", () => {
   const start = readFileSync(new URL("../web/start.js", import.meta.url), "utf8");
   assert.match(start, /import \{ setup, startApp \} from "\.\/shell\.js";/);
-  assert.match(start, /startApp\(window, \(\) => import\("\.\/moneykeep-capture\.js"\)/);
+  // Revision 18: the loader gets the program's bytes from shell.js.
+  assert.match(start, /startApp\(window, \(program\) =>\s+import\("\.\/moneykeep-capture\.js"\)/);
+  assert.match(start, /module_or_path: program/);
   assert.ok(!/^import init/m.test(start), "no static import that could fail before the message");
 });

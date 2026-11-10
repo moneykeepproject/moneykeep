@@ -8,11 +8,24 @@
 //! [`BUILD_PLACEHOLDER`]; the server replaces it with its capture version (the
 //! phone app is built into the same program, so that is the app's build) when it
 //! takes the files in, so every answer carries it.
+//!
+//! Revision 18: each compressible file is kept with Brotli and gzip copies
+//! ([`crate::precompress`]); [`PhoneApp::get_encoded`] picks the one the phone
+//! accepts.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+/// An embedded file: its path, its bytes, its Brotli and gzip copies.
+type EmbeddedFile = (
+    &'static str,
+    &'static [u8],
+    Option<&'static [u8]>,
+    Option<&'static [u8]>,
+);
+
 mod embedded {
+    use super::EmbeddedFile;
     include!(concat!(env!("OUT_DIR"), "/phone_app.rs"));
 }
 
@@ -57,10 +70,33 @@ fn stamp(bytes: Cow<'static, [u8]>, version: &str) -> Cow<'static, [u8]> {
     )
 }
 
+/// The phone program (the wasm module): its answers carry `X-MK-Program-Size`.
+pub const PROGRAM: &str = "/moneykeep-capture_bg.wasm";
+
+/// A file and its compressed copies.
+#[derive(Clone, Default)]
+struct Entry {
+    identity: Cow<'static, [u8]>,
+    br: Option<Cow<'static, [u8]>>,
+    gzip: Option<Cow<'static, [u8]>>,
+}
+
+/// A file as it is sent: its bytes in the chosen coding.
+#[derive(Debug, Clone, Copy)]
+pub struct Encoded<'a> {
+    pub content_type: &'static str,
+    pub body: &'a [u8],
+    pub coding: crate::precompress::Coding,
+    /// The file's own (uncompressed) size.
+    pub size: usize,
+    /// Other codings exist (the answer varies with `Accept-Encoding`).
+    pub varies: bool,
+}
+
 /// The phone app's files by path (`/index.html`, `/moneykeep-capture_bg.wasm`, …).
 #[derive(Clone, Default)]
 pub struct PhoneApp {
-    files: BTreeMap<String, Cow<'static, [u8]>>,
+    files: BTreeMap<String, Entry>,
 }
 
 impl std::fmt::Debug for PhoneApp {
@@ -74,9 +110,18 @@ impl std::fmt::Debug for PhoneApp {
 impl PhoneApp {
     /// The files embedded at build time, or `None` when none were.
     pub fn embedded() -> Option<Self> {
-        let files: BTreeMap<String, Cow<'static, [u8]>> = embedded::FILES
+        let files: BTreeMap<String, Entry> = embedded::FILES
             .iter()
-            .map(|(p, b)| ((*p).to_owned(), Cow::Borrowed(*b)))
+            .map(|(p, b, br, gz)| {
+                (
+                    (*p).to_owned(),
+                    Entry {
+                        identity: Cow::Borrowed(*b),
+                        br: br.map(Cow::Borrowed),
+                        gzip: gz.map(Cow::Borrowed),
+                    },
+                )
+            })
             .collect();
         files
             .contains_key("/index.html")
@@ -84,20 +129,52 @@ impl PhoneApp {
     }
 
     /// An app made of these files (tests), stamped with this program's capture
-    /// version.
+    /// version; the compressed copies are made here.
     pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
         Self::stamped(
-            files.into_iter().map(|(p, b)| (p, Cow::Owned(b))).collect(),
+            files
+                .into_iter()
+                .map(|(p, b)| {
+                    (
+                        p,
+                        Entry {
+                            identity: Cow::Owned(b),
+                            ..Entry::default()
+                        },
+                    )
+                })
+                .collect(),
             crate::CAPTURE_VERSION,
         )
     }
 
     /// The files with the build's capture version written into `sw.js` and
-    /// `index.html` (revision 15).
-    fn stamped(mut files: BTreeMap<String, Cow<'static, [u8]>>, version: &str) -> Self {
+    /// `index.html` (revision 15), and the compressed copies of every compressible
+    /// file that has none yet (revision 18; a copy made before the stamp is
+    /// dropped and made again).
+    fn stamped(mut files: BTreeMap<String, Entry>, version: &str) -> Self {
         for path in STAMPED {
-            if let Some(bytes) = files.remove(path) {
-                files.insert(path.to_owned(), stamp(bytes, version));
+            if let Some(e) = files.remove(path) {
+                let before = e.identity.len();
+                let identity = stamp(e.identity, version);
+                let changed = matches!(identity, Cow::Owned(_)) || identity.len() != before;
+                files.insert(
+                    path.to_owned(),
+                    if changed {
+                        Entry {
+                            identity,
+                            ..Entry::default()
+                        }
+                    } else {
+                        Entry { identity, ..e }
+                    },
+                );
+            }
+        }
+        for (path, e) in &mut files {
+            if crate::precompress::compressible(path) && e.br.is_none() && e.gzip.is_none() {
+                e.br = crate::precompress::brotli(&e.identity).map(Cow::Owned);
+                e.gzip = crate::precompress::gzip(&e.identity).map(Cow::Owned);
             }
         }
         Self { files }
@@ -113,7 +190,38 @@ impl PhoneApp {
         if p.contains("..") {
             return None;
         }
-        self.files.get(p).map(|b| (content_type(p), b.as_ref()))
+        self.files
+            .get(p)
+            .map(|e| (content_type(p), e.identity.as_ref()))
+    }
+
+    /// The file for a request path in the best coding `accept` (the request's
+    /// `Accept-Encoding`) allows: Brotli, then gzip, else the file itself.
+    pub fn get_encoded(&self, path: &str, accept: Option<&str>) -> Option<Encoded<'_>> {
+        use crate::precompress::{Coding, choose};
+        let p = if path == "/" || path.is_empty() {
+            "/index.html"
+        } else {
+            path
+        };
+        if p.contains("..") {
+            return None;
+        }
+        let e = self.files.get(p)?;
+        let coding = choose(accept, e.br.is_some(), e.gzip.is_some());
+        let body = match coding {
+            Coding::Brotli => e.br.as_deref(),
+            Coding::Gzip => e.gzip.as_deref(),
+            Coding::Identity => None,
+        }
+        .unwrap_or(&e.identity);
+        Some(Encoded {
+            content_type: content_type(p),
+            body,
+            coding,
+            size: e.identity.len(),
+            varies: e.br.is_some() || e.gzip.is_some(),
+        })
     }
 }
 
@@ -190,7 +298,10 @@ mod tests {
         let odd = PhoneApp::stamped(
             [(
                 "/sw.js".to_owned(),
-                Cow::Owned(BUILD_PLACEHOLDER.as_bytes().to_vec()),
+                Entry {
+                    identity: Cow::Owned(BUILD_PLACEHOLDER.as_bytes().to_vec()),
+                    ..Entry::default()
+                },
             )]
             .into(),
             "1.0.0+ab\"c</x>",

@@ -1,12 +1,14 @@
 //! `cargo xtask <task>`
 //!
-//! - `ci`           names, fmt check, clippy (warnings denied), tests, layering, wasm
-//!   build of the phone client, the service worker's Node test, licence policy
+//! - `ci`           names, fmt check, clippy (warnings denied), tests (mk-views' `ui`
+//!   test binary one module per process), layering, wasm build of the phone client,
+//!   the service worker's Node test, licence policy
 //! - `layering`     layering check only
 //! - `names`        no removed names outside the allow-listed files (branding.md)
 //! - `capture-icons` regenerate the phone app's icons from the calculator drawing
-//! - `dist-capture` build the phone app with Trunk and the capture server with it
-//!   embedded (mobile-capture.md revision 2, section D)
+//! - `dist-capture` build the phone app with Trunk (shrunk with `wasm-opt`;
+//!   `--no-wasm-opt` skips that) and the capture server with it embedded
+//!   (mobile-capture.md revision 2, section D, and revision 18)
 //! - `release`      the phone app, the server with it, the desktop app, the CLI and
 //!   keep-mcp in release mode, into `dist/MoneyKeep-<version>/` with the licences
 //!   and `version.json`; `--dry-run` lists the steps (release-packaging.md)
@@ -18,6 +20,7 @@
 mod layering;
 mod names;
 mod release;
+mod wasm_opt;
 
 use std::process::{Command, ExitCode};
 
@@ -28,13 +31,13 @@ fn main() -> ExitCode {
         "ci" => ci(),
         "layering" => step("layering", layering::check),
         "names" => step("names", names::check),
-        "dist-capture" => dist_capture(),
+        "dist-capture" => dist_capture(&rest),
         "capture-icons" => capture_icons(),
         "release" => release::release(&rest),
         "installer" => release::installer(&rest),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|layering|names|dist-capture|capture-icons|release [--dry-run] [--out DIR]|installer [--skip-release]>"
+                "usage: cargo xtask <ci|layering|names|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt]>"
             );
             return ExitCode::FAILURE;
         }
@@ -78,7 +81,7 @@ fn ci() -> Result<(), String> {
     )?;
     // The optional MCP server program (mcp-server.md revision 3).
     cargo("build keep-mcp", &["build", "-p", "keep-mcp"])?;
-    cargo("test", &["test", "--workspace"])?;
+    tests()?;
     step("layering", layering::check)?;
     wasm_build()?;
     service_worker_test()?;
@@ -86,6 +89,173 @@ fn ci() -> Result<(), String> {
     licence_policy()?;
     println!("\nxtask ci: all checks passed");
     Ok(())
+}
+
+/// The tests, as `cargo test --workspace` runs them, except that mk-views' `ui`
+/// test binary (about two hours in one run) runs one module per process: a cloud
+/// container that restarts during a long run then loses one module, not all.
+fn tests() -> Result<(), String> {
+    println!("==> test (build)");
+    let out = Command::new(env!("CARGO"))
+        .args([
+            "test",
+            "--workspace",
+            "--no-run",
+            "--message-format=json-render-diagnostics",
+        ])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("test: failed to start cargo: {e}"))?;
+    if !out.status.success() {
+        return Err("test failed (build)".into());
+    }
+    let runs = test_executables(&String::from_utf8_lossy(&out.stdout));
+    let root = release::workspace_root()?;
+    let modules = ui_modules(&root.join(UI_TESTS))?;
+    println!("==> test");
+    for t in &runs {
+        if t.is_ui() {
+            for (m, skips) in module_filters(&modules) {
+                println!("\n     Running {} (module {m}::)", t.label());
+                let mut args = vec![format!("{m}::")];
+                for s in skips {
+                    args.push("--skip".into());
+                    args.push(format!("{s}::"));
+                }
+                run_test(t, &args)?;
+            }
+        } else {
+            println!("\n     Running {}", t.label());
+            run_test(t, &[])?;
+        }
+    }
+    cargo("test (doc tests)", &["test", "--workspace", "--doc"])
+}
+
+/// The folder of mk-views' `ui` test modules.
+const UI_TESTS: &str = "crates/mk-views/tests/ui";
+
+/// A test executable `cargo test --no-run` built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestExe {
+    exe: std::path::PathBuf,
+    /// The package's folder (cargo runs tests there).
+    dir: std::path::PathBuf,
+    package: String,
+    target: String,
+    kind: String,
+    src: String,
+}
+
+impl TestExe {
+    fn is_ui(&self) -> bool {
+        self.package == "mk-views" && self.target == "ui" && self.kind == "test"
+    }
+    fn label(&self) -> String {
+        format!("{} {} ({})", self.package, self.src, self.exe.display())
+    }
+}
+
+/// The test executables in `cargo test --no-run --message-format=json` output, in
+/// build order. (serde_json's `[]` gives Null for a missing key; it never panics.)
+#[allow(clippy::indexing_slicing)]
+fn test_executables(json_lines: &str) -> Vec<TestExe> {
+    let mut out = Vec::new();
+    for line in json_lines.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["reason"] != "compiler-artifact" || v["profile"]["test"] != true {
+            continue;
+        }
+        let Some(exe) = v["executable"].as_str() else {
+            continue;
+        };
+        let manifest = std::path::PathBuf::from(v["manifest_path"].as_str().unwrap_or(""));
+        let dir = manifest
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        // `path+file:///…/dir#name@version`, or `…/dir#version` when the package
+        // is named like its folder.
+        let package = v["package_id"]
+            .as_str()
+            .and_then(|id| id.rsplit_once('#'))
+            .and_then(|(_, rest)| rest.split_once('@').map(|(n, _)| n.to_owned()))
+            .unwrap_or_else(|| {
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        let src = v["target"]["src_path"]
+            .as_str()
+            .map(|p| {
+                std::path::Path::new(p)
+                    .strip_prefix(&dir)
+                    .map(|r| r.display().to_string())
+                    .unwrap_or_else(|_| p.to_owned())
+            })
+            .unwrap_or_default();
+        out.push(TestExe {
+            exe: exe.into(),
+            dir,
+            package,
+            target: v["target"]["name"].as_str().unwrap_or("").to_owned(),
+            kind: v["target"]["kind"][0].as_str().unwrap_or("").to_owned(),
+            src,
+        });
+    }
+    out
+}
+
+/// The `ui` test modules: the `.rs` files in its folder except `main.rs` (the
+/// `common` helpers are a folder), sorted.
+fn ui_modules(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let mut m: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".rs")?.to_owned();
+            (e.path().is_file() && stem != "main" && stem != "common").then_some(stem)
+        })
+        .collect();
+    m.sort();
+    Ok(m)
+}
+
+/// Each module with the modules whose names end in it (`x_m::` contains `m::`), so
+/// that a filter `m::` skips them.
+fn module_filters(modules: &[String]) -> Vec<(String, Vec<String>)> {
+    modules
+        .iter()
+        .map(|m| {
+            let suffix = format!("_{m}");
+            let skips = modules
+                .iter()
+                .filter(|o| *o != m && (o.ends_with(&suffix) || o.ends_with(m.as_str())))
+                .cloned()
+                .collect();
+            (m.clone(), skips)
+        })
+        .collect()
+}
+
+/// Run one test executable as cargo does (in its package's folder).
+fn run_test(t: &TestExe, args: &[String]) -> Result<(), String> {
+    let status = Command::new(&t.exe)
+        .args(args)
+        .current_dir(&t.dir)
+        .env("CARGO_MANIFEST_DIR", &t.dir)
+        .env("CARGO_PKG_NAME", &t.package)
+        .env("CARGO", env!("CARGO"))
+        .status()
+        .map_err(|e| format!("test: cannot run {}: {e}", t.exe.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("test failed: {} {}", t.label(), args.join(" ")))
+    }
 }
 
 const WASM: &str = "wasm32-unknown-unknown";
@@ -170,15 +340,29 @@ fn tool_runs(program: &str, arg: &str) -> bool {
 /// missing, build the phone app into `apps/moneykeep-capture/dist`, then build
 /// `moneykeep-server` (release) with `MK_CAPTURE_DIST` pointing at it so the app is
 /// embedded. Each step that cannot run says why and what to do.
-fn dist_capture() -> Result<(), String> {
+fn dist_capture(args: &[String]) -> Result<(), String> {
+    let (skip, rest) = wasm_opt::take_flag(args);
+    if let Some(other) = rest.first() {
+        return Err(format!("dist-capture: unknown option {other}"));
+    }
     let root = release::workspace_root()?;
-    let dist = phone_app(&root)?;
+    let (dist, _) = phone_app(&root, skip)?;
     dist_capture_server(&root, &dist)
 }
 
 /// The phone app built with Trunk into `apps/moneykeep-capture/dist` (installing the
-/// wasm32 target and Trunk when missing); returns that folder.
-pub(crate) fn phone_app(root: &std::path::Path) -> Result<std::path::PathBuf, String> {
+/// wasm32 target and Trunk when missing), its program shrunk with `wasm-opt`
+/// (revision 18; `skip_wasm_opt`: `--no-wasm-opt`); returns that folder and the
+/// program's sizes.
+pub(crate) fn phone_app(
+    root: &std::path::Path,
+    skip_wasm_opt: bool,
+) -> Result<(std::path::PathBuf, wasm_opt::Sizes), String> {
+    // Before anything is built: without wasm-opt the build stops at once.
+    let tool = wasm_opt::find();
+    if tool.is_none() && !skip_wasm_opt {
+        return Err(wasm_opt::missing_message());
+    }
     let app_dir = root.join("apps/moneykeep-capture");
     let dist = app_dir.join("dist");
     println!("==> wasm32 target");
@@ -226,7 +410,8 @@ pub(crate) fn phone_app(root: &std::path::Path) -> Result<std::path::PathBuf, St
             app_dir.display()
         ));
     }
-    Ok(dist)
+    let sizes = wasm_opt::shrink(&dist, tool.as_deref(), skip_wasm_opt)?;
+    Ok((dist, sizes))
 }
 
 fn dist_capture_server(root: &std::path::Path, dist: &std::path::Path) -> Result<(), String> {
@@ -365,6 +550,7 @@ fn service_worker_test() -> Result<(), String> {
             "--test",
             "apps/moneykeep-capture/tests-js/sw.test.mjs",
             "apps/moneykeep-capture/tests-js/shell.test.mjs",
+            "apps/moneykeep-capture/tests-js/loading.test.mjs",
         ])
         .status()
         .map_err(|e| format!("phone page scripts test: failed to start node: {e}"))?;
@@ -443,6 +629,34 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"NEW");
         assert!(!release.join("moneykeep-server.old-1").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ui_modules_run_one_per_process() {
+        let root = release::workspace_root().unwrap();
+        let m = ui_modules(&root.join(UI_TESTS)).unwrap();
+        assert!(m.contains(&"capture_r17".to_owned()), "{m:?}");
+        assert!(!m.iter().any(|x| x == "main" || x == "common"));
+        // Every module file is one main.rs declares.
+        let main = std::fs::read_to_string(root.join(UI_TESTS).join("main.rs")).unwrap();
+        for x in &m {
+            assert!(main.contains(&format!("mod {x};")), "{x}");
+        }
+        let f = module_filters(&["r4".into(), "app_desktop_r4".into(), "app_desktop".into()]);
+        assert_eq!(f[0], ("r4".to_owned(), vec!["app_desktop_r4".to_owned()]));
+        assert_eq!(f[1].1, Vec::<String>::new());
+        assert_eq!(f[2].1, Vec::<String>::new());
+        let json = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/mk-views#0.1.0","manifest_path":"/w/crates/mk-views/Cargo.toml","target":{"kind":["test"],"name":"ui","src_path":"/w/crates/mk-views/tests/ui/main.rs"},"profile":{"test":true},"executable":"/w/target/debug/deps/ui-1"}
+{"reason":"compiler-artifact","package_id":"path+file:///w/apps/x#moneykeep-x@0.1.0","manifest_path":"/w/apps/x/Cargo.toml","target":{"kind":["lib"],"name":"x","src_path":"/w/apps/x/src/lib.rs"},"profile":{"test":true},"executable":"/w/target/debug/deps/x-2"}
+{"reason":"compiler-artifact","package_id":"p","manifest_path":"/w/apps/x/Cargo.toml","target":{"kind":["example"],"name":"e","src_path":"/w/apps/x/examples/e.rs"},"profile":{"test":false},"executable":"/w/target/debug/examples/e"}
+{"reason":"build-finished","success":true}"#;
+        let t = test_executables(json);
+        assert_eq!(t.len(), 2);
+        assert!(t[0].is_ui(), "{t:?}");
+        assert_eq!(t[0].dir, std::path::PathBuf::from("/w/crates/mk-views"));
+        assert_eq!(t[1].package, "moneykeep-x");
+        assert_eq!(t[1].src, "src/lib.rs");
+        assert!(!t[1].is_ui());
     }
 
     #[test]

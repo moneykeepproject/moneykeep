@@ -29,6 +29,12 @@ struct FakeSm {
     install_error: RefCell<Option<String>>,
     /// The key survives removing the service (as after `sc.exe delete`).
     keep_event_log: RefCell<bool>,
+    /// Revision 18: a Windows-like firewall (the scan answers); MoneyKeep's rules
+    /// are turned off; the other rules Windows has (its own, by id); the networks.
+    firewall: RefCell<bool>,
+    rules_disabled: RefCell<bool>,
+    other_rules: RefCell<Vec<services::FoundRule>>,
+    networks: RefCell<Vec<services::NetProfile>>,
 }
 
 impl ServiceManager for FakeSm {
@@ -41,6 +47,56 @@ impl ServiceManager for FakeSm {
     fn remove_firewall_rule(&self, name: &str) -> Result<bool, String> {
         self.rules.borrow_mut().retain(|r| r.name != name);
         Ok(true)
+    }
+    fn firewall_scan(
+        &self,
+        rule_name: &str,
+        program: &str,
+    ) -> Result<Option<services::FirewallScan>, String> {
+        if !*self.firewall.borrow() {
+            return Ok(None);
+        }
+        let named = self
+            .rules
+            .borrow()
+            .iter()
+            .filter(|r| r.name == rule_name)
+            .map(|r| services::FoundRule {
+                id: format!("{{{}}}", r.name.len()),
+                display_name: r.name.clone(),
+                enabled: !*self.rules_disabled.borrow(),
+                action: "Allow".into(),
+                direction: "Inbound".into(),
+                program: r
+                    .program
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let program_rules = self
+            .other_rules
+            .borrow()
+            .iter()
+            .filter(|r| {
+                r.program
+                    .to_ascii_lowercase()
+                    .ends_with(&program.to_ascii_lowercase())
+            })
+            .cloned()
+            .collect();
+        Ok(Some(services::FirewallScan {
+            named,
+            program_rules,
+        }))
+    }
+    fn network_profiles(&self) -> Result<Vec<services::NetProfile>, String> {
+        Ok(self.networks.borrow().clone())
+    }
+    fn remove_firewall_rule_id(&self, id: &str) -> Result<(), String> {
+        self.log.borrow_mut().push(format!("remove rule id {id}"));
+        self.other_rules.borrow_mut().retain(|r| r.id != id);
+        Ok(())
     }
     fn server_state(&self) -> State {
         *self.server.borrow()
@@ -1115,5 +1171,159 @@ fn r16b_t89b_stale_event_log_key() {
     assert_eq!(
         services::CLOUDFLARED_EVENT_LOG_KEY,
         r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\Cloudflared"
+    );
+}
+
+fn windows_rule(id: &str, action: &str, program: &str) -> services::FoundRule {
+    services::FoundRule {
+        id: id.into(),
+        display_name: "moneykeep-server.exe".into(),
+        enabled: true,
+        action: action.into(),
+        direction: "Inbound".into(),
+        program: program.into(),
+    }
+}
+
+/// mobile-capture.md test 106 (service layer, a fake for the firewall calls): a
+/// missing or disabled rule is reported and put back with the right ports and
+/// profiles; Windows' Block rules for moneykeep-server.exe are reported and removed,
+/// its Allow rules and other programs' rules left alone; a Public network is
+/// reported.
+#[test]
+fn t106_firewall_check_and_repair() {
+    let sm = FakeSm::default();
+    // No firewall MoneyKeep manages: nothing to report.
+    let c = services::firewall_check(&sm, "MoneyKeep capture (Wi-Fi)");
+    assert!(!c.managed);
+    *sm.firewall.borrow_mut() = true;
+    let exe = r"C:\Program Files\MoneyKeep\capture\moneykeep-server.exe";
+    *sm.other_rules.borrow_mut() = vec![
+        windows_rule("{block-tcp}", "Block", exe),
+        windows_rule("{allow-udp}", "Allow", exe),
+        windows_rule("{other}", "Block", r"C:\Tools\other.exe"),
+        services::FoundRule {
+            direction: "Outbound".into(),
+            ..windows_rule("{out}", "Block", exe)
+        },
+    ];
+    *sm.networks.borrow_mut() = vec![
+        services::NetProfile {
+            name: "Cafe Wi-Fi".into(),
+            interface: "Wi-Fi".into(),
+            category: "Public".into(),
+        },
+        services::NetProfile {
+            name: "Home".into(),
+            interface: "Ethernet".into(),
+            category: "Private".into(),
+        },
+    ];
+    let c = services::firewall_check(&sm, "MoneyKeep capture (Wi-Fi)");
+    assert!(c.managed);
+    assert_eq!(c.rule, services::RuleState::Missing);
+    let blocks: Vec<&str> = c.block_rules.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        blocks,
+        vec!["{block-tcp}"],
+        "inbound Block for the server only"
+    );
+    assert_eq!(c.public_networks, vec!["Cafe Wi-Fi".to_owned()]);
+    // The JSON MoneyKeep reads.
+    let v = serde_json::to_value(&c).unwrap();
+    assert_eq!(v["rule"], "missing");
+    assert_eq!(v["block_rules"][0]["action"], "Block");
+    // The installer's repair: Wi-Fi capture on, the rule put back.
+    let mut config = moneykeep_server::Config::default();
+    let none = services::repair_firewall(&sm, &config).unwrap();
+    assert!(none[0].contains("Wi-Fi capture is off"), "{none:?}");
+    assert!(sm.rules.borrow().is_empty());
+    config.wifi_address = "192.168.1.20".into();
+    let done = services::repair_firewall(&sm, &config).unwrap();
+    assert!(done[0].contains("put back"), "{done:?}");
+    let rule = sm.rules.borrow()[0].clone();
+    assert_eq!(rule.name, "MoneyKeep capture (Wi-Fi)");
+    assert_eq!(rule.ports, vec![14443, 14080]);
+    assert_eq!(
+        rule.profiles,
+        vec!["Private".to_owned(), "Domain".to_owned()]
+    );
+    assert_eq!(
+        services::firewall_check(&sm, "MoneyKeep capture (Wi-Fi)").rule,
+        services::RuleState::Ok
+    );
+    // Disabled counts too.
+    *sm.rules_disabled.borrow_mut() = true;
+    assert_eq!(
+        services::firewall_check(&sm, "MoneyKeep capture (Wi-Fi)").rule,
+        services::RuleState::Disabled
+    );
+    *sm.rules_disabled.borrow_mut() = false;
+    // Fix (a plan): the Block rule goes; an Allow rule named in the plan is left.
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Plan {
+        data_dir: PathBuf::from("/data/capture"),
+        remove_block_rules: vec!["{block-tcp}".into(), "{allow-udp}".into()],
+        ..Plan::default()
+    };
+    let r = apply(
+        &p,
+        &sm,
+        &FakeSig(Ok(SIGNED.into())),
+        &FakeDl::default(),
+        tmp.path(),
+    );
+    assert!(r.ok, "{r:?}");
+    let left: Vec<String> = sm
+        .other_rules
+        .borrow()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(left, vec!["{allow-udp}", "{other}", "{out}"]);
+    assert!(r.actions[0].contains("Block rule"), "{r:?}");
+    assert!(r.actions[1].contains("left alone"), "{r:?}");
+    assert!(
+        services::firewall_check(&sm, "MoneyKeep capture (Wi-Fi)")
+            .block_rules
+            .is_empty()
+    );
+}
+
+/// Revision 18: PowerShell's JSON for the firewall and the networks (one element
+/// comes without its list).
+#[test]
+fn t106_windows_firewall_json_is_read() {
+    let scan = services::parse_firewall_scan(
+        r#"{"named":{"id":"{a}","display_name":"MoneyKeep capture (Wi-Fi)","enabled":false,"action":"Allow","direction":"Inbound","program":""},"program_rules":[{"id":"TCP Query User{x}","display_name":"moneykeep-server.exe","enabled":true,"action":"Block","direction":"Inbound","program":"C:\\Program Files\\MoneyKeep\\moneykeep-server.exe"},{"id":"UDP{y}","display_name":"moneykeep-server.exe","enabled":true,"action":"Allow","direction":"Inbound","program":"C:\\Program Files\\MoneyKeep\\MONEYKEEP-SERVER.EXE"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(scan.named.len(), 1);
+    assert!(!scan.named[0].enabled);
+    assert_eq!(scan.program_rules.len(), 2);
+    assert_eq!(
+        services::parse_firewall_scan("").unwrap(),
+        services::FirewallScan::default()
+    );
+    assert!(services::parse_firewall_scan("not json").is_err());
+    let n = services::parse_network_profiles(
+        r#"{"name":"Home","interface":"Wi-Fi","category":"Private"}"#,
+    )
+    .unwrap();
+    assert_eq!(n[0].category, "Private");
+    let n = services::parse_network_profiles(
+        r#"[{"name":"A","interface":"Wi-Fi","category":"Public"},{"name":"B","interface":"Ethernet","category":"DomainAuthenticated"}]"#,
+    )
+    .unwrap();
+    assert_eq!(n.len(), 2);
+    let script = services::firewall_scan_script("O'Neil", "moneykeep-server.exe");
+    assert!(script.contains("-DisplayName 'O''Neil'"), "{script}");
+    assert!(script.contains("-ieq 'moneykeep-server.exe'"), "{script}");
+    assert!(script.contains("ConvertTo-Json"), "{script}");
+    assert!(!script.contains("Remove-"), "the check only reads");
+    assert!(services::NETWORK_PROFILES_SCRIPT.contains("Get-NetConnectionProfile"));
+    assert_eq!(
+        services::firewall_remove_id_script("{a'b}"),
+        "Remove-NetFirewallRule -Name '{a''b}' -ErrorAction Stop"
     );
 }

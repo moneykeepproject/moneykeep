@@ -28,6 +28,9 @@
 ; - updating: compares the installed version with this one in semver order (through
 ;   VERSION_ORDER, kept in the registry as "VersionOrder"), stops the capture service when it runs from this folder, replaces the
 ;   files (and the service's own copy in capture\), starts it again;
+; - when Wi-Fi capture is set in the capture server's data folder, puts Wi-Fi
+;   capture's firewall rule back if it is missing or turned off (mobile-capture.md
+;   revision 18), silently;
 ; - asks to close MoneyKeep when it is open;
 ; - the uninstaller removes the program files, shortcuts and registration, stops and
 ;   removes the capture service and Wi-Fi capture's firewall rule, and asks whether to
@@ -277,7 +280,8 @@ FunctionEnd
 ; ("C:\...\moneykeep-server.exe" service-run --data "C:\Users\...\capture-server"
 ; --key-file; the folder is quoted when it has a space), or "" when the service is
 ; not installed or has no --data. Read before the service is removed.
-Function un.ServiceDataDir
+!macro SERVICE_DATA_FN un
+Function ${un}ServiceDataDir
   StrCpy $ServiceData ""
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\${SERVICE}" "ImagePath"
   StrCpy $3 0
@@ -313,6 +317,9 @@ Function un.ServiceDataDir
     StrCpy $ServiceData $4 $3
   ${EndIf}
 FunctionEnd
+!macroend
+!insertmacro SERVICE_DATA_FN ""
+!insertmacro SERVICE_DATA_FN "un."
 
 ; ----- Setup --------------------------------------------------------------------------
 
@@ -413,6 +420,28 @@ Function StartCaptureService
   ${EndIf}
 FunctionEnd
 
+; mobile-capture.md revision 18: when Wi-Fi capture is set in the capture server's
+; data folder (the service's --data, else the current user's), put Wi-Fi capture's
+; firewall rule back if it is missing or turned off — silently, as administrator
+; (Setup runs elevated). The uninstaller removes the rule; MoneyKeep's own setup
+; never ran again after a reinstall, so phones on Wi-Fi could not reach the computer.
+; `moneykeep-server services repair-firewall` reads server.toml and does nothing
+; when Wi-Fi capture is off.
+Function RepairWifiFirewall
+  Call ServiceDataDir
+  StrCpy $0 $ServiceData
+  ${If} $0 == ""
+    SetShellVarContext current
+    StrCpy $0 "$LOCALAPPDATA\${CAPTURE_DATA}"
+    SetShellVarContext all
+  ${EndIf}
+  ${If} ${FileExists} "$0\server.toml"
+    DetailPrint "Checking Wi-Fi capture's firewall rule ${FIREWALL_RULE}"
+    nsExec::ExecToLog `"$INSTDIR\${SERVER_EXE}" services repair-firewall --data "$0"`
+    Pop $1
+  ${EndIf}
+FunctionEnd
+
 Section "MoneyKeep (required)" SecMain
   SectionIn RO
   Call CheckAppClosed
@@ -431,6 +460,7 @@ Section "MoneyKeep (required)" SecMain
   File "${SOURCE_DIR}\${ICON_FILE}"
 
   Call StartCaptureService
+  Call RepairWifiFirewall
 
   ; Windows "Installed apps".
   WriteUninstaller "$INSTDIR\uninstall.exe"

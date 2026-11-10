@@ -16,6 +16,7 @@ pub mod jwt;
 pub mod limits;
 pub mod phone_app;
 pub mod pin;
+pub mod precompress;
 pub mod secrets;
 pub mod services;
 pub mod store;

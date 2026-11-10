@@ -891,7 +891,10 @@ fn open_link(url: &str) -> Result<(), String> {
         "https://dash.cloudflare.com/",
         "https://developers.cloudflare.com/",
     ];
-    if !allowed.iter().any(|a| url.starts_with(a)) || url.contains(['"', '\'', ' ', '&', '|', '^'])
+    // mobile-capture.md revision 18: Windows' network settings page (exactly).
+    let settings = cfg!(target_os = "windows") && url == "ms-settings:network-status";
+    if !(settings || allowed.iter().any(|a| url.starts_with(a)))
+        || url.contains(['"', '\'', ' ', '&', '|', '^'])
     {
         return Err("this address is not opened by MoneyKeep".into());
     }

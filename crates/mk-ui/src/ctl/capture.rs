@@ -45,6 +45,9 @@ pub(crate) enum Kind {
     // Start over (mobile-capture.md revision 17).
     StartOverPreview,
     StartOver,
+    // The firewall check and its Fix (mobile-capture.md revision 18).
+    FirewallCheck,
+    FirewallFix,
 }
 
 /// Why the last Update now did not update.
@@ -214,6 +217,9 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             | Kind::WifiRemove,
             out,
         ) => super::capture_wifi::finished(app, kind, out),
+        (Kind::FirewallCheck | Kind::FirewallFix, out) => {
+            super::capture_wifi::firewall_finished(app, kind, out);
+        }
         (Kind::StartOverPreview | Kind::StartOver, out) => {
             super::capture_start_over::finished(app, kind, out);
         }
@@ -409,6 +415,19 @@ pub(crate) fn scheduled(app: &mut App) {
         if !app.capture.set_up {
             app.capture.light = None;
         }
+        // Revision 18: once after the app starts, with Wi-Fi capture on, the
+        // firewall is checked (and Fix asked for once when the rule is missing).
+        if !app.capture.wifi.firewall_started
+            && s.at("wifi").at("installed").as_bool() == Some(true)
+        {
+            app.capture.wifi.firewall_started = true;
+            start(
+                app,
+                "capture.wifi_firewall_check",
+                json!({}),
+                Kind::FirewallCheck,
+            );
+        }
     }
     if app.capture.set_up
         && app
@@ -488,6 +507,7 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             "Photograph receipts and enter expenses on your phone; they wait on your capture server until MoneyKeep collects them into this book.",
         );
         status_light(app, ui, &s);
+        super::capture_wifi::firewall_status(app, ui);
     });
     let configured = s.at("configured").as_bool().unwrap_or(false);
     phones(app, ui, configured);
@@ -741,6 +761,7 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
             if ui.button("Check now").clicked() {
                 app.capture.last_status = Some(app.now);
                 start(app, "capture.status", json!({}), Kind::Status { dialog: false });
+                super::capture_wifi::check_firewall(app);
             }
             if checking {
                 ui.progress("Checking", -1);
@@ -1137,6 +1158,7 @@ pub(crate) fn spaced(code: &str) -> String {
 pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     super::capture_wifi::poll(app);
     super::capture_wifi::dialogs(app, ui);
+    super::capture_wifi::firewall_dialog(app, ui);
     super::capture_setup::dialog(app, ui);
     remove_dialog(app, ui);
     undo_dialog(app, ui);

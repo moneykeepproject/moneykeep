@@ -97,6 +97,14 @@ pub(crate) struct WifiDialog {
     /// The same for Change address.
     change_warning: Option<String>,
     change_anyway: bool,
+    /// Revision 18: the firewall check was started after the app opened; its last
+    /// answer; the question at start was asked (once); it is showing; the last
+    /// Fix's outcome (ok, words).
+    pub firewall_started: bool,
+    pub firewall: Option<Value>,
+    firewall_asked: bool,
+    pub firewall_ask: bool,
+    firewall_outcome: Option<(bool, String)>,
 }
 
 impl WifiDialog {
@@ -1072,6 +1080,142 @@ fn pin_dialog(app: &mut App, ui: &mut Ui) {
         app.capture.wifi.pin_change = Some((String::new(), String::new()));
     } else if !close {
         app.capture.wifi.pin_change = Some((pin, again));
+    }
+}
+
+// ----- the firewall (mobile-capture.md revision 18) ------------------------------------------
+
+/// The question at start, when phones can't reach this computer.
+pub(crate) const FIREWALL_ASK_TITLE: &str = "Phones can't reach this computer";
+/// The question's text; its button is Fix (mk-commands' `text::RULE_MISSING`).
+pub(crate) const FIREWALL_ASK_BODY: &str =
+    "Phones can't reach this computer: the firewall rule is missing.";
+pub(crate) const FIREWALL_FIXED: &str =
+    "The firewall was fixed. Phones on this Wi-Fi can reach this computer again.";
+pub(crate) const OPEN_NETWORK_SETTINGS: &str = "Open network settings";
+
+/// Check the firewall again (Check now; after a fix).
+pub(crate) fn check_firewall(app: &mut App) {
+    if !super::capture::busy(app, Kind::FirewallCheck)
+        && wifi(app).at("installed").as_bool() == Some(true)
+    {
+        app.capture.wifi.firewall_started = true;
+        start(
+            app,
+            "capture.wifi_firewall_check",
+            json!({}),
+            Kind::FirewallCheck,
+        );
+    }
+}
+
+fn has_problem(v: &Value, code: &str) -> bool {
+    v.list("problems").iter().any(|p| p.str("code") == code)
+}
+
+/// A firewall job ended.
+pub(crate) fn firewall_finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
+    let d = &mut app.capture.wifi;
+    match (kind, out) {
+        (Kind::FirewallCheck, Ok(v)) => {
+            if !d.firewall_asked && has_problem(&v, "rule_missing") {
+                d.firewall_asked = true;
+                d.firewall_ask = true;
+            }
+            d.firewall = Some(v);
+        }
+        (Kind::FirewallCheck, Err(_)) => d.firewall = None,
+        (Kind::FirewallFix, Ok(v)) => {
+            d.firewall_ask = false;
+            let text = if v.at("fixed").as_bool() == Some(false) {
+                "Nothing needed fixing.".to_owned()
+            } else {
+                FIREWALL_FIXED.to_owned()
+            };
+            d.firewall_outcome = Some((true, text.clone()));
+            app.notify(text);
+            check_firewall(app);
+        }
+        (Kind::FirewallFix, Err(e)) => {
+            d.firewall_ask = false;
+            d.firewall_outcome = Some((false, e.display()));
+        }
+        _ => {}
+    }
+}
+
+fn fix(app: &mut App, what: Option<&str>) {
+    app.capture.wifi.firewall_outcome = None;
+    let args = what.map_or_else(|| json!({}), |w| json!({ "what": w }));
+    start(app, "capture.wifi_firewall_fix", args, Kind::FirewallFix);
+}
+
+/// The Status card's firewall lines: the rule missing (Fix), Windows' own Block
+/// rules (Fix), a Public network (a link to Windows' network settings).
+pub(crate) fn firewall_status(app: &mut App, ui: &mut Ui) {
+    let Some(v) = app.capture.wifi.firewall.clone() else {
+        return;
+    };
+    let fixing = super::capture::busy(app, Kind::FirewallFix);
+    for p in v.list("problems") {
+        ui.banner(Tone::Warning, |ui| {
+            ui.bold();
+            ui.label(p.str("text"));
+            if !p.str("detail").is_empty() {
+                ui.label(p.str("detail"));
+            }
+            ui.row(|ui| {
+                if let Some(what) = p.at("fix").as_str() {
+                    ui.enabled(!fixing).tip(
+                        "Windows asks for permission, because the firewall is set for all users",
+                    );
+                    if ui.primary("Fix").clicked() {
+                        fix(app, Some(what));
+                    }
+                }
+                if let Some(link) = p.at("link").as_str()
+                    && ui.button(OPEN_NETWORK_SETTINGS).clicked()
+                {
+                    app.emit(crate::AppEvent::OpenLink {
+                        url: link.to_owned(),
+                    });
+                }
+            });
+        });
+    }
+    if fixing {
+        ui.progress("Fixing the firewall", -1);
+    }
+    if let Some((ok, text)) = app.capture.wifi.firewall_outcome.clone() {
+        if ok {
+            ui.secondary(text);
+        } else {
+            ui.error_text(text);
+        }
+    }
+}
+
+/// The question at start (once): the firewall rule is missing; Fix asks Windows.
+pub(crate) fn firewall_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.capture.wifi.firewall_ask {
+        return;
+    }
+    let mut go = false;
+    let mut later = ui.dialog_closed("wifi-firewall") || ui.key("escape");
+    let fixing = super::capture::busy(app, Kind::FirewallFix);
+    ui.dialog("wifi-firewall", FIREWALL_ASK_TITLE, 520, |ui| {
+        ui.label(FIREWALL_ASK_BODY);
+        ui.secondary("MoneyKeep puts back its firewall rule for phone capture on Wi-Fi (ports for phones on Private and Domain networks only). Windows will ask for permission.");
+        ui.actions(|ui| {
+            later |= ui.button("Not now").clicked();
+            ui.enabled(!fixing);
+            go = ui.primary("Fix").clicked();
+        });
+    });
+    if go {
+        fix(app, Some("rule"));
+    } else if later {
+        app.capture.wifi.firewall_ask = false;
     }
 }
 

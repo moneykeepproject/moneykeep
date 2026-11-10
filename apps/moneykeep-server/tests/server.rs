@@ -1356,3 +1356,102 @@ fn at84_service_worker_cache_is_named_for_the_build() {
         moneykeep_server::CAPTURE_VERSION
     )));
 }
+
+/// mobile-capture.md test 102 (revision 18): `Accept-Encoding: br` gets the Brotli
+/// copy with `Content-Encoding: br` and `Vary`; gzip only gets gzip; none (or
+/// `br;q=0`) gets the file itself; the copies decompress to the original; the
+/// program carries `X-MK-Program-Size` with its uncompressed size.
+#[test]
+fn t102_precompressed_phone_files() {
+    use std::io::Read;
+    let program: Vec<u8> = (0..200_000u32)
+        .map(|i| u8::try_from((i / 7) % 50).unwrap())
+        .collect();
+    let glue = "export default function init() { return 1; }\n".repeat(200);
+    let index = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/index.html"),
+    )
+    .unwrap();
+    let app = PhoneApp::from_files([
+        ("/index.html".to_owned(), index),
+        ("/moneykeep-capture_bg.wasm".to_owned(), program.clone()),
+        (
+            "/moneykeep-capture.js".to_owned(),
+            glue.clone().into_bytes(),
+        ),
+        ("/icons/icon-192.png".to_owned(), vec![137, 80, 78, 71]),
+    ]);
+    let t = start_full(|_| {}, Some(app));
+    let unbrotli = |b: &[u8]| {
+        let mut out = Vec::new();
+        brotli::Decompressor::new(b, 4096)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    };
+    let ungzip = |b: &[u8]| {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(b)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    };
+    let path = "/moneykeep-capture_bg.wasm";
+    // Brotli first when both are accepted.
+    let (s, hs, body) = get_full(&t.base(), path, &[("Accept-Encoding", "gzip, deflate, br")]);
+    assert_eq!(s, 200);
+    assert_eq!(header_of(&hs, "Content-Encoding"), Some("br"));
+    assert_eq!(header_of(&hs, "Vary"), Some("Accept-Encoding"));
+    assert_eq!(header_of(&hs, "Content-Type"), Some("application/wasm"));
+    let size = program.len().to_string();
+    assert_eq!(header_of(&hs, "X-MK-Program-Size"), Some(size.as_str()));
+    assert!(body.len() < program.len() / 4, "{}", body.len());
+    assert_eq!(unbrotli(&body), program);
+    assert_security_headers(&hs, "br");
+    // gzip only.
+    let (_, hs, body) = get_full(&t.base(), path, &[("Accept-Encoding", "gzip")]);
+    assert_eq!(header_of(&hs, "Content-Encoding"), Some("gzip"));
+    assert_eq!(header_of(&hs, "Vary"), Some("Accept-Encoding"));
+    assert_eq!(ungzip(&body), program);
+    // Brotli refused with q=0.
+    let (_, hs, _) = get_full(
+        &t.base(),
+        path,
+        &[("Accept-Encoding", "br;q=0, gzip;q=0.5")],
+    );
+    assert_eq!(header_of(&hs, "Content-Encoding"), Some("gzip"));
+    // None: the file itself, still with Vary and the size.
+    for accept in [None, Some("identity"), Some("br;q=0, gzip;q=0")] {
+        let headers: Vec<(&str, &str)> =
+            accept.map(|a| ("Accept-Encoding", a)).into_iter().collect();
+        let (_, hs, body) = get_full(&t.base(), path, &headers);
+        assert_eq!(header_of(&hs, "Content-Encoding"), None, "{accept:?}");
+        assert_eq!(header_of(&hs, "Vary"), Some("Accept-Encoding"));
+        assert_eq!(header_of(&hs, "X-MK-Program-Size"), Some(size.as_str()));
+        assert_eq!(body, program);
+    }
+    // The glue and the page are compressed too; only the program carries the size.
+    let (_, hs, body) = get_full(
+        &t.base(),
+        "/moneykeep-capture.js",
+        &[("Accept-Encoding", "br")],
+    );
+    assert_eq!(header_of(&hs, "Content-Encoding"), Some("br"));
+    assert_eq!(header_of(&hs, "X-MK-Program-Size"), None);
+    assert_eq!(unbrotli(&body), glue.as_bytes());
+    let (_, hs, body) = get_full(&t.base(), "/", &[("Accept-Encoding", "br")]);
+    assert_eq!(header_of(&hs, "Content-Encoding"), Some("br"));
+    let page = String::from_utf8(unbrotli(&body)).unwrap();
+    // The copy carries the build, written in before compressing.
+    assert!(page.contains(moneykeep_server::CAPTURE_VERSION), "stamped");
+    assert!(!page.contains("__MK_CAPTURE_VERSION__"));
+    // Pictures are sent as they are.
+    let (_, hs, body) = get_full(
+        &t.base(),
+        "/icons/icon-192.png",
+        &[("Accept-Encoding", "br")],
+    );
+    assert_eq!(header_of(&hs, "Content-Encoding"), None);
+    assert_eq!(header_of(&hs, "Vary"), None);
+    assert_eq!(body, vec![137, 80, 78, 71]);
+}

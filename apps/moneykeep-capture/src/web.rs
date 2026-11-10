@@ -24,6 +24,10 @@ const CAPTURE: &str = "mkCapture";
 const STORE: &str = "kv";
 /// The `localStorage` marker that the phone was paired here before.
 const PAIRED_KEY: &str = "mk-paired";
+/// Revision 18: what web/shell.js's loading screen reads (its `WAY_KEY` and
+/// `CLOUDFLARE_KEY`).
+const WAY_PAGE_KEY: &str = "moneykeep-capture-way";
+const CLOUDFLARE_PAGE_KEY: &str = "moneykeep-capture-cloudflare";
 /// An API call with no answer by then is aborted and counts as "computer not
 /// reachable" (mobile-capture.md revision 14); a photo upload gets longer.
 const TIMEOUT_MS: i32 = 30_000;
@@ -619,6 +623,43 @@ impl Platform for WebPlatform {
                     .iter()
                     .any(|k| s.get_item(k).ok().flatten().is_some())
             })
+    }
+
+    /// Revision 18: tell the page (web/shell.js) the first screen is drawn, on the
+    /// frame after next, so the loading card fades over a drawn app.
+    fn page_ready(&mut self) {
+        let Some(w) = web_sys::window() else {
+            return;
+        };
+        let w2 = w.clone();
+        let second = on(move || {
+            let call = on(|| {
+                if let Some(window) = web_sys::window()
+                    && let Ok(state) = js_sys::Reflect::get(&window, &JsValue::from_str(CAPTURE))
+                    && let Ok(f) = js_sys::Reflect::get(&state, &JsValue::from_str("ready"))
+                        .and_then(|f| f.dyn_into::<js_sys::Function>())
+                {
+                    let _ = f.call0(&state);
+                }
+            });
+            let _ = w2.request_animation_frame(&call);
+        });
+        let _ = w.request_animation_frame(&second);
+    }
+
+    fn remember_way(&mut self, way: &str) {
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item(WAY_PAGE_KEY, way);
+        }
+    }
+
+    fn remember_cloudflare(&mut self, url: Option<&str>) {
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = match url {
+                Some(u) => s.set_item(CLOUDFLARE_PAGE_KEY, u),
+                None => s.remove_item(CLOUDFLARE_PAGE_KEY),
+            };
+        }
     }
 
     fn set_paired_before(&mut self) {

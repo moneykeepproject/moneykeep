@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::capture::MODULE;
-use crate::capture_setup::{FirewallRule, HostOp, HostOut, WifiOutcome, WifiRemove, WifiRequest};
+use crate::capture_setup::{
+    FirewallFix, FirewallRule, FirewallState, HostOp, HostOut, PERMISSION_DECLINED, WifiOutcome,
+    WifiRemove, WifiRequest,
+};
 use crate::connect::{
     Connector, FetchError, HttpMethod, HttpRequest, HttpResponse, NetJob, NetOp, NetStep,
 };
@@ -41,6 +44,26 @@ pub mod text {
             "This name does not lead to {address} on this computer. Leave it blank to use the address."
         )
     }
+    // Revision 18: the firewall check (Status card, and the question at start).
+    /// MoneyKeep's rule is gone (the question at start ends with Fix).
+    pub const RULE_MISSING: &str =
+        "Phones can't reach this computer: the firewall rule is missing.";
+    /// … or turned off.
+    pub const RULE_DISABLED: &str =
+        "Phones can't reach this computer: the firewall rule is turned off.";
+    /// Windows' own Block rules for the capture server.
+    pub const BLOCKED: &str = "Windows is blocking the capture server";
+    pub const BLOCKED_DETAIL: &str = "Windows made a rule that blocks moneykeep-server.exe (this happens when its \"allow access\" pop-up is closed). Fix removes that rule; Windows asks for permission.";
+    /// The network is Public.
+    pub const PUBLIC: &str =
+        "Windows treats this network as public, so phones can't connect over Wi-Fi";
+    pub const PUBLIC_DETAIL: &str = "Change it in Windows' network settings: this network > Network profile type > Private network. MoneyKeep doesn't change it itself.";
+    /// Windows' network settings page.
+    pub const NETWORK_SETTINGS: &str = "ms-settings:network-status";
+    /// What the Fix button's prompt is for.
+    pub const FIX_PERMISSION: &str =
+        "Windows will ask for permission, because the firewall is set for all users.";
+    pub const FIX_DECLINED: &str = "The firewall was not changed — Windows permission was not given. Press Fix again when ready.";
     /// The status light when the computer lost the address.
     pub fn address_gone(address: &str) -> String {
         format!("Wi-Fi capture: this computer no longer has {address}")
@@ -171,6 +194,8 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.wifi_pair_code"
             | "capture.wifi_change_address"
             | "capture.wifi_remove"
+            | "capture.wifi_firewall_check"
+            | "capture.wifi_firewall_fix"
     )
 }
 
@@ -223,6 +248,29 @@ pub(crate) fn register(r: &mut Registry) {
         true,
         network_only::<crate::builtin::NoArgs>,
     );
+    r.add_in(
+        MODULE,
+        "capture.wifi_firewall_check",
+        "Check this computer's firewall for Wi-Fi capture: the firewall rule, Windows' own Block rules for the capture server, and a network Windows treats as Public (reads only)",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.wifi_firewall_fix",
+        "Fix this computer's firewall for Wi-Fi capture: put the firewall rule back and remove Windows' Block rules for the capture server (one Windows permission prompt; not offered over MCP)",
+        true,
+        network_only::<FixArgs>,
+    );
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FixArgs {
+    /// What to fix: `rule` (put the firewall rule back), `block` (remove Windows'
+    /// Block rules), or both when left out.
+    #[serde(default)]
+    what: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -416,6 +464,13 @@ pub(crate) enum Op {
     Removed {
         phones: usize,
     },
+    /// Revision 18: the firewall checked (for the answer, or before a fix of
+    /// `rule` and/or `block`).
+    FirewallChecked {
+        fix: Option<(bool, bool)>,
+    },
+    /// The fix ran.
+    FirewallFixed,
 }
 
 impl std::fmt::Debug for Op {
@@ -438,6 +493,10 @@ impl std::fmt::Debug for Op {
             Op::PairCode { host, .. } => f.debug_struct("PairCode").field("host", host).finish(),
             Op::RemoveDevices => f.write_str("RemoveDevices"),
             Op::Removed { phones } => f.debug_struct("Removed").field("phones", phones).finish(),
+            Op::FirewallChecked { fix } => {
+                f.debug_struct("FirewallChecked").field("fix", fix).finish()
+            }
+            Op::FirewallFixed => f.write_str("FirewallFixed"),
         }
     }
 }
@@ -659,6 +718,32 @@ impl Registry {
                     Op::RemoveDevices,
                     vec![ep.req(HttpMethod::Get, "/devices", None, MAX_JSON)],
                     None,
+                )
+            }
+            "capture.wifi_firewall_check" | "capture.wifi_firewall_fix" => {
+                let fix = if name == "capture.wifi_firewall_fix" {
+                    let a: FixArgs = crate::parse_args(args)?;
+                    Some(match a.what.as_deref() {
+                        None => (true, true),
+                        Some("rule") => (true, false),
+                        Some("block") => (false, true),
+                        Some(o) => return Err(invalid(format!("what: {o} (rule or block)"))),
+                    })
+                } else {
+                    None
+                };
+                let w = self.wifi_read(store, actor, load)?;
+                if !w.installed {
+                    if fix.is_some() {
+                        return Err(coded("not_set_up", "Set up Wi-Fi capture first."));
+                    }
+                    return Ok(NetStep::Done(json!({"wifi": false, "problems": []})));
+                }
+                job(
+                    c,
+                    Op::FirewallChecked { fix },
+                    Vec::new(),
+                    Some(HostOp::FirewallCheck(api::FIREWALL_RULE.to_owned())),
                 )
             }
             other => Err(CommandError::UnknownCommand(other.to_owned())),
@@ -962,8 +1047,106 @@ impl Registry {
                     "actions": done,
                 })))
             }
+            Op::FirewallChecked { fix } => {
+                let f = match host {
+                    Some(HostOut::Firewall(f)) => f,
+                    Some(HostOut::Failed(e)) => return Err(coded("host_failed", e)),
+                    _ => FirewallState::default(),
+                };
+                let Some((rule, block)) = fix else {
+                    return Ok(NetStep::Done(firewall_answer(&f)));
+                };
+                let w = self.wifi_read(store, actor, load)?;
+                let req = FirewallFix {
+                    add_rule: (rule && f.managed && f.rule != "ok")
+                        .then(|| firewall_rule(w.https_port, w.http_port)),
+                    remove_block_rules: if block && f.managed {
+                        f.block_rules.iter().map(|r| r.id.clone()).collect()
+                    } else {
+                        Vec::new()
+                    },
+                };
+                if req.add_rule.is_none() && req.remove_block_rules.is_empty() {
+                    let mut v = firewall_answer(&f);
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("fixed".into(), json!(false));
+                        o.insert("actions".into(), json!([]));
+                    }
+                    return Ok(NetStep::Done(v));
+                }
+                job(
+                    c,
+                    Op::FirewallFixed,
+                    Vec::new(),
+                    Some(HostOp::FirewallFix(req)),
+                )
+            }
+            Op::FirewallFixed => {
+                let done = match host {
+                    Some(HostOut::Removed(d)) => d,
+                    Some(HostOut::Failed(e)) if e == PERMISSION_DECLINED => {
+                        return Err(coded("permission_declined", text::FIX_DECLINED));
+                    }
+                    Some(HostOut::Failed(e)) => return Err(coded("fix_failed", e)),
+                    _ => Vec::new(),
+                };
+                let done2 = done.clone();
+                self.wifi_write(
+                    store,
+                    actor,
+                    "capture.wifi_firewall_fix",
+                    json!({"actions": done.len()}),
+                    &|_, w| {
+                        w.firewall_rule = Some(api::FIREWALL_RULE.to_owned());
+                        for a in &done2 {
+                            w.note(a.clone());
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(NetStep::Done(json!({"fixed": true, "actions": done})))
+            }
         }
     }
+}
+
+/// The firewall check's answer (revision 18): the facts and the problems in words,
+/// each with what can be done (`fix`, or a `link` to Windows' settings).
+pub(crate) fn firewall_answer(f: &FirewallState) -> Value {
+    let mut problems = Vec::new();
+    if f.managed && f.rule != "ok" {
+        problems.push(json!({
+            "code": "rule_missing",
+            "text": if f.rule == "disabled" { text::RULE_DISABLED } else { text::RULE_MISSING },
+            "fix": "rule",
+        }));
+    }
+    if f.managed && !f.block_rules.is_empty() {
+        problems.push(json!({
+            "code": "blocked",
+            "text": text::BLOCKED,
+            "detail": text::BLOCKED_DETAIL,
+            "fix": "block",
+        }));
+    }
+    if !f.public_networks.is_empty() {
+        problems.push(json!({
+            "code": "public_network",
+            "text": text::PUBLIC,
+            "detail": text::PUBLIC_DETAIL,
+            "networks": f.public_networks,
+            "link": text::NETWORK_SETTINGS,
+        }));
+    }
+    json!({
+        "wifi": true,
+        "managed": f.managed,
+        "rule": f.rule,
+        "block_rules": f.block_rules.iter().map(|r| json!({"id": r.id, "name": r.display_name})).collect::<Vec<_>>(),
+        "public_networks": f.public_networks,
+        "error": f.error,
+        "problems": problems,
+    })
 }
 
 #[cfg(test)]

@@ -33,6 +33,9 @@ serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true
 zeroize.workspace = true
+# The phone app's files with Brotli and gzip copies (mobile-capture.md revision 18).
+brotli.workspace = true
+flate2.workspace = true
 # HTTP/1.1 server on the loopback address (TLS is Cloudflare's job).
 tiny_http = { version = "0.12", default-features = false }
 # RS256 signature checks of Cloudflare Access tokens.
@@ -53,6 +56,11 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 # Running as a Windows service and installing it (mobile-capture.md revision 2 B5).
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
+
+# build.rs makes the Brotli and gzip copies of the embedded phone app.
+[build-dependencies]
+brotli.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

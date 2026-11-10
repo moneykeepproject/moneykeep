@@ -166,6 +166,21 @@ enum ServicesCmd {
         #[arg(long)]
         report: PathBuf,
     },
+    /// Print the firewall check as JSON (mobile-capture.md revision 18): Wi-Fi
+    /// capture's rule (ok, missing or disabled), Windows' own Block rules for this
+    /// program, and the networks Windows treats as Public. Reads only.
+    FirewallCheck {
+        /// The rule's name.
+        #[arg(long, default_value = mk_capture_api::FIREWALL_RULE)]
+        rule: String,
+    },
+    /// Put Wi-Fi capture's firewall rule back when Wi-Fi capture is on in this data
+    /// folder's server.toml and the rule is missing or disabled (the installer runs
+    /// this as administrator). Prints what was done as JSON.
+    RepairFirewall {
+        #[arg(long)]
+        data: PathBuf,
+    },
 }
 
 fn key_home(key_file: bool) -> KeyHome {
@@ -472,6 +487,27 @@ fn main() -> ExitCode {
                     .map_err(|e| e.to_string())
             }
             ServicesCmd::Apply { plan, report } => apply_plan(&plan, &report),
+            ServicesCmd::FirewallCheck { rule } => {
+                let sm = services::system();
+                serde_json::to_string(&services::firewall_check(sm.as_ref(), &rule))
+                    .map(|s| println!("{s}"))
+                    .map_err(|e| e.to_string())
+            }
+            ServicesCmd::RepairFirewall { data } => {
+                let path = data.join(moneykeep_server::config::CONFIG_FILE);
+                match std::fs::read_to_string(&path) {
+                    // No server here: nothing to repair.
+                    Err(_) => {
+                        println!("{}", serde_json::json!({"actions": ["no capture server here"]}));
+                        Ok(())
+                    }
+                    Ok(text) => Config::parse(&text).and_then(|c| {
+                        let sm = services::system();
+                        services::repair_firewall(sm.as_ref(), &c)
+                            .map(|a| println!("{}", serde_json::json!({ "actions": a })))
+                    }),
+                }
+            }
         },
         Cmd::Version => {
             println!("{}", moneykeep_server::version_json());

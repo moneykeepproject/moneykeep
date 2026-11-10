@@ -190,6 +190,7 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.update_server",
     "capture.wifi_apply",
     "capture.wifi_change_address",
+    "capture.wifi_firewall_fix",
     "capture.wifi_pair_code",
     "capture.wifi_remove",
     "capture.wifi_set_pin",

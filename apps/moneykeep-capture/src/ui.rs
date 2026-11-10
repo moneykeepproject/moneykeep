@@ -106,6 +106,19 @@ pub trait Platform {
     fn utc_offset_min(&self, _ms: i64) -> i64 {
         0
     }
+    /// Revision 18: the app has drawn its first screen; the page's loading card
+    /// can go (`mkCapture.ready()`).
+    fn page_ready(&mut self) {}
+    /// Revision 18: what the page's loading screen reads before the app runs
+    /// (`localStorage`): this phone's way in (`wifi` or `cloudflare`).
+    fn remember_way(&mut self, way: &str) {
+        let _ = way;
+    }
+    /// … and the computer's Cloudflare address for **Use Cloudflare** (`None`
+    /// forgets it).
+    fn remember_cloudflare(&mut self, url: Option<&str>) {
+        let _ = url;
+    }
 }
 
 /// What the browser says about installing the app.
@@ -303,6 +316,13 @@ pub struct CaptureApp<P: Platform> {
     /// The last request did not reach the computer (revision 14: no answer, a
     /// timeout, or a 5xx that is not the capture server's own error).
     unreachable: bool,
+    /// Revision 18: … and it was no answer at all (status 0: the network failed or
+    /// timed out), as opposed to an error answer.
+    no_answer: bool,
+    /// The computer's Cloudflare address, from `pair-info` on the Wi-Fi address.
+    cloudflare_url: Option<String>,
+    /// The page was told the first screen is drawn (revision 18).
+    ready_told: bool,
     was_visible: bool,
 }
 
@@ -461,6 +481,9 @@ impl<P: Platform> CaptureApp<P> {
             wifi: false,
             auto_pair: false,
             unreachable: false,
+            no_answer: false,
+            cloudflare_url: None,
+            ready_told: false,
             was_visible: true,
         }
     }
@@ -520,6 +543,7 @@ impl<P: Platform> CaptureApp<P> {
                         self.hint_dismissed = true;
                     } else if k == WAY_KEY {
                         self.wifi = v == api::VIA_WIFI;
+                        self.p.remember_way(v);
                     } else if k == PAGE_KEY {
                         self.mileage = v == "mileage";
                     } else if k == TIP_KEY {
@@ -680,6 +704,7 @@ impl<P: Platform> CaptureApp<P> {
         let now = self.p.now_ms();
         if what != Pending::PairInfo {
             self.unreachable = not_reachable(&r);
+            self.no_answer = r.status == 0;
         }
         match what {
             Pending::PairInfo => {
@@ -689,6 +714,10 @@ impl<P: Platform> CaptureApp<P> {
                 if let Some(i) = &info {
                     self.pin_required = i.pin_required;
                     self.wifi = i.way == api::VIA_WIFI;
+                    self.cloudflare_url = i
+                        .cloudflare_url
+                        .clone()
+                        .filter(|u| u.starts_with("https://"));
                 }
                 if self.auto_pair {
                     self.auto_pair = false;
@@ -833,6 +862,10 @@ impl<P: Platform> CaptureApp<P> {
                     api::VIA_CLOUDFLARE
                 };
                 self.p.storage().put(WAY_KEY, way);
+                self.p.remember_way(way);
+                let cf = self.cloudflare_url.clone();
+                self.p
+                    .remember_cloudflare(cf.as_deref().filter(|_| self.wifi));
                 self.p.storage().delete(DISCONNECTED_KEY);
                 self.p.set_paired_before();
                 self.p.request_persistence();
@@ -1327,6 +1360,15 @@ impl<P: Platform> CaptureApp<P> {
     /// Build the current screen with mk-ui's page builder (drawn by mk-views'
     /// `PhoneWindow`).
     pub fn view(&mut self, ui: &mut Ui) {
+        // Revision 18: nothing while the phone's storage is read (the page's
+        // loading card stays over the app until its first real screen is drawn).
+        if self.screen == Screen::Loading {
+            return;
+        }
+        if !self.ready_told {
+            self.ready_told = true;
+            self.p.page_ready();
+        }
         self.top_bar(ui);
         if let Some((err, m)) = self.banner.clone() {
             ui.banner(if err { Tone::Error } else { Tone::Normal }, |ui| {
@@ -1354,7 +1396,7 @@ impl<P: Platform> CaptureApp<P> {
         }
         self.not_reachable_banner(ui);
         match self.screen {
-            Screen::Loading => ui.label("Loading…"),
+            Screen::Loading => {}
             Screen::Pair => self.pair_screen(ui),
             Screen::Expense => {
                 self.install_hint(ui, false);
@@ -1483,7 +1525,7 @@ impl<P: Platform> CaptureApp<P> {
         } else if self.not_reachable_shown() {
             // Revision 14: the computer is off, asleep or offline (revision 10's
             // "not on the same Wi-Fi" too).
-            ("yellow", msg::NOT_REACHABLE)
+            ("yellow", self.not_reachable_text().0)
         } else if self.signin
             || self.outbox.unpaired
             || self.outbox.items.iter().any(|i| i.state != State::Draft)
@@ -1491,6 +1533,16 @@ impl<P: Platform> CaptureApp<P> {
             ("yellow", "Status: waiting")
         } else {
             ("green", "Status: connected")
+        }
+    }
+
+    /// The words while the computer can't be reached: revision 18's Wi-Fi message
+    /// when a Wi-Fi phone gets no answer at all, else revision 14's.
+    fn not_reachable_text(&self) -> (&'static str, &'static str) {
+        if self.wifi && self.no_answer {
+            (msg::WIFI_UNREACHABLE, msg::WIFI_UNREACHABLE_DETAIL)
+        } else {
+            (msg::NOT_REACHABLE, msg::NOT_REACHABLE_DETAIL)
         }
     }
 
@@ -1527,10 +1579,11 @@ impl<P: Platform> CaptureApp<P> {
         let note = matches!(self.screen, Screen::Expense | Screen::Edit)
             .then(|| self.lists_note())
             .flatten();
+        let (title, detail) = self.not_reachable_text();
         ui.banner(Tone::Warning, |ui| {
             ui.bold();
-            ui.label(msg::NOT_REACHABLE);
-            ui.label(msg::NOT_REACHABLE_DETAIL);
+            ui.label(title);
+            ui.label(detail);
             if let Some(n) = note {
                 ui.secondary(n);
             }
@@ -1724,20 +1777,34 @@ impl<P: Platform> CaptureApp<P> {
         ui.caption(msg::PIN_LABEL);
         ui.secondary(msg::PIN_HELP);
         let n = self.pin.chars().count();
+        // Revision 18: a real text field with a visible outline (the theme's
+        // border colour, the accent and 2 px with focus), at least 44 px tall,
+        // under its label; the keypad below types into it too.
         ui.row(|ui| {
-            ui.next().grow();
-            ui.named(format!(
-                "Capture PIN, {n} digit{} entered{}",
-                if n == 1 { "" } else { "s" },
-                if self.pin_shown { ", shown" } else { "" }
-            ));
-            if n == 0 {
-                ui.secondary("6 to 12 digits");
-            } else if self.pin_shown {
-                ui.mono();
-                ui.big_heading(self.pin.clone());
+            ui.next()
+                .grow()
+                .id("capture-pin")
+                .hint(msg::PIN_PLACEHOLDER)
+                .named(format!(
+                    "Capture PIN, {n} digit{} entered{}",
+                    if n == 1 { "" } else { "s" },
+                    if self.pin_shown { ", shown" } else { "" }
+                ));
+            let mut typed = self.pin.clone();
+            let changed = if self.pin_shown {
+                ui.field(msg::PIN_LABEL, &mut typed).changed()
             } else {
-                ui.big_heading("●".repeat(n));
+                ui.password(msg::PIN_LABEL, &mut typed).changed()
+            };
+            if changed {
+                self.pin = typed
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .take(api::PIN_MAX)
+                    .collect();
+                if self.pin != typed {
+                    ui.set_last_value(&self.pin);
+                }
             }
             let (icon, name) = if self.pin_shown {
                 ("eye-off", "Hide PIN")
@@ -1748,6 +1815,7 @@ impl<P: Platform> CaptureApp<P> {
                 self.pin_shown = !self.pin_shown;
             }
         });
+        let n = self.pin.chars().count();
         let mut pressed: Option<char> = None;
         ui.grid("", 3, 52, |ui| {
             for row in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]] {
@@ -3177,9 +3245,23 @@ mod tests {
         ids: std::cell::Cell<u8>,
         /// The page is hidden (another app on screen).
         hidden: bool,
+        /// Revision 18: the page was told the first screen is drawn; what it was
+        /// told to remember.
+        readies: usize,
+        way: Option<String>,
+        cloudflare: Option<Option<String>>,
     }
 
     impl Platform for Fake {
+        fn page_ready(&mut self) {
+            self.readies += 1;
+        }
+        fn remember_way(&mut self, way: &str) {
+            self.way = Some(way.to_owned());
+        }
+        fn remember_cloudflare(&mut self, url: Option<&str>) {
+            self.cloudflare = Some(url.map(str::to_owned));
+        }
         fn now_ms(&self) -> i64 {
             self.now
         }
@@ -3509,7 +3591,7 @@ mod tests {
             app.tick();
         };
         fail(&mut app);
-        assert_eq!(app.status(), ("yellow", "Your computer isn't reachable"));
+        assert_eq!(app.status(), ("yellow", msg::WIFI_UNREACHABLE));
         // Coming back to the screen sends again at once.
         app.p.hidden = true;
         app.tick();
@@ -3558,6 +3640,97 @@ mod tests {
         );
         app.tick();
         app
+    }
+
+    /// Revision 18 (tests 99, 101 and 105, the app's side): nothing is drawn while
+    /// the storage is read (no loading text of its own); the page is told once when the first
+    /// screen is drawn; a Wi-Fi phone keeps its way and the computer's Cloudflare
+    /// address for the loading screen; no answer at all on Wi-Fi gives the Wi-Fi
+    /// words, an error answer or a Cloudflare phone revision 14's.
+    #[test]
+    fn r18_first_screen_and_wifi_words() {
+        let app = CaptureApp::new(Fake {
+            online: true,
+            ..Fake::default()
+        });
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert_eq!(h.view().with_app(|a| a.p.readies), 0);
+        assert!(h.query_all_by_label_contains("Loading").next().is_none());
+        h.view().with_app(|a| a.p.loaded = Some(Vec::new()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Pair").is_some(), "the first real screen");
+        assert_eq!(h.view().with_app(|a| a.p.readies), 1);
+        h.run_steps(3);
+        assert_eq!(h.view().with_app(|a| a.p.readies), 1, "once");
+
+        // pair-info on the Wi-Fi address names the Cloudflare address.
+        let mut app = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some("#pair=ABCD2345".into()),
+            ..Fake::default()
+        });
+        app.tick();
+        let (info, _) = app.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app,
+            info,
+            200,
+            r#"{"pin_required": true, "way": "wifi", "cloudflare_url": "https://capture.example.com"}"#,
+        );
+        app.tick();
+        assert_eq!(
+            app.cloudflare_url.as_deref(),
+            Some("https://capture.example.com")
+        );
+        app.saved("t".repeat(43), Ok(()));
+        assert_eq!(app.p.way.as_deref(), Some("wifi"));
+        assert_eq!(
+            app.p.cloudflare,
+            Some(Some("https://capture.example.com".to_owned()))
+        );
+        // An address that is not https is never kept.
+        let mut app2 = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(Vec::new()),
+            fragment: Some("#pair=ABCD2345".into()),
+            ..Fake::default()
+        });
+        app2.tick();
+        let (info, _) = app2.p.sent.last().cloned().unwrap();
+        reply(
+            &mut app2,
+            info,
+            200,
+            r#"{"pin_required": true, "way": "wifi", "cloudflare_url": "javascript:alert(1)"}"#,
+        );
+        app2.tick();
+        assert_eq!(app2.cloudflare_url, None);
+        // A phone paired before tells the page its way when the app opens.
+        let mut app3 = CaptureApp::new(Fake {
+            online: true,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                ("way".to_owned(), "wifi".to_owned()),
+            ]),
+            ..Fake::default()
+        });
+        app3.tick();
+        assert_eq!(app3.p.way.as_deref(), Some("wifi"));
+        // The words.
+        app3.unreachable = true;
+        app3.no_answer = true;
+        assert_eq!(app3.status(), ("yellow", msg::WIFI_UNREACHABLE));
+        assert_eq!(
+            app3.not_reachable_text(),
+            (msg::WIFI_UNREACHABLE, msg::WIFI_UNREACHABLE_DETAIL)
+        );
+        app3.no_answer = false;
+        assert_eq!(app3.status(), ("yellow", msg::NOT_REACHABLE));
+        app3.no_answer = true;
+        app3.wifi = false;
+        assert_eq!(app3.status(), ("yellow", msg::NOT_REACHABLE));
     }
 
     /// Test 73 (screen): the PIN is masked, the eye shows and hides it, the keys are

@@ -43,6 +43,9 @@ pub struct Plan {
     /// (source, file name in the folder)
     pub files: Vec<(PathBuf, String)>,
     pub steps: Vec<String>,
+    /// The phone program's size before and after wasm-opt (mobile-capture.md
+    /// revision 18), once built.
+    pub phone_program: Option<crate::wasm_opt::Sizes>,
 }
 
 pub fn workspace_root() -> Result<PathBuf, String> {
@@ -141,6 +144,10 @@ pub fn plan(root: &Path, out: &Path) -> Result<Plan, String> {
             crate::WASM
         ),
         format!(
+            "wasm-opt -Oz on apps/moneykeep-capture/dist/{} (Binaryen; --no-wasm-opt skips it), both sizes into version.json",
+            crate::wasm_opt::PROGRAM
+        ),
+        format!(
             "cargo build --release -p {} (MK_CAPTURE_DIST=apps/moneykeep-capture/dist: the server embeds the phone app)",
             packages.join(" -p ")
         ),
@@ -161,16 +168,20 @@ pub fn plan(root: &Path, out: &Path) -> Result<Plan, String> {
         folder,
         files,
         steps,
+        phone_program: None,
     })
 }
 
-/// `version.json`: `{"version", "capture_version", "commit", "built"}`.
+/// `version.json`: `{"version", "capture_version", "commit", "built",
+/// "phone_program_bytes"}` (the last `{"before", "after", "wasm_opt"}`, revision 18;
+/// null in a dry run).
 pub fn version_json(p: &Plan) -> serde_json::Value {
     serde_json::json!({
         "version": p.version,
         "capture_version": p.capture_version,
         "commit": p.commit,
         "built": p.built,
+        "phone_program_bytes": p.phone_program.map(|s| s.json()),
     })
 }
 
@@ -188,6 +199,7 @@ fn write_version(p: &Plan) -> Result<PathBuf, String> {
 pub fn release(args: &[String]) -> Result<(), String> {
     let mut dry_run = false;
     let mut out: Option<PathBuf> = None;
+    let (skip_wasm_opt, args) = crate::wasm_opt::take_flag(args);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -198,12 +210,17 @@ pub fn release(args: &[String]) -> Result<(), String> {
     }
     let root = workspace_root()?;
     let out = out.unwrap_or_else(|| root.join("dist"));
-    run_release(&root, &out, dry_run).map(|_| ())
+    run_release(&root, &out, dry_run, skip_wasm_opt).map(|_| ())
 }
 
 /// Carry out (or, with `dry_run`, list) a release; returns the plan.
-pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, String> {
-    let p = plan(root, out)?;
+pub fn run_release(
+    root: &Path,
+    out: &Path,
+    dry_run: bool,
+    skip_wasm_opt: bool,
+) -> Result<Plan, String> {
+    let mut p = plan(root, out)?;
     if dry_run {
         println!("==> release (dry run): MoneyKeep {}", p.version);
         for (i, s) in p.steps.iter().enumerate() {
@@ -233,7 +250,8 @@ pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, Strin
         );
         return Ok(p);
     }
-    let dist = crate::phone_app(root)?;
+    let (dist, sizes) = crate::phone_app(root, skip_wasm_opt)?;
+    p.phone_program = Some(sizes);
     println!("==> release build (server with the phone app, desktop app, CLI, keep-mcp)");
     let mut cmd = Command::new(env!("CARGO"));
     cmd.args(["build", "--release"]);
@@ -280,6 +298,9 @@ pub fn run_release(root: &Path, out: &Path, dry_run: bool) -> Result<Plan, Strin
             .map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
     }
     write_version(&p)?;
+    if let Some(s) = p.phone_program {
+        println!("{}", s.line());
+    }
     println!("\nxtask release: {}", p.folder.display());
     println!("Run MoneyKeep from this folder, or build the installer with cargo xtask installer.");
     Ok(p)
@@ -639,6 +660,7 @@ pub const NO_MAKENSIS: &str = "makensis (NSIS) was not found. Install NSIS 3 fro
 
 /// `cargo xtask installer`.
 pub fn installer(args: &[String]) -> Result<(), String> {
+    let (skip_wasm_opt, args) = crate::wasm_opt::take_flag(args);
     let skip_release = args.iter().any(|a| a == "--skip-release");
     if let Some(other) = args.iter().find(|a| *a != "--skip-release") {
         return Err(format!("installer: unknown option {other}"));
@@ -660,7 +682,7 @@ pub fn installer(args: &[String]) -> Result<(), String> {
         }
         p
     } else {
-        run_release(&root, &out, false)?
+        run_release(&root, &out, false, skip_wasm_opt)?
     };
     if let Some((tool, s)) = &sign_with {
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
@@ -706,13 +728,23 @@ mod tests {
     fn rp1_release_dry_run_writes_version_json() {
         let out = tempfile::tempdir().unwrap();
         let root = workspace_root().unwrap();
-        let p = run_release(&root, out.path(), true).unwrap();
+        let p = run_release(&root, out.path(), true, false).unwrap();
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(p.folder.join("version.json")).unwrap()).unwrap();
         assert_eq!(v["capture_version"], mk_capture_api::CAPTURE_VERSION);
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         assert!(v["built"].as_str().unwrap().ends_with('Z'));
         assert!(v.get("commit").is_some());
+        // mobile-capture.md test 103: the build step and the sizes' place.
+        assert!(
+            v.get("phone_program_bytes")
+                .is_some_and(serde_json::Value::is_null)
+        );
+        assert!(
+            p.steps.iter().any(|s| s.starts_with("wasm-opt -Oz")),
+            "{:?}",
+            p.steps
+        );
         assert_eq!(
             p.folder,
             out.path()
@@ -815,7 +847,9 @@ mod tests {
         .unwrap();
         let un = &nsi[nsi.find(r#"Section "Uninstall""#).unwrap()..];
         // The command line is read for its --data value.
-        let f = &nsi[nsi.find("Function un.ServiceDataDir").unwrap()..];
+        // Revision 18: one function for Setup and the uninstaller (a macro).
+        assert!(nsi.contains(r#"!insertmacro SERVICE_DATA_FN "un.""#));
+        let f = &nsi[nsi.find("Function ${un}ServiceDataDir").unwrap()..];
         let f = &f[..f.find("FunctionEnd").unwrap()];
         assert!(f.contains(r#"Services\${SERVICE}" "ImagePath""#), "{f}");
         assert!(f.contains(r#"" --data ""#), "{f}");
@@ -1027,6 +1061,59 @@ mod tests {
     /// RP9 (static part; the makensis part is RP6): the script's silent mode. Every
     /// question has a silent default, the running-app wait and the exit codes are
     /// there, and the pages' questions are behind `${Silent}`.
+    /// mobile-capture.md test 107: Setup puts Wi-Fi capture's firewall rule back
+    /// when Wi-Fi capture is set (static check of the script): after the files, in
+    /// the main section (not the uninstaller), with the capture server's
+    /// `services repair-firewall` on the data folder that holds server.toml, and no
+    /// question asked.
+    #[test]
+    fn t107_installer_repairs_the_wifi_firewall_rule() {
+        let root = workspace_root().unwrap();
+        let script = std::fs::read_to_string(root.join("installer").join("moneykeep.nsi")).unwrap();
+        let code: String = script
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with(';'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let f = code
+            .split("Function RepairWifiFirewall")
+            .nth(1)
+            .and_then(|r| r.split("FunctionEnd").next())
+            .unwrap();
+        assert!(f.contains("Call ServiceDataDir"), "{f}");
+        assert!(f.contains("${FileExists} \"$0\\server.toml\""), "{f}");
+        assert!(
+            f.contains("\"$INSTDIR\\${SERVER_EXE}\" services repair-firewall --data \"$0\""),
+            "{f}"
+        );
+        assert!(f.contains("nsExec::ExecToLog"), "silent, logged: {f}");
+        assert!(!f.contains("MessageBox"), "no question: {f}");
+        // Called in the main section after the files and the service.
+        let main = code
+            .split("Section \"MoneyKeep (required)\" SecMain")
+            .nth(1)
+            .and_then(|r| r.split("SectionEnd").next())
+            .unwrap();
+        let files = main.find("File \"${SOURCE_DIR}\\${SERVER_EXE}\"").unwrap();
+        let start = main.find("Call StartCaptureService").unwrap();
+        let repair = main.find("Call RepairWifiFirewall").unwrap();
+        assert!(files < start && start < repair, "{main}");
+        let uninstall = code.split("Section \"Uninstall\"").nth(1).unwrap();
+        assert!(!uninstall.contains("RepairWifiFirewall"));
+        // The installer's ServiceDataDir exists for Setup, not only the uninstaller.
+        assert!(code.contains("!insertmacro SERVICE_DATA_FN \"\""));
+        assert!(code.contains("!define FIREWALL_RULE \"MoneyKeep capture (Wi-Fi)\""));
+        assert_eq!(mk_capture_api::FIREWALL_RULE, "MoneyKeep capture (Wi-Fi)");
+        // The server program has the command.
+        let server =
+            std::fs::read_to_string(root.join("apps/moneykeep-server/src/main.rs")).unwrap();
+        assert!(
+            server.contains("RepairFirewall {"),
+            "services repair-firewall"
+        );
+    }
+
     #[test]
     fn rp9_installer_script_has_the_silent_mode_paths() {
         let root = workspace_root().unwrap();

@@ -36,6 +36,45 @@ const SHELL = [
 ];
 // A glue request and the module request that follows it share one network round.
 const ROUND_MS = 30000;
+// Revision 18: a page load or the glue and module that get no answer at all in this
+// time count as a failed fetch (this build's cache is used), so a Wi-Fi address that
+// doesn't answer opens the cached app instead of a blank screen. Shorter than the
+// page's own 8 s, after which it says the computer can't be reached.
+const NO_ANSWER_MS = 6000;
+
+// `fetch`, failing when no answer comes within NO_ANSWER_MS (where timers exist).
+function fetchOrSilent(input, init) {
+  const answer = fetch(input, init);
+  if (typeof setTimeout !== "function") return answer;
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new TypeError("no answer")), NO_ANSWER_MS);
+    answer.then(
+      (res) => {
+        clearTimeout(t);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(t);
+        reject(err);
+      },
+    );
+  });
+}
+
+// Revision 18: a core file answered from this build's cache says so
+// (`X-MK-From-Cache: 1`), so the loading screen goes straight to "Getting ready…".
+function fromCache(hit) {
+  if (!hit || typeof Response !== "function" || typeof Headers !== "function" || !hit.headers) {
+    return hit;
+  }
+  try {
+    const headers = new Headers(hit.headers);
+    headers.set("X-MK-From-Cache", "1");
+    return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
+  } catch (_) {
+    return hit;
+  }
+}
 
 function pathOf(url) {
   return new URL(url, self.location.origin).pathname;
@@ -109,7 +148,7 @@ self.addEventListener("fetch", (event) => {
 // network's answer when nothing is cached.
 function page(request) {
   const cachedPage = () => cached("/index.html").then((hit) => hit || cached("/"));
-  return fetch(request).then(
+  return fetchOrSilent(request).then(
     (res) => {
       if (res.type !== "opaqueredirect" && res.status >= 500) {
         return cachedPage().then((hit) => hit || res);
@@ -130,7 +169,7 @@ let round = null;
 
 function newRound() {
   const fetchOne = (path) =>
-    fetch(new URL(path, self.location.origin).href, { redirect: "manual" }).then(
+    fetchOrSilent(new URL(path, self.location.origin).href, { redirect: "manual" }).then(
       (res) => ({ res }),
       (err) => ({ err }),
     );
@@ -163,7 +202,7 @@ function coreFile(event, path) {
           r.told = true;
           tell(event.clientId);
         }
-        return hit;
+        return fromCache(hit);
       }
       if (net.res) return net.res;
       throw net.err;

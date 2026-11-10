@@ -271,7 +271,11 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request, via: Via) {
     let method = req.method().as_str().to_ascii_uppercase();
     let path = req.url().split('?').next().unwrap_or("").to_owned();
     let r = route(&method, &path);
-    let reply = process(state, &mut req, &r, via);
+    // Revision 18: a page file in the coding the phone accepts.
+    let (reply, extra) = match &r {
+        Route::Page(p) => page(state, p, header(&req, "Accept-Encoding").as_deref()),
+        _ => (process(state, &mut req, &r, via), Vec::new()),
+    };
     let ms = started.elapsed().as_millis();
     (state.log)(&format!(
         "{method} {} {} {ms}ms{}",
@@ -293,6 +297,7 @@ pub(crate) fn handle(state: &State, mut req: tiny_http::Request, via: Via) {
     ]
     .into_iter()
     .chain(api::SECURITY_HEADERS)
+    .chain(extra.iter().map(|(k, v)| (*k, v.as_str())))
     {
         if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
             resp.add_header(h);
@@ -424,31 +429,58 @@ fn source(state: &State, req: &tiny_http::Request, via: Via) -> String {
 /// A file of the phone app, or the page saying it was not built in. The files are
 /// the same for everyone (no data), so no token is needed; Cloudflare Access still
 /// stands in front of the public address.
-fn page(state: &State, path: &str) -> Reply {
+///
+/// Revision 18: the Brotli or gzip copy when `accept` (the request's
+/// `Accept-Encoding`) allows it, with `Content-Encoding` and `Vary`; the program
+/// carries its uncompressed size in `X-MK-Program-Size` (for the loading screen's
+/// progress).
+fn page(state: &State, path: &str, accept: Option<&str>) -> (Reply, Vec<(&'static str, String)>) {
     match &state.phone_app {
-        Some(app) => match app.get(path) {
-            Some((ct, bytes)) => Reply {
+        Some(app) => match app.get_encoded(path, accept) {
+            Some(f) => {
+                let mut extra = Vec::new();
+                if let Some(c) = f.coding.header() {
+                    extra.push(("Content-Encoding", c.to_owned()));
+                }
+                if f.varies {
+                    extra.push(("Vary", "Accept-Encoding".to_owned()));
+                }
+                let p = if path == "/" { "/index.html" } else { path };
+                if p == crate::phone_app::PROGRAM {
+                    extra.push(("X-MK-Program-Size", f.size.to_string()));
+                }
+                (
+                    Reply {
+                        status: 200,
+                        body: f.body.to_vec(),
+                        content_type: f.content_type,
+                    },
+                    extra,
+                )
+            }
+            None => (
+                Reply {
+                    status: 404,
+                    body: b"Not found".to_vec(),
+                    content_type: "text/plain; charset=utf-8",
+                },
+                Vec::new(),
+            ),
+        },
+        None => (
+            Reply {
                 status: 200,
-                body: bytes.to_vec(),
-                content_type: ct,
+                body: crate::phone_app::NOT_BUILT.as_bytes().to_vec(),
+                content_type: "text/html; charset=utf-8",
             },
-            None => Reply {
-                status: 404,
-                body: b"Not found".to_vec(),
-                content_type: "text/plain; charset=utf-8",
-            },
-        },
-        None => Reply {
-            status: 200,
-            body: crate::phone_app::NOT_BUILT.as_bytes().to_vec(),
-            content_type: "text/html; charset=utf-8",
-        },
+            Vec::new(),
+        ),
     }
 }
 
 fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> Reply {
     if let Route::Page(path) = r {
-        return page(state, path);
+        return page(state, path, None).0;
     }
     // The desktop API stays on this computer: its token never crosses the Wi-Fi.
     if via == Via::Wifi && r.desktop() {
@@ -547,6 +579,12 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
             &api::PairInfo {
                 pin_required: pin || via == Via::Wifi,
                 way: via.way().to_owned(),
+                // Revision 18: a Wi-Fi phone's loading screen offers Use Cloudflare
+                // when the computer can't be reached and this address is known.
+                cloudflare_url: (via == Via::Wifi)
+                    .then(|| state.config.client_url.clone())
+                    .flatten()
+                    .filter(|u| u.starts_with("https://")),
             },
         );
     }

@@ -33,7 +33,7 @@ const BUILD = "0.9.0+aaaaaaaaaaaa";
 const CACHE = `moneykeep-capture-${BUILD}`;
 
 // `network(path, init)` answers a fetch: a response, or throws (offline).
-function load(network = (path) => response(`network ${path}`), build = BUILD) {
+function load(network = (path) => response(`network ${path}`), build = BUILD, globals = {}) {
   const handlers = {};
   const cached = new Map(); // cache name -> Map of path -> response
   const fetched = [];
@@ -74,7 +74,7 @@ function load(network = (path) => response(`network ${path}`), build = BUILD) {
   const told = [];
   self.clients.get = async (id) => ({ postMessage: (data) => told.push([id, data]) });
   const stamped = source.replaceAll("__MK_CAPTURE_VERSION__", build);
-  vm.runInNewContext(stamped, { self, caches, fetch, URL, Promise, Date });
+  vm.runInNewContext(stamped, { self, caches, fetch, URL, Promise, Date, ...globals });
   const sw = { handlers, cached, fetched, network, told };
   return sw;
 }
@@ -348,4 +348,83 @@ test("AT85: nothing cached for this build: the network's answers (or its failure
   assert.equal(await fetchEvent(sw, WASM), redirect);
   const off = load(offline);
   await assert.rejects(fetchEvent(off, GLUE), TypeError);
+});
+
+// Revision 18: fake timers the test runs by hand.
+function clock() {
+  const pending = [];
+  return {
+    setTimeout(fn, ms) {
+      const t = { fn, ms };
+      pending.push(t);
+      return t;
+    },
+    clearTimeout(t) {
+      const i = pending.indexOf(t);
+      if (i >= 0) pending.splice(i, 1);
+    },
+    pending,
+    fire() {
+      for (const t of pending.splice(0)) t.fn();
+    },
+  };
+}
+
+test("revision 18: a page load that gets no answer opens the cached app after 6 s", async () => {
+  const c = clock();
+  const sw = load(() => new Promise(() => {}), BUILD, { setTimeout: c.setTimeout, clearTimeout: c.clearTimeout });
+  await install(sw);
+  const answer = fetchEvent(sw, `${ORIGIN}/`, { mode: "navigate" });
+  await Promise.resolve();
+  assert.equal(c.pending.length, 1);
+  assert.equal(c.pending[0].ms, 6000, "before the page's own 8 s");
+  c.fire();
+  assert.equal((await answer).body, `cached ${CACHE} /index.html`);
+  // An answer in time clears the timer.
+  const quick = load(() => response("network page"), BUILD, { setTimeout: c.setTimeout, clearTimeout: c.clearTimeout });
+  await install(quick);
+  assert.equal((await fetchEvent(quick, `${ORIGIN}/`, { mode: "navigate" })).body, "network page");
+  assert.equal(c.pending.length, 0);
+});
+
+test("revision 18: the glue and module with no answer come from the cache, marked as such", async () => {
+  const c = clock();
+  class FakeHeaders {
+    constructor(init) {
+      this.map = new Map(init instanceof FakeHeaders ? init.map : Object.entries(init || {}));
+    }
+    set(k, v) {
+      this.map.set(k, v);
+    }
+    get(k) {
+      return this.map.has(k) ? this.map.get(k) : null;
+    }
+  }
+  class FakeResponse {
+    constructor(body, init) {
+      this.body = body;
+      this.status = init.status;
+      this.headers = init.headers;
+      this.ok = true;
+    }
+  }
+  const sw = load(() => new Promise(() => {}), BUILD, {
+    setTimeout: c.setTimeout,
+    clearTimeout: c.clearTimeout,
+    Headers: FakeHeaders,
+    Response: FakeResponse,
+  });
+  await install(sw);
+  for (const entries of sw.cached.values()) {
+    for (const r of entries.values()) r.headers = new FakeHeaders({ "Content-Type": "application/wasm" });
+  }
+  const glue = fetchEvent(sw, `${ORIGIN}/moneykeep-capture.js`);
+  const wasm = fetchEvent(sw, `${ORIGIN}/moneykeep-capture_bg.wasm`);
+  await Promise.resolve();
+  c.fire();
+  const [g, w] = await Promise.all([glue, wasm]);
+  assert.equal(g.body, `cached ${CACHE} /moneykeep-capture.js`);
+  assert.equal(w.body, `cached ${CACHE} /moneykeep-capture_bg.wasm`);
+  assert.equal(w.headers.get("X-MK-From-Cache"), "1");
+  assert.equal(w.headers.get("Content-Type"), "application/wasm");
 });

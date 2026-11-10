@@ -352,3 +352,129 @@ fn r12_at78_name_must_lead_to_the_address() {
         .unwrap();
     assert_eq!(req.name, "");
 }
+
+/// mobile-capture.md test 106 (command side, a fake for the firewall calls): a
+/// missing rule gives the Fix action and Fix makes the rule again with the right
+/// ports and profiles; a Block rule for moneykeep-server.exe is reported and removed
+/// by Fix while an Allow rule for it is left alone; a Public network gives the
+/// Public message with the link to Windows' network settings.
+#[test]
+fn t106_firewall_check_and_fix() {
+    use crate::capture_setup::FoundRule;
+    let mut t = wifi_book();
+    // Before Wi-Fi setup: nothing to check.
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(v["wifi"], false);
+    apply(&mut t);
+    // All well.
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(v["rule"], "ok");
+    assert!(v["problems"].as_array().unwrap().is_empty(), "{v}");
+    // Uninstalled and installed again: the rule is gone; Windows made its own.
+    let exe = r"C:\Program Files\MoneyKeep\moneykeep-server.exe";
+    t.host.with(|s| {
+        s.firewall_rules.clear();
+        s.windows_rules = vec![
+            FoundRule {
+                id: "{block}".into(),
+                display_name: "moneykeep-server.exe".into(),
+                enabled: true,
+                action: "Block".into(),
+                direction: "Inbound".into(),
+                program: exe.into(),
+            },
+            FoundRule {
+                id: "{allow}".into(),
+                display_name: "moneykeep-server.exe".into(),
+                enabled: true,
+                action: "Allow".into(),
+                direction: "Inbound".into(),
+                program: exe.into(),
+            },
+        ];
+        s.public_networks = vec!["Cafe Wi-Fi".into()];
+    });
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(v["rule"], "missing");
+    let problems = v["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3, "{v}");
+    assert_eq!(problems[0]["text"], text::RULE_MISSING);
+    assert_eq!(
+        text::RULE_MISSING,
+        "Phones can't reach this computer: the firewall rule is missing."
+    );
+    assert_eq!(problems[0]["fix"], "rule");
+    assert_eq!(
+        problems[1]["text"],
+        "Windows is blocking the capture server"
+    );
+    assert_eq!(problems[1]["fix"], "block");
+    assert_eq!(
+        problems[2]["text"],
+        "Windows treats this network as public, so phones can't connect over Wi-Fi"
+    );
+    assert_eq!(problems[2]["link"], "ms-settings:network-status");
+    assert!(
+        problems[2].get("fix").is_none(),
+        "MoneyKeep doesn't change it"
+    );
+    assert_eq!(
+        v["block_rules"].as_array().unwrap().len(),
+        1,
+        "Allow is not listed"
+    );
+    // Declined permission: nothing changed, said so.
+    t.host.with(|s| s.decline_firewall_fix = true);
+    let e = t.b.err("capture.wifi_firewall_fix", json!({}));
+    assert!(e.to_string().contains("permission was not given"), "{e}");
+    assert!(t.host.with(|s| s.firewall_rules.is_empty()).unwrap());
+    t.host.with(|s| s.decline_firewall_fix = false);
+    // Fix: the rule again with the right ports and profiles, the Block rule gone,
+    // the Allow rule kept.
+    let v = t.b.run("capture.wifi_firewall_fix", json!({}));
+    assert_eq!(v["fixed"], true);
+    let fix = t
+        .host
+        .with(|s| s.firewall_fixes.last().cloned().unwrap())
+        .unwrap();
+    let rule = fix.add_rule.unwrap();
+    assert_eq!(rule.name, "MoneyKeep capture (Wi-Fi)");
+    assert_eq!(rule.ports, vec![14443, 14080]);
+    assert_eq!(
+        rule.profiles,
+        vec!["Private".to_owned(), "Domain".to_owned()]
+    );
+    assert_eq!(fix.remove_block_rules, vec!["{block}".to_owned()]);
+    let left: Vec<String> = t
+        .host
+        .with(|s| s.windows_rules.iter().map(|r| r.id.clone()).collect())
+        .unwrap();
+    assert_eq!(left, vec!["{allow}".to_owned()]);
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    let codes: Vec<&str> = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, vec!["public_network"]);
+    // Only the rule (the question at start): the Block rules are not asked for.
+    t.host.with(|s| s.rules_disabled = true);
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(v["problems"][0]["text"], text::RULE_DISABLED);
+    t.b.run("capture.wifi_firewall_fix", json!({"what": "rule"}));
+    let fix = t
+        .host
+        .with(|s| s.firewall_fixes.last().cloned().unwrap())
+        .unwrap();
+    assert!(fix.add_rule.is_some() && fix.remove_block_rules.is_empty());
+    // Nothing to fix: no permission prompt.
+    let n = t.host.with(|s| s.firewall_fixes.len()).unwrap();
+    let v = t.b.run("capture.wifi_firewall_fix", json!({}));
+    assert_eq!(v["fixed"], false);
+    assert_eq!(t.host.with(|s| s.firewall_fixes.len()).unwrap(), n);
+    assert!(
+        t.b.try_run("capture.wifi_firewall_fix", json!({"what": "all"}))
+            .is_err()
+    );
+}

@@ -20,6 +20,14 @@
 //   goes through the sign-in instead of showing a blank screen.
 // - `startApp`: starts the app; when the module fails to start, a short message with
 //   a Reload button instead of a blank screen.
+// - Revision 18: the loading card (index.html's `#mk-loading`, shown before any
+//   script runs). `startApp` downloads the program itself, so the card can show
+//   "Downloading… 45 %" (from `X-MK-Program-Size`, else `Content-Length`), then
+//   "Getting ready…" while it is prepared; the app says when it has drawn its first
+//   frame (`mkCapture.ready()`) and the card fades out and is removed. On the Wi-Fi
+//   address, no answer within 8 seconds shows "Can't reach your computer on this
+//   Wi-Fi" with Try again (and Use Cloudflare when the computer has a Cloudflare
+//   address). A start failure shows its message and Reload inside the card.
 
 /** The visible viewport's CSS size: `visualViewport` when not pinch-zoomed (it
  * shrinks for the on-screen keyboard), else the window's inner size. */
@@ -77,6 +85,10 @@ export function createCapture(win) {
         const s = state.size;
         state.resizer(s.width, s.height, s.top, s.bottom);
       }
+    },
+    // Revision 18: the app has drawn its first frame; the loading card goes.
+    ready() {
+      hideLoading(win);
     },
     resized(width, height, top, bottom) {
       const s = state.size;
@@ -203,14 +215,287 @@ function isControlFlow(err) {
   return text.includes("Using exceptions for control flow");
 }
 
-/** Show START_FAILED and a Reload button over the canvas. */
+// ----- the loading card (revision 18) -----------------------------------------------
+
+/** The card's status while the program downloads ("Downloading… 45 %"). */
+export const DOWNLOADING = "Downloading…";
+/** … and while it is prepared. */
+export const GETTING_READY = "Getting ready…";
+/** The Wi-Fi address did not answer within UNREACHABLE_MS. */
+export const WIFI_UNREACHABLE = "Can't reach your computer on this Wi-Fi";
+export const WIFI_UNREACHABLE_DETAIL =
+  "Make sure this phone is on the same Wi-Fi as your computer, and that MoneyKeep is running there.";
+export const TRY_AGAIN = "Try again";
+export const USE_CLOUDFLARE = "Use Cloudflare";
+/** How long the Wi-Fi address may stay silent before the card says so. */
+export const UNREACHABLE_MS = 8000;
+/** The card's fade-out. */
+export const FADE_MS = 150;
+/** The card goes after this long even if the app never says it has drawn. */
+export const READY_FALLBACK_MS = 20000;
+/** The program (wasm module) start.js loads. */
+export const PROGRAM_URL = "./moneykeep-capture_bg.wasm";
+/** What the app keeps in localStorage for this page (its way in, and the
+ * computer's Cloudflare address when it has one). */
+export const WAY_KEY = "moneykeep-capture-way";
+export const CLOUDFLARE_KEY = "moneykeep-capture-cloudflare";
+
+/** The loading card's parts, or null when the page has none. */
+export function loadingCard(doc) {
+  const get = (id) => (doc && doc.getElementById ? doc.getElementById(id) : null);
+  const root = get("mk-loading");
+  if (!root) return null;
+  return {
+    root,
+    card: get("mk-loading-card") || root,
+    status: get("mk-status"),
+    bar: get("mk-bar"),
+    fill: get("mk-fill"),
+    detail: get("mk-detail"),
+    actions: get("mk-actions"),
+  };
+}
+
+function setClass(el, name, on) {
+  if (!el) return;
+  if (el.classList) {
+    if (on) el.classList.add(name);
+    else el.classList.remove(name);
+  }
+}
+
+function setText(el, text) {
+  if (el) el.textContent = text;
+}
+
+function setHidden(el, hidden) {
+  if (!el) return;
+  el.hidden = hidden;
+  if (hidden) el.setAttribute("hidden", "");
+  else if (el.removeAttribute) el.removeAttribute("hidden");
+}
+
+/** The bar: `percent` 0–100, or null for an indeterminate bar. */
+export function setBar(card, percent) {
+  if (!card) return;
+  setHidden(card.bar, false);
+  if (percent === null || percent === undefined) {
+    setClass(card.bar, "mk-indeterminate", true);
+    if (card.fill) card.fill.style.width = "";
+    if (card.bar && card.bar.removeAttribute) card.bar.removeAttribute("aria-valuenow");
+  } else {
+    setClass(card.bar, "mk-indeterminate", false);
+    if (card.fill) card.fill.style.width = `${percent}%`;
+    if (card.bar) card.bar.setAttribute("aria-valuenow", String(percent));
+  }
+}
+
+/** Downloading: `done` bytes of `total` (null or 0: not known). */
+export function showProgress(card, done, total) {
+  if (!card) return;
+  if (total && total > 0) {
+    const pct = Math.max(0, Math.min(100, Math.floor((done * 100) / total)));
+    setText(card.status, `${DOWNLOADING} ${pct} %`);
+    setBar(card, pct);
+  } else {
+    setText(card.status, DOWNLOADING);
+    setBar(card, null);
+  }
+}
+
+/** Getting ready (indeterminate bar). */
+export function showGettingReady(card) {
+  if (!card) return;
+  setText(card.status, GETTING_READY);
+  setBar(card, null);
+}
+
+/** The program's size from its answer: `X-MK-Program-Size` (uncompressed), else
+ * `Content-Length` (compressed, when that is all there is), else null. */
+export function programSize(res) {
+  const h = res && res.headers;
+  const get = (k) => (h && typeof h.get === "function" ? h.get(k) : null);
+  for (const k of ["X-MK-Program-Size", "Content-Length"]) {
+    const n = Number.parseInt(get(k) || "", 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+function timers(win) {
+  return {
+    set: (fn, ms) => (typeof win.setTimeout === "function" ? win.setTimeout(fn, ms) : setTimeout(fn, ms)),
+    clear: (t) => (typeof win.clearTimeout === "function" ? win.clearTimeout(t) : clearTimeout(t)),
+  };
+}
+
+function storageGet(win, key) {
+  try {
+    const s = win.localStorage;
+    return s ? s.getItem(key) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Whether this page is the Wi-Fi address: the app said so when it paired, or
+ * (before pairing) the address is an IPv4 address, as Wi-Fi capture's always is. */
+export function isWifiPage(win) {
+  const way = storageGet(win, WAY_KEY);
+  if (way === "wifi") return true;
+  if (way === "cloudflare") return false;
+  const host = (win.location && win.location.hostname) || "";
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+}
+
+/** The computer's Cloudflare address (https only), when the app was told one. */
+export function cloudflareAddress(win) {
+  const v = storageGet(win, CLOUDFLARE_KEY);
+  return typeof v === "string" && /^https:\/\/[^\s/]+/.test(v) ? v : null;
+}
+
+/** No answer at all from the computer (as opposed to an error answer). */
+export class Unreachable extends Error {
+  constructor(message) {
+    super(message || WIFI_UNREACHABLE);
+    this.name = "Unreachable";
+  }
+}
+
+/** Fetch the program, showing its progress on the card. Resolves to its bytes
+ * (Uint8Array). Rejects with `Unreachable` when there is no answer within
+ * `timeoutMs` (only when `wifi`) or the fetch fails without one; with an Error for
+ * an error answer. */
+export async function loadProgram(win, card, { wifi = false, timeoutMs = UNREACHABLE_MS } = {}) {
+  const t = timers(win);
+  const controller = typeof win.AbortController === "function" ? new win.AbortController() : null;
+  showProgress(card, 0, null);
+  const fetching = Promise.resolve()
+    .then(() => win.fetch(PROGRAM_URL, controller ? { signal: controller.signal } : {}))
+    .then(
+      (res) => ({ res }),
+      (err) => ({ err }),
+    );
+  let timer = null;
+  const silent = wifi
+    ? new Promise((resolve) => {
+        timer = t.set(() => resolve({ silent: true }), timeoutMs);
+      })
+    : new Promise(() => {});
+  const first = await Promise.race([fetching, silent]);
+  if (timer !== null) t.clear(timer);
+  if (first.silent) {
+    if (controller) controller.abort();
+    throw new Unreachable();
+  }
+  if (first.err) throw new Unreachable(String(first.err && first.err.message));
+  const res = first.res;
+  if (!res || !res.ok) throw new Error(`the program answered ${res ? res.status : "nothing"}`);
+  const fromCache = res.headers && typeof res.headers.get === "function" && res.headers.get("X-MK-From-Cache") === "1";
+  if (fromCache || !res.body || typeof res.body.getReader !== "function") {
+    if (fromCache) showGettingReady(card);
+    const buf = await res.arrayBuffer();
+    showGettingReady(card);
+    return new Uint8Array(buf);
+  }
+  const total = programSize(res);
+  const reader = res.body.getReader();
+  const parts = [];
+  let done = 0;
+  for (;;) {
+    const { done: end, value } = await reader.read();
+    if (end) break;
+    if (value) {
+      parts.push(value);
+      done += value.length;
+      showProgress(card, total ? Math.min(done, total) : done, total);
+    }
+  }
+  showGettingReady(card);
+  const bytes = new Uint8Array(done);
+  let at = 0;
+  for (const p of parts) {
+    bytes.set(p, at);
+    at += p.length;
+  }
+  return bytes;
+}
+
+function makeButton(doc, text, primary, onClick) {
+  const b = doc.createElement("button");
+  b.type = "button";
+  b.textContent = text;
+  if (b.setAttribute) b.setAttribute("class", primary ? "mk-button mk-primary" : "mk-button");
+  b.className = primary ? "mk-button mk-primary" : "mk-button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** The card says the Wi-Fi address doesn't answer, with Try again and (when the
+ * computer has a Cloudflare address) Use Cloudflare. */
+export function showUnreachable(win, card) {
+  const doc = win.document;
+  if (!card) return null;
+  setText(card.status, WIFI_UNREACHABLE);
+  setClass(card.status, "mk-strong", true);
+  setHidden(card.bar, true);
+  setText(card.detail, WIFI_UNREACHABLE_DETAIL);
+  setHidden(card.detail, false);
+  if (card.root) card.root.setAttribute("aria-busy", "false");
+  if (card.actions) {
+    if (card.actions.replaceChildren) card.actions.replaceChildren();
+    card.actions.appendChild(makeButton(doc, TRY_AGAIN, true, () => win.location.reload()));
+    const cf = cloudflareAddress(win);
+    if (cf) {
+      card.actions.appendChild(makeButton(doc, USE_CLOUDFLARE, false, () => win.location.assign(cf)));
+    }
+    setHidden(card.actions, false);
+  }
+  return card;
+}
+
+/** Fade the loading card out and remove it (the app has drawn). */
+export function hideLoading(win) {
+  const card = loadingCard(win.document);
+  if (!card || card.root.__mkHiding) return false;
+  card.root.__mkHiding = true;
+  card.root.setAttribute("aria-busy", "false");
+  setClass(card.root, "mk-gone", true);
+  timers(win).set(() => {
+    const r = card.root;
+    if (typeof r.remove === "function") r.remove();
+    else if (r.parentNode) r.parentNode.removeChild(r);
+  }, FADE_MS);
+  return true;
+}
+
+/** Show START_FAILED and a Reload button: inside the loading card when the page
+ * has one (revision 18), else over the canvas. */
 export function showStartFailure(win) {
   const doc = win.document;
   if (doc.getElementById("mk-start-failed")) return doc.getElementById("mk-start-failed");
-  const dark = win.matchMedia ? win.matchMedia("(prefers-color-scheme: dark)").matches : false;
+  const card = loadingCard(doc);
   const box = doc.createElement("div");
   box.id = "mk-start-failed";
   box.setAttribute("role", "alert");
+  const text = doc.createElement("p");
+  text.textContent = START_FAILED;
+  const reload = () => win.location.reload();
+  if (card) {
+    setHidden(card.status, true);
+    setHidden(card.bar, true);
+    setHidden(card.detail, true);
+    card.root.setAttribute("aria-busy", "false");
+    box.setAttribute("class", "mk-failed");
+    box.className = "mk-failed";
+    text.setAttribute("class", "mk-status mk-strong");
+    text.className = "mk-status mk-strong";
+    box.appendChild(text);
+    box.appendChild(makeButton(doc, "Reload", true, reload));
+    card.card.appendChild(box);
+    return box;
+  }
+  const dark = win.matchMedia ? win.matchMedia("(prefers-color-scheme: dark)").matches : false;
   Object.assign(box.style, {
     position: "fixed",
     inset: "0",
@@ -226,10 +511,8 @@ export function showStartFailure(win) {
     background: dark ? "#1f1d1b" : "#f4f2ef",
     color: dark ? "#f4f2ef" : "#1f1d1b",
   });
-  const text = doc.createElement("p");
   text.style.margin = "0";
   text.style.maxWidth = "320px";
-  text.textContent = START_FAILED;
   const button = doc.createElement("button");
   button.type = "button";
   button.textContent = "Reload";
@@ -243,27 +526,52 @@ export function showStartFailure(win) {
     background: "#1f6f5c",
     color: "#ffffff",
   });
-  button.addEventListener("click", () => win.location.reload());
+  button.addEventListener("click", reload);
   box.appendChild(text);
   box.appendChild(button);
   doc.body.appendChild(box);
   return box;
 }
 
-/** Start the app with `init` (the wasm-bindgen module's loader). A failure to
- * start (fetching, compiling or instantiating the module, or its start function
- * throwing) shows START_FAILED with Reload. Resolves to whether it started. */
+/** Start the app with `init` (the wasm-bindgen module's loader, given the
+ * program's bytes, or nothing when this page cannot fetch it itself). Revision 18:
+ * the program is downloaded here with its progress on the loading card. A failure
+ * to start (fetching, compiling or instantiating the module, or its start
+ * function throwing) shows START_FAILED with Reload; no answer from the Wi-Fi
+ * address shows "Can't reach your computer on this Wi-Fi". Resolves to whether it
+ * started. */
 export function startApp(win, init) {
+  const card = loadingCard(win.document);
+  const canFetch = typeof win.fetch === "function";
   let started;
   try {
-    started = Promise.resolve(init());
+    const program = canFetch
+      ? loadProgram(win, card, { wifi: isWifiPage(win) })
+      : Promise.resolve(undefined);
+    started = program.then((bytes) => {
+      showGettingReady(card);
+      return init(bytes);
+    });
   } catch (err) {
     started = Promise.reject(err);
   }
+  const fallback = () => {
+    if (card) timers(win).set(() => hideLoading(win), READY_FALLBACK_MS);
+  };
   return started.then(
-    () => true,
+    () => {
+      fallback();
+      return true;
+    },
     (err) => {
-      if (isControlFlow(err)) return true;
+      if (isControlFlow(err)) {
+        fallback();
+        return true;
+      }
+      if (err instanceof Unreachable && isWifiPage(win) && card) {
+        showUnreachable(win, card);
+        return false;
+      }
       showStartFailure(win);
       return false;
     },

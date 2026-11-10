@@ -407,6 +407,51 @@ pub struct WifiRemove {
     pub allow_lan: bool,
 }
 
+/// A firewall rule as the computer reports it (revision 18).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundRule {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub program: String,
+}
+
+/// The firewall check (revision 18; `moneykeep-server services firewall-check`):
+/// Wi-Fi capture's rule (`ok`, `missing` or `disabled`), Windows' own inbound Block
+/// rules for the capture server, and the networks Windows treats as Public.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallState {
+    #[serde(default)]
+    pub managed: bool,
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub block_rules: Vec<FoundRule>,
+    #[serde(default)]
+    pub public_networks: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Fix the firewall (revision 18; one permission prompt on Windows): put the rule
+/// back, and remove Windows' Block rules for the capture server (by id; the
+/// computer checks again that each is one).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallFix {
+    #[serde(default)]
+    pub add_rule: Option<FirewallRule>,
+    #[serde(default)]
+    pub remove_block_rules: Vec<String>,
+}
+
 const NO_WIFI_HOST: &str = "This computer cannot set up Wi-Fi capture from this MoneyKeep.";
 
 /// The capture server and `cloudflared` on this computer (section B5). The real one
@@ -462,6 +507,17 @@ pub trait CaptureHost: Send + Sync {
         let _ = req;
         Err("This MoneyKeep cannot remove services from this computer.".into())
     }
+    /// Revision 18: check the firewall for Wi-Fi capture (reads only).
+    fn firewall_check(&self, rule_name: &str) -> Result<FirewallState, String> {
+        let _ = rule_name;
+        Err(NO_WIFI_HOST.into())
+    }
+    /// Revision 18: fix it ([`PERMISSION_DECLINED`] when the prompt was declined).
+    /// Returns what was done, in words.
+    fn firewall_fix(&self, req: &FirewallFix) -> Result<Vec<String>, String> {
+        let _ = req;
+        Err(NO_WIFI_HOST.into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -480,6 +536,9 @@ pub(crate) enum HostOp {
     WifiResolve(String),
     /// Revision 17: Start over's part on this computer.
     StartOver(StartOverRequest),
+    /// Revision 18: the firewall check (by the rule's name), and its fix.
+    FirewallCheck(String),
+    FirewallFix(FirewallFix),
 }
 
 #[derive(Debug, Clone)]
@@ -494,6 +553,8 @@ pub(crate) enum HostOut {
     WifiInstalled(WifiOutcome),
     /// The addresses a local name leads to (empty: it does not resolve).
     Resolved(Vec<String>),
+    /// The firewall check (revision 18).
+    Firewall(FirewallState),
     Failed(String),
 }
 
@@ -529,6 +590,12 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
             .map_or_else(HostOut::Failed, HostOut::Resolved),
         HostOp::StartOver(r) => h
             .start_over(r)
+            .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::FirewallCheck(n) => h
+            .firewall_check(n)
+            .map_or_else(HostOut::Failed, HostOut::Firewall),
+        HostOp::FirewallFix(r) => h
+            .firewall_fix(r)
             .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
@@ -4571,6 +4638,14 @@ pub mod testing {
         pub start_overs: Vec<StartOverRequest>,
         pub decline_start_over: bool,
         pub data_folder: bool,
+        /// Revision 18: the firewall as the fake reports it — MoneyKeep's rules are
+        /// turned off; Windows' own rules for the server (Block and Allow); the
+        /// networks Windows treats as Public; the fixes asked; a declined prompt.
+        pub rules_disabled: bool,
+        pub windows_rules: Vec<FoundRule>,
+        pub public_networks: Vec<String>,
+        pub firewall_fixes: Vec<FirewallFix>,
+        pub decline_firewall_fix: bool,
     }
 
     /// A computer with services, for tests.
@@ -4811,6 +4886,58 @@ pub mod testing {
                     s.data_folder = false;
                     s.wifi_certs = false;
                     done.push("capture server data folder removed".to_owned());
+                }
+                Ok(done)
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn firewall_check(&self, rule_name: &str) -> Result<FirewallState, String> {
+            self.with(|s| {
+                let managed = s.report.os == "windows";
+                let ours = s.firewall_rules.iter().any(|r| r.name == rule_name);
+                FirewallState {
+                    managed,
+                    rule: if !managed || (ours && !s.rules_disabled) {
+                        "ok"
+                    } else if ours {
+                        "disabled"
+                    } else {
+                        "missing"
+                    }
+                    .into(),
+                    block_rules: s
+                        .windows_rules
+                        .iter()
+                        .filter(|r| r.action == "Block" && r.direction == "Inbound")
+                        .cloned()
+                        .collect(),
+                    public_networks: s.public_networks.clone(),
+                    error: None,
+                }
+            })
+            .ok_or_else(|| "fake poisoned".to_owned())
+        }
+        fn firewall_fix(&self, req: &FirewallFix) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.firewall_fixes.push(req.clone());
+                if s.decline_firewall_fix {
+                    return Err(PERMISSION_DECLINED.to_owned());
+                }
+                let mut done = Vec::new();
+                if let Some(rule) = &req.add_rule {
+                    s.firewall_rules.retain(|r| r.name != rule.name);
+                    s.firewall_rules.push(rule.clone());
+                    s.rules_disabled = false;
+                    done.push(format!("firewall rule \"{}\" put back", rule.name));
+                }
+                for id in &req.remove_block_rules {
+                    // Like the real helper: only Block rules are removed.
+                    let before = s.windows_rules.len();
+                    s.windows_rules
+                        .retain(|r| !(r.id == *id && r.action == "Block"));
+                    if s.windows_rules.len() < before {
+                        done.push(format!("Windows' Block rule {id} removed"));
+                    }
                 }
                 Ok(done)
             })

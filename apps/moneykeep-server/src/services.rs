@@ -149,6 +149,198 @@ pub trait ServiceManager {
         let _ = name;
         Ok(false)
     }
+    /// Revision 18: the inbound firewall rules named `rule_name`, and the rules
+    /// that name the program `program` (a file name, `moneykeep-server.exe`).
+    /// `Ok(None)` when this system has no firewall MoneyKeep manages.
+    fn firewall_scan(
+        &self,
+        rule_name: &str,
+        program: &str,
+    ) -> Result<Option<FirewallScan>, String> {
+        let _ = (rule_name, program);
+        Ok(None)
+    }
+    /// Revision 18: the networks this computer is on and how Windows treats each.
+    fn network_profiles(&self) -> Result<Vec<NetProfile>, String> {
+        Ok(Vec::new())
+    }
+    /// Revision 18: remove one firewall rule by its id (Windows' rule `Name`).
+    fn remove_firewall_rule_id(&self, id: &str) -> Result<(), String> {
+        let _ = id;
+        Err("this system's firewall is not managed by MoneyKeep".into())
+    }
+}
+
+/// A firewall rule as the system reports it (revision 18).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundRule {
+    /// The rule's id (Windows: its `Name`, often a GUID).
+    pub id: String,
+    pub display_name: String,
+    pub enabled: bool,
+    /// `Allow` or `Block`.
+    pub action: String,
+    /// `Inbound` or `Outbound`.
+    pub direction: String,
+    /// The program the rule names, when it names one.
+    #[serde(default)]
+    pub program: String,
+}
+
+impl FoundRule {
+    fn inbound(&self) -> bool {
+        self.direction.eq_ignore_ascii_case("inbound")
+    }
+    fn is(&self, action: &str) -> bool {
+        self.action.eq_ignore_ascii_case(action)
+    }
+    /// The rule names this program (by file name, any folder, any case).
+    fn names_program(&self, program: &str) -> bool {
+        let p = self.program.trim().trim_matches('"');
+        let file = p.rsplit(['\\', '/']).next().unwrap_or(p);
+        !file.is_empty() && file.eq_ignore_ascii_case(program)
+    }
+}
+
+/// What [`ServiceManager::firewall_scan`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallScan {
+    /// The rules with the rule's display name.
+    #[serde(default)]
+    pub named: Vec<FoundRule>,
+    /// The rules that name the program.
+    #[serde(default)]
+    pub program_rules: Vec<FoundRule>,
+}
+
+/// A network the computer is on (revision 18).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetProfile {
+    pub name: String,
+    #[serde(default)]
+    pub interface: String,
+    /// `Public`, `Private` or `DomainAuthenticated`.
+    pub category: String,
+}
+
+/// The state of Wi-Fi capture's firewall rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleState {
+    Ok,
+    #[default]
+    Missing,
+    Disabled,
+}
+
+/// `services firewall-check` (revision 18): MoneyKeep's rule, Windows' own Block
+/// rules for the capture server, and the networks Windows treats as Public.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallCheck {
+    /// This system's firewall is one MoneyKeep manages (Windows).
+    pub managed: bool,
+    pub rule: RuleState,
+    /// Inbound Block rules naming `moneykeep-server.exe` (Windows makes these when
+    /// its "allow access" pop-up is dismissed). Allow rules are never listed.
+    #[serde(default)]
+    pub block_rules: Vec<FoundRule>,
+    /// The networks Windows treats as Public.
+    #[serde(default)]
+    pub public_networks: Vec<String>,
+    /// A check that could not be made, in words.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// The program Windows' own rules name.
+pub const SERVER_EXE: &str = "moneykeep-server.exe";
+
+/// Check the firewall (revision 18) through `sm`.
+pub fn firewall_check(sm: &dyn ServiceManager, rule_name: &str) -> FirewallCheck {
+    let mut c = FirewallCheck::default();
+    match sm.firewall_scan(rule_name, SERVER_EXE) {
+        Ok(None) => {}
+        Ok(Some(scan)) => {
+            c.managed = true;
+            let ours: Vec<&FoundRule> = scan
+                .named
+                .iter()
+                .filter(|r| r.display_name == rule_name && r.inbound() && r.is("Allow"))
+                .collect();
+            c.rule = if ours.iter().any(|r| r.enabled) {
+                RuleState::Ok
+            } else if ours.is_empty() {
+                RuleState::Missing
+            } else {
+                RuleState::Disabled
+            };
+            c.block_rules = block_rules(&scan);
+        }
+        Err(e) => c.error = Some(e),
+    }
+    match sm.network_profiles() {
+        Ok(list) => {
+            c.public_networks = list
+                .into_iter()
+                .filter(|n| n.category.eq_ignore_ascii_case("public"))
+                .map(|n| {
+                    if n.name.is_empty() {
+                        n.interface
+                    } else {
+                        n.name
+                    }
+                })
+                .collect();
+        }
+        Err(e) => {
+            c.error.get_or_insert(e);
+        }
+    }
+    c
+}
+
+/// The inbound Block rules naming the capture server (never an Allow rule).
+fn block_rules(scan: &FirewallScan) -> Vec<FoundRule> {
+    scan.program_rules
+        .iter()
+        .filter(|r| r.inbound() && r.is("Block") && r.names_program(SERVER_EXE))
+        .cloned()
+        .collect()
+}
+
+/// `services repair-firewall --data DIR` (revision 18, the installer, as
+/// administrator): when `server.toml` has Wi-Fi capture on and the rule is missing
+/// or disabled, put it back (the same rule Wi-Fi setup makes). Returns what was done.
+pub fn repair_firewall(
+    sm: &dyn ServiceManager,
+    config: &crate::Config,
+) -> Result<Vec<String>, String> {
+    if config.wifi_address.trim().is_empty() {
+        return Ok(vec!["Wi-Fi capture is off: nothing to repair".into()]);
+    }
+    let check = firewall_check(sm, mk_capture_api::FIREWALL_RULE);
+    if !check.managed {
+        return Ok(vec![
+            "this system's firewall is not managed by MoneyKeep".into(),
+        ]);
+    }
+    if check.rule == RuleState::Ok {
+        return Ok(vec![format!(
+            "firewall rule \"{}\" is in place",
+            mk_capture_api::FIREWALL_RULE
+        )]);
+    }
+    let rule = FirewallRule {
+        name: mk_capture_api::FIREWALL_RULE.to_owned(),
+        ports: vec![config.wifi_https_port, config.wifi_http_port],
+        profiles: vec!["Private".into(), "Domain".into()],
+        program: sm.server_path(),
+    };
+    sm.add_firewall_rule(&rule)?;
+    Ok(vec![format!(
+        "firewall rule \"{}\" put back for ports {} and {} (Private and Domain networks only)",
+        rule.name, config.wifi_https_port, config.wifi_http_port
+    )])
 }
 
 /// An inbound rule for Wi-Fi capture's two ports (revision 10). Only the Private
@@ -198,6 +390,82 @@ pub fn firewall_script(rule: &FirewallRule) -> Result<String, String> {
         ports = ports.join(","),
         profiles = profiles.join(","),
     ))
+}
+
+fn ps_literal(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Revision 18: the PowerShell script that lists the rules named `rule_name` and
+/// the rules naming `program` (by file name) as one JSON object
+/// `{"named": [...], "program_rules": [...]}`; reads only (no administrator rights).
+pub fn firewall_scan_script(rule_name: &str, program: &str) -> String {
+    let row = "ForEach-Object { $f = $_ | Get-NetFirewallApplicationFilter; [pscustomobject]@{ id = [string]$_.Name; display_name = [string]$_.DisplayName; enabled = ([string]$_.Enabled -eq 'True'); action = [string]$_.Action; direction = [string]$_.Direction; program = [string]$f.Program } }";
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; \
+         $named = @(Get-NetFirewallRule -DisplayName {name} | {row}); \
+         $prog = @(Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -and ((Split-Path -Leaf $_.Program) -ieq {program}) }} | Get-NetFirewallRule | {row}); \
+         ConvertTo-Json -Depth 4 -Compress -InputObject ([pscustomobject]@{{ named = $named; program_rules = $prog }})",
+        name = ps_literal(rule_name),
+        program = ps_literal(program),
+    )
+}
+
+/// One object or a list of them (PowerShell's ConvertTo-Json writes a single
+/// element without the list).
+fn one_or_many<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Vec<T> {
+    match v {
+        serde_json::Value::Array(a) => a
+            .into_iter()
+            .filter_map(|x| serde_json::from_value(x).ok())
+            .collect(),
+        serde_json::Value::Null => Vec::new(),
+        other => serde_json::from_value(other).ok().into_iter().collect(),
+    }
+}
+
+/// Read [`firewall_scan_script`]'s output.
+pub fn parse_firewall_scan(json: &str) -> Result<FirewallScan, String> {
+    let text = json.trim();
+    if text.is_empty() {
+        return Ok(FirewallScan::default());
+    }
+    let mut v: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("the firewall list was not understood: {e}"))?;
+    Ok(FirewallScan {
+        named: one_or_many(
+            v.get_mut("named")
+                .map(serde_json::Value::take)
+                .unwrap_or_default(),
+        ),
+        program_rules: one_or_many(
+            v.get_mut("program_rules")
+                .map(serde_json::Value::take)
+                .unwrap_or_default(),
+        ),
+    })
+}
+
+/// Revision 18: the networks and their category, as JSON.
+pub const NETWORK_PROFILES_SCRIPT: &str = "$ErrorActionPreference = 'SilentlyContinue'; ConvertTo-Json -Compress -InputObject @(Get-NetConnectionProfile | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; interface = [string]$_.InterfaceAlias; category = [string]$_.NetworkCategory } })";
+
+/// Read [`NETWORK_PROFILES_SCRIPT`]'s output.
+pub fn parse_network_profiles(json: &str) -> Result<Vec<NetProfile>, String> {
+    let text = json.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let v: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("the network list was not understood: {e}"))?;
+    Ok(one_or_many(v))
+}
+
+/// Revision 18: remove one rule by its id (`Name`).
+pub fn firewall_remove_id_script(id: &str) -> String {
+    format!(
+        "Remove-NetFirewallRule -Name {} -ErrorAction Stop",
+        ps_literal(id)
+    )
 }
 
 /// The PowerShell command removing the rule by name.
@@ -381,6 +649,10 @@ pub struct Plan {
     /// Remove the firewall rule of this name (Remove Wi-Fi capture).
     #[serde(default)]
     pub remove_firewall_rule: Option<String>,
+    /// Revision 18: remove these firewall rules (by id) — only those that are
+    /// inbound Block rules naming the capture server when the plan runs.
+    #[serde(default)]
+    pub remove_block_rules: Vec<String>,
     /// Restart the server's service (Wi-Fi settings changed) when it is installed.
     #[serde(default)]
     pub restart_server: bool,
@@ -423,6 +695,35 @@ pub struct Report {
     #[serde(default)]
     pub cloudflared_replaced: bool,
     pub error: Option<String>,
+}
+
+/// Revision 18: Windows' own Block rules for the capture server, removed by id —
+/// checked again first, so an Allow rule (or any rule not naming the server) is
+/// never removed whatever the plan says.
+fn remove_block_rules(
+    plan: &Plan,
+    sm: &dyn ServiceManager,
+    report: &mut Report,
+) -> Result<(), String> {
+    let found = sm
+        .firewall_scan(mk_capture_api::FIREWALL_RULE, SERVER_EXE)?
+        .map(|s| block_rules(&s))
+        .unwrap_or_default();
+    for id in &plan.remove_block_rules {
+        match found.iter().find(|r| r.id == *id) {
+            Some(r) => {
+                sm.remove_firewall_rule_id(id)?;
+                report.actions.push(format!(
+                    "Windows' Block rule \"{}\" for {SERVER_EXE} removed",
+                    r.display_name
+                ));
+            }
+            None => report.actions.push(format!(
+                "firewall rule {id} was left alone: it is not a Block rule for {SERVER_EXE}"
+            )),
+        }
+    }
+    Ok(())
 }
 
 /// The server's service command line.
@@ -736,6 +1037,9 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         report
             .actions
             .push(format!("firewall rule \"{name}\" removed"));
+    }
+    if !plan.remove_block_rules.is_empty() {
+        remove_block_rules(plan, sm, report)?;
     }
     if plan.remove_server && sm.server_state() != State::NotInstalled {
         sm.uninstall_server()?;
@@ -1883,6 +2187,44 @@ pub mod windows {
                 &["-NoProfile", "-NonInteractive", "-Command", &script],
             )
             .map(|()| true)
+        }
+        fn firewall_scan(
+            &self,
+            rule_name: &str,
+            program: &str,
+        ) -> Result<Option<FirewallScan>, String> {
+            let out = powershell_output(&firewall_scan_script(rule_name, program))?;
+            parse_firewall_scan(&out).map(Some)
+        }
+        fn network_profiles(&self) -> Result<Vec<NetProfile>, String> {
+            parse_network_profiles(&powershell_output(NETWORK_PROFILES_SCRIPT)?)
+        }
+        fn remove_firewall_rule_id(&self, id: &str) -> Result<(), String> {
+            hidden(
+                Path::new("powershell"),
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &firewall_remove_id_script(id),
+                ],
+            )
+        }
+    }
+
+    /// A PowerShell script's standard output.
+    fn powershell_output(script: &str) -> Result<String, String> {
+        let out = Os::run_hidden(
+            Path::new("powershell"),
+            &["-NoProfile", "-NonInteractive", "-Command", script],
+        )?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!(
+                "powershell failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
         }
     }
 

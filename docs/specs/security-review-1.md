@@ -165,7 +165,8 @@
   `docs/clean-room.md`:
   - each target product's name becomes "commercial finance products";
   - their file-format names become "their proprietary file formats";
-  - "Intuit trademarks" becomes "trademarks of commercial finance products".
+  - the trademark notice names no company; it refers to "trademarks of commercial finance
+    products".
   - The rules themselves don't change. The names check in xtask is extended so the
     product names can't come back into these files.
 

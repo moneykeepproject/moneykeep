@@ -336,6 +336,8 @@ fn run_apply(
             machine_dir: None,
             check_cloudflared: false,
             legacy: None,
+            source_dirs: &[],
+            sealer: None,
         },
     )
 }
@@ -769,6 +771,8 @@ fn migrate(o: &OldInstall, sm: &FakeSm, exe: &Path) -> services::Report {
                 sm: &o.old_sm,
                 install_dir: &o.old_install,
             }),
+            source_dirs: &[],
+            sealer: None,
         },
     )
 }
@@ -1472,6 +1476,8 @@ fn windows_env<'a>(
         machine_dir: Some(machine),
         check_cloudflared: true,
         legacy: None,
+        source_dirs: &[],
+        sealer: None,
     }
 }
 
@@ -1926,6 +1932,8 @@ fn sr_a3_plan_hash_and_what_it_may_ask() {
         machine_dir: None,
         check_cloudflared: false,
         legacy: None,
+        source_dirs: &[],
+        sealer: None,
     };
     let r = services::apply_bytes(
         br#"{"install_server": true, "legacy_data_dir": "C:/Windows"}"#,
@@ -2123,4 +2131,360 @@ fn l5_inbox_key_is_sealed() {
     assert!(s.contains("DataProtectionScope]::LocalMachine"));
     assert!(s.contains("ProtectedData]::Protect("));
     assert!(services::windows::dpapi_script(false).contains("ProtectedData]::Unprotect("));
+}
+
+/// A stand-in for DPAPI (security-review-1 L5): "sealed" bytes are marked, so a
+/// test can tell a sealed key from a plain one and open it again.
+struct FakeSealer;
+
+impl moneykeep_server::store::KeySealer for FakeSealer {
+    fn seal(&self, plain: &[u8]) -> moneykeep_server::store::StoreResult<Vec<u8>> {
+        Ok([b"SEALED:".as_slice(), plain].concat())
+    }
+    fn unseal(
+        &self,
+        sealed: &[u8],
+    ) -> moneykeep_server::store::StoreResult<zeroize::Zeroizing<Vec<u8>>> {
+        sealed
+            .strip_prefix(b"SEALED:".as_slice())
+            .map(|p| zeroize::Zeroizing::new(p.to_vec()))
+            .ok_or_else(|| "not sealed".to_owned())
+    }
+}
+
+/// Every file of a folder and its bytes, sorted (to see that nothing changed).
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The user's old data folder from before A1, as on the owner's computer: Wi-Fi
+/// capture on ports 15443 and 15080, a plain (pre-L5) inbox key, one phone paired
+/// over Wi-Fi and one expense waiting in the inbox, and the Wi-Fi certificate.
+fn old_user_folder(old: &Path) {
+    std::fs::create_dir_all(old).unwrap();
+    let c = moneykeep_server::Config {
+        wifi_address: "192.168.1.20".into(),
+        wifi_https_port: 15443,
+        wifi_http_port: 15080,
+        ..moneykeep_server::Config::default()
+    };
+    std::fs::write(
+        old.join("server.toml"),
+        moneykeep_server::config::render(&c),
+    )
+    .unwrap();
+    let s = moneykeep_server::Store::open(old, moneykeep_server::KeyHome::File).unwrap();
+    let phone = s
+        .add_device("Pat's phone", b"phone-token-hash", 1_790_000_000, "wifi")
+        .unwrap();
+    s.add_submission(
+        &phone,
+        "client-1",
+        &mk_capture_api::ExpenseFields::default(),
+        &[],
+        1_790_000_100,
+    )
+    .unwrap();
+    drop(s);
+    for (f, b) in [
+        ("wifi.json", &b"{\"address\":\"192.168.1.20\"}"[..]),
+        ("wifi-ca.crt", b"CA CERT"),
+        ("wifi-server.crt", b"SERVER CERT"),
+        ("wifi-ca-key.sealed", b"SEALED CA KEY"),
+        ("wifi-tls-key.sealed", b"SEALED TLS KEY"),
+        ("server.log", b"log lines"),
+    ] {
+        std::fs::write(old.join(f), b).unwrap();
+    }
+    assert!(old.join("inbox.key").is_file(), "a plain key, as before L5");
+}
+
+/// SR-A6: the capture service is missing and the data is still in the user's old
+/// folder. The firewall check says so (the desktop then shows no firewall banner);
+/// a firewall Fix plan is accepted with the old folder's ports; a plan naming any
+/// other source folder is refused whole; a failed install leaves the old folder
+/// untouched and no service behind; Install the server again copies the known
+/// files, seals the inbox key, marks the old folder moved, installs the service
+/// with the data folder, recreates the firewall rule with the old ports, and the
+/// pairing and the inbox item are still there.
+#[test]
+fn sr_a6_install_the_server_again() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("ProgramData/MoneyKeep");
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
+    let data = machine.join("capture-server");
+    let old = root
+        .path()
+        .join("Users/pat/AppData/Local/MoneyKeep/data/capture-server");
+    old_user_folder(&old);
+    let sources = vec![old.clone()];
+    let work = tempfile::tempdir().unwrap();
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    let rule = |ports: Vec<u16>| services::FirewallRule {
+        name: mk_capture_api::FIREWALL_RULE.into(),
+        ports,
+        profiles: vec!["Private".into(), "Domain".into()],
+        program: None,
+    };
+    let sm = FakeSm::default();
+    *sm.firewall.borrow_mut() = true;
+    let probe = FakeProbe(&sm);
+    let env = Env {
+        source_dirs: &sources,
+        sealer: Some(&FakeSealer),
+        ..windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data)
+    };
+
+    // Detecting it: no service, data only in the old folder.
+    assert!(services::data_found(&data, &sources));
+    assert!(!services::data_found(&data, &[]));
+    let check = services::firewall_check(&sm, mk_capture_api::FIREWALL_RULE);
+    assert_eq!(check.server, Some(State::NotInstalled));
+    assert_eq!(check.rule, services::RuleState::Missing);
+
+    // A plan naming any other source folder is refused whole.
+    let elsewhere = root
+        .path()
+        .join("Users/eve/AppData/Local/MoneyKeep/data/capture-server");
+    old_user_folder(&elsewhere);
+    let before = snapshot(&old);
+    for (p, why) in [
+        (
+            Plan {
+                reinstall_server: true,
+                source_data_dir: Some(elsewhere.clone()),
+                ..Plan::default()
+            },
+            "copying from another folder",
+        ),
+        (
+            Plan {
+                reinstall_server: true,
+                source_data_dir: Some(PathBuf::from("C:/Windows/System32/config")),
+                ..Plan::default()
+            },
+            "copying from another folder",
+        ),
+        (
+            Plan {
+                source_data_dir: Some(old.clone()),
+                ..Plan::default()
+            },
+            "without installing the server again",
+        ),
+    ] {
+        let r = services::apply(&p, &built(work.path(), b"NEW"), &env);
+        let e = r.error.unwrap();
+        assert!(e.contains(why) && e.contains("Nothing was changed"), "{e}");
+        assert!(sm.log.borrow().is_empty(), "{:?}", sm.log.borrow());
+        assert!(!data.exists(), "not even the data folder was made");
+    }
+    assert_eq!(snapshot(&old), before);
+
+    // A firewall Fix plan with server.toml only in the old folder: accepted with
+    // its ports, for the program where the service is installed; other ports are
+    // still refused.
+    let r = services::apply(
+        &Plan {
+            firewall_rule: Some(rule(vec![14443, 14080])),
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
+    assert!(r.error.unwrap().contains("other ports"));
+    let r = services::apply(
+        &Plan {
+            firewall_rule: Some(rule(vec![15080, 15443])),
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(sm.rules.borrow()[0].ports, [15080, 15443]);
+    assert_eq!(
+        sm.rules.borrow()[0].program.as_deref(),
+        Some(work.path().join(services::program_name()).as_path())
+    );
+    sm.rules.borrow_mut().clear();
+
+    let again = Plan {
+        reinstall_server: true,
+        source_data_dir: Some(old.clone()),
+        firewall_rule: Some(rule(vec![15443, 15080])),
+        ..Plan::default()
+    };
+    // A failed install (the server does not answer): the service is removed again,
+    // the copies go, and the old folder is left exactly as it was.
+    *sm.fail_start.borrow_mut() = true;
+    let r = services::apply(&again, &built(work.path(), b"BROKEN"), &env);
+    let e = r.error.unwrap();
+    assert!(e.contains("did not answer its health check"), "{e}");
+    assert!(e.contains("was not changed"), "{e}");
+    assert_eq!(sm.server_state(), State::NotInstalled);
+    assert!(sm.log.borrow().iter().any(|l| l == "uninstall_server"));
+    assert_eq!(snapshot(&old), before, "the old folder is untouched");
+    assert!(!old.join(services::MOVED_MARKER).exists());
+    assert!(!data.join("server.toml").exists() && !data.join("inbox.sqlite").exists());
+    assert!(!data.join("inbox.key.sealed").exists());
+    assert!(
+        sm.rules.borrow().is_empty(),
+        "no rule for a server that isn't there"
+    );
+    *sm.fail_start.borrow_mut() = false;
+    sm.log.borrow_mut().clear();
+
+    // Install the server again.
+    let r = services::apply(&again, &built(work.path(), b"NEW"), &env);
+    assert!(r.ok, "{r:?}");
+    for f in [
+        "server.toml",
+        "inbox.sqlite",
+        "wifi.json",
+        "wifi-ca.crt",
+        "wifi-server.crt",
+        "wifi-ca-key.sealed",
+        "wifi-tls-key.sealed",
+    ] {
+        assert_eq!(
+            std::fs::read(data.join(f)).unwrap(),
+            std::fs::read(old.join(f)).unwrap(),
+            "{f}"
+        );
+    }
+    // L5: the inbox key is sealed there, never plain.
+    assert!(!data.join("inbox.key").exists());
+    let sealed = std::fs::read(data.join("inbox.key.sealed")).unwrap();
+    let old_key = std::fs::read_to_string(old.join("inbox.key")).unwrap();
+    assert_eq!(
+        sealed,
+        [b"SEALED:".as_slice(), old_key.trim().as_bytes()].concat()
+    );
+    // The old folder is marked moved (Remove the old copy is offered), otherwise
+    // untouched.
+    let marker: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(old.join(services::MOVED_MARKER)).unwrap()).unwrap();
+    assert_eq!(marker["to"], data.display().to_string());
+    let mut now = snapshot(&old);
+    now.retain(|(n, _)| n != services::MOVED_MARKER);
+    assert_eq!(now, before);
+    // The service: installed from the install folder with the data folder, running.
+    assert_eq!(sm.server_state(), State::Running);
+    let args = sm.server_command().unwrap();
+    assert_eq!(services::data_of(&args).unwrap(), data);
+    assert_eq!(
+        args[0],
+        work.path()
+            .join(services::program_name())
+            .display()
+            .to_string()
+    );
+    assert!(!args.iter().any(|a| a == "--allow-lan"));
+    let cfg = services::windows::install_config(Path::new(&args[0]), &args[1..]);
+    assert_eq!(cfg.account, "NT SERVICE\\MoneyKeepCapture");
+    // The firewall rule with the old folder's ports, for the installed program.
+    assert_eq!(sm.rules.borrow().len(), 1);
+    assert_eq!(sm.rules.borrow()[0].ports, [15443, 15080]);
+    assert_eq!(sm.rules.borrow()[0].program, sm.server_path());
+    assert!(
+        r.actions.iter().any(|a| a.contains("installed again")),
+        "{r:?}"
+    );
+    // The Wi-Fi pairing and the inbox item are still there: open a copy of the
+    // data folder with the unsealed key.
+    let check = root.path().join("check");
+    std::fs::create_dir_all(&check).unwrap();
+    std::fs::copy(data.join("inbox.sqlite"), check.join("inbox.sqlite")).unwrap();
+    let key = moneykeep_server::store::load_key_with(
+        &data,
+        moneykeep_server::KeyHome::File,
+        Some(&FakeSealer),
+    )
+    .unwrap();
+    use base64::Engine as _;
+    std::fs::write(
+        check.join("inbox.key"),
+        base64::engine::general_purpose::STANDARD.encode(*key),
+    )
+    .unwrap();
+    let s = moneykeep_server::Store::open(&check, moneykeep_server::KeyHome::File).unwrap();
+    let phones = s.devices().unwrap();
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].name, "Pat's phone");
+    assert_eq!(s.inbox().unwrap().len(), 1);
+    // Detected as installed now; a second Install the server again changes nothing.
+    assert!(!services::status(&sm, None).data_found);
+    let r = services::apply(&again, &built(work.path(), b"NEW"), &env);
+    assert!(r.error.unwrap().contains("already installed"));
+    assert_eq!(sm.server_state(), State::Running);
+}
+
+/// SR-A6: with the data already in the protected folder (the service was removed,
+/// the data kept), Install the server again uses it and copies nothing.
+#[test]
+fn sr_a6_install_again_with_data_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("ProgramData/MoneyKeep");
+    let data = machine.join("capture-server");
+    old_user_folder(&data);
+    let old = root
+        .path()
+        .join("Users/pat/AppData/Local/MoneyKeep/data/capture-server");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("server.toml"), b"OLDER").unwrap();
+    let sources = vec![old.clone()];
+    let work = tempfile::tempdir().unwrap();
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    let env = Env {
+        source_dirs: &sources,
+        sealer: Some(&FakeSealer),
+        ..windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data)
+    };
+    assert!(services::data_found(&data, &[]));
+    let r = services::apply(
+        &Plan {
+            reinstall_server: true,
+            source_data_dir: Some(old.clone()),
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
+    assert!(r.ok, "{r:?}");
+    assert_ne!(std::fs::read(data.join("server.toml")).unwrap(), b"OLDER");
+    assert!(!old.join(services::MOVED_MARKER).exists());
+    assert_eq!(sm.server_state(), State::Running);
+    // Nothing found anywhere: not installed again.
+    let empty = tempfile::tempdir().unwrap();
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    let nothing = empty.path().join("capture-server");
+    let env = Env {
+        sealer: Some(&FakeSealer),
+        ..windows_env(&sm, &sig, &dl, &probe, work.path(), empty.path(), &nothing)
+    };
+    let r = services::apply(
+        &Plan {
+            reinstall_server: true,
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
+    assert!(r.error.unwrap().contains("data was not found"));
+    assert_eq!(sm.server_state(), State::NotInstalled);
 }

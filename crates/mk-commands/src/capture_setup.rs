@@ -103,6 +103,12 @@ pub mod text {
     pub const GREEN: &str = "Phone capture is working";
     pub const GREY: &str = "Phone capture is off";
     pub const RED: &str = "Phone capture isn't working: the server isn't running";
+    /// security-review-1 A6: the service is gone but its data is still here.
+    pub const NOT_INSTALLED: &str =
+        "Phone capture isn't working: the capture server isn't installed";
+    /// A6: Install the server again's answers.
+    pub const REINSTALLED: &str = "The capture server was installed again and is running.";
+    pub const REINSTALL_DECLINED: &str = "The capture server was not installed — Windows permission was not given. Press Install the server again when ready.";
     pub const TUNNEL: &str = "The internet address isn't reaching your computer (tunnel down?)";
     pub const VERSION: &str = "Server version differs from the app";
     pub const OLDER: &str = "The capture server is older than this app";
@@ -199,6 +205,23 @@ pub struct HostReport {
     /// folder and the old copy in the user's folder is still there.
     #[serde(default)]
     pub old_copy: Option<OldCopy>,
+    /// security-review-1 A6: the server's service is not installed but its data
+    /// (`server.toml`) is still on this computer: "Install the server again".
+    #[serde(default)]
+    pub data_found: bool,
+}
+
+/// security-review-1 A6: Install the server again (one permission prompt on
+/// Windows). The data folder is the computer's own; the old copy in the user's
+/// folder is copied in when it is the only one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReinstallRequest {
+    /// The server listens on a LAN address (`--allow-lan`).
+    pub allow_lan: bool,
+    /// Wi-Fi capture's firewall rule, recreated in the same step (Wi-Fi capture
+    /// set up).
+    #[serde(default)]
+    pub firewall_rule: Option<FirewallRule>,
 }
 
 /// The data folder the capture server moved out of (security-review-1 A1).
@@ -457,6 +480,10 @@ pub struct FirewallState {
     pub public_networks: Vec<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// security-review-1 A6: the capture server's service state (unknown from an
+    /// older helper).
+    #[serde(default)]
+    pub server: Option<ServiceState>,
 }
 
 /// Fix the firewall (revision 18; one permission prompt on Windows): put the rule
@@ -541,6 +568,13 @@ pub trait CaptureHost: Send + Sync {
     fn remove_old_copy(&self) -> Result<Vec<String>, String> {
         Err("There is no old copy to remove.".into())
     }
+    /// security-review-1 A6: install the capture server's service again with its
+    /// data ([`PERMISSION_DECLINED`] when the prompt was declined). Returns what was
+    /// done, in words.
+    fn reinstall_server(&self, req: &ReinstallRequest) -> Result<Vec<String>, String> {
+        let _ = req;
+        Err("This MoneyKeep cannot install services on this computer.".into())
+    }
 }
 
 /// A host action run with the requests of a [`NetJob`] (no book open).
@@ -564,6 +598,8 @@ pub(crate) enum HostOp {
     FirewallFix(FirewallFix),
     /// security-review-1 A1: remove the old copy of the data folder.
     RemoveOldCopy,
+    /// security-review-1 A6: install the server again.
+    Reinstall(ReinstallRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -624,6 +660,9 @@ pub(crate) fn run_host(h: &dyn CaptureHost, op: &HostOp) -> HostOut {
             .map_or_else(HostOut::Failed, HostOut::Removed),
         HostOp::RemoveOldCopy => h
             .remove_old_copy()
+            .map_or_else(HostOut::Failed, HostOut::Removed),
+        HostOp::Reinstall(r) => h
+            .reinstall_server(r)
             .map_or_else(HostOut::Failed, HostOut::Removed),
     }
 }
@@ -906,6 +945,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.start_over_preview"
             | "capture.start_over"
             | "capture.remove_old_copy"
+            | "capture.reinstall_server"
     )
 }
 
@@ -957,6 +997,13 @@ pub(crate) fn register(r: &mut Registry) {
         MODULE,
         "capture.remove_old_copy",
         "Remove the old copy of the phone capture server's data that stayed in your user folder after it moved to its protected folder (not offered over MCP)",
+        false,
+        network_only::<crate::builtin::NoArgs>,
+    );
+    r.add_in(
+        MODULE,
+        "capture.reinstall_server",
+        "Install the phone capture server's service again when it is missing but its data is still on this computer, with the Wi-Fi firewall rule (asks Windows for permission once; not offered over MCP)",
         false,
         network_only::<crate::builtin::NoArgs>,
     );
@@ -1490,6 +1537,8 @@ pub(crate) enum Op {
         partial: Value,
     },
     Start,
+    /// security-review-1 A6: Install the server again.
+    Reinstall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1740,6 +1789,19 @@ impl Registry {
                 self.start_over_start(store, actor, c, name, args)
             }
             "capture.start_server" => job(c, Op::Start, Vec::new(), Some(HostOp::Start)),
+            "capture.reinstall_server" => {
+                // A6: the same listener setting as setup chose, and Wi-Fi capture's
+                // firewall rule with the ports it was set up with.
+                let (lan, w) = self.setup_read(store, actor, |ctx| {
+                    Ok((load(ctx)?.device == "lan", crate::capture_wifi::load(ctx)?))
+                })?;
+                let req = ReinstallRequest {
+                    allow_lan: lan,
+                    firewall_rule: (w.installed && w.https_port != 0 && w.http_port != 0)
+                        .then(|| crate::capture_wifi::firewall_rule(w.https_port, w.http_port)),
+                };
+                job(c, Op::Reinstall, Vec::new(), Some(HostOp::Reinstall(req)))
+            }
             "capture.remove_old_copy" => job(
                 c,
                 Op::RemoveOldCopy,
@@ -2831,6 +2893,25 @@ impl Registry {
                     );
                     o.insert("server_service".into(), json!(host.server));
                     o.insert("old_name".into(), json!(host.old_name));
+                    // security-review-1 A6: the service is gone but its data is
+                    // here: "the capture server isn't installed", with Install the
+                    // server again.
+                    let reinstall = host.server == ServiceState::NotInstalled
+                        && host.data_found
+                        && !host.old_name
+                        && o.get("state").and_then(Value::as_str) == Some("red");
+                    o.insert("can_reinstall".into(), json!(reinstall));
+                    if reinstall {
+                        o.insert("text".into(), json!(text::NOT_INSTALLED));
+                        o.insert(
+                            "accessible_name".into(),
+                            json!(format!("Phone capture status: {}", text::NOT_INSTALLED)),
+                        );
+                        if let Some(Value::Array(p)) = o.get_mut("problems") {
+                            p.retain(|x| x.as_str() != Some(text::RED));
+                            p.insert(0, json!(text::NOT_INSTALLED));
+                        }
+                    }
                     // security-review-1 A1: "Remove the old copy" for 30 days.
                     if let Some(oc) = &host.old_copy {
                         let until = oc.moved_at.saturating_add(OLD_COPY_DAYS * 86_400);
@@ -2863,6 +2944,22 @@ impl Registry {
                 }
                 Some(HostOut::Failed(e)) => Err(coded("remove_failed", e)),
                 _ => Err(coded("remove_failed", "The old copy could not be removed.")),
+            },
+            Op::Reinstall => match host_out {
+                Some(HostOut::Removed(done)) => Ok(NetStep::Done(
+                    json!({"installed": true, "text": text::REINSTALLED, "actions": done}),
+                )),
+                Some(HostOut::Failed(e)) if e == PERMISSION_DECLINED => {
+                    Err(coded("permission_declined", text::REINSTALL_DECLINED))
+                }
+                Some(HostOut::Failed(e)) => Err(coded(
+                    "reinstall_failed",
+                    format!("The capture server could not be installed again: {e}"),
+                )),
+                _ => Err(coded(
+                    "reinstall_failed",
+                    "The capture server could not be installed again.",
+                )),
             },
             Op::Start => match host_out {
                 Some(HostOut::Started) => Ok(NetStep::Done(json!({"started": true}))),
@@ -4704,6 +4801,11 @@ pub mod testing {
         pub public_networks: Vec<String>,
         pub firewall_fixes: Vec<FirewallFix>,
         pub decline_firewall_fix: bool,
+        /// security-review-1 A6: Install the server again, as asked; it fails
+        /// with this; the prompt declined.
+        pub reinstalls: Vec<ReinstallRequest>,
+        pub fail_reinstall: Option<String>,
+        pub decline_reinstall: bool,
     }
 
     /// A computer with services, for tests.
@@ -4971,6 +5073,7 @@ pub mod testing {
                         .collect(),
                     public_networks: s.public_networks.clone(),
                     error: None,
+                    server: Some(s.report.server),
                 }
             })
             .ok_or_else(|| "fake poisoned".to_owned())
@@ -4996,6 +5099,29 @@ pub mod testing {
                     if s.windows_rules.len() < before {
                         done.push(format!("Windows' Block rule {id} removed"));
                     }
+                }
+                Ok(done)
+            })
+            .unwrap_or_else(|| Err("fake poisoned".into()))
+        }
+        fn reinstall_server(&self, req: &ReinstallRequest) -> Result<Vec<String>, String> {
+            self.with(|s| {
+                s.reinstalls.push(req.clone());
+                if s.decline_reinstall {
+                    return Err(PERMISSION_DECLINED.to_owned());
+                }
+                if let Some(e) = &s.fail_reinstall {
+                    return Err(e.clone());
+                }
+                s.report.server = ServiceState::Running;
+                s.report.data_found = false;
+                let mut done = vec!["capture server installed again and running".to_owned()];
+                if let Some(rule) = &req.firewall_rule
+                    && s.report.os == "windows"
+                {
+                    s.firewall_rules.retain(|r| r.name != rule.name);
+                    s.firewall_rules.push(rule.clone());
+                    done.push(format!("firewall rule \"{}\" added", rule.name));
                 }
                 Ok(done)
             })

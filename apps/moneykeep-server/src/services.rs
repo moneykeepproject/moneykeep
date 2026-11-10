@@ -104,6 +104,11 @@ pub struct Status {
     /// The capture server's data folder (security-review-1 A1).
     #[serde(default)]
     pub data_dir: Option<String>,
+    /// security-review-1 A6: the server's service is not installed but its data is
+    /// still here (`server.toml` in the data folder or in the user's old folder):
+    /// the desktop offers "Install the server again".
+    #[serde(default)]
+    pub data_found: bool,
 }
 
 /// The operating system's service control.
@@ -385,6 +390,11 @@ pub struct FirewallCheck {
     /// A check that could not be made, in words.
     #[serde(default)]
     pub error: Option<String>,
+    /// security-review-1 A6: the capture server's service state (while it is not
+    /// installed the desktop shows no firewall problem: installing it again
+    /// recreates the rule).
+    #[serde(default)]
+    pub server: Option<State>,
 }
 
 /// The program Windows' own rules name.
@@ -392,7 +402,10 @@ pub const SERVER_EXE: &str = "moneykeep-server.exe";
 
 /// Check the firewall (revision 18) through `sm`.
 pub fn firewall_check(sm: &dyn ServiceManager, rule_name: &str) -> FirewallCheck {
-    let mut c = FirewallCheck::default();
+    let mut c = FirewallCheck {
+        server: Some(sm.server_state()),
+        ..FirewallCheck::default()
+    };
     match sm.firewall_scan(rule_name, SERVER_EXE) {
         Ok(None) => {}
         Ok(Some(scan)) => {
@@ -664,6 +677,12 @@ pub struct Env<'a> {
     pub check_cloudflared: bool,
     /// The installation from before the rename, moved by Update server.
     pub legacy: Option<Legacy<'a>>,
+    /// security-review-1 A6: the only folders a plan may name to copy the data
+    /// from ([`source_dirs`]: the helper's own user's old data folders).
+    pub source_dirs: &'a [PathBuf],
+    /// L5: seals a copied plain inbox key ([`crate::store::platform_sealer`]; a
+    /// fake in tests).
+    pub sealer: Option<&'a dyn crate::store::KeySealer>,
 }
 
 impl std::fmt::Debug for Env<'_> {
@@ -703,6 +722,30 @@ pub fn data_dir() -> PathBuf {
 pub fn user_data_dir(folder: &str) -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", folder)
         .map(|d| d.data_local_dir().join("capture-server"))
+}
+
+/// security-review-1 A6: the folders the data may be copied from when the server
+/// is installed again: the user's own data folder from before A1
+/// (`%LOCALAPPDATA%\MoneyKeep\data\capture-server`) and the one from before the
+/// rename. The helper runs elevated as the same user, so these are that user's.
+pub fn source_dirs() -> Vec<PathBuf> {
+    [brand::FOLDER, legacy::FOLDER]
+        .into_iter()
+        .filter_map(user_data_dir)
+        .collect()
+}
+
+/// A6: capture-server data is still on this computer: `server.toml` in the data
+/// folder or in one of `sources` (a real folder, not a link). A data folder that
+/// exists but that this user may not open (A1: only the service and administrators
+/// can) counts as found.
+pub fn data_found(data_dir: &Path, sources: &[PathBuf]) -> bool {
+    let has = |d: &Path| is_real_folder(d) && d.join(crate::config::CONFIG_FILE).is_file();
+    has(data_dir)
+        || (is_real_folder(data_dir)
+            && std::fs::read_dir(data_dir)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+        || sources.iter().any(|s| has(s))
 }
 
 /// The server program's file name.
@@ -871,6 +914,14 @@ pub struct Plan {
     /// A1: `wifi check` at the end, waiting up to this many seconds.
     #[serde(default)]
     pub wifi_check_wait: Option<u64>,
+    /// security-review-1 A6: the service is missing; install it again with the data
+    /// folder (copied from `source_data_dir` when the data folder has no
+    /// `server.toml`), start it and check its health; on failure remove it again.
+    #[serde(default)]
+    pub reinstall_server: bool,
+    /// A6: the user's old data folder to copy from: only one of [`source_dirs`].
+    #[serde(default)]
+    pub source_data_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -944,6 +995,26 @@ pub fn check_plan(plan: &Plan, env: &Env<'_>) -> Result<(), String> {
     {
         return Err(refused(&format!("another data folder, {}", d.display())));
     }
+    // A6: data is copied only from the helper's own user's old folders, and only
+    // when installing the server again.
+    if let Some(d) = &plan.source_data_dir {
+        if !plan.reinstall_server {
+            return Err(refused(
+                "a folder to copy from without installing the server again",
+            ));
+        }
+        if d != env.data_dir && !env.source_dirs.iter().any(|s| s == d) {
+            return Err(refused(&format!(
+                "copying from another folder, {}",
+                d.display()
+            )));
+        }
+    }
+    if plan.reinstall_server && (plan.install_server || plan.update_server || plan.remove_server) {
+        return Err(refused(
+            "installing the server again together with another server step",
+        ));
+    }
     let rule_name = mk_capture_api::FIREWALL_RULE;
     if let Some(r) = &plan.firewall_rule {
         if r.name != rule_name {
@@ -955,9 +1026,17 @@ pub fn check_plan(plan: &Plan, env: &Env<'_>) -> Result<(), String> {
         if r.profiles.is_empty() || r.safe_profiles().len() != r.profiles.len() {
             return Err(refused("a firewall rule for other networks"));
         }
+        // A6: from the plan's Wi-Fi step, server.toml in the data folder, then in
+        // the allowed folder the data is (still) in.
         let want = match &plan.wifi_configure {
             Some(w) => Some((w.https_port, w.http_port)),
-            None => crate::setup::wifi_ports(env.data_dir),
+            None => crate::setup::wifi_ports(env.data_dir).or_else(|| {
+                plan.source_data_dir
+                    .iter()
+                    .chain(env.source_dirs)
+                    .filter(|d| is_real_folder(d))
+                    .find_map(|d| crate::setup::wifi_ports(d))
+            }),
         };
         let mut have = r.ports.clone();
         have.sort_unstable();
@@ -1288,10 +1367,22 @@ fn remove_copies(to: &Path, copied: &Copied) {
     let _ = std::fs::remove_dir(to);
 }
 
-/// L5: seal a copied plain inbox key where this system can (Windows).
-fn seal_key(dir: &Path) -> Result<(), String> {
-    if crate::store::platform_sealer().is_some() && dir.join(crate::store::KEY_FILE).exists() {
-        crate::store::load_key(dir, crate::KeyHome::File)?;
+/// L5: seal a copied plain inbox key where this system can (Windows). When a
+/// sealed key came along too, it is the one used and the plain copy is removed
+/// (once the sealed one opens): no plain key is left beside it.
+fn seal_key(env: &Env<'_>) -> Result<(), String> {
+    let dir = env.data_dir;
+    let Some(sealer) = env.sealer else {
+        return Ok(());
+    };
+    let plain = dir.join(crate::store::KEY_FILE);
+    if !plain.exists() {
+        return Ok(());
+    }
+    crate::store::load_key_with(dir, crate::KeyHome::File, Some(sealer))?;
+    if plain.exists() {
+        std::fs::remove_file(&plain)
+            .map_err(|e| format!("cannot remove {}: {e}", plain.display()))?;
     }
     Ok(())
 }
@@ -1342,7 +1433,7 @@ fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
         ));
     }
     // L5: the inbox key is sealed in its new place.
-    if let Err(e) = seal_key(env.data_dir) {
+    if let Err(e) = seal_key(env) {
         return restore(format!("The inbox key could not be moved: {e}."), &copied);
     }
     let exe = sm
@@ -1578,7 +1669,7 @@ fn migrate(
                 from.display()
             ));
         }
-        if let Err(e) = seal_key(env.data_dir) {
+        if let Err(e) = seal_key(env) {
             return restore(format!("The inbox key could not be moved: {e}."), &copied);
         }
         report
@@ -1869,6 +1960,9 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
             .actions
             .push("capture server data folder removed".into());
     }
+    if plan.reinstall_server {
+        reinstall(plan, exe, env, report)?;
+    }
     if plan.install_server {
         // The service runs its own copy in the install folder, never the build
         // folder (revision 4), so rebuilding never touches the running program.
@@ -1885,24 +1979,10 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         sm.start_server()?;
         report.actions.push("capture server restarted".into());
     }
-    if let Some(rule) = &plan.firewall_rule {
-        let mut rule = rule.clone();
-        // A3: only ever for the installed capture server's program.
-        rule.program = sm.server_path();
-        if sm.add_firewall_rule(&rule)? {
-            let ports: Vec<String> = rule.ports.iter().map(u16::to_string).collect();
-            report.actions.push(format!(
-                "firewall rule \"{}\" added for ports {} ({} networks only)",
-                rule.name,
-                ports.join(" and "),
-                rule.safe_profiles().join(" and ")
-            ));
-        } else {
-            report.actions.push(
-                "no firewall rule was added: this system's firewall is not managed by MoneyKeep (see the help)"
-                    .into(),
-            );
-        }
+    if let Some(rule) = &plan.firewall_rule
+        && !plan.reinstall_server
+    {
+        add_rule(rule, env, report)?;
     }
     if let Some(token) = &plan.tunnel_token {
         let mut replace = false;
@@ -2054,6 +2134,150 @@ pub fn clear_data_dir(dir: &Path) -> Result<usize, String> {
         n += 1;
     }
     Ok(n)
+}
+
+/// Add Wi-Fi capture's firewall rule (A3: only ever for the capture server's
+/// program: the installed one, or where installing puts it).
+fn add_rule(rule: &FirewallRule, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let sm = env.sm;
+    let mut rule = rule.clone();
+    rule.program = Some(
+        sm.server_path()
+            .unwrap_or_else(|| env.install_dir.join(program_name())),
+    );
+    if sm.add_firewall_rule(&rule)? {
+        let ports: Vec<String> = rule.ports.iter().map(u16::to_string).collect();
+        report.actions.push(format!(
+            "firewall rule \"{}\" added for ports {} ({} networks only)",
+            rule.name,
+            ports.join(" and "),
+            rule.safe_profiles().join(" and ")
+        ));
+    } else {
+        report.actions.push(
+            "no firewall rule was added: this system's firewall is not managed by MoneyKeep (see the help)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The data folder's `server.toml` listens on a non-loopback address, so the
+/// server needs `--allow-lan` to start.
+fn listens_on_lan(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(crate::config::CONFIG_FILE))
+        .ok()
+        .and_then(|t| crate::Config::parse(&t).ok())
+        .and_then(|c| c.listen.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|a| !a.ip().is_loopback())
+}
+
+/// security-review-1 A6: Install the server again, when its service is missing
+/// and its data is still here. When the data folder has no `server.toml` and the
+/// allowed old folder has one, the old folder's known files are copied in (A1: no
+/// links, inbox key sealed). The service is installed with its own account and the
+/// data folder, started and health-checked, and the Wi-Fi firewall rule (when the
+/// plan has one) recreated; only then is the old folder marked as moved (the
+/// desktop offers "Remove the old copy"). On failure the service is removed again,
+/// the copies are deleted and the old folder is left exactly as it was.
+fn reinstall(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+    let sm = env.sm;
+    if sm.server_state() != State::NotInstalled {
+        return Err(
+            "The capture server is already installed, so it was not installed again. Press Check now."
+                .into(),
+        );
+    }
+    let config = crate::config::CONFIG_FILE;
+    let has_data = env.data_dir.join(config).is_file();
+    let from = plan
+        .source_data_dir
+        .as_deref()
+        .filter(|d| !has_data && *d != env.data_dir && d.join(config).is_file());
+    if !has_data && from.is_none() {
+        return Err(
+            "The capture server's data was not found, so it was not installed again. Set up phone capture again."
+                .into(),
+        );
+    }
+    let mut copied = Copied::default();
+    let restore = |why: String, copied: &Copied| -> Result<(), String> {
+        let _ = sm.uninstall_server();
+        if !copied.files.is_empty() {
+            remove_copies(env.data_dir, copied);
+        }
+        Err(match from {
+            Some(d) => format!(
+                "{why} The capture server was not installed; its data in {} was not changed.",
+                d.display()
+            ),
+            None => format!("{why} The capture server was not installed."),
+        })
+    };
+    if let Some(from) = from {
+        if let Err(e) = copy_known_into(from, env.data_dir, &mut copied) {
+            return restore(
+                format!("The data folder could not be copied: {e}."),
+                &copied,
+            );
+        }
+        for s in &copied.skipped {
+            report.actions.push(format!(
+                "{s} in {} was skipped: it is a link, not a file",
+                from.display()
+            ));
+        }
+        // L5: the inbox key is sealed in its new place.
+        if let Err(e) = seal_key(env) {
+            return restore(format!("The inbox key could not be moved: {e}."), &copied);
+        }
+        report.actions.push(format!(
+            "capture server data copied from {} to {} ({} files)",
+            from.display(),
+            env.data_dir.display(),
+            copied.files.len()
+        ));
+    }
+    let allow_lan = plan.allow_lan || listens_on_lan(env.data_dir);
+    let target = match install_copy(exe, env.install_dir) {
+        Ok(t) => t,
+        Err(e) => return restore(format!("{e}."), &copied),
+    };
+    if let Err(e) = sm.install_server(&target, &server_args(env.data_dir, allow_lan)) {
+        return restore(
+            format!("The capture server could not be installed: {e}."),
+            &copied,
+        );
+    }
+    if !env.probe.healthy(env.data_dir) {
+        return restore(
+            "The capture server did not answer its health check.".into(),
+            &copied,
+        );
+    }
+    if let Some(rule) = &plan.firewall_rule
+        && let Err(e) = add_rule(rule, env, report)
+    {
+        return restore(
+            format!("The firewall rule could not be added: {e}."),
+            &copied,
+        );
+    }
+    if let Some(from) = from {
+        match mark_moved(from, env.data_dir) {
+            Ok(()) => report.actions.push(format!(
+                "the old copy in {} is kept for now",
+                from.display()
+            )),
+            Err(e) => report
+                .actions
+                .push(format!("note: the old folder could not be marked: {e}")),
+        }
+    }
+    report.actions.push(format!(
+        "capture server installed again as the {SERVER_SERVICE} service and running"
+    ));
+    Ok(())
 }
 
 fn start_if(plan: &Plan, sm: &dyn ServiceManager, report: &mut Report) -> Result<(), String> {
@@ -2354,9 +2578,11 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
         .cloudflared_service()
         .map(|(_, line)| tunnel_of(&line))
         .unwrap_or_default();
+    let server = sm.server_state();
     Status {
         cloudflared_tunnel,
         cloudflared_account,
+        data_found: server == State::NotInstalled && data_found(&data_dir(), &source_dirs()),
         data_dir: Some(data_dir().display().to_string()),
         old_name: old.is_some_and(|o| o.server_state() != State::NotInstalled),
         program_version: crate::VERSION.to_owned(),
@@ -2365,7 +2591,7 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
         server_path: sm.server_path().map(|p| p.display().to_string()),
         os: std::env::consts::OS.to_owned(),
         server_program: true,
-        server: sm.server_state(),
+        server,
         cloudflared_installed: sm.cloudflared_path().is_some(),
         cloudflared_service: sm.cloudflared_service().map(|s| s.0),
         can_download_cloudflared: cfg!(windows),

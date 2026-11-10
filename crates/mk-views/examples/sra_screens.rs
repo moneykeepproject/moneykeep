@@ -1,6 +1,9 @@
 //! Renders security-review-1 A1 for review: Settings → Phone capture's Status card
 //! offering "Remove the old copy" after the capture server's data moved to its
-//! protected folder (`srA-old-copy-*`), light and dark. Run under a display (or
+//! protected folder (`srA-old-copy-*`); A6: the capture service missing with its
+//! data still there, offering "Install the server again" (`srA6-not-installed-*`),
+//! and installed but stopped, offering "Start the server" (`srA6-stopped-*`); light
+//! and dark. Run under a display (or
 //! Xvfb) with
 //! `SLINT_BACKEND=winit-software cargo run -p mk-views --example sra_screens -- <dir>`.
 //! The Cloudflare API and the computer are the scripted fakes of
@@ -87,19 +90,48 @@ fn app(dir: &std::path::Path, theme: mk_ui::Theme, shot: &str) -> App {
     });
     s.invoke("module.enable", json!({"module": "expenses"}))
         .unwrap();
-    s.invoke("capture.setup_check_token", json!({"token": TEST_TOKEN}))
-        .unwrap();
-    s.invoke(
-        "capture.setup_apply",
-        json!({"emails": ["owner@example.com"]}),
-    )
-    .unwrap();
-    host.with(|st| {
-        st.report.old_copy = Some(mk_commands::capture_setup::OldCopy {
-            path: r"C:\Users\Owner\AppData\Local\MoneyKeep\data\capture-server".into(),
-            moved_at: 1_793_000_000 - 86_400,
+    if shot.starts_with("srA6") {
+        // The owner's computer: Wi-Fi capture set up, then the service went away
+        // (or stopped).
+        host.with(|st| {
+            st.addresses = vec![mk_commands::capture_setup::LocalAddress {
+                address: "192.168.1.20".into(),
+                adapter: "Wi-Fi".into(),
+                mac: "a4:b1:c2:d3:e4:f5".into(),
+                profile: "Private".into(),
+                dhcp: true,
+            }];
         });
-    });
+        s.invoke(
+            "capture.wifi_apply",
+            json!({"address": "192.168.1.20", "pin": "246813"}),
+        )
+        .unwrap();
+        cf.with(|c| c.local_health = false);
+        host.with(|st| {
+            if shot == "srA6-not-installed" {
+                st.report.server = mk_commands::capture_setup::ServiceState::NotInstalled;
+                st.report.data_found = true;
+                st.firewall_rules.clear();
+            } else {
+                st.report.server = mk_commands::capture_setup::ServiceState::Stopped;
+            }
+        });
+    } else {
+        s.invoke("capture.setup_check_token", json!({"token": TEST_TOKEN}))
+            .unwrap();
+        s.invoke(
+            "capture.setup_apply",
+            json!({"emails": ["owner@example.com"]}),
+        )
+        .unwrap();
+        host.with(|st| {
+            st.report.old_copy = Some(mk_commands::capture_setup::OldCopy {
+                path: r"C:\Users\Owner\AppData\Local\MoneyKeep\data\capture-server".into(),
+                moved_at: 1_793_000_000 - 86_400,
+            });
+        });
+    }
     let cfg = UserConfig {
         theme,
         date_format: "MM-DD-YYYY".into(),
@@ -123,7 +155,9 @@ fn main() {
     let dir = tempfile::tempdir().unwrap();
     let mut jobs = Vec::new();
     for theme in [mk_ui::Theme::Light, mk_ui::Theme::Dark] {
-        jobs.push((theme, "srA-old-copy"));
+        for shot in ["srA-old-copy", "srA6-not-installed", "srA6-stopped"] {
+            jobs.push((theme, shot));
+        }
     }
     let jobs = Rc::new(RefCell::new(jobs.into_iter()));
     let dir_path = dir.path().to_owned();

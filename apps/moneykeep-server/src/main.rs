@@ -247,6 +247,7 @@ fn apply_plan(plan_file: &Path, report_file: &Path, sha256: &str) -> Result<(), 
     let sig = services::signature_checker();
     let install = services::install_dir();
     let data = services::data_dir();
+    let sources = services::source_dirs();
     let machine = services::machine_dir();
     let tmp = match &machine {
         Some(m) => m.join("tmp"),
@@ -275,6 +276,8 @@ fn apply_plan(plan_file: &Path, report_file: &Path, sha256: &str) -> Result<(), 
                     sm: old_sm.as_ref(),
                     install_dir: &old_install,
                 }),
+                source_dirs: &sources,
+                sealer: moneykeep_server::store::platform_sealer(),
             },
         ),
     };
@@ -433,6 +436,8 @@ fn main() -> ExitCode {
                     machine_dir: machine.as_deref(),
                     check_cloudflared: cfg!(windows),
                     legacy: None,
+                    source_dirs: &[],
+                    sealer: moneykeep_server::store::platform_sealer(),
                 });
                 serde_json::to_string(&r)
                     .map(|s| println!("{s}"))

@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 
 use crate::capture::MODULE;
 use crate::capture_setup::{
-    FirewallFix, FirewallRule, FirewallState, HostOp, HostOut, PERMISSION_DECLINED, WifiOutcome,
-    WifiRemove, WifiRequest,
+    FirewallFix, FirewallRule, FirewallState, HostOp, HostOut, PERMISSION_DECLINED, ServiceState,
+    WifiOutcome, WifiRemove, WifiRequest,
 };
 use crate::connect::{
     Connector, FetchError, HttpMethod, HttpRequest, HttpResponse, NetJob, NetOp, NetStep,
@@ -63,6 +63,8 @@ pub mod text {
     /// What the Fix button's prompt is for.
     pub const FIX_PERMISSION: &str =
         "Windows will ask for permission, because the firewall is set for all users.";
+    /// security-review-1 A6: a Fix asked for while the server isn't installed.
+    pub const NOT_INSTALLED: &str = "The capture server isn't installed: press Install the server again, which also puts the firewall rule back.";
     pub const FIX_DECLINED: &str = "The firewall was not changed — Windows permission was not given. Press Fix again when ready.";
     /// The status light when the computer lost the address.
     pub fn address_gone(address: &str) -> String {
@@ -1056,6 +1058,11 @@ impl Registry {
                 let Some((rule, block)) = fix else {
                     return Ok(NetStep::Done(firewall_answer(&f)));
                 };
+                // security-review-1 A6: no Fix while the server isn't installed
+                // (Install the server again recreates the rule).
+                if f.server == Some(ServiceState::NotInstalled) {
+                    return Err(coded("not_installed", text::NOT_INSTALLED));
+                }
                 let w = self.wifi_read(store, actor, load)?;
                 let req = FirewallFix {
                     add_rule: (rule && f.managed && f.rule != "ok")
@@ -1114,6 +1121,18 @@ impl Registry {
 /// each with what can be done (`fix`, or a `link` to Windows' settings).
 pub(crate) fn firewall_answer(f: &FirewallState) -> Value {
     let mut problems = Vec::new();
+    // security-review-1 A6: while the capture server isn't installed, the Status
+    // card shows that (with Install the server again, which recreates the rule)
+    // and no firewall problem.
+    if f.server == Some(ServiceState::NotInstalled) {
+        return json!({
+            "wifi": true,
+            "managed": f.managed,
+            "rule": f.rule,
+            "server_installed": false,
+            "problems": problems,
+        });
+    }
     if f.managed && f.rule != "ok" {
         problems.push(json!({
             "code": "rule_missing",

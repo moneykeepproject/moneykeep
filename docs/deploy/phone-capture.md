@@ -398,6 +398,17 @@ listed), points the service at the new folder and starts it again. Phones stay p
 and the Wi-Fi certificate does not change. The old folder is left as it was; for 30
 days Settings > Phone capture > Status offers **Remove the old copy**.
 
+If the capture service is missing (for example MoneyKeep was uninstalled keeping the
+data, then installed again) but its data is still on the computer, the Status card
+says "Phone capture isn't working: the capture server isn't installed" and offers
+**Install the server again**. After one Windows permission prompt it copies the data
+from your user folder into the protected folder when it isn't there yet (the inbox key
+is sealed by Windows there), installs and starts the service, and puts Wi-Fi capture's
+firewall rule back with the same ports. Paired phones, the Wi-Fi certificate and
+expenses not yet collected are kept, and **Remove the old copy** is offered as above.
+If it fails, the service is removed again and your old folder is not changed. The
+installer itself never installs a service you had removed.
+
 If `C:\ProgramData\MoneyKeep` or the data folder already exists but is a link or
 junction, or is owned by someone other than SYSTEM or Administrators, MoneyKeep
 refuses to use it: "The capture server's folder isn't safe to use: <folder>". Delete
@@ -421,7 +432,8 @@ otherwise the details say it was kept. Your books are never touched.
   data off for a moment to test), not on a guest Wi-Fi.
 - Is the computer **on and awake**, and is the capture service running? MoneyKeep's
   status light should be green or yellow, not red ("the server isn't running" — press
-  Start server).
+  Start the server; "the capture server isn't installed" — press Install the server
+  again).
 - Is the address still the same? MoneyKeep's light says "Wi-Fi capture: this
   computer no longer has <address>" when the address went away.
 - Windows: is the firewall rule **MoneyKeep capture (Wi-Fi)** present (Windows
@@ -740,7 +752,9 @@ capture) checks every minute while MoneyKeep is open, and on **Check now**:
   reaching your computer (tunnel down?)", "Collecting from the server failed: …",
   "Server version differs from the app".
 - **Red** ("×") "Phone capture isn't working: the server isn't running", with **Start
-  server** when the service exists but is stopped.
+  the server** when the service exists but is stopped; or "… the capture server isn't
+  installed", with **Install the server again**, when the service is missing but its
+  data is still on this computer.
 - **Grey** (hollow) "Phone capture is off".
 
 The tooltip also shows the last phone activity, items waiting and the last check.
@@ -940,7 +954,7 @@ be lost; the phone keeps whatever it had not sent.
 - Yellow light "The internet address isn't reaching your computer": check that the
   `cloudflared` service runs (Windows Services, `systemctl status cloudflared`) and
   the tunnel shows Healthy in the Cloudflare dashboard.
-- Red light: press **Start server**, or start the "MoneyKeep phone capture server"
+- Red light: press **Start the server** (or **Install the server again**), or start the "MoneyKeep phone capture server"
   service yourself; on Windows its log is `server.log` in
   `C:\ProgramData\MoneyKeep\capture-server` (open it as administrator).
 - Install says Windows did not give permission: press **Try again** and accept the

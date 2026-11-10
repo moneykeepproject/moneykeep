@@ -50,6 +50,8 @@ pub(crate) enum Kind {
     FirewallFix,
     /// security-review-1 A1: "Remove the old copy".
     RemoveOldCopy,
+    /// security-review-1 A6: "Install the server again".
+    Reinstall,
 }
 
 /// Why the last Update now did not update.
@@ -140,6 +142,8 @@ pub(crate) struct CaptureState {
     pub(crate) wifi: super::capture_wifi::WifiDialog,
     /// Start over (revision 17).
     pub(crate) start_over: super::capture_start_over::StartOver,
+    /// security-review-1 A6: why the last Install the server again did not install.
+    reinstall_error: Option<String>,
 }
 
 impl CaptureState {
@@ -285,6 +289,19 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.notify("The capture server was started.");
             app.capture.last_status = None;
         }
+        (Kind::Reinstall, Ok(v)) => {
+            app.capture.reinstall_error = None;
+            let text = match v.at("text").as_str() {
+                Some(t) if !t.is_empty() => t.to_owned(),
+                _ => "The capture server was installed again.".to_owned(),
+            };
+            app.notify(text);
+            app.capture.last_status = None;
+            // The firewall rule came back with it: check again.
+            super::capture_wifi::check_firewall(app);
+            app.generation += 1;
+        }
+        (Kind::Reinstall, Err(e)) => app.capture.reinstall_error = Some(e.display()),
         (Kind::RemoveOldCopy, Ok(_)) => {
             app.notify(OLD_COPY_REMOVED);
             if let Some(Value::Object(o)) = app.capture.light.as_mut() {
@@ -744,6 +761,13 @@ fn collecting(app: &mut App, ui: &mut Ui, s: &Value, configured: bool) {
 pub(crate) const OLD_COPY_TEXT: &str = "The capture server's data now lives in a folder only the server and administrators can open. A copy of it is still in your user folder.";
 pub(crate) const OLD_COPY_BUTTON: &str = "Remove the old copy";
 pub(crate) const OLD_COPY_REMOVED: &str = "The old copy of the capture server's data was removed.";
+/// security-review-1 A6: the service is gone but its data is still here.
+pub(crate) const REINSTALL_BUTTON: &str = "Install the server again";
+pub(crate) const REINSTALL_TIP: &str =
+    "Windows asks for permission once; paired phones and waiting expenses are kept";
+pub(crate) const REINSTALL_TEXT: &str = "The capture server's data is still on this computer: paired phones, the Wi-Fi certificate and expenses not yet collected. Installing the server again keeps them and, for Wi-Fi capture, puts the firewall rule back. Windows asks for permission once.";
+/// The stopped service's button (A6: one permission prompt).
+pub(crate) const START_BUTTON: &str = "Start the server";
 
 /// "Remove the old copy" (security-review-1 A1), for 30 days after the move.
 fn old_copy(app: &mut App, ui: &mut Ui, status: &Value) {
@@ -822,13 +846,33 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
                 ui.label("Updating…");
             }
         }
+        // security-review-1 A6: the service is gone but its data is here.
+        if status.at("can_reinstall").as_bool() == Some(true) {
+            let installing = busy(app, Kind::Reinstall);
+            ui.enabled(!installing).tip(REINSTALL_TIP);
+            if ui.primary(REINSTALL_BUTTON).clicked() {
+                app.capture.reinstall_error = None;
+                start(app, "capture.reinstall_server", json!({}), Kind::Reinstall);
+            }
+            if installing {
+                ui.progress("Installing", -1);
+                ui.label("Installing…");
+            }
+        }
         if status.at("can_start").as_bool() == Some(true) {
-            ui.enabled(!busy(app, Kind::Start));
-            if ui.primary("Start server").clicked() {
+            ui.enabled(!busy(app, Kind::Start))
+                .tip("Windows asks for permission once");
+            if ui.primary(START_BUTTON).clicked() {
                 start(app, "capture.start_server", json!({}), Kind::Start);
             }
         }
     });
+    if status.at("can_reinstall").as_bool() == Some(true) {
+        ui.secondary(REINSTALL_TEXT);
+        if let Some(e) = app.capture.reinstall_error.clone() {
+            ui.error_text(e);
+        }
+    }
     if app.capture.set_up {
         ui.secondary(super::capture_setup::tooltip(&status));
     }

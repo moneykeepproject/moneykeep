@@ -182,9 +182,9 @@ fn app_desktop_at180_status_light_states() {
     press(&mut t.h, "Check now");
     let red = "Phone capture status: Phone capture isn't working: the server isn't running";
     wait_for(&mut t.h, red);
-    wait_for(&mut t.h, "Start server");
+    wait_for(&mut t.h, "Start the server");
     t.cf.with(|s| s.local_health = true);
-    press(&mut t.h, "Start server");
+    press(&mut t.h, "Start the server");
     wait_for(&mut t.h, "The capture server was started.");
     assert_eq!(t.host.with(|s| s.starts).unwrap(), 1);
     press(&mut t.h, "Check now");

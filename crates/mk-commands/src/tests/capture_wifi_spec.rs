@@ -478,3 +478,105 @@ fn t106_firewall_check_and_fix() {
             .is_err()
     );
 }
+
+/// security-review-1 SR-A6 (command side): the service is gone but its data is
+/// still on the computer. The status says the capture server isn't installed and
+/// offers Install the server again (not Start); the firewall check shows no problem
+/// and its Fix is refused; Install the server again asks the computer once, with
+/// Wi-Fi capture's firewall rule and ports; a declined prompt or a failure is
+/// said so. A stopped (installed) service offers Start instead.
+#[test]
+fn sr_a6_install_the_server_again() {
+    use crate::capture_setup::text as setup_text;
+    let mut t = wifi_book();
+    apply(&mut t);
+    // The owner's computer: no service, the data in the old folder, no rule.
+    t.host.with(|s| {
+        s.report.server = ServiceState::NotInstalled;
+        s.report.data_found = true;
+        s.firewall_rules.clear();
+    });
+    t.cf.with(|s| s.local_health = false);
+    let v = t.b.run("capture.status", json!({}));
+    assert_eq!(v["state"], "red");
+    assert_eq!(v["text"], setup_text::NOT_INSTALLED);
+    assert_eq!(
+        setup_text::NOT_INSTALLED,
+        "Phone capture isn't working: the capture server isn't installed"
+    );
+    assert_eq!(v["problems"][0], setup_text::NOT_INSTALLED);
+    assert_eq!(v["problems"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["can_reinstall"], true);
+    assert_eq!(v["can_start"], false);
+    // No firewall banner while it isn't installed, and no Fix.
+    let f = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert!(f["problems"].as_array().unwrap().is_empty(), "{f}");
+    assert_eq!(f["server_installed"], false);
+    let e =
+        t.b.err("capture.wifi_firewall_fix", json!({"what": "rule"}));
+    assert!(e.to_string().contains("Install the server again"), "{e}");
+    assert!(t.host.with(|s| s.firewall_fixes.is_empty()).unwrap());
+    // Declined, then failed: said so, nothing installed.
+    t.host.with(|s| s.decline_reinstall = true);
+    let e = t.b.err("capture.reinstall_server", json!({}));
+    assert!(e.to_string().contains("permission was not given"), "{e}");
+    t.host.with(|s| {
+        s.decline_reinstall = false;
+        s.fail_reinstall = Some("The capture server did not answer its health check.".into());
+    });
+    let e = t.b.err("capture.reinstall_server", json!({}));
+    assert!(
+        e.to_string()
+            .contains("could not be installed again: The capture server did not answer"),
+        "{e}"
+    );
+    assert_eq!(
+        t.host.with(|s| s.report.server).unwrap(),
+        ServiceState::NotInstalled
+    );
+    t.host.with(|s| s.fail_reinstall = None);
+    // Install the server again: one request, with the Wi-Fi rule and its ports.
+    let v = t.b.run("capture.reinstall_server", json!({}));
+    assert_eq!(v["installed"], true, "{v}");
+    let req = t
+        .host
+        .with(|s| s.reinstalls.last().cloned().unwrap())
+        .unwrap();
+    assert!(!req.allow_lan);
+    let rule = req.firewall_rule.unwrap();
+    assert_eq!(rule.name, "MoneyKeep capture (Wi-Fi)");
+    assert_eq!(rule.ports, vec![14443, 14080]);
+    assert_eq!(
+        rule.profiles,
+        vec!["Private".to_owned(), "Domain".to_owned()]
+    );
+    t.cf.with(|s| s.local_health = true);
+    let v = t.b.run("capture.status", json!({}));
+    assert_ne!(v["state"], "red", "{v}");
+    assert_eq!(v["can_reinstall"], false);
+    let f = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(f["rule"], "ok", "{f}");
+    // A stopped service: the server isn't running, with Start (no reinstall).
+    t.host.with(|s| {
+        s.report.server = ServiceState::Stopped;
+        s.report.data_found = false;
+    });
+    t.cf.with(|s| s.local_health = false);
+    let v = t.b.run("capture.status", json!({}));
+    assert_eq!(v["text"], setup_text::RED);
+    assert_eq!(v["can_start"], true);
+    assert_eq!(v["can_reinstall"], false);
+    t.b.run("capture.start_server", json!({}));
+    assert_eq!(
+        t.host.with(|s| s.report.server).unwrap(),
+        ServiceState::Running
+    );
+    // Not installed and no data anywhere: as before (nothing to install again).
+    t.host
+        .with(|s| s.report.server = ServiceState::NotInstalled);
+    let v = t.b.run("capture.status", json!({}));
+    assert_eq!(v["text"], setup_text::RED);
+    assert_eq!(v["can_reinstall"], false);
+    // Not offered over MCP.
+    assert!(crate::NOT_OVER_MCP.contains(&"capture.reinstall_server"));
+}

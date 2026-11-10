@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
     CaptureHost, FirewallFix, FirewallState, HostReport, InstallOutcome, InstallRequest,
-    LocalAddress, OLD_COPY_DAYS, OldCopy, PERMISSION_DECLINED, StartOverRequest, UninstallRequest,
-    UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
+    LocalAddress, OLD_COPY_DAYS, OldCopy, PERMISSION_DECLINED, ReinstallRequest, StartOverRequest,
+    UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
 use serde_json::{Value, json};
@@ -151,6 +151,27 @@ pub fn old_copy_in(dir: &Path) -> Option<OldCopy> {
     Some(OldCopy {
         path: dir.display().to_string(),
         moved_at: v.get("at").and_then(Value::as_i64)?,
+    })
+}
+
+/// security-review-1 A6: the plan for Install the server again. The source is the
+/// first of the user's old data folders (a real folder, not a link) that holds
+/// `server.toml`; the helper copies from it only when its own data folder has none,
+/// and refuses any folder that isn't one of these.
+pub fn reinstall_plan(old_dirs: &[PathBuf], req: &ReinstallRequest) -> Value {
+    let source = old_dirs.iter().find(|d| {
+        std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            && d.join("server.toml").is_file()
+    });
+    json!({
+        "reinstall_server": true,
+        "source_data_dir": source,
+        "allow_lan": req.allow_lan,
+        "firewall_rule": req.firewall_rule.as_ref().map(|r| json!({
+            "name": r.name,
+            "ports": r.ports,
+            "profiles": r.profiles,
+        })),
     })
 }
 
@@ -444,6 +465,14 @@ impl CaptureHost for SystemHost {
         self.apply(&json!({"start_server": true})).map(|_| ())
     }
 
+    /// security-review-1 A6: one `services apply` (one permission prompt on
+    /// Windows): the data copied in from the user's old folder when needed, the
+    /// service installed, started and health-checked, the Wi-Fi firewall rule.
+    fn reinstall_server(&self, req: &ReinstallRequest) -> Result<Vec<String>, String> {
+        let report = self.apply(&reinstall_plan(&self.old_dirs, req))?;
+        Ok(actions_of(&report))
+    }
+
     // ----- Wi-Fi capture (mobile-capture.md revision 10) -----------------------------
 
     fn wifi_addresses(&self) -> Result<Vec<LocalAddress>, String> {
@@ -701,6 +730,42 @@ mod tests {
             std::fs::read_to_string(root.path().join("outside.txt")).unwrap(),
             "keep"
         );
+    }
+
+    /// SR-A6: Install the server again names the user's old folder that holds
+    /// `server.toml` (never a link), and carries the Wi-Fi firewall rule.
+    #[test]
+    fn sr_a6_reinstall_plan() {
+        use mk_commands::capture_setup::FirewallRule;
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join("MoneyKeep/data/capture-server");
+        let old = root.path().join("Old/data/capture-server");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("server.toml"), "").unwrap();
+        let req = ReinstallRequest {
+            allow_lan: false,
+            firewall_rule: Some(FirewallRule {
+                name: "MoneyKeep capture (Wi-Fi)".into(),
+                ports: vec![15443, 15080],
+                profiles: vec!["Private".into(), "Domain".into()],
+            }),
+        };
+        let p = reinstall_plan(&[empty.clone(), old.clone()], &req);
+        assert_eq!(p["reinstall_server"], true);
+        assert_eq!(p["source_data_dir"], old.display().to_string());
+        assert_eq!(p["firewall_rule"]["ports"], json!([15443, 15080]));
+        assert_eq!(p["allow_lan"], false);
+        let p = reinstall_plan(std::slice::from_ref(&empty), &ReinstallRequest::default());
+        assert!(p["source_data_dir"].is_null() && p["firewall_rule"].is_null());
+        #[cfg(unix)]
+        {
+            let link = root.path().join("Link/data/capture-server");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&old, &link).unwrap();
+            let p = reinstall_plan(&[link], &ReinstallRequest::default());
+            assert!(p["source_data_dir"].is_null(), "a link is not named");
+        }
     }
 
     #[test]

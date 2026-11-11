@@ -14,6 +14,8 @@
 //!   and `version.json`; `--dry-run` lists the steps (release-packaging.md)
 //! - `installer`    (Windows) `release`, then the setup with NSIS's `makensis`:
 //!   `dist/moneykeep-<version>-windows-x64-setup.exe` and `dist/SHA256SUMS.txt`
+//! - `workflows`    static check of the Windows CI job, `.github/workflows/windows.yml`
+//!   (upgrade-resilience-1 UR-8; the job itself runs on GitHub)
 
 #![allow(clippy::print_stdout)]
 
@@ -22,6 +24,7 @@ mod licences;
 mod names;
 mod release;
 mod wasm_opt;
+mod workflows;
 
 use std::process::{Command, ExitCode};
 
@@ -36,9 +39,10 @@ fn main() -> ExitCode {
         "capture-icons" => capture_icons(),
         "release" => release::release(&rest),
         "installer" => release::installer(&rest),
+        "workflows" => step("workflows", workflows::check),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|layering|names|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt]>"
+                "usage: cargo xtask <ci|layering|names|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt]|workflows>"
             );
             return ExitCode::FAILURE;
         }
@@ -84,6 +88,7 @@ fn ci() -> Result<(), String> {
     cargo("build keep-mcp", &["build", "-p", "keep-mcp"])?;
     tests()?;
     step("layering", layering::check)?;
+    step("workflows", workflows::check)?;
     wasm_build()?;
     service_worker_test()?;
     installer_script_note();

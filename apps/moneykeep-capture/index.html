@@ -145,6 +145,8 @@
     </div>
   </div>
   <div id="mk-insets" aria-hidden="true"></div>
-  <script type="module" src="start.js"></script>
+  <!-- upgrade-resilience-1 M8: the build again, so the service worker serves this
+       page's own files. -->
+  <script type="module" src="start.js?b=__MK_CAPTURE_VERSION__"></script>
 </body>
 </html>

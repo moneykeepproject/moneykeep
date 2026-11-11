@@ -159,6 +159,8 @@ enum Pending {
     Trips,
     Outbox,
     DeleteSent(String),
+    /// upgrade-resilience-1 U1.4: the server's API level.
+    Health,
 }
 
 /// The screens. Once paired, the app is three tabs (mobile-capture.md revision 9):
@@ -324,6 +326,12 @@ pub struct CaptureApp<P: Platform> {
     /// The page was told the first screen is drawn (revision 18).
     ready_told: bool,
     was_visible: bool,
+    /// upgrade-resilience-1 U1.4: the computer's server is older than this phone
+    /// app needs ([`api::phone_server_notice`]), from its last health answer.
+    server_notice: Option<&'static str>,
+    /// The API level this phone app needs ([`api::PHONE_NEEDS_API_LEVEL`]; tests
+    /// raise it).
+    needs_api_level: u32,
 }
 
 impl<P: Platform> std::fmt::Debug for CaptureApp<P> {
@@ -429,7 +437,20 @@ pub fn classify(r: &Response) -> Result<Vec<u8>, Outcome> {
 /// [`classify`] for an outbox action: a trip that a capture server from before
 /// mileage does not know (its 404 for an unknown address, or 405) stays in the
 /// Outbox and is tried again later (mobile-capture.md revision 11).
+///
+/// upgrade-resilience-1 M9: an expense refused because one of its photos is no
+/// longer on the server (a 422 on `receipt_ids`) is [`Outcome::PhotosGone`]: the
+/// photos are uploaded afresh.
 pub fn classify_for(a: &Action, r: &Response) -> Result<Vec<u8>, Outcome> {
+    if matches!(a, Action::Submit { .. } | Action::Patch { .. })
+        && r.status == 422
+        && let Ok(e) = serde_json::from_slice::<api::ApiError>(&r.body)
+        && e.error.fields.iter().any(|f| f.field == "receipt_ids")
+    {
+        return Err(Outcome::PhotosGone {
+            message: e.error.message,
+        });
+    }
     if a.is_trip() && (r.status == 405 || (r.status == 404 && error_code(r) == "not_found")) {
         return Err(Outcome::Retry {
             message: msg::NO_MILEAGE.into(),
@@ -485,6 +506,8 @@ impl<P: Platform> CaptureApp<P> {
             cloudflare_url: None,
             ready_told: false,
             was_visible: true,
+            server_notice: None,
+            needs_api_level: api::PHONE_NEEDS_API_LEVEL,
         }
     }
 
@@ -519,6 +542,9 @@ impl<P: Platform> CaptureApp<P> {
         }
         if !self.pending.iter().any(|(_, w)| *w == Pending::Trips) {
             self.api("GET", "/trips", None, None, Pending::Trips);
+        }
+        if !self.pending.iter().any(|(_, w)| *w == Pending::Health) {
+            self.api("GET", "/health", None, None, Pending::Health);
         }
     }
 
@@ -794,6 +820,15 @@ impl<P: Platform> CaptureApp<P> {
                     }
                 } else if r.status != 404 {
                     self.note_failure(&r);
+                }
+            }
+            Pending::Health => {
+                // U1.4: an answer that isn't the health document changes nothing.
+                if r.status == 200
+                    && !is_access_login(&r)
+                    && let Ok(h) = serde_json::from_slice::<api::Health>(&r.body)
+                {
+                    self.server_notice = api::phone_server_notice_at(&h, self.needs_api_level);
                 }
             }
             Pending::DeleteSent(id) => {
@@ -1253,6 +1288,7 @@ impl<P: Platform> CaptureApp<P> {
             next_try_ms: 0,
             last_error: None,
             created_ms: self.p.now_ms(),
+            reuploads: 0,
         };
         let store = self.p.storage();
         self.outbox.put(item, store);
@@ -1323,6 +1359,7 @@ impl<P: Platform> CaptureApp<P> {
             next_try_ms: 0,
             last_error: None,
             created_ms: self.p.now_ms(),
+            reuploads: 0,
         };
         let store = self.p.storage();
         self.outbox.put(item, store);
@@ -1350,6 +1387,13 @@ impl<P: Platform> CaptureApp<P> {
         });
         self.thumbs.insert(key.to_owned(), Rc::clone(&pic));
         Some(pic)
+    }
+
+    /// The API level this phone app needs (upgrade-resilience-1 U1.4). Raised
+    /// only by tests and the review screenshots, to show the notice.
+    #[doc(hidden)]
+    pub fn set_needs_api_level(&mut self, level: u32) {
+        self.needs_api_level = level;
     }
 
     /// Whether requests or sending are under way (the window ticks faster).
@@ -1395,6 +1439,7 @@ impl<P: Platform> CaptureApp<P> {
             });
         }
         self.not_reachable_banner(ui);
+        self.server_notice_banner(ui);
         match self.screen {
             Screen::Loading => {}
             Screen::Pair => self.pair_screen(ui),
@@ -1567,6 +1612,26 @@ impl<P: Platform> CaptureApp<P> {
 
     /// The yellow status text under the top bar while the computer can't be
     /// reached; on the forms, with the "Lists from …" note.
+    /// U1.4: "Your computer's MoneyKeep needs updating" on the paired screens.
+    fn server_notice_banner(&mut self, ui: &mut Ui) {
+        let Some(notice) = self.server_notice else {
+            return;
+        };
+        if self.token.is_none()
+            || !matches!(
+                self.screen,
+                Screen::Expense | Screen::Edit | Screen::Outbox | Screen::Sent
+            )
+        {
+            return;
+        }
+        ui.banner(Tone::Warning, |ui| {
+            ui.bold();
+            ui.label(notice);
+            ui.label(msg::SERVER_NEEDS_UPDATE_DETAIL);
+        });
+    }
+
     fn not_reachable_banner(&mut self, ui: &mut Ui) {
         if !self.not_reachable_shown()
             || !matches!(
@@ -1933,6 +1998,12 @@ impl<P: Platform> CaptureApp<P> {
     }
 
     fn outbox_screen(&mut self, ui: &mut Ui) {
+        // upgrade-resilience-1 M10: items a later version saved, kept on the phone.
+        if let Some(note) = crate::outbox::unreadable_note(self.outbox.unreadable) {
+            ui.banner(Tone::Normal, |ui| {
+                ui.label(note);
+            });
+        }
         if self.outbox.items.is_empty() {
             ui.secondary("Nothing waiting to send.");
         } else if self.outbox.items.iter().any(|i| i.state == State::Queued) {
@@ -5428,5 +5499,157 @@ mod tests {
         answer_all(&mut app, 530, CF_1033);
         assert!(app.lists_note().is_none());
         assert!(app.lists.categories.is_empty());
+    }
+
+    fn health_request(app: &CaptureApp<Fake>) -> u64 {
+        app.p
+            .sent
+            .iter()
+            .rev()
+            .find(|(_, r)| r.path == api::HEALTH_PATH && r.method == "GET")
+            .map(|(id, _)| *id)
+            .unwrap()
+    }
+
+    /// upgrade-resilience-1 U1.4 / UR-4 (the phone's side): the phone reads the
+    /// server's `api_level` with its other requests and shows "Your computer's
+    /// MoneyKeep needs updating" while it is lower than the phone app needs; a
+    /// server from before `api_level` is level 0.
+    #[test]
+    fn ur4_phone_shows_the_server_needs_updating() {
+        let mut app = paired_app(true);
+        assert_eq!(api::PHONE_NEEDS_API_LEVEL, 0);
+        let id = health_request(&app);
+        reply(&mut app, id, 200, r#"{"ok": true, "version": "0.9.0"}"#);
+        app.tick();
+        assert_eq!(app.server_notice, None, "this phone app needs level 0");
+        // A phone app that needs level 2 meets a level-1 server.
+        app.needs_api_level = 2;
+        app.p.now += 61_000;
+        app.tick();
+        let id = health_request(&app);
+        reply(
+            &mut app,
+            id,
+            200,
+            r#"{"ok": true, "version": "0.9.0", "api_level": 1, "later": true}"#,
+        );
+        app.tick();
+        assert_eq!(app.server_notice, Some(msg::SERVER_NEEDS_UPDATE));
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.run_steps(3);
+        assert!(h.query_by_label(msg::SERVER_NEEDS_UPDATE).is_some());
+        assert!(h.query_by_label(msg::SERVER_NEEDS_UPDATE_DETAIL).is_some());
+        h.view().with_app(|a| a.go_tab(Screen::Outbox));
+        h.run_steps(2);
+        assert!(
+            h.query_by_label(msg::SERVER_NEEDS_UPDATE).is_some(),
+            "every tab"
+        );
+        // A failed or unreadable health answer keeps what was known; an updated
+        // server clears it.
+        h.view().with_app(|app| {
+            app.p.now += 61_000;
+            app.tick();
+            let id = health_request(app);
+            reply(app, id, 530, CF_1033);
+            app.tick();
+            assert_eq!(app.server_notice, Some(msg::SERVER_NEEDS_UPDATE));
+            app.p.now += 61_000;
+            app.tick();
+            let id = health_request(app);
+            reply(
+                app,
+                id,
+                200,
+                r#"{"ok": true, "version": "1.0.0", "api_level": 2}"#,
+            );
+            app.tick();
+            assert_eq!(app.server_notice, None);
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(msg::SERVER_NEEDS_UPDATE).is_none());
+    }
+
+    /// upgrade-resilience-1 UR-7 (M9): the server's "A photo is not available on the
+    /// server any more" (422 on `receipt_ids`) is told apart from other refusals.
+    #[test]
+    fn ur7_photo_not_available_is_its_own_outcome() {
+        let gone = Response {
+            status: 422,
+            body: br#"{"error": {"code": "invalid", "message": "A photo is not available on the server any more; add it again.", "fields": [{"field": "receipt_ids", "message": "A photo is not available on the server any more; add it again."}]}}"#.to_vec(),
+        };
+        let submit = Action::Submit {
+            client_id: "c".into(),
+            body: api::NewExpense {
+                client_id: "c".into(),
+                fields: ExpenseFields::default(),
+                receipt_ids: vec!["r1".into()],
+            },
+        };
+        assert!(matches!(
+            classify_for(&submit, &gone),
+            Err(Outcome::PhotosGone { message }) if message.starts_with("A photo is not available")
+        ));
+        let patch = Action::Patch {
+            client_id: "c".into(),
+            server_id: "s".into(),
+            body: api::ExpensePatch {
+                fields: ExpenseFields::default(),
+                receipt_ids: vec!["r1".into()],
+            },
+        };
+        assert!(matches!(
+            classify_for(&patch, &gone),
+            Err(Outcome::PhotosGone { .. })
+        ));
+        // Another field's refusal stays a refusal.
+        let other = Response {
+            status: 422,
+            body: br#"{"error": {"code": "invalid", "message": "Bad date.", "fields": [{"field": "date", "message": "Bad date."}]}}"#.to_vec(),
+        };
+        assert!(matches!(
+            classify_for(&submit, &other),
+            Err(Outcome::Refused { .. })
+        ));
+    }
+
+    /// upgrade-resilience-1 UR-7 (M10): the Outbox counts the saved items this
+    /// version couldn't read.
+    #[test]
+    fn ur7_outbox_shows_unreadable_items() {
+        let mut app = CaptureApp::new(Fake {
+            online: false,
+            loaded: Some(vec![
+                ("token".to_owned(), "t".repeat(43)),
+                (
+                    "outbox:later-1".to_owned(),
+                    r#"{"v": 2, "client_id": "later-1", "something_new": 1}"#.to_owned(),
+                ),
+                ("outbox:later-2".to_owned(), "not json".to_owned()),
+            ]),
+            ..Fake::default()
+        });
+        // The browser's storage holds what was loaded.
+        for (k, v) in app.p.loaded.clone().unwrap() {
+            app.p.store.0.insert(k, v);
+        }
+        app.tick();
+        assert_eq!(app.outbox.unreadable, 2);
+        assert!(app.outbox.items.is_empty());
+        let mut h = Phone::new(app, 390.0, 844.0);
+        h.view().with_app(|a| a.go_tab(Screen::Outbox));
+        h.run_steps(3);
+        let note = crate::outbox::unreadable_note(2).unwrap();
+        assert!(note.starts_with("2 saved items couldn't be read by this version"));
+        assert!(h.query_by_label(&note).is_some(), "{note}");
+        // Nothing was deleted: the stored entries are still there as they were.
+        h.view().with_app(|a| {
+            assert_eq!(
+                a.p.store.0.get("outbox:later-2").map(String::as_str),
+                Some("not json")
+            );
+            assert!(a.p.store.0.contains_key("outbox:later-1"));
+        });
     }
 }

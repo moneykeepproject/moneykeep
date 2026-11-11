@@ -1463,6 +1463,60 @@ fn t102_precompressed_phone_files() {
     assert_eq!(body, vec![137, 80, 78, 71]);
 }
 
+/// upgrade-resilience-1 UR-7 (M8), the server's half: every phone app file carries
+/// its build in `X-MK-Build` (the capture version stamped into `sw.js` and the
+/// page), a query string such as the page's `?b=<build>` is ignored, and the page
+/// asks for start.js with its build.
+#[test]
+fn ur7_phone_files_carry_their_build() {
+    let index = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/index.html"),
+    )
+    .unwrap();
+    let sw = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../moneykeep-capture/web/sw.js"),
+    )
+    .unwrap();
+    let app = PhoneApp::from_files([
+        ("/index.html".to_owned(), index),
+        ("/sw.js".to_owned(), sw),
+        ("/start.js".to_owned(), b"// start".to_vec()),
+        (
+            "/moneykeep-capture_bg.wasm".to_owned(),
+            vec![0, 97, 115, 109],
+        ),
+    ]);
+    let t = start_full(|_| {}, Some(app));
+    let build = moneykeep_server::CAPTURE_VERSION;
+    for path in [
+        "/",
+        "/index.html",
+        "/sw.js",
+        "/start.js",
+        &format!("/start.js?b={build}"),
+        &format!("/moneykeep-capture_bg.wasm?b={build}"),
+    ] {
+        let (s, hs, _) = get_full(&t.base(), path, &[]);
+        assert_eq!(s, 200, "{path}");
+        assert_eq!(header_of(&hs, "X-MK-Build"), Some(build), "{path}");
+    }
+    let (_, _, page) = get_full(&t.base(), "/", &[]);
+    let page = String::from_utf8(page).unwrap();
+    assert!(
+        page.contains(&format!(r#"src="start.js?b={build}""#)),
+        "the page asks for its own build's start.js"
+    );
+    let (_, _, sw) = get_full(&t.base(), "/sw.js", &[]);
+    assert!(
+        String::from_utf8(sw)
+            .unwrap()
+            .contains(&format!(r#""moneykeep-capture-{build}""#))
+    );
+    let (s, hs, _) = get_full(&t.base(), "/nothing.js", &[]);
+    assert_eq!(s, 404);
+    assert_eq!(header_of(&hs, "X-MK-Build"), None);
+}
+
 /// security-review-1 SR-A5 (L2): a forged `CF-Connecting-IP` without an Access token
 /// is not believed: tunnel requests without a valid token count together, so
 /// changing the header does not escape the failure limit, and they never block this

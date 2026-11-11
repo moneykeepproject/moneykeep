@@ -87,6 +87,7 @@ mod tests {
                 next_try_ms: 0,
                 last_error: None,
                 created_ms: 5,
+                reuploads: 0,
             },
             &mut old,
         );

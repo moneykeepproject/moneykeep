@@ -79,6 +79,17 @@ impl Platform for Review {
             ));
             return self.next;
         }
+        // upgrade-resilience-1 U1.4: a server at API level 1.
+        if req.path == "/api/v1/health" {
+            self.answers.push((
+                self.next,
+                Response {
+                    status: 200,
+                    body: br#"{"ok": true, "version": "0.9.0", "api_level": 1}"#.to_vec(),
+                },
+            ));
+            return self.next;
+        }
         if self.wifi && req.path == "/api/v1/pair-info" {
             self.answers.push((
                 self.next,
@@ -233,6 +244,51 @@ fn unreachable_app() -> CaptureApp<Review> {
         answers: Vec::new(),
         unreachable: true,
     });
+    a.tick();
+    a.tick();
+    a
+}
+
+/// upgrade-resilience-1 Batch U2: an Outbox holding an item parked with "Add the
+/// photo again" (M9) and two items a later version saved (M10), on a phone app that
+/// needs a newer server than the computer's (U1.4).
+fn u2_app() -> CaptureApp<Review> {
+    let lists = r#"{"book_name": "Household", "base_currency": "USD",
+        "categories": ["Expenses:Groceries", "Expenses:Office"]}"#;
+    let parked = serde_json::json!({
+        "v": 1,
+        "client_id": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+        "fields": {"date": "2026-11-01", "merchant": "Corner Grocery", "amount": "18.40"},
+        "photos": [{"jpeg": "", "width": 0, "height": 0, "receipt_id": "r1"}],
+        "state": "needs_attention",
+        "server_id": "0123456789abcdef0123456789abcdef",
+        "last_error": mk_capture_api::msg::ADD_PHOTO_AGAIN,
+        "created_ms": 1
+    });
+    let mut a = CaptureApp::new(Review {
+        store: Mem::default(),
+        loaded: Some(vec![
+            ("token".into(), "review-token".into()),
+            ("lists".into(), lists.into()),
+            (
+                "outbox:0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into(),
+                parked.to_string(),
+            ),
+            (
+                "outbox:later-1".into(),
+                r#"{"v": 2, "client_id": "later-1"}"#.into(),
+            ),
+            (
+                "outbox:later-2".into(),
+                r#"{"v": 2, "client_id": "later-2"}"#.into(),
+            ),
+        ]),
+        wifi: false,
+        next: 0,
+        answers: Vec::new(),
+        unreachable: false,
+    });
+    a.set_needs_api_level(2);
     a.tick();
     a.tick();
     a
@@ -424,6 +480,23 @@ fn main() {
                 v,
                 out.join(format!("phone14-unreachable-{shot}-{word}.png")),
             ));
+        }
+    }
+    // upgrade-resilience-1 Batch U2: the Expense tab with "Your computer's
+    // MoneyKeep needs updating", and the Outbox with a parked item and the count of
+    // items this version couldn't read, light and dark.
+    for (theme, word) in [(1, "light"), (2, "dark")] {
+        for shot in ["expense", "outbox"] {
+            let v = PhoneView::new(u2_app()).unwrap();
+            v.window().set_theme_choice(theme);
+            v.window()
+                .window()
+                .set_size(slint::LogicalSize::new(390.0, 844.0));
+            if shot == "outbox" {
+                v.act("tab:Outbox", 0, "");
+            }
+            v.show().unwrap();
+            views.push((v, out.join(format!("u2-{shot}-{word}.png"))));
         }
     }
     // Revision 18, test 108: the Capture PIN field with its outline, empty and

@@ -5,6 +5,13 @@
 //! The outbox is a state machine with no IO: [`Outbox::next_action`] says what to
 //! send next and [`Outbox::complete`] takes the answer. Persistence goes through the
 //! [`Storage`] trait (IndexedDB in the browser, a map in tests).
+//!
+//! upgrade-resilience-1 M10: each stored item carries a format number `v`
+//! ([`ITEM_VERSION`]). An item this version can't read (a higher `v`, or one it
+//! can't parse) is kept in storage untouched and counted
+//! ([`Outbox::unreadable`]); a later version that understands it sends it. M9: a
+//! submission the server refuses because a photo is no longer there has its photos
+//! uploaded afresh.
 
 use base64::Engine;
 use mk_capture_api::{ExpenseFields, ExpensePatch, NewExpense, NewTrip, TripFields, TripPatch};
@@ -87,6 +94,14 @@ pub struct Item {
     #[serde(default)]
     pub last_error: Option<String>,
     pub created_ms: i64,
+    /// M9: times its photos were uploaded afresh because the server no longer had
+    /// one (at most once before it is parked).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reuploads: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A submission the phone sent (details for the Sent list).
@@ -108,6 +123,43 @@ pub trait Storage {
 }
 
 const ITEM_PREFIX: &str = "outbox:";
+/// The format number written into each stored item (`"v"`, M10). Items from before
+/// it carry none and are read as version 1.
+pub const ITEM_VERSION: u32 = 1;
+
+/// The format number of a stored item.
+#[derive(Deserialize)]
+struct Versioned {
+    #[serde(default = "first_version")]
+    v: u32,
+}
+
+fn first_version() -> u32 {
+    1
+}
+
+/// The stored item `json`, when this version can read it.
+fn read_item(json: &str) -> Option<Item> {
+    let Versioned { v } = serde_json::from_str(json).ok()?;
+    if v > ITEM_VERSION {
+        return None;
+    }
+    serde_json::from_str(json).ok()
+}
+
+/// The Outbox's note for items this version couldn't read (M10).
+pub fn unreadable_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(
+            "1 saved item couldn't be read by this version. It's kept on this phone and sent once the app is updated."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "{n} saved items couldn't be read by this version. They're kept on this phone and sent once the app is updated."
+        )),
+    }
+}
 const SENT_KEY: &str = "sent";
 
 /// What to send next.
@@ -173,6 +225,11 @@ pub enum Outcome {
     },
     /// This phone's token was revoked (or never valid): stop until paired again.
     Unpaired,
+    /// M9: "A photo is not available on the server any more" (a 422 on
+    /// `receipt_ids`): upload the photos afresh when the phone still has them.
+    PhotosGone {
+        message: String,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -183,6 +240,8 @@ pub struct Outbox {
     in_flight: Option<String>,
     /// Set by [`Outcome::Unpaired`]; cleared on pairing.
     pub unpaired: bool,
+    /// M10: stored items this version couldn't read (kept in storage).
+    pub unreadable: usize,
 }
 
 /// Retry delay after `attempts` failures.
@@ -199,10 +258,14 @@ impl Outbox {
         let mut o = Outbox::default();
         for (k, v) in entries {
             if k.starts_with(ITEM_PREFIX) {
-                if let Ok(mut item) = serde_json::from_str::<Item>(v) {
-                    // Nothing is in flight after a reload; retry promptly.
-                    item.next_try_ms = 0;
-                    o.items.push(item);
+                match read_item(v) {
+                    Some(mut item) => {
+                        // Nothing is in flight after a reload; retry promptly.
+                        item.next_try_ms = 0;
+                        o.items.push(item);
+                    }
+                    // M10: kept as it is, never deleted; counted for the Outbox.
+                    None => o.unreadable = o.unreadable.saturating_add(1),
                 }
             } else if k == SENT_KEY {
                 o.sent = serde_json::from_str(v).unwrap_or_default();
@@ -213,7 +276,11 @@ impl Outbox {
     }
 
     fn save(&self, item: &Item, store: &mut dyn Storage) {
-        if let Ok(json) = serde_json::to_string(item) {
+        let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(item) else {
+            return;
+        };
+        map.insert("v".to_owned(), ITEM_VERSION.into());
+        if let Ok(json) = serde_json::to_string(&map) {
             store.put(&format!("{ITEM_PREFIX}{}", item.client_id), &json);
         }
     }
@@ -386,6 +453,31 @@ impl Outbox {
                     self.save(item, store);
                 }
             }
+            Outcome::PhotosGone { message } => {
+                if let Some(item) = self.items.get_mut(pos) {
+                    let all_here =
+                        !item.photos.is_empty() && item.photos.iter().all(|p| !p.jpeg.is_empty());
+                    if all_here && item.reuploads == 0 {
+                        // Sent again with every photo uploaded afresh.
+                        for p in &mut item.photos {
+                            p.receipt_id = None;
+                        }
+                        item.reuploads = 1;
+                        item.next_try_ms = 0;
+                        item.last_error = None;
+                    } else {
+                        item.state = State::NeedsAttention;
+                        item.last_error = Some(if all_here {
+                            message
+                        } else {
+                            mk_capture_api::msg::ADD_PHOTO_AGAIN.to_owned()
+                        });
+                    }
+                }
+                if let Some(item) = self.items.get(pos) {
+                    self.save(item, store);
+                }
+            }
             Outcome::Unpaired => {
                 self.unpaired = true;
                 if let Some(item) = self.items.get_mut(pos) {
@@ -491,6 +583,7 @@ mod tests {
             next_try_ms: 0,
             last_error: None,
             created_ms: 1,
+            reuploads: 0,
         }
     }
 
@@ -659,5 +752,147 @@ mod tests {
         assert_eq!(backoff_ms(1), BASE_BACKOFF_MS);
         assert_eq!(backoff_ms(40), MAX_BACKOFF_MS);
         assert!(mk_capture_api::is_uuid(&uuid_from([9; 16])));
+    }
+
+    fn gone() -> Outcome {
+        Outcome::PhotosGone {
+            message: "A photo is not available on the server any more; add it again.".into(),
+        }
+    }
+
+    /// upgrade-resilience-1 UR-7 (M9): "A photo is not available on the server any
+    /// more" clears the item's receipt ids and queues it again, so its photos are
+    /// uploaded afresh and the expense sent with the new ids; a second time, or a
+    /// photo the phone no longer has, parks it with "Add the photo again".
+    #[test]
+    fn ur7_photo_gone_requeues_with_photos_reuploaded() {
+        let mut store = Mem::default();
+        let mut o = Outbox::default();
+        let cid = uuid_from([4; 16]);
+        o.put(item(&cid), &mut store);
+        let a = o.next_action(0, true).unwrap();
+        o.complete(
+            &a,
+            Outcome::Uploaded {
+                receipt_id: "r1".into(),
+            },
+            0,
+            &mut store,
+        );
+        let a = o.next_action(0, true).unwrap();
+        assert!(matches!(&a, Action::Submit { body, .. } if body.receipt_ids == ["r1"]));
+        o.complete(&a, gone(), 10, &mut store);
+        assert_eq!(o.items[0].state, State::Queued);
+        assert_eq!(o.items[0].photos[0].receipt_id, None, "cleared");
+        // Saved that way: a reload uploads again too.
+        let mut o = Outbox::load(&store.entries());
+        let a = o.next_action(10, true).unwrap();
+        let Action::Upload { jpeg, .. } = &a else {
+            panic!("{a:?}");
+        };
+        assert_eq!(
+            jpeg,
+            &vec![0xFF, 0xD8, 0xFF, 1, 2, 3],
+            "the photo uploaded afresh"
+        );
+        o.complete(
+            &a,
+            Outcome::Uploaded {
+                receipt_id: "r2".into(),
+            },
+            11,
+            &mut store,
+        );
+        let a = o.next_action(11, true).unwrap();
+        assert!(matches!(&a, Action::Submit { body, .. } if body.receipt_ids == ["r2"]));
+        // Refused the same way again: parked with the server's words, not looping.
+        o.complete(&a, gone(), 12, &mut store);
+        assert_eq!(o.items[0].state, State::NeedsAttention);
+        assert!(
+            o.items[0]
+                .last_error
+                .as_deref()
+                .unwrap()
+                .starts_with("A photo")
+        );
+        assert_eq!(o.next_action(12, true), None);
+
+        // An edit of a sent expense whose photo is only on the server: parked.
+        let mut o = Outbox::default();
+        let mut edit = item(&uuid_from([5; 16]));
+        edit.server_id = Some("s1".into());
+        edit.photos[0].jpeg.clear();
+        edit.photos[0].receipt_id = Some("r9".into());
+        o.put(edit, &mut store);
+        let a = o.next_action(0, true).unwrap();
+        assert!(matches!(a, Action::Patch { .. }));
+        o.complete(&a, gone(), 1, &mut store);
+        assert_eq!(o.items[0].state, State::NeedsAttention);
+        assert_eq!(
+            o.items[0].last_error.as_deref(),
+            Some(mk_capture_api::msg::ADD_PHOTO_AGAIN)
+        );
+        assert_eq!(
+            o.items[0].photos[0].receipt_id.as_deref(),
+            Some("r9"),
+            "kept"
+        );
+    }
+
+    /// upgrade-resilience-1 UR-7 (M10): every stored item carries `v`; one this
+    /// version can't read (a later `v`, or not readable at all) is kept untouched
+    /// and counted; items from before `v` are read as version 1.
+    #[test]
+    fn ur7_unreadable_items_are_kept_and_counted() {
+        let mut store = Mem::default();
+        let mut o = Outbox::default();
+        o.put(item("now"), &mut store);
+        let saved: serde_json::Value =
+            serde_json::from_str(store.0.get("outbox:now").unwrap()).unwrap();
+        assert_eq!(saved["v"], ITEM_VERSION);
+        // Before `v`: an item as an earlier version wrote it.
+        let mut old: serde_json::Value = saved.clone();
+        old.as_object_mut().unwrap().remove("v");
+        old["client_id"] = "old".into();
+        store.put("outbox:old", &old.to_string());
+        // A later version's item, and one that can't be read at all.
+        let mut later = saved.clone();
+        later["v"] = 2.into();
+        later["client_id"] = "later".into();
+        let later = later.to_string();
+        store.put("outbox:later", &later);
+        store.put("outbox:broken", "{\"v\": 1, \"client_id\": 5}");
+        let mut o = Outbox::load(&store.entries());
+        assert_eq!(o.unreadable, 2);
+        let mut ids: Vec<&str> = o.items.iter().map(|i| i.client_id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["now", "old"]);
+        // Sending and saving the readable ones never touches the others.
+        while let Some(a) = o.next_action(0, true) {
+            let outcome = match &a {
+                Action::Upload { .. } => Outcome::Uploaded {
+                    receipt_id: "r".into(),
+                },
+                _ => Outcome::Submitted {
+                    server_id: "s".into(),
+                },
+            };
+            o.complete(&a, outcome, 0, &mut store);
+        }
+        assert!(o.items.is_empty());
+        assert_eq!(store.0.get("outbox:later"), Some(&later));
+        assert!(store.0.contains_key("outbox:broken"));
+        assert_eq!(Outbox::load(&store.entries()).unreadable, 2);
+        assert_eq!(unreadable_note(0), None);
+        assert!(
+            unreadable_note(1)
+                .unwrap()
+                .starts_with("1 saved item couldn't")
+        );
+        assert!(
+            unreadable_note(3)
+                .unwrap()
+                .starts_with("3 saved items couldn't be read by this version")
+        );
     }
 }

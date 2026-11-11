@@ -80,11 +80,14 @@ fn at31_manifest_and_page_links() {
     }
     // Registered from the page script at once (revision 9: not after `load`).
     assert!(read("web/shell.js").contains(r#"register("/sw.js", { scope: "/" })"#));
-    assert!(read("web/start.js").contains(r#"import { setup, startApp } from "./shell.js";"#));
-    // Revision 15: the module is loaded through startApp, so a failure to start
+    // upgrade-resilience-1 M8: shell.js and the module are asked for with the
+    // page's build (`?b=`), the module through startApp, so a failure to start
     // shows a message; the page and the worker carry the build placeholder the
     // server fills in.
-    assert!(read("web/start.js").contains(r#"import("./moneykeep-capture.js")"#));
+    assert!(read("web/start.js").contains(r#"import(`./shell.js${q}`)"#));
+    assert!(read("web/start.js").contains(r#"({ setup, startApp }) =>"#));
+    assert!(read("web/start.js").contains(r#"import(`./moneykeep-capture.js${q}`)"#));
+    assert!(html.contains(r#"src="start.js?b=__MK_CAPTURE_VERSION__""#));
     assert!(
         read("web/sw.js")
             .contains(r#"const VERSION = "moneykeep-capture-__MK_CAPTURE_VERSION__";"#)

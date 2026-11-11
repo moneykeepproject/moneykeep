@@ -521,7 +521,7 @@ fn source(state: &State, req: &tiny_http::Request, via: Via, access_ok: bool) ->
 /// Revision 18: the Brotli or gzip copy when `accept` (the request's
 /// `Accept-Encoding`) allows it, with `Content-Encoding` and `Vary`; the program
 /// carries its uncompressed size in `X-MK-Program-Size` (for the loading screen's
-/// progress).
+/// progress). upgrade-resilience-1 M8: every file carries its build in `X-MK-Build`.
 fn page(state: &State, path: &str, accept: Option<&str>) -> (Reply, Vec<(&'static str, String)>) {
     match &state.phone_app {
         Some(app) => match app.get_encoded(path, accept) {
@@ -533,6 +533,12 @@ fn page(state: &State, path: &str, accept: Option<&str>) -> (Reply, Vec<(&'stati
                 if f.varies {
                     extra.push(("Vary", "Accept-Encoding".to_owned()));
                 }
+                // upgrade-resilience-1 M8: the build each file is of, so the
+                // service worker never mixes builds.
+                extra.push((
+                    "X-MK-Build",
+                    crate::phone_app::build_text(crate::CAPTURE_VERSION),
+                ));
                 let p = if path == "/" { "/index.html" } else { path };
                 if p == crate::phone_app::PROGRAM {
                     extra.push(("X-MK-Program-Size", f.size.to_string()));

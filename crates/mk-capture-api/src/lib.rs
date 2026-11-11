@@ -222,8 +222,12 @@ pub const PHONE_NEEDS_API_LEVEL: u32 = 0;
 /// The phone's notice for `health` (U1.4): `Some` when the computer's server is
 /// older than this phone app needs.
 pub fn phone_server_notice(health: &Health) -> Option<&'static str> {
-    (health.api_level.cmp(&PHONE_NEEDS_API_LEVEL) == core::cmp::Ordering::Less)
-        .then_some(msg::SERVER_NEEDS_UPDATE)
+    phone_server_notice_at(health, PHONE_NEEDS_API_LEVEL)
+}
+
+/// [`phone_server_notice`] for a phone app that needs API level `needs`.
+pub fn phone_server_notice_at(health: &Health, needs: u32) -> Option<&'static str> {
+    (health.api_level.cmp(&needs) == core::cmp::Ordering::Less).then_some(msg::SERVER_NEEDS_UPDATE)
 }
 
 /// The desktop's status route (waiting count and last phone activity).
@@ -310,6 +314,13 @@ pub mod msg {
     /// upgrade-resilience-1 U1.4: the computer's capture server is older than this
     /// phone app needs.
     pub const SERVER_NEEDS_UPDATE: &str = "Your computer's MoneyKeep needs updating";
+    /// … and the line under it.
+    pub const SERVER_NEEDS_UPDATE_DETAIL: &str =
+        "Update MoneyKeep on your computer. Until then, some things on this phone may not work.";
+    /// upgrade-resilience-1 M9: a photo the server no longer has, and this phone
+    /// doesn't have either (an edit of a sent expense): the item stays in the Outbox.
+    pub const ADD_PHOTO_AGAIN: &str =
+        "Add the photo again: it isn't on your computer or this phone any more.";
 }
 
 /// A pairing code from eight random bytes (each byte picks one of 32 characters, so

@@ -43,7 +43,7 @@ const STAMPED: [&str; 2] = ["/sw.js", "/index.html"];
 
 /// The capture version as it goes into a JS string and an HTML attribute (it is
 /// `x.y.z+hash`; anything else is replaced, so the files can never be broken).
-fn build_text(version: &str) -> String {
+pub(crate) fn build_text(version: &str) -> String {
     version
         .chars()
         .map(|c| {

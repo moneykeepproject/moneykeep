@@ -28,6 +28,10 @@
 //   address, no answer within 8 seconds shows "Can't reach your computer on this
 //   Wi-Fi" with Try again (and Use Cloudflare when the computer has a Cloudflare
 //   address). A start failure shows its message and Reload inside the card.
+// - upgrade-resilience-1 Batch U2: every file the page loads says the page's build
+//   (`?b=<build>`), so the service worker serves one build's files together (M8);
+//   on the first visit the downloaded program is handed to the installing worker
+//   (L9, `offerProgram`).
 
 /** The visible viewport's CSS size: `visualViewport` when not pinch-zoomed (it
  * shrinks for the on-screen keyboard), else the window's inner size. */
@@ -144,11 +148,13 @@ export function fitCanvas(win, doc, canvas, state) {
   return apply;
 }
 
-/** Register the service worker now (scope /). */
+/** Register the service worker now (scope /). The registration's promise is kept
+ * (`win.__mkWorkerRegistration`) for the program offer (L9). */
 export function registerWorker(win) {
   const sw = win.navigator && win.navigator.serviceWorker;
   if (!sw) return false;
-  sw.register("/sw.js", { scope: "/" }).catch(() => {});
+  const reg = Promise.resolve(sw.register("/sw.js", { scope: "/" })).catch(() => null);
+  win.__mkWorkerRegistration = reg;
   return true;
 }
 
@@ -162,12 +168,15 @@ export function pageBuild(doc) {
 
 const RELOADED_KEY = "moneykeep-capture-reloaded";
 
-/** Revision 15: a message from the service worker that it served the app from its
- * cache of build `build` because the network answered with a redirect. Reloads the
- * page (a navigation, so the browser goes through the sign-in) when that build is
- * not the page's, once for each pair of builds. Returns whether it reloaded. */
+/** Revision 15: a message from the service worker (of build `build`) that it served
+ * the app from its cache because the network answered with a redirect, or
+ * (upgrade-resilience-1 M8, reason `other-build`) that this page's files can't be
+ * served together with it. Reloads the page (a navigation: through the sign-in, or
+ * one complete build) when that build is not the page's, once for each pair of
+ * builds. Returns whether it reloaded. */
 export function onWorkerMessage(win, data) {
-  if (!data || data.type !== "moneykeep-capture-shell" || data.reason !== "redirect") return false;
+  if (!data || data.type !== "moneykeep-capture-shell") return false;
+  if (data.reason !== "redirect" && data.reason !== "other-build") return false;
   const mine = pageBuild(win.document);
   if (!mine || typeof data.build !== "string" || data.build === mine) return false;
   const pair = `${data.build}>${mine}`;
@@ -235,6 +244,17 @@ export const FADE_MS = 150;
 export const READY_FALLBACK_MS = 20000;
 /** The program (wasm module) start.js loads. */
 export const PROGRAM_URL = "./moneykeep-capture_bg.wasm";
+/** upgrade-resilience-1 M8: the header that says which build a file is of. */
+export const BUILD_HEADER = "X-MK-Build";
+/** L9: the message that hands the program's bytes to the installing worker. */
+export const PROGRAM_OFFER = "moneykeep-capture-program";
+
+/** The address of one of the page's files, with the page's build (`?b=<build>`),
+ * so the service worker serves every file of one build (M8). */
+export function withBuild(doc, url) {
+  const b = pageBuild(doc);
+  return b ? `${url}?b=${b}` : url;
+}
 /** What the app keeps in localStorage for this page (its way in, and the
  * computer's Cloudflare address when it has one). */
 export const WAY_KEY = "moneykeep-capture-way";
@@ -366,12 +386,14 @@ export class Unreachable extends Error {
  * (Uint8Array). Rejects with `Unreachable` when there is no answer within
  * `timeoutMs` (only when `wifi`) or the fetch fails without one; with an Error for
  * an error answer. */
-export async function loadProgram(win, card, { wifi = false, timeoutMs = UNREACHABLE_MS } = {}) {
+export async function loadProgram(win, card, { wifi = false, timeoutMs = UNREACHABLE_MS, info = null } = {}) {
   const t = timers(win);
   const controller = typeof win.AbortController === "function" ? new win.AbortController() : null;
   showProgress(card, 0, null);
+  const sw = win.navigator && win.navigator.serviceWorker;
+  if (info) info.controlled = !!(sw && sw.controller);
   const fetching = Promise.resolve()
-    .then(() => win.fetch(PROGRAM_URL, controller ? { signal: controller.signal } : {}))
+    .then(() => win.fetch(withBuild(win.document, PROGRAM_URL), controller ? { signal: controller.signal } : {}))
     .then(
       (res) => ({ res }),
       (err) => ({ err }),
@@ -391,6 +413,10 @@ export async function loadProgram(win, card, { wifi = false, timeoutMs = UNREACH
   if (first.err) throw new Unreachable(String(first.err && first.err.message));
   const res = first.res;
   if (!res || !res.ok) throw new Error(`the program answered ${res ? res.status : "nothing"}`);
+  if (info) {
+    const h = res.headers;
+    info.build = h && typeof h.get === "function" ? h.get(BUILD_HEADER) : null;
+  }
   const fromCache = res.headers && typeof res.headers.get === "function" && res.headers.get("X-MK-From-Cache") === "1";
   if (fromCache || !res.body || typeof res.body.getReader !== "function") {
     if (fromCache) showGettingReady(card);
@@ -533,6 +559,29 @@ export function showStartFailure(win) {
   return box;
 }
 
+/** upgrade-resilience-1 L9: on the first visit (no worker answered the page) the
+ * program the page downloaded is handed to the installing service worker, which
+ * caches it instead of downloading it again. Only the page's own build's program
+ * (its `X-MK-Build`) is offered. Resolves to whether it was offered. */
+export function offerProgram(win, bytes, info) {
+  const sw = win.navigator && win.navigator.serviceWorker;
+  const mine = pageBuild(win.document);
+  if (!sw || !bytes || !info || info.controlled || !mine || info.build !== mine) {
+    return Promise.resolve(false);
+  }
+  const reg =
+    win.__mkWorkerRegistration ||
+    (typeof sw.getRegistration === "function" ? sw.getRegistration() : null);
+  return Promise.resolve(reg)
+    .then((r) => {
+      const w = r && (r.installing || r.waiting);
+      if (!w || typeof w.postMessage !== "function") return false;
+      w.postMessage({ type: PROGRAM_OFFER, build: mine, bytes });
+      return true;
+    })
+    .catch(() => false);
+}
+
 /** Start the app with `init` (the wasm-bindgen module's loader, given the
  * program's bytes, or nothing when this page cannot fetch it itself). Revision 18:
  * the program is downloaded here with its progress on the loading card. A failure
@@ -545,8 +594,12 @@ export function startApp(win, init) {
   const canFetch = typeof win.fetch === "function";
   let started;
   try {
+    const info = {};
     const program = canFetch
-      ? loadProgram(win, card, { wifi: isWifiPage(win) })
+      ? loadProgram(win, card, { wifi: isWifiPage(win), info }).then((bytes) => {
+          offerProgram(win, bytes, info);
+          return bytes;
+        })
       : Promise.resolve(undefined);
     started = program.then((bytes) => {
       showGettingReady(card);

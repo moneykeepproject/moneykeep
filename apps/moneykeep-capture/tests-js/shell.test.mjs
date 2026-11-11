@@ -9,8 +9,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
+  PROGRAM_OFFER,
   START_FAILED,
   createCapture,
+  offerProgram,
+  withBuild,
   fitCanvas,
   onWorkerMessage,
   pageBuild,
@@ -392,9 +395,85 @@ test("AT86: a module that starts shows nothing (Slint's control-flow exception i
 
 test("AT86: start.js starts the app through startApp", () => {
   const start = readFileSync(new URL("../web/start.js", import.meta.url), "utf8");
-  assert.match(start, /import \{ setup, startApp \} from "\.\/shell\.js";/);
+  // upgrade-resilience-1 M8: shell.js and the glue are asked for with the page's
+  // build (from its meta tag), so the worker serves one build's files.
+  assert.match(start, /meta\[name="moneykeep-capture-version"\]/);
+  assert.match(start, /import\(`\.\/shell\.js\$\{q\}`\)\.then\(/);
+  assert.match(start, /\(\{ setup, startApp \}\) =>/);
   // Revision 18: the loader gets the program's bytes from shell.js.
-  assert.match(start, /startApp\(window, \(program\) =>\s+import\("\.\/moneykeep-capture\.js"\)/);
+  assert.match(start, /startApp\(window, \(program\) =>\s+import\(`\.\/moneykeep-capture\.js\$\{q\}`\)/);
   assert.match(start, /module_or_path: program/);
-  assert.ok(!/^import init/m.test(start), "no static import that could fail before the message");
+  assert.ok(!/^import /m.test(start), "no static import that could fail before the message");
+});
+
+test("UR-7 (M8): the page asks for start.js, and every file, with its build", () => {
+  assert.match(html, /<script type="module" src="start\.js\?b=__MK_CAPTURE_VERSION__"><\/script>/);
+  const { doc } = fakeWindow({ build: "0.9.1+bbbbbbbbbbbb" });
+  assert.equal(withBuild(doc, "./moneykeep-capture_bg.wasm"), "./moneykeep-capture_bg.wasm?b=0.9.1+bbbbbbbbbbbb");
+  const bare = fakeWindow({ build: null });
+  assert.equal(withBuild(bare.doc, "./x.js"), "./x.js");
+});
+
+test("UR-7 (M8): the page reloads once when its files can't be served with the worker's build", () => {
+  const { win } = fakeWindow({ build: "0.9.0+aaaaaaaaaaaa" });
+  setup(win);
+  const msg = { type: "moneykeep-capture-shell", build: "0.9.1+bbbbbbbbbbbb", page: "0.9.0+aaaaaaaaaaaa", reason: "other-build" };
+  win.navigator.serviceWorker.fire("message", { data: msg });
+  win.navigator.serviceWorker.fire("message", { data: msg });
+  assert.equal(win.location.reloads, 1);
+  assert.equal(onWorkerMessage(win, { ...msg, reason: "other" }), false);
+});
+
+// A window whose service worker registration has an installing worker.
+function installingWindow({ build = "0.9.1+bbbbbbbbbbbb", controller = null } = {}) {
+  const made = fakeWindow({ build });
+  const posted = [];
+  const reg = { installing: { postMessage: (m) => posted.push(m) }, waiting: null, active: null };
+  made.win.navigator.serviceWorker.register = () => Promise.resolve(reg);
+  made.win.navigator.serviceWorker.controller = controller;
+  registerWorker(made.win);
+  return { ...made, posted, reg };
+}
+
+test("UR-7 (L9): on the first visit the downloaded program is handed to the installing worker", async () => {
+  const bytes = new Uint8Array([0, 97, 115, 109]);
+  const { win, posted } = installingWindow();
+  assert.equal(await offerProgram(win, bytes, { controlled: false, build: "0.9.1+bbbbbbbbbbbb" }), true);
+  assert.deepEqual(posted, [{ type: PROGRAM_OFFER, build: "0.9.1+bbbbbbbbbbbb", bytes }]);
+  // Not when a worker answered the page (it has its copy), not another build's
+  // program, not without a page build or an installing worker.
+  for (const [w, info] of [
+    [installingWindow(), { controlled: true, build: "0.9.1+bbbbbbbbbbbb" }],
+    [installingWindow(), { controlled: false, build: "0.9.0+aaaaaaaaaaaa" }],
+    [installingWindow(), { controlled: false, build: null }],
+    [installingWindow({ build: null }), { controlled: false, build: null }],
+  ]) {
+    assert.equal(await offerProgram(w.win, bytes, info), false);
+    assert.deepEqual(w.posted, []);
+  }
+  const done = installingWindow();
+  done.reg.installing = null;
+  assert.equal(await offerProgram(done.win, bytes, { controlled: false, build: "0.9.1+bbbbbbbbbbbb" }), false);
+});
+
+test("UR-7 (L9): startApp downloads the program once, with the page's build, and offers it", async () => {
+  const { win, posted } = installingWindow();
+  const asked = [];
+  win.fetch = async (url) => {
+    asked.push(url);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k === "X-MK-Build" ? "0.9.1+bbbbbbbbbbbb" : null) },
+      body: null,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    };
+  };
+  let given = null;
+  assert.equal(await startApp(win, (program) => ((given = program), Promise.resolve())), true);
+  assert.deepEqual(asked, ["./moneykeep-capture_bg.wasm?b=0.9.1+bbbbbbbbbbbb"], "one download");
+  assert.deepEqual([...given], [1, 2, 3]);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(posted.length, 1);
+  assert.deepEqual([...posted[0].bytes], [1, 2, 3]);
 });

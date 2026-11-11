@@ -34,7 +34,7 @@ pub mod text {
     /// Change address: shown before anything is changed.
     pub const CHANGE_WARNING: &str = "Before you change it, send everything in the phone's Outbox. Afterwards install the new certificate, open the new address on the phone, install the app again and pair it.";
     pub const PUBLIC_NETWORK: &str = "Windows treats this network as Public, so the firewall rule (Private and Domain networks only) does not let phones in. Change it: Settings > Network & internet > Wi-Fi (or Ethernet) > this network > Network profile type > Private network.";
-    pub const NOT_WINDOWS_FIREWALL: &str = "On macOS: System Settings > Network > Firewall — if it is on, allow incoming connections for moneykeep-server. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {HTTPS} and {HTTP} from your home network, e.g. `sudo ufw allow from 192.168.0.0/16 to any port {HTTPS},{HTTP} proto tcp`.";
+    pub const NOT_WINDOWS_FIREWALL: &str = "On macOS: if its firewall is on, macOS asks once whether moneykeep-server may accept incoming connections; choose Allow. A build without a Developer ID signature may be asked about again after each update. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {HTTPS} and {HTTP} from your home network, e.g. `sudo ufw allow from 192.168.0.0/16 to any port {HTTPS},{HTTP} proto tcp`.";
     pub const WHY_FIXED: &str = "A phone keeps the capture app, its pairing and its unsent expenses for one address. If the computer's address changes, the phone sees a different app and must be set up again. Give the computer a fixed address (a DHCP reservation in your router) before you start.";
     pub const WHY_NOT_BOOK_PASSWORD: &str = "This is not your book password: the phone never needs the key to your book. The PIN only proves that a phone pairing on your network was allowed by you.";
     /// Revision 12: a typed local name that does not lead to the chosen address
@@ -66,6 +66,14 @@ pub mod text {
     /// security-review-1 A6: a Fix asked for while the server isn't installed.
     pub const NOT_INSTALLED: &str = "The capture server isn't installed: press Install the server again, which also puts the firewall rule back.";
     pub const FIX_DECLINED: &str = "The firewall was not changed — Windows permission was not given. Press Fix again when ready.";
+    // macos-release.md C5: macOS's application firewall.
+    /// The Status card when the firewall is on and phones don't get through.
+    pub const MAC_FIREWALL: &str = "macOS's firewall may be blocking phone capture";
+    pub const MAC_FIREWALL_DETAIL: &str = "macOS's firewall is on. When it asks whether moneykeep-server may accept incoming connections, choose Allow. If you chose Deny, or no phone has reached this Mac lately, open Firewall settings > Options and set moneykeep-server to Allow incoming connections.";
+    /// System Settings → Network → Firewall (opened exactly).
+    pub const MAC_FIREWALL_SETTINGS: &str =
+        "x-apple.systempreferences:com.apple.preference.security?Firewall";
+    pub const MAC_FIREWALL_BUTTON: &str = "Open Firewall settings";
     /// The status light when the computer lost the address.
     pub fn address_gone(address: &str) -> String {
         format!("Wi-Fi capture: this computer no longer has {address}")
@@ -1158,6 +1166,17 @@ pub(crate) fn firewall_answer(f: &FirewallState) -> Value {
             "fix": "block",
         }));
     }
+    // macos-release.md C5: the Mac's application firewall is on; the desktop shows
+    // this while no phone on Wi-Fi has reached the server lately.
+    if f.app_firewall == Some(true) {
+        problems.push(json!({
+            "code": "macos_firewall",
+            "text": text::MAC_FIREWALL,
+            "detail": text::MAC_FIREWALL_DETAIL,
+            "link": text::MAC_FIREWALL_SETTINGS,
+            "link_label": text::MAC_FIREWALL_BUTTON,
+        }));
+    }
     if !f.public_networks.is_empty() {
         problems.push(json!({
             "code": "public_network",
@@ -1174,6 +1193,7 @@ pub(crate) fn firewall_answer(f: &FirewallState) -> Value {
         "block_rules": f.block_rules.iter().map(|r| json!({"id": r.id, "name": r.display_name})).collect::<Vec<_>>(),
         "public_networks": f.public_networks,
         "error": f.error,
+        "app_firewall": f.app_firewall,
         "problems": problems,
     })
 }

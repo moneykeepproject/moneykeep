@@ -182,11 +182,11 @@ fn pre_a1(args: &[String]) -> Result<(), String> {
         .to_owned();
     // Before upgrade-resilience-1 U1.4 there was no format number.
     let _ = std::fs::remove_file(dir.join(upgrade::FORMAT_FILE));
-    // Before A1 the inbox key was a plain file; this system's sealer (Windows) has
+    // Before A1 the inbox key was a plain file; this system's sealer (Windows, macOS) has
     // sealed it on opening, so it is opened and written plain again.
     let plain = dir.join(store::KEY_FILE);
     let sealed = dir.join(store::SEALED_KEY_FILE);
-    if let Some(sealer) = store::platform_sealer()
+    if let Some(sealer) = store::platform_sealer(&dir)
         && sealed.exists()
     {
         let blob = std::fs::read(&sealed).map_err(|e| e.to_string())?;

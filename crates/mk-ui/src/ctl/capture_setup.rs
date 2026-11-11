@@ -639,7 +639,26 @@ fn install(app: &mut App, ui: &mut Ui) {
     for p in problems {
         ui.error_text(p.as_str().unwrap_or(""));
     }
-    ui.secondary("Windows asks once for permission to install the services.");
+    // macos-release.md C3: no password on a Mac.
+    if super::capture_mac::is_mac(app) {
+        ui.secondary("On a Mac the services are installed for you alone; no password is asked.");
+    } else {
+        ui.secondary("Windows asks once for permission to install the services.");
+    }
+    // macos-release.md C6: after installing cloudflared (or fixing another
+    // problem), plan again.
+    let mut again = false;
+    if !problems.is_empty() {
+        ui.row(|ui| {
+            ui.enabled(!busy(app, Kind::Plan));
+            again = ui.button("Check again").clicked();
+        });
+    }
+    if again {
+        app.capture.setup.error = None;
+        let args = plan_args(&app.capture.setup);
+        start(app, "capture.setup_plan", args, Kind::Plan);
+    }
     let working = busy(app, Kind::Apply);
     let installed = app.capture.setup.is_done(4);
     ui.row(|ui| {

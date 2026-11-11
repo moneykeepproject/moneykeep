@@ -59,6 +59,149 @@ impl CredentialStore for OsCredentials {
     }
 }
 
+/// The operating system's credential store under another service name
+/// (macos-release.md C4: [`KEYCHAIN_SERVICE`]).
+#[derive(Debug, Clone, Copy)]
+pub struct OsService(pub &'static str);
+
+impl CredentialStore for OsService {
+    fn get(&self, name: &str) -> StoreResult<Option<Zeroizing<String>>> {
+        let e = keyring::Entry::new(self.0, name)
+            .map_err(|_| "the keychain is not available".to_owned())?;
+        match e.get_password() {
+            Ok(v) => Ok(Some(Zeroizing::new(v))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("the keychain could not be read".into()),
+        }
+    }
+    fn set(&self, name: &str, value: &str) -> StoreResult<()> {
+        let e = keyring::Entry::new(self.0, name)
+            .map_err(|_| "the keychain is not available".to_owned())?;
+        e.set_password(value)
+            .map_err(|_| "the keychain refused the key".to_owned())
+    }
+    fn delete(&self, name: &str) -> StoreResult<()> {
+        let e = keyring::Entry::new(self.0, name)
+            .map_err(|_| "the keychain is not available".to_owned())?;
+        match e.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err("the keychain could not remove the key".into()),
+        }
+    }
+}
+
+/// macos-release.md C4: the keychain item's service name.
+pub const KEYCHAIN_SERVICE: &str = "MoneyKeep capture server";
+
+/// What a sealed inbox key file starts with (C4), so it is never taken for a
+/// Windows DPAPI blob or the plain key.
+const KEYCHAIN_MAGIC: &[u8; 4] = b"MKK1";
+
+/// macOS (C4): the inbox key file sealed with a key kept in the user's login
+/// keychain ([`KEYCHAIN_SERVICE`], account: the data folder's path), in place of
+/// Windows' DPAPI. `inbox.key.sealed` is the inbox key encrypted with
+/// XChaCha20-Poly1305 under that keychain key, so a copy of the data folder taken
+/// elsewhere, or by another user, cannot be opened. The keychain key is made the
+/// first time a key is sealed; opening never makes one. The U1.2 rules
+/// ([`crate::store::load_key_with`]) apply unchanged.
+pub struct KeychainSealer {
+    account: String,
+    store: Arc<dyn CredentialStore>,
+}
+
+impl std::fmt::Debug for KeychainSealer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeychainSealer")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeychainSealer {
+    /// The sealer of the data folder `dir`, keeping its key in `store` (the
+    /// keychain: [`OsService`] with [`KEYCHAIN_SERVICE`]; tests: a fake).
+    pub fn new(dir: &Path, store: Arc<dyn CredentialStore>) -> Self {
+        let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        Self {
+            account: canon.display().to_string(),
+            store,
+        }
+    }
+
+    /// The keychain account: the data folder's path.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    fn cipher(&self, make: bool) -> StoreResult<XChaCha20Poly1305> {
+        let decode = |t: &str| -> StoreResult<Zeroizing<[u8; 32]>> {
+            let raw = Zeroizing::new(
+                base64::engine::general_purpose::STANDARD
+                    .decode(t.trim())
+                    .map_err(|_| "the keychain key is damaged".to_owned())?,
+            );
+            let arr: [u8; 32] = raw
+                .as_slice()
+                .try_into()
+                .map_err(|_| "the keychain key is damaged".to_owned())?;
+            Ok(Zeroizing::new(arr))
+        };
+        let key = match self.store.get(&self.account)? {
+            Some(text) => decode(&text)?,
+            None if make => {
+                let key = Zeroizing::new(store::random::<32>()?);
+                let text = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*key));
+                self.store.set(&self.account, &text)?;
+                // Read back: a keychain that took the key keeps it.
+                match self.store.get(&self.account)? {
+                    Some(back) if back.as_str() == text.as_str() => key,
+                    _ => return Err("the keychain did not keep the key".into()),
+                }
+            }
+            None => return Err("the keychain has no key for this data folder".into()),
+        };
+        Ok(XChaCha20Poly1305::new(key.as_ref().into()))
+    }
+}
+
+impl store::KeySealer for KeychainSealer {
+    fn seal(&self, plain: &[u8]) -> StoreResult<Vec<u8>> {
+        let nonce = store::random::<24>()?;
+        let ct = self
+            .cipher(true)?
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plain,
+                    aad: store::SEALED_KEY_FILE.as_bytes(),
+                },
+            )
+            .map_err(|_| "encryption failed".to_owned())?;
+        let mut out = KEYCHAIN_MAGIC.to_vec();
+        out.extend(nonce);
+        out.extend(ct);
+        Ok(out)
+    }
+    fn unseal(&self, sealed: &[u8]) -> StoreResult<Zeroizing<Vec<u8>>> {
+        let rest = sealed
+            .strip_prefix(KEYCHAIN_MAGIC.as_slice())
+            .ok_or("inbox.key.sealed is damaged")?;
+        let (nonce, ct) = rest
+            .split_at_checked(24)
+            .ok_or("inbox.key.sealed is damaged")?;
+        self.cipher(false)?
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: ct,
+                    aad: store::SEALED_KEY_FILE.as_bytes(),
+                },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| "inbox.key.sealed is damaged or the keychain key is wrong".into())
+    }
+}
+
 /// A credential store in memory (tests: the "fake credential store" of test 68).
 #[derive(Debug, Default)]
 pub struct MemoryCredentials {

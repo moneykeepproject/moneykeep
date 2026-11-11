@@ -193,8 +193,9 @@ has six steps. You can close it at any time; it opens again where you stopped.
    networks only**. If Windows treats your network as **Public**, the rule does not
    apply and phones cannot connect: open Windows **Settings > Network & internet >
    Wi-Fi** (or Ethernet) **>** your network, and set **Network profile type** to
-   **Private network**. On macOS, if the firewall is on (System Settings > Network >
-   Firewall), allow incoming connections for `moneykeep-server` when asked. On
+   **Private network**. On macOS, if the firewall is on, macOS asks once whether
+   `moneykeep-server` may accept incoming connections: choose **Allow** (see "On a
+   Mac" below). On
    Linux, if a firewall such as ufw or firewalld is on, allow TCP ports 14443 and
    14080 from your home network, for example
    `sudo ufw allow from 192.168.0.0/16 to any port 14443,14080 proto tcp`.
@@ -321,6 +322,28 @@ Wording varies a little between phone makers and Android versions.
   Windows 10), under the screen and sleep settings, set sleep when plugged in to
   **Never**. The screen may still turn off.
 
+### On a Mac
+
+- **Phone capture works while you're logged in.** On a Mac the capture server runs as
+  your own background agent, not for the whole computer, so it needs no password.
+  On a Mac, phone capture works while you're logged in. Expenses sent while you're
+  logged out wait on your phone, and are sent when you log in again and open the app
+  on the phone. Switching to another user (fast user switching) keeps it running.
+- **The server runs from MoneyKeep.app.** If you move MoneyKeep to another folder,
+  Settings > Phone capture says the capture server isn't installed: press **Install
+  the server again** (paired phones and waiting expenses are kept).
+- **The firewall.** If macOS's firewall is on (System Settings > Network >
+  Firewall), macOS asks once whether `moneykeep-server` may accept incoming
+  connections: choose **Allow**. A MoneyKeep without a Developer ID signature looks
+  like a new program to macOS after each update, so macOS may ask again; choose Allow
+  again. If you chose Deny, or phones can't reach this Mac while the firewall is on,
+  the Status card says "macOS's firewall may be blocking phone capture" with **Open
+  Firewall settings**: there, under Options, set `moneykeep-server` to allow
+  incoming connections.
+- **To have it always reachable**, stay logged in and keep the Mac from sleeping:
+  System Settings > Battery (or Energy) > Options, turn on "Prevent automatic sleeping
+  on power adapter when the display is off".
+
 ## 7. If the computer's address changes
 
 If the router gave the computer a new address (no reservation, a new router, a
@@ -360,6 +383,20 @@ and Change address remind you whenever you choose an address.
   capture…**. MoneyKeep stops the Wi-Fi listener, removes the firewall rule, the
   certificates and their keys, and disconnects the phones paired over Wi-Fi (after a
   warning). Phone capture over Cloudflare, if set up, keeps working.
+
+### Removing phone capture from a Mac
+
+Before you drag MoneyKeep to the Trash, open Settings > Phone capture > **Remove
+phone capture from this Mac…**. It stops the capture server and removes its
+background agents (and `cloudflared`'s, if MoneyKeep set it up for Cloudflare), with
+no password. It offers to delete the capture server's data too (paired phones, the
+Wi-Fi certificate and expenses not yet collected); the default keeps it, for a later
+reinstall. Its keychain item "MoneyKeep capture server" stays in your login
+keychain; delete it in Keychain Access if you deleted the data. If you deleted the
+app first, the agent is left pointing at a program that is gone and macOS stops
+trying to start it; to remove it, delete
+`~/Library/LaunchAgents/com.moneykeep.capture-server.plist` (and
+`com.moneykeep.cloudflared.plist`) and log out and in.
 
 ### Updating MoneyKeep
 
@@ -569,7 +606,10 @@ forgot it). After 5 wrong PINs the pairing code ends; make a new code.
   administrators can open (see "Where the capture server keeps its data"). The key
   that encrypts the inbox and the private keys, `inbox.key.sealed`, is sealed by
   Windows (DPAPI) for this computer, so a copy of the folder is useless elsewhere. On
-  Linux and macOS the server runs as you and `inbox.key` is a file only you can read.
+  macOS the server runs as you, with its data in `~/Library/Application
+  Support/MoneyKeep/capture-server` (only you can open it), and `inbox.key.sealed` is
+  sealed with a key kept in your login keychain (item "MoneyKeep capture server"). On
+  Linux the server runs as you and `inbox.key` is a file only you can read.
 - **What the administrator helper does**: the Windows permission prompt runs
   MoneyKeep's helper with a plan that MoneyKeep wrote. The helper checks that the
   plan is exactly the one MoneyKeep approved (by its SHA-256) and does only
@@ -673,8 +713,10 @@ cargo xtask dist-capture".
 
 The service never runs the program in the build folder: setup copies it into its
 own **install folder** (Windows: `%ProgramFiles%\MoneyKeep\capture`; Linux:
-`~/.local/share/moneykeep/capture`; macOS: `~/Library/Application
-Support/MoneyKeep/capture`), so rebuilding never touches the running server.
+`~/.local/share/moneykeep/capture`), so rebuilding never touches the running server.
+On macOS the server runs from inside the installed MoneyKeep.app
+(`Contents/MacOS/moneykeep-server`); a development build outside an app bundle uses
+`~/Library/Application Support/MoneyKeep/capture`.
 
 **Updating after a rebuild.** Run `cargo xtask release` (or `dist-capture`) again.
 When the capture version changed, Settings > Phone capture shows **The capture server
@@ -745,9 +787,10 @@ bottom lists every Cloudflare call (method, path, result), never a token.
      (`C:\ProgramData\MoneyKeep\cloudflared`), and the `cloudflared` service runs with
      `--token-file` (Cloudflare's "Tunnel run parameters"). An older `cloudflared`
      takes the token on its service's command line, where administrators of this
-     computer can see it; on Linux and macOS `cloudflared service install` puts it in
+     computer can see it; on Linux `cloudflared service install` puts it in
      the service's settings file, which other people who use the computer may be able
-     to read. Update `cloudflared` to keep it off the command line. An existing
+     to read. On macOS the token always goes in a file only you can open, in the
+     capture server's data folder (so `cloudflared` 2025.4.0 or later is needed). Update `cloudflared` to keep it off the command line. An existing
      `cloudflared` service for another tunnel that still exists in your account is
      never replaced (choose **Add to my existing tunnel**). If that service runs a
      tunnel that no longer exists in your account (for example you deleted it in the
@@ -774,12 +817,17 @@ bottom lists every Cloudflare call (method, path, result), never a token.
    permissions, which are not asked for. Untick to keep the token for later
    changes.
 
-On Linux and macOS the same steps install the server as a systemd user service or a
-launchd agent; `cloudflared` must already be installed (Cloudflare's package
-repository, or `brew install cloudflared`) and its service is installed with
-administrator rights (`pkexec` / an administrator prompt). MoneyKeep looks for it only
-where those install it (`/usr/local/bin` or `/usr/bin` on Linux; `/opt/homebrew/bin`
-or `/usr/local/bin` on macOS), never elsewhere on your `PATH`.
+On Linux the same steps install the server as a systemd user service; `cloudflared`
+must already be installed (Cloudflare's package repository) and its service is
+installed with administrator rights (`pkexec`). MoneyKeep looks for it only in
+`/usr/local/bin` or `/usr/bin`, never elsewhere on your `PATH`.
+
+On macOS MoneyKeep never downloads `cloudflared`: install Cloudflare's own
+`cloudflared` package for macOS, then press **Check again**. MoneyKeep runs it only
+from `/usr/local/bin/cloudflared` or `/opt/homebrew/bin/cloudflared` (never your
+`PATH`), and only when `codesign` confirms a valid signature from Cloudflare's Apple
+team. Nothing needs an administrator: the tunnel runs as your own background agent
+(`com.moneykeep.cloudflared`), like the capture server, while you're logged in.
 
 **Later changes.** Settings > Advanced offers **Change address or emails…**,
 **Repair Cloudflare settings** (sets the Access application's 30-day session and its
@@ -844,8 +892,10 @@ a `config.yml`.
      Modify on the data folder (and nobody but SYSTEM and Administrators anything else),
      then `sc.exe start MoneyKeepCapture`. The service logs to `server.log` in the
      data folder.
-   - macOS: a LaunchAgent running `moneykeep-server run --data <folder> --key-file`
-     with `RunAtLoad` and `KeepAlive`.
+   - macOS: a LaunchAgent running `moneykeep-server service-run --data <folder>
+     --key-file` with `RunAtLoad`, `KeepAlive` and `ThrottleInterval` 10, loaded
+     with `launchctl bootstrap gui/$(id -u) <plist>`; it logs to `server.log` in the
+     data folder.
 
    Every request that comes through the tunnel must carry a valid Access token,
    the desktop API included; requests from this computer itself don't.

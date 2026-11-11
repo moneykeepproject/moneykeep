@@ -253,6 +253,7 @@ fn apply_plan(plan_file: &Path, report_file: &Path, sha256: &str) -> Result<(), 
         Some(m) => m.join("tmp"),
         None => std::env::temp_dir(),
     };
+    let sealer = moneykeep_server::store::platform_sealer(&data);
     let report = match bytes {
         Err(e) => services::Report {
             error: Some(e),
@@ -271,13 +272,13 @@ fn apply_plan(plan_file: &Path, report_file: &Path, sha256: &str) -> Result<(), 
                 install_dir: &install,
                 data_dir: &data,
                 machine_dir: machine.as_deref(),
-                check_cloudflared: cfg!(windows),
+                check_cloudflared: cfg!(windows) || cfg!(target_os = "macos"),
                 legacy: Some(services::Legacy {
                     sm: old_sm.as_ref(),
                     install_dir: &old_install,
                 }),
                 source_dirs: &sources,
-                sealer: moneykeep_server::store::platform_sealer(),
+                sealer: sealer.as_deref(),
             },
         ),
     };
@@ -353,6 +354,26 @@ fn run_exit(data: PathBuf, allow_lan: bool, listen: Option<String>, key_file: bo
     }
 }
 
+/// `service-run` outside Windows (the macOS launchd agent): the service's start
+/// (log in `server.log`, inbox key in its file), then the refusal's exit code
+/// when it refuses (U1.4: `launchctl print` shows it as the last exit code).
+fn agent_exit(data: PathBuf, allow_lan: bool) -> ExitCode {
+    match services::windows::start_for_service(&data, allow_lan) {
+        Ok(running) => {
+            running.wait();
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            moneykeep_server::file_log(&data.join("server.log"))(&format!("could not start: {e}"));
+            eprintln!("moneykeep-server: {e}");
+            match moneykeep_server::refusal_for(&data, &e) {
+                Some(r) => ExitCode::from(r.code()),
+                None => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let now = Clock::default().now();
@@ -399,11 +420,14 @@ fn main() -> ExitCode {
         } => {
             // Both branches compile on every system; the Windows service always
             // keeps its inbox key in its data folder (and reports a refusal through
-            // its service-specific exit code).
+            // its service-specific exit code). Elsewhere (the macOS launchd agent,
+            // macos-release.md C1) it logs to `server.log` in the data folder as on
+            // Windows, and a refusal is its exit code.
             if cfg!(windows) {
                 services::windows::run_service(data, allow_lan)
             } else {
-                return run_exit(data, allow_lan, None, key_file);
+                let _ = key_file;
+                return agent_exit(data, allow_lan);
             }
         }
         Cmd::RotateDesktopToken {
@@ -440,6 +464,7 @@ fn main() -> ExitCode {
                 let data = services::data_dir();
                 let machine = services::machine_dir();
                 let tmp = std::env::temp_dir();
+                let sealer = moneykeep_server::store::platform_sealer(&data);
                 let exe = std::env::current_exe().map_err(|e| e.to_string());
                 let exe = match exe {
                     Ok(e) => e,
@@ -458,10 +483,10 @@ fn main() -> ExitCode {
                     install_dir: &install,
                     data_dir: &data,
                     machine_dir: machine.as_deref(),
-                    check_cloudflared: cfg!(windows),
+                    check_cloudflared: cfg!(windows) || cfg!(target_os = "macos"),
                     legacy: None,
                     source_dirs: &[],
-                    sealer: moneykeep_server::store::platform_sealer(),
+                    sealer: sealer.as_deref(),
                 });
                 // U1.1 (L3): Setup reads this report; a failure also exits non-zero.
                 let failed = r.error.clone();

@@ -54,6 +54,8 @@ pub(crate) enum Kind {
     Reinstall,
     /// upgrade-resilience-1 U1.2: "Make a new certificate" (damaged Wi-Fi files).
     NewCertificate,
+    /// macos-release.md C8: "Remove phone capture from this Mac…".
+    RemoveFromMac,
 }
 
 /// Why the last Update now did not update.
@@ -146,6 +148,8 @@ pub(crate) struct CaptureState {
     pub(crate) wifi: super::capture_wifi::WifiDialog,
     /// Start over (revision 17).
     pub(crate) start_over: super::capture_start_over::StartOver,
+    /// macos-release.md C8: the Remove dialog.
+    pub(crate) mac: super::capture_mac::MacState,
     /// security-review-1 A6: why the last Install the server again did not install.
     reinstall_error: Option<String>,
 }
@@ -229,6 +233,11 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         ) => super::capture_wifi::finished(app, kind, out),
         (Kind::FirewallCheck | Kind::FirewallFix, out) => {
             super::capture_wifi::firewall_finished(app, kind, out);
+        }
+        (Kind::RemoveFromMac, out) => {
+            if super::capture_mac::finished(app, out) {
+                app.capture.last_status = None;
+            }
         }
         (Kind::StartOverPreview | Kind::StartOver, out) => {
             super::capture_start_over::finished(app, kind, out);
@@ -590,11 +599,13 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
             "Photograph receipts and enter expenses on your phone; they wait on your capture server until MoneyKeep collects them into this book.",
         );
         status_light(app, ui, &s);
+        super::capture_mac::status_note(app, ui);
         super::capture_wifi::firewall_status(app, ui);
     });
     let configured = s.at("configured").as_bool().unwrap_or(false);
     phones(app, ui, configured);
     collecting(app, ui, &s, configured);
+    super::capture_mac::card(app, ui);
     super::capture_start_over::card(app, ui);
     ui.card(CLOUDFLARE_HEADING, |ui| {
         ui.secondary(
@@ -968,7 +979,13 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
         }
     });
     if status.at("can_reinstall").as_bool() == Some(true) {
-        ui.secondary(REINSTALL_TEXT);
+        // macos-release.md C1: on a Mac no permission is asked, and a moved app
+        // leaves the agent pointing at its old place.
+        ui.secondary(if status.str("os") == "macos" {
+            super::capture_mac::REINSTALL_TEXT
+        } else {
+            REINSTALL_TEXT
+        });
         if let Some(e) = app.capture.reinstall_error.clone() {
             ui.error_text(e);
         }
@@ -1430,6 +1447,7 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     remove_dialog(app, ui);
     undo_dialog(app, ui);
     super::capture_start_over::dialog(app, ui);
+    super::capture_mac::dialog(app, ui);
     update_dialog(app, ui);
     pair_choice_dialog(app, ui);
     pair_dialog(app, ui);

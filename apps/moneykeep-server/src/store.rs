@@ -179,21 +179,28 @@ fn decode_key(text: &str) -> StoreResult<Zeroizing<[u8; 32]>> {
 
 /// The inbox key sealed by the operating system (security-review-1 L5): on Windows
 /// with DPAPI for the machine, so the service's own account can open it and a copy
-/// of the file taken elsewhere cannot.
+/// of the file taken elsewhere cannot; on macOS with a key in the user's login
+/// keychain (macos-release.md C4).
 pub const SEALED_KEY_FILE: &str = "inbox.key.sealed";
 
 /// Seals and opens the inbox key file (security-review-1 L5). Windows: DPAPI with
-/// machine scope ([`crate::services::windows::Dpapi`]); elsewhere there is none and
-/// `inbox.key` stays an owner-only file.
+/// machine scope ([`crate::services::windows::Dpapi`]); macOS: the login keychain
+/// ([`crate::secrets::KeychainSealer`]); elsewhere there is none and `inbox.key`
+/// stays an owner-only file.
 pub trait KeySealer: Send + Sync {
     fn seal(&self, plain: &[u8]) -> StoreResult<Vec<u8>>;
     fn unseal(&self, sealed: &[u8]) -> StoreResult<Zeroizing<Vec<u8>>>;
 }
 
-/// This system's sealer, if it has one.
-pub fn platform_sealer() -> Option<&'static dyn KeySealer> {
+/// This system's sealer for the data folder `dir`, if it has one.
+pub fn platform_sealer(dir: &Path) -> Option<Box<dyn KeySealer>> {
     if cfg!(windows) {
-        Some(&crate::services::windows::Dpapi)
+        Some(Box::new(crate::services::windows::Dpapi))
+    } else if cfg!(target_os = "macos") {
+        Some(Box::new(crate::secrets::KeychainSealer::new(
+            dir,
+            std::sync::Arc::new(crate::secrets::OsService(crate::secrets::KEYCHAIN_SERVICE)),
+        )))
     } else {
         None
     }
@@ -201,7 +208,8 @@ pub fn platform_sealer() -> Option<&'static dyn KeySealer> {
 
 /// Load the inbox key, creating it on first use.
 pub fn load_key(dir: &Path, home: KeyHome) -> StoreResult<Zeroizing<[u8; 32]>> {
-    load_key_with(dir, home, platform_sealer())
+    let sealer = platform_sealer(dir);
+    load_key_with(dir, home, sealer.as_deref())
 }
 
 fn write_sealed(dir: &Path, sealer: &dyn KeySealer, text: &str) -> StoreResult<()> {
@@ -335,7 +343,11 @@ pub fn load_key_with(
 /// Where the inbox key is kept, in words.
 pub fn key_location(dir: &Path) -> &'static str {
     if dir.join(SEALED_KEY_FILE).exists() {
-        "inbox.key.sealed file (sealed by Windows for this computer)"
+        if cfg!(target_os = "macos") {
+            "inbox.key.sealed file (sealed with a key in your login keychain)"
+        } else {
+            "inbox.key.sealed file (sealed by Windows for this computer)"
+        }
     } else if dir.join(KEY_FILE).exists() {
         "inbox.key file"
     } else {

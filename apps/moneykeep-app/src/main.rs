@@ -921,7 +921,10 @@ fn open_link(url: &str) -> Result<(), String> {
         "https://developers.cloudflare.com/",
     ];
     // mobile-capture.md revision 18: Windows' network settings page (exactly).
-    let settings = cfg!(target_os = "windows") && url == "ms-settings:network-status";
+    let settings = cfg!(target_os = "windows") && url == "ms-settings:network-status"
+        // macos-release.md C5: System Settings → Firewall (exactly).
+        || cfg!(target_os = "macos")
+            && url == mk_commands::capture_wifi::text::MAC_FIREWALL_SETTINGS;
     if !(settings || allowed.iter().any(|a| url.starts_with(a)))
         || url.contains(['"', '\'', ' ', '&', '|', '^'])
     {

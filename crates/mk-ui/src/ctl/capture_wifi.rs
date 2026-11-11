@@ -644,7 +644,7 @@ fn firewall_step(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.secondary(format!(
-        "On macOS: System Settings > Network > Firewall — if it is on, allow incoming connections for moneykeep-server. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {https} and {http} from your home network, e.g. sudo ufw allow from 192.168.0.0/16 to any port {https},{http} proto tcp.",
+        "On macOS: if its firewall is on, macOS asks once whether moneykeep-server may accept incoming connections; choose Allow. A build without a Developer ID signature may be asked about again after each update. On Linux: if a firewall (ufw, firewalld) is on, allow TCP ports {https} and {http} from your home network, e.g. sudo ufw allow from 192.168.0.0/16 to any port {https},{http} proto tcp.",
         https = d.https.trim(),
         http = d.http.trim()
     ));
@@ -1180,6 +1180,10 @@ pub(crate) fn firewall_status(app: &mut App, ui: &mut Ui) {
     };
     let fixing = super::capture::busy(app, Kind::FirewallFix);
     for p in v.list("problems") {
+        // macos-release.md C5: macOS's firewall only while phones don't get through.
+        if !super::capture_mac::show_problem(app, p) {
+            continue;
+        }
         ui.banner(Tone::Warning, |ui| {
             ui.bold();
             ui.label(p.str("text"));
@@ -1195,8 +1199,13 @@ pub(crate) fn firewall_status(app: &mut App, ui: &mut Ui) {
                         fix(app, Some(what));
                     }
                 }
+                let label = p
+                    .at("link_label")
+                    .as_str()
+                    .unwrap_or(OPEN_NETWORK_SETTINGS)
+                    .to_owned();
                 if let Some(link) = p.at("link").as_str()
-                    && ui.button(OPEN_NETWORK_SETTINGS).clicked()
+                    && ui.button(label).clicked()
                 {
                     app.emit(crate::AppEvent::OpenLink {
                         url: link.to_owned(),

@@ -16,6 +16,7 @@ mod backups;
 mod budget;
 mod calculator;
 mod capture;
+mod capture_mac;
 mod capture_setup;
 mod capture_start_over;
 mod capture_wifi;

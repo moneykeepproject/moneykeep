@@ -183,6 +183,7 @@ pub const NOT_OVER_MCP: &[&str] = &[
     "capture.forget_cloudflare_token",
     "capture.pair_code",
     "capture.reinstall_server",
+    "capture.remove_from_computer",
     "capture.remove_old_copy",
     "capture.set_server",
     "capture.setup_apply",

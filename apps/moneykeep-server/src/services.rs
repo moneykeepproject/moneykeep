@@ -19,6 +19,11 @@
 //!   then it is removed (`cloudflared service uninstall`) in the same elevated run,
 //!   before `cloudflared` is installed for the new tunnel.
 //!
+//! On macOS (macos-release.md Part C) both run as per-user launchd agents with no
+//! administrator rights: the server from the app bundle, and `cloudflared` (only
+//! Cloudflare's own, from `/usr/local/bin` or `/opt/homebrew/bin`) with its token in
+//! a file in the data folder.
+//!
 //! Update server also moves an installation made before the product was renamed
 //! (branding.md step 6): the old-name service, install folder and data folder.
 //!
@@ -221,6 +226,12 @@ pub trait ServiceManager {
     fn server_exit_code(&self) -> Option<u32> {
         None
     }
+    /// macos-release.md C5: whether this system's application firewall is on
+    /// (macOS: `socketfilterfw --getglobalstate`); `None` where MoneyKeep doesn't
+    /// look.
+    fn app_firewall(&self) -> Option<bool> {
+        None
+    }
     /// L1: `cloudflared --version` (run only after its signature was checked).
     fn cloudflared_version(&self, exe: &Path) -> Option<String> {
         let _ = exe;
@@ -418,6 +429,10 @@ pub struct FirewallCheck {
     /// recreates the rule).
     #[serde(default)]
     pub server: Option<State>,
+    /// macos-release.md C5: macOS's application firewall is on (`Some(false)`: off;
+    /// `None`: not macOS, or unknown).
+    #[serde(default)]
+    pub app_firewall: Option<bool>,
 }
 
 /// The program Windows' own rules name.
@@ -427,6 +442,7 @@ pub const SERVER_EXE: &str = "moneykeep-server.exe";
 pub fn firewall_check(sm: &dyn ServiceManager, rule_name: &str) -> FirewallCheck {
     let mut c = FirewallCheck {
         server: Some(sm.server_state()),
+        app_firewall: sm.app_firewall(),
         ..FirewallCheck::default()
     };
     match sm.firewall_scan(rule_name, SERVER_EXE) {
@@ -783,8 +799,30 @@ pub fn program_name() -> &'static str {
 /// The install folder (revision 4): `%ProgramFiles%\MoneyKeep\capture` on Windows,
 /// `~/.local/share/moneykeep/capture` on Linux, `~/Library/Application
 /// Support/MoneyKeep/capture` on macOS.
+///
+/// macos-release.md C1: on macOS, when this program runs from inside an app bundle
+/// (`/Applications/MoneyKeep.app/Contents/MacOS`), that folder: the agent runs the
+/// bundle's own copy, nothing is copied out of it.
 pub fn install_dir() -> PathBuf {
+    if cfg!(target_os = "macos")
+        && let Some(d) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf))
+            .filter(|d| bundle_program_dir(d))
+    {
+        return d;
+    }
     install_dir_named(brand::FOLDER, &brand::FOLDER.to_lowercase())
+}
+
+/// C1: `dir` is an app bundle's program folder (`<Name>.app/Contents/MacOS`).
+pub fn bundle_program_dir(dir: &Path) -> bool {
+    let mut parts = dir.components().rev();
+    parts.next().is_some_and(|c| c.as_os_str() == "MacOS")
+        && parts.next().is_some_and(|c| c.as_os_str() == "Contents")
+        && parts
+            .next()
+            .is_some_and(|c| c.as_os_str().to_string_lossy().ends_with(".app"))
 }
 
 /// The install folder from before the rename (branding.md step 6).
@@ -1179,7 +1217,14 @@ fn remove_block_rules(
 /// The server's service command line.
 pub fn server_args(data_dir: &Path, allow_lan: bool) -> Vec<String> {
     let mut args = vec![
-        if cfg!(windows) { "service-run" } else { "run" }.to_owned(),
+        // macos-release.md C1: the macOS agent logs to `server.log` like the
+        // Windows service.
+        if cfg!(windows) || cfg!(target_os = "macos") {
+            "service-run"
+        } else {
+            "run"
+        }
+        .to_owned(),
         "--data".to_owned(),
         data_dir.display().to_string(),
         "--key-file".to_owned(),
@@ -1979,12 +2024,18 @@ fn dn_parts(dn: &str) -> Vec<(String, String)> {
 }
 
 /// A2: check `cloudflared`'s signature before running it as administrator.
-fn verify_cloudflared(env: &Env<'_>, cf: &Path) -> Result<(), String> {
+///
+/// macos-release.md C6: on macOS the signer is a Team ID (`TeamIdentifier=…`, from
+/// [`macos::Codesign`], which reports one only for a valid signature anchored at
+/// Apple): it must be Cloudflare's, and the program must be in one of
+/// [`macos::CLOUDFLARED_DIRS`].
+pub fn verify_cloudflared(env: &Env<'_>, cf: &Path) -> Result<(), String> {
     if !env.check_cloudflared {
         return Ok(());
     }
     match env.sig.signer(cf) {
         Ok(subject) if is_cloudflare_signer(&subject) => Ok(()),
+        Ok(subject) if macos::team_of(&subject).is_some() => macos::check_cloudflared(cf, &subject),
         _ => Err(NOT_CLOUDFLARE_SIGNED.into()),
     }
 }
@@ -2155,7 +2206,11 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if !plan.remove_block_rules.is_empty() {
         remove_block_rules(plan, sm, report)?;
     }
-    if plan.remove_server && sm.server_state() != State::NotInstalled {
+    // macos-release.md C1, C8: an agent whose program was moved or deleted reads as
+    // not installed but is still removed.
+    if plan.remove_server
+        && (sm.server_state() != State::NotInstalled || sm.server_command().is_some())
+    {
         sm.uninstall_server()?;
         report.actions.push("capture server service removed".into());
     }
@@ -2748,10 +2803,13 @@ pub fn tunnel_of(command_line: &str) -> (Option<String>, Option<String>) {
             w.strip_prefix("--token=")
         }
     });
-    // L1: `--token-file DIR\<tunnel>.<account>.token` (see [`token_file_name`]).
-    let token_file = words.iter().enumerate().find_map(|(i, w)| {
-        if *w == "--token-file" {
-            words.get(i + 1).copied()
+    // L1: `--token-file DIR\<tunnel>.<account>.token` (see [`token_file_name`]);
+    // the words as the command line quotes them (macOS: the data folder's path has
+    // a space, macos-release.md C6).
+    let quoted = split_command_line(&text);
+    let token_file = quoted.iter().enumerate().find_map(|(i, w)| {
+        if w == "--token-file" {
+            quoted.get(i + 1).map(String::as_str)
         } else {
             w.strip_prefix("--token-file=")
         }
@@ -3050,11 +3108,13 @@ pub fn legacy_system() -> Box<dyn ServiceManager> {
     }
 }
 
-/// The real signature check: Authenticode on Windows; elsewhere nothing is
-/// downloaded, so every file is refused.
+/// The real signature check: Authenticode on Windows, `codesign` on macOS
+/// (macos-release.md C6); elsewhere every file is refused.
 pub fn signature_checker() -> Box<dyn SignatureChecker> {
     if cfg!(windows) {
         Box::new(windows::Authenticode)
+    } else if cfg!(target_os = "macos") {
+        Box::new(macos::Codesign)
     } else {
         Box::new(NoSignatures)
     }
@@ -3259,12 +3319,45 @@ pub mod linux {
 }
 
 pub mod macos {
-    //! A launchd agent for the server; `cloudflared service install` with
-    //! administrator rights through `osascript`.
+    //! macos-release.md Part C: per-user launchd agents, no administrator rights.
+    //!
+    //! - The capture server: `~/Library/LaunchAgents/<label>.plist` running the
+    //!   program inside the app bundle (C1), `RunAtLoad`, `KeepAlive`,
+    //!   `ThrottleInterval` 10, its output to `server.log` in the data folder.
+    //!   Install, Start, Stop, Update and Remove use `launchctl bootstrap
+    //!   gui/<uid>`, `kickstart -k` and `bootout` (C3). A user agent runs while
+    //!   that user is logged in (C2).
+    //! - `cloudflared` (C6): only from [`CLOUDFLARED_DIRS`], only when signed by
+    //!   Cloudflare's Team ID ([`Codesign`]), as the agent [`CLOUDFLARED_LABEL`]
+    //!   running `cloudflared tunnel run --token-file FILE`, the token file in the
+    //!   data folder (owner-only). MoneyKeep never runs `cloudflared service
+    //!   install` as root here.
 
     use super::*;
 
-    const CF_PLIST: &str = "/Library/LaunchDaemons/com.cloudflare.cloudflared.plist";
+    /// The `cloudflared` agent's label (C6).
+    pub const CLOUDFLARED_LABEL: &str = "com.moneykeep.cloudflared";
+    /// The only folders `cloudflared` is run from (C6): where Cloudflare's package
+    /// and Homebrew install it. Never `PATH`.
+    pub const CLOUDFLARED_DIRS: [&str; 2] = ["/usr/local/bin", "/opt/homebrew/bin"];
+    /// Cloudflare's Apple Team ID, as Cloudflare publishes it (C6). Not yet
+    /// recorded in the spec: until it is, every `cloudflared` is refused on macOS
+    /// with [`TEAM_UNKNOWN`] (fail closed).
+    pub const CLOUDFLARE_TEAM_ID: Option<&str> = None;
+    /// C6: the program is not in one of [`CLOUDFLARED_DIRS`].
+    pub const NOT_CLOUDFLARED_PLACE: &str = "MoneyKeep runs cloudflared only from /usr/local/bin or /opt/homebrew/bin, where Cloudflare's package installs it, so it won't run this one.";
+    /// C6: Cloudflare's Team ID is not known to this build.
+    pub const TEAM_UNKNOWN: &str = "This MoneyKeep can't check who signed cloudflared on a Mac yet, so it won't run it. Use phone capture on Wi-Fi instead.";
+    /// C6: `cloudflared` reads its token from a file from this version on.
+    pub const CLOUDFLARED_TOO_OLD: &str = "This cloudflared is older than 2025.4.0 and can't read its token from a file. Install Cloudflare's current cloudflared package, then press Check again.";
+    /// C1: restart after a crash after this many seconds.
+    pub const THROTTLE_SECS: u32 = 10;
+    /// The application firewall's command-line tool (C5).
+    pub const FIREWALL_TOOL: &str = "/usr/libexec/ApplicationFirewall/socketfilterfw";
+    /// C1: the agents' log in the data folder.
+    pub const SERVER_LOG: &str = "server.log";
+    /// C6: `cloudflared`'s log in the data folder.
+    pub const CLOUDFLARED_LOG: &str = "cloudflared.log";
 
     fn plist_path(label: &str) -> Option<PathBuf> {
         std::env::var_os("HOME").map(|h| {
@@ -3274,22 +3367,270 @@ pub mod macos {
         })
     }
 
-    fn xml(s: &str) -> String {
+    /// Text as XML character data.
+    pub fn xml(s: &str) -> String {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
     }
 
-    fn admin(command: &str) -> Result<(), String> {
-        let script = format!(
-            "do shell script \"{}\" with administrator privileges",
-            command.replace('\\', "\\\\").replace('"', "\\\"")
-        );
-        run(Path::new("osascript"), &["-e", &script]).map(|_| ())
+    fn unxml(s: &str) -> String {
+        s.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
     }
 
-    fn sh_quote(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "'\\''"))
+    /// C1: an agent's property list: `label` running `args` (program first), at
+    /// load and kept alive (restarted after [`THROTTLE_SECS`]), its standard output
+    /// and error appended to `log`.
+    pub fn agent_plist(label: &str, args: &[String], log: &Path) -> String {
+        let items: String = args
+            .iter()
+            .map(|a| format!("    <string>{}</string>\n", xml(a)))
+            .collect();
+        let log = xml(&log.display().to_string());
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n<dict>\n\
+             \x20 <key>Label</key>\n  <string>{}</string>\n\
+             \x20 <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n\
+             \x20 <key>RunAtLoad</key>\n  <true/>\n\
+             \x20 <key>KeepAlive</key>\n  <true/>\n\
+             \x20 <key>ThrottleInterval</key>\n  <integer>{THROTTLE_SECS}</integer>\n\
+             \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
+             \x20 <key>StandardOutPath</key>\n  <string>{log}</string>\n\
+             \x20 <key>StandardErrorPath</key>\n  <string>{log}</string>\n\
+             </dict>\n</plist>\n",
+            xml(label)
+        )
+    }
+
+    /// The `ProgramArguments` of a property list written by [`agent_plist`].
+    pub fn plist_arguments(text: &str) -> Option<Vec<String>> {
+        let after = text.split("<key>ProgramArguments</key>").nth(1)?;
+        let array = after.split("</array>").next()?;
+        Some(
+            array
+                .split("<string>")
+                .skip(1)
+                .filter_map(|x| x.split("</string>").next())
+                .map(unxml)
+                .collect(),
+        )
+    }
+
+    /// Words as one command line, quoted where they hold spaces (read back with
+    /// [`split_command_line`]).
+    pub fn command_line(args: &[String]) -> String {
+        args.iter()
+            .map(|a| {
+                if a.is_empty() || a.contains(char::is_whitespace) {
+                    format!("\"{a}\"")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// `launchctl print`: the service is running.
+    pub fn print_running(text: &str) -> bool {
+        text.lines().any(|l| l.trim() == "state = running")
+    }
+
+    /// `launchctl print`: the last exit code (U1.4), when the program has exited.
+    pub fn print_last_exit(text: &str) -> Option<u32> {
+        let v = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("last exit code = "))?;
+        let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    }
+
+    /// `socketfilterfw --getglobalstate` (C5): on (`State = 1` or `2`, "enabled")
+    /// or off.
+    pub fn parse_firewall_state(text: &str) -> Option<bool> {
+        let t = text.to_ascii_lowercase();
+        if let Some(n) = t
+            .split("state = ")
+            .nth(1)
+            .and_then(|r| r.chars().next())
+            .and_then(|c| c.to_digit(10))
+        {
+            return Some(n > 0);
+        }
+        if t.contains("disabled") {
+            Some(false)
+        } else if t.contains("enabled") {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn launchctl(args: &[&str]) -> Result<String, String> {
+        run(Path::new("/bin/launchctl"), args)
+    }
+
+    /// `gui/<uid>`: this user's login session.
+    fn domain() -> Result<String, String> {
+        let uid = run(Path::new("/usr/bin/id"), &["-u"])?;
+        Ok(format!("gui/{}", uid.trim()))
+    }
+
+    fn target(label: &str) -> Result<String, String> {
+        Ok(format!("{}/{label}", domain()?))
+    }
+
+    fn print(label: &str) -> Option<String> {
+        launchctl(&["print", &target(label).ok()?]).ok()
+    }
+
+    /// Unload the agent (it stops; `KeepAlive` no longer applies), waiting up to
+    /// `wait` for it to be gone.
+    fn bootout(label: &str, wait: std::time::Duration) {
+        let Ok(t) = target(label) else {
+            return;
+        };
+        let _ = launchctl(&["bootout", &t]);
+        let started = std::time::Instant::now();
+        while print(label).is_some() && started.elapsed() < wait {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Load the agent from its property list (it starts: `RunAtLoad`). Retried
+    /// briefly: launchd may still be letting go of the previous one.
+    fn bootstrap(plist: &Path) -> Result<(), String> {
+        let d = domain()?;
+        let p = plist.display().to_string();
+        let mut last = String::new();
+        for _ in 0..10 {
+            match launchctl(&["bootstrap", &d, &p]) {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        Err(last)
+    }
+
+    /// Write an agent's property list (atomically, owner-only) and load it in
+    /// place of the one loaded now.
+    fn install_agent(label: &str, args: &[String], log: &Path) -> Result<(), String> {
+        let path = plist_path(label).ok_or("HOME is not set")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        bootout(label, std::time::Duration::from_secs(30));
+        crate::store::write_private(&path, agent_plist(label, args, log).as_bytes())?;
+        bootstrap(&path)
+    }
+
+    /// Unload an agent and delete its property list (C8).
+    fn remove_agent(label: &str) {
+        bootout(label, std::time::Duration::from_secs(30));
+        if let Some(p) = plist_path(label) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn agent_args(label: &str) -> Option<Vec<String>> {
+        plist_arguments(&std::fs::read_to_string(plist_path(label)?).ok()?)
+    }
+
+    fn state_of(label: &str) -> State {
+        if !plist_path(label).is_some_and(|p| p.is_file()) {
+            return State::NotInstalled;
+        }
+        match print(label) {
+            Some(out) if print_running(&out) => State::Running,
+            _ => State::Stopped,
+        }
+    }
+
+    /// The token files (`*.token`) in `dir`, plain files only.
+    fn remove_token_files_in(dir: &Path) {
+        if let Ok(list) = std::fs::read_dir(dir) {
+            for e in list.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "token")
+                    && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+
+    /// The Team ID of a signer as [`Codesign`] reports it (`TeamIdentifier=…`).
+    pub fn team_of(subject: &str) -> Option<&str> {
+        subject
+            .strip_prefix("TeamIdentifier=")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()))
+    }
+
+    /// C6: `cloudflared` at `cf`, signed as `subject`, may be run: it is in one of
+    /// [`CLOUDFLARED_DIRS`] and its Team ID is Cloudflare's.
+    pub fn check_cloudflared(cf: &Path, subject: &str) -> Result<(), String> {
+        let place_ok = cf.file_name().is_some_and(|n| n == "cloudflared")
+            && cf
+                .parent()
+                .is_some_and(|d| CLOUDFLARED_DIRS.iter().any(|x| d == Path::new(x)));
+        if !place_ok {
+            return Err(NOT_CLOUDFLARED_PLACE.into());
+        }
+        let Some(team) = CLOUDFLARE_TEAM_ID else {
+            return Err(TEAM_UNKNOWN.into());
+        };
+        match team_of(subject) {
+            Some(t) if t == team => Ok(()),
+            _ => Err(NOT_CLOUDFLARE_SIGNED.into()),
+        }
+    }
+
+    /// `codesign -dv` output: the `TeamIdentifier=` line's value (not "not set").
+    pub fn parse_team_id(text: &str) -> Option<String> {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("TeamIdentifier="))
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(str::to_owned)
+    }
+
+    /// C6: a file's signature with Apple's `codesign`. The signature must be
+    /// valid (`--verify --strict`) and anchored at Apple (a Developer ID, not a
+    /// self-made certificate, which could name any team); the signer is then
+    /// reported as `TeamIdentifier=<id>`.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Codesign;
+
+    impl SignatureChecker for Codesign {
+        fn signer(&self, file: &Path) -> Result<String, String> {
+            let f = file.display().to_string();
+            let codesign = Path::new("/usr/bin/codesign");
+            run(
+                codesign,
+                &["--verify", "--strict", "-R=anchor apple generic", &f],
+            )?;
+            // `-d` writes what it shows to standard error.
+            let out = std::process::Command::new(codesign)
+                .args(["-d", "--verbose=2", &f])
+                .output()
+                .map_err(|e| format!("cannot run codesign: {e}"))?;
+            let text = String::from_utf8_lossy(&out.stderr);
+            parse_team_id(&text)
+                .map(|t| format!("TeamIdentifier={t}"))
+                .ok_or_else(|| "cloudflared has no Team ID in its signature".to_owned())
+        }
     }
 
     /// The server's launchd agent (by label: the current one, or the one from
@@ -3310,110 +3651,105 @@ pub mod macos {
 
     impl ServiceManager for Launchd {
         fn server_state(&self) -> State {
-            match run(Path::new("launchctl"), &["list", self.label]) {
-                Ok(out) if out.contains("\"PID\"") => State::Running,
-                Ok(_) => State::Stopped,
-                Err(_) if plist_path(self.label).is_some_and(|p| p.is_file()) => State::Stopped,
-                Err(_) => State::NotInstalled,
+            // C1: the agent's program was moved or deleted (the app was moved or
+            // dragged to the Trash): Status offers "Install the server again".
+            if self.server_path().is_some_and(|p| !p.is_file()) {
+                return State::NotInstalled;
             }
+            state_of(self.label)
         }
         fn install_server(&self, exe: &Path, args: &[String]) -> Result<(), String> {
-            let label = self.label;
-            let path = plist_path(label).ok_or("HOME is not set")?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let items: String = std::iter::once(exe.display().to_string())
+            let words: Vec<String> = std::iter::once(exe.display().to_string())
                 .chain(args.iter().cloned())
-                .map(|a| format!("    <string>{}</string>\n", xml(&a)))
                 .collect();
-            let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-                 <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{label}</string>\n  <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n\
-                 <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict>\n</plist>\n"
-            );
-            std::fs::write(&path, plist).map_err(|e| e.to_string())?;
-            let p = path.display().to_string();
-            let _ = run(Path::new("launchctl"), &["unload", &p]);
-            run(Path::new("launchctl"), &["load", "-w", &p]).map(|_| ())
+            let log = data_of(args)
+                .unwrap_or_else(super::data_dir)
+                .join(SERVER_LOG);
+            install_agent(self.label, &words, &log)
         }
         fn uninstall_server(&self) -> Result<(), String> {
-            if let Some(path) = plist_path(self.label) {
-                let p = path.display().to_string();
-                let _ = run(Path::new("launchctl"), &["unload", "-w", &p]);
-                let _ = std::fs::remove_file(path);
-            }
+            remove_agent(self.label);
             Ok(())
         }
         fn start_server(&self) -> Result<(), String> {
-            run(Path::new("launchctl"), &["start", self.label]).map(|_| ())
+            // C3: loaded: `kickstart -k` (restart); not loaded (after Stop): load it.
+            if print(self.label).is_some() {
+                launchctl(&["kickstart", "-k", &target(self.label)?]).map(|_| ())
+            } else {
+                bootstrap(&plist_path(self.label).ok_or("HOME is not set")?)
+            }
         }
-        fn stop_server(&self, _: std::time::Duration) -> Result<(), String> {
-            // Unloading stops it (KeepAlive would restart a plain stop).
-            if let Some(path) = plist_path(self.label).filter(|p| p.is_file()) {
-                let p = path.display().to_string();
-                let _ = run(Path::new("launchctl"), &["unload", &p]);
+        fn stop_server(&self, wait: std::time::Duration) -> Result<(), String> {
+            // C3: `bootout` stops it for good (`KeepAlive` would restart a kill)
+            // and waits for it; the property list stays for Start.
+            if print(self.label).is_some() {
+                bootout(self.label, wait);
             }
             Ok(())
         }
         fn server_path(&self) -> Option<PathBuf> {
-            let text = std::fs::read_to_string(plist_path(self.label)?).ok()?;
-            let after = text.split("<key>ProgramArguments</key>").nth(1)?;
-            let first = after.split("<string>").nth(1)?.split("</string>").next()?;
-            Some(PathBuf::from(
-                first
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&amp;", "&"),
-            ))
-        }
-        fn cloudflared_path(&self) -> Option<PathBuf> {
-            // security-review-1 A2: only where Homebrew installs it, never PATH.
-            find_in(
-                "cloudflared",
-                &[
-                    PathBuf::from("/opt/homebrew/bin"),
-                    PathBuf::from("/usr/local/bin"),
-                ],
-            )
+            agent_args(self.label)?.first().map(PathBuf::from)
         }
         fn server_command(&self) -> Option<Vec<String>> {
-            let text = std::fs::read_to_string(plist_path(self.label)?).ok()?;
-            let after = text.split("<key>ProgramArguments</key>").nth(1)?;
-            let array = after.split("</array>").next()?;
-            Some(
-                array
-                    .split("<string>")
-                    .skip(1)
-                    .filter_map(|x| x.split("</string>").next())
-                    .map(|x| {
-                        x.replace("&lt;", "<")
-                            .replace("&gt;", ">")
-                            .replace("&amp;", "&")
-                    })
-                    .collect(),
-            )
+            agent_args(self.label)
+        }
+        fn server_exit_code(&self) -> Option<u32> {
+            print_last_exit(&print(self.label)?)
+        }
+        fn app_firewall(&self) -> Option<bool> {
+            run(Path::new(FIREWALL_TOOL), &["--getglobalstate"])
+                .ok()
+                .and_then(|t| parse_firewall_state(&t))
+        }
+        fn cloudflared_path(&self) -> Option<PathBuf> {
+            // security-review-1 A2, C6: only these folders, never PATH.
+            find_in("cloudflared", &CLOUDFLARED_DIRS.map(PathBuf::from))
+        }
+        fn cloudflared_version(&self, exe: &Path) -> Option<String> {
+            run(exe, &["--version"]).ok()
         }
         fn cloudflared_service(&self) -> Option<(State, String)> {
-            std::fs::read_to_string(CF_PLIST)
-                .ok()
-                .map(|text| (State::Running, text))
+            let args = agent_args(CLOUDFLARED_LABEL)?;
+            Some((state_of(CLOUDFLARED_LABEL), command_line(&args)))
         }
         fn install_cloudflared_package(&self, _: &Path) -> Result<(), String> {
-            Err("cloudflared is not downloaded on macOS; install it with Homebrew (brew install cloudflared)".into())
+            Err("cloudflared is not downloaded on macOS: install Cloudflare's own cloudflared package, then press Check again.".into())
         }
         fn install_cloudflared_service(&self, exe: &Path, token: &str) -> Result<(), String> {
-            admin(&format!(
-                "{} service install {}",
-                sh_quote(&exe.display().to_string()),
-                sh_quote(token)
-            ))
+            // C6: the token in an owner-only file in the data folder, never on the
+            // command line; that needs cloudflared 2025.4.0 or later.
+            if !self
+                .cloudflared_version(exe)
+                .as_deref()
+                .is_some_and(supports_token_file)
+            {
+                return Err(CLOUDFLARED_TOO_OLD.into());
+            }
+            let dir = super::data_dir();
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            remove_token_files_in(&dir);
+            let (tunnel, account) = tunnel_of(&format!("--token {token}"));
+            let file = dir.join(token_file_name(tunnel.as_deref(), account.as_deref()));
+            crate::store::write_private(&file, token.as_bytes())?;
+            let args = vec![
+                exe.display().to_string(),
+                "tunnel".to_owned(),
+                "run".to_owned(),
+                "--token-file".to_owned(),
+                file.display().to_string(),
+            ];
+            install_agent(CLOUDFLARED_LABEL, &args, &dir.join(CLOUDFLARED_LOG)).inspect_err(|_| {
+                let _ = std::fs::remove_file(&file);
+            })
         }
-        fn uninstall_cloudflared_service(&self, exe: &Path) -> Result<(), String> {
-            admin(&format!(
-                "{} service uninstall",
-                sh_quote(&exe.display().to_string())
-            ))
+        fn uninstall_cloudflared_service(&self, _: &Path) -> Result<(), String> {
+            self.delete_cloudflared_service()
+        }
+        fn delete_cloudflared_service(&self) -> Result<(), String> {
+            remove_agent(CLOUDFLARED_LABEL);
+            remove_token_files_in(&super::data_dir());
+            Ok(())
         }
     }
 }

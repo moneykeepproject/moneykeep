@@ -82,6 +82,17 @@ const PERM_DNS: &str = "Zone · DNS · Edit";
 const PERM_ZONE: &str = "Zone · Zone · Read";
 
 pub mod text {
+    /// macos-release.md C6: no `cloudflared` on the Mac (never downloaded there).
+    pub const MAC_NO_CLOUDFLARED: &str = "cloudflared is not installed: install Cloudflare's own cloudflared package for macOS (https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/), then press Check again.";
+    /// macos-release.md C2: the Status card and the help.
+    pub const MAC_LOGGED_IN: &str = "On a Mac, phone capture works while you're logged in. Expenses sent while you're logged out wait on your phone.";
+    /// macos-release.md C8: the action.
+    pub const MAC_REMOVE: &str = "Remove phone capture from this Mac…";
+    /// C8: done.
+    pub const MAC_REMOVED: &str = "Phone capture was removed from this Mac.";
+    /// C8: asked on another system.
+    pub const MAC_ONLY: &str =
+        "Remove phone capture from this Mac is only for Macs. Use Start over on this computer.";
     /// Revision 16: the `cloudflared` service here runs a tunnel that is gone.
     pub const REPLACE_MESSAGE: &str = "A cloudflared service on this computer runs a tunnel that no longer exists in your Cloudflare account. MoneyKeep can replace it with the new tunnel.";
     /// The plan's and the Details list's step.
@@ -514,6 +525,10 @@ pub struct FirewallState {
     /// older helper).
     #[serde(default)]
     pub server: Option<ServiceState>,
+    /// macos-release.md C5: macOS's application firewall is on (`None`: not a Mac,
+    /// or unknown).
+    #[serde(default)]
+    pub app_firewall: Option<bool>,
 }
 
 /// Fix the firewall (revision 18; one permission prompt on Windows): put the rule
@@ -976,6 +991,7 @@ pub(crate) fn is_network(name: &str) -> bool {
             | "capture.start_over"
             | "capture.remove_old_copy"
             | "capture.reinstall_server"
+            | "capture.remove_from_computer"
     )
 }
 
@@ -1039,6 +1055,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         MODULE,
+        "capture.remove_from_computer",
+        "Remove phone capture from this Mac: stop and remove the capture server's and cloudflared's launchd agents, and delete the capture server's data folder only when asked (macOS only; not offered over MCP)",
+        false,
+        network_only::<RemoveFromComputerArgs>,
+    );
+    r.add_in(
+        MODULE,
         "capture.start_server",
         "Start the phone capture server service on this computer (not offered over MCP)",
         false,
@@ -1086,6 +1109,16 @@ pub(crate) fn register(r: &mut Registry) {
         true,
         forget_token,
     );
+}
+
+/// macos-release.md C8: Remove phone capture from this Mac.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoveFromComputerArgs {
+    /// Also delete the capture server's data folder (paired phones, the Wi-Fi
+    /// certificate, expenses not yet collected). Default: keep it.
+    #[serde(default)]
+    delete_data: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1469,6 +1502,14 @@ impl std::fmt::Debug for Mem {
 pub(crate) enum Op {
     /// security-review-1 A1: the old copy of the data folder was removed.
     RemoveOldCopy,
+    /// macos-release.md C8: this computer was looked at (it must be a Mac).
+    RemoveFromComputerCheck {
+        delete_data: bool,
+    },
+    /// C8: the agents (and the data folder, when asked) were removed.
+    RemovedFromComputer {
+        delete_data: bool,
+    },
     /// Verify the token; list accounts and zones.
     Check {
         mem: Mem,
@@ -1832,6 +1873,17 @@ impl Registry {
                         .then(|| crate::capture_wifi::firewall_rule(w.https_port, w.http_port)),
                 };
                 job(c, Op::Reinstall, Vec::new(), Some(HostOp::Reinstall(req)))
+            }
+            "capture.remove_from_computer" => {
+                let a: RemoveFromComputerArgs = crate::parse_args(args)?;
+                job(
+                    c,
+                    Op::RemoveFromComputerCheck {
+                        delete_data: a.delete_data,
+                    },
+                    Vec::new(),
+                    Some(HostOp::Inspect),
+                )
             }
             "capture.remove_old_copy" => job(
                 c,
@@ -2992,6 +3044,43 @@ impl Registry {
                 }
                 Ok(NetStep::Done(v))
             }
+            Op::RemoveFromComputerCheck { delete_data } => {
+                let host = host_report(host_out);
+                if host.os != "macos" {
+                    return Err(coded("not_mac", text::MAC_ONLY));
+                }
+                // C8: the agents MoneyKeep made (cloudflared's is MoneyKeep's own
+                // on a Mac); the data folder only when asked.
+                let req = StartOverRequest {
+                    server: true,
+                    cloudflared: host.cloudflared_service.is_some(),
+                    cloudflared_tunnel: None,
+                    firewall_rule: None,
+                    data_folder: delete_data,
+                };
+                job(
+                    c,
+                    Op::RemovedFromComputer { delete_data },
+                    Vec::new(),
+                    Some(HostOp::StartOver(req)),
+                )
+            }
+            Op::RemovedFromComputer { delete_data } => match host_out {
+                Some(HostOut::Removed(done)) => Ok(NetStep::Done(json!({
+                    "removed": true,
+                    "text": text::MAC_REMOVED,
+                    "data_deleted": delete_data,
+                    "actions": done,
+                }))),
+                Some(HostOut::Failed(e)) => Err(coded(
+                    "remove_failed",
+                    format!("Phone capture could not be removed from this Mac: {e}"),
+                )),
+                _ => Err(coded(
+                    "remove_failed",
+                    "Phone capture could not be removed from this Mac.",
+                )),
+            },
             Op::RemoveOldCopy => match host_out {
                 Some(HostOut::Removed(done)) => {
                     Ok(NetStep::Done(json!({"removed": true, "actions": done})))
@@ -4172,6 +4261,9 @@ fn plan_of(
                         "Download the official cloudflared installer from Cloudflare's GitHub releases (refused unless signed by Cloudflare) and install it as a service"
                             .into(),
                     );
+                } else if host.os == "macos" {
+                    // macos-release.md C6: never downloaded on a Mac.
+                    problems.push(text::MAC_NO_CLOUDFLARED.into());
                 } else if host.os != "windows" {
                     problems.push(
                         "cloudflared is not installed: install it (https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/), then press Try again."
@@ -4908,6 +5000,8 @@ pub mod testing {
         pub reinstalls: Vec<ReinstallRequest>,
         pub fail_reinstall: Option<String>,
         pub decline_reinstall: bool,
+        /// macos-release.md C5: macOS's application firewall is on.
+        pub app_firewall: Option<bool>,
     }
 
     /// A computer with services, for tests.
@@ -4933,6 +5027,17 @@ pub mod testing {
                     lan_addresses: vec!["192.168.1.20".into()],
                     ..HostReport::default()
                 };
+            });
+            h
+        }
+
+        /// A Mac (macos-release.md Part C) with the server program inside the app
+        /// bundle and nothing installed; `cloudflared` is never downloaded there.
+        pub fn macos() -> Self {
+            let h = Self::windows();
+            h.with(|s| {
+                s.report.os = "macos".into();
+                s.report.can_download_cloudflared = false;
             });
             h
         }
@@ -5176,6 +5281,7 @@ pub mod testing {
                     public_networks: s.public_networks.clone(),
                     error: None,
                     server: Some(s.report.server),
+                    app_firewall: s.app_firewall,
                 }
             })
             .ok_or_else(|| "fake poisoned".to_owned())

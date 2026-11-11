@@ -580,3 +580,87 @@ fn sr_a6_install_the_server_again() {
     // Not offered over MCP.
     assert!(crate::NOT_OVER_MCP.contains(&"capture.reinstall_server"));
 }
+
+/// macos-release.md C5 (command side): on a Mac with Wi-Fi capture, the firewall
+/// check reports no Windows rule problems; when macOS's firewall is on it gives
+/// the "may be blocking" problem with the link to Firewall settings.
+#[test]
+fn mac_c5_firewall_card() {
+    let mut t = wifi_book();
+    t.host.with(|s| {
+        s.report.os = "macos".into();
+        s.report.can_download_cloudflared = false;
+    });
+    apply(&mut t);
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert_eq!(v["managed"], false, "{v}");
+    assert!(v["problems"].as_array().unwrap().is_empty(), "{v}");
+    t.host.with(|s| s.app_firewall = Some(true));
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    let p = v["problems"].as_array().unwrap();
+    assert_eq!(p.len(), 1, "{v}");
+    assert_eq!(p[0]["code"], "macos_firewall");
+    assert_eq!(p[0]["text"], text::MAC_FIREWALL);
+    assert_eq!(
+        p[0]["text"],
+        "macOS's firewall may be blocking phone capture"
+    );
+    assert_eq!(p[0]["link"], text::MAC_FIREWALL_SETTINGS);
+    assert_eq!(p[0]["link_label"], "Open Firewall settings");
+    assert!(p[0].get("fix").is_none(), "no Fix on a Mac");
+    t.host.with(|s| s.app_firewall = Some(false));
+    let v = t.b.run("capture.wifi_firewall_check", json!({}));
+    assert!(v["problems"].as_array().unwrap().is_empty(), "{v}");
+}
+
+/// macos-release.md C8: Remove phone capture from this Mac removes the agents
+/// (the capture server's and cloudflared's), keeps the data folder unless asked,
+/// and is refused on other systems.
+#[test]
+fn mac_c8_remove_from_this_mac() {
+    use crate::capture_setup::text as st;
+    let mut t = wifi_book();
+    // Windows: refused, nothing removed.
+    let e = t.b.err("capture.remove_from_computer", json!({}));
+    assert_eq!(e.code(), "not_mac", "{e}");
+    assert!(t.host.with(|s| s.start_overs.is_empty()).unwrap());
+    t.host.with(|s| {
+        s.report.os = "macos".into();
+        s.report.can_download_cloudflared = false;
+    });
+    apply(&mut t);
+    t.host.with(|s| {
+        s.report.cloudflared_service = Some(ServiceState::Running);
+        s.data_folder = true;
+    });
+    // Default: the data folder is kept.
+    let v = t.b.run("capture.remove_from_computer", json!({}));
+    assert_eq!(v["removed"], true, "{v}");
+    assert_eq!(v["text"], st::MAC_REMOVED);
+    assert_eq!(v["data_deleted"], false);
+    let req = t
+        .host
+        .with(|s| s.start_overs.last().cloned())
+        .unwrap()
+        .unwrap();
+    assert!(req.server && req.cloudflared && !req.data_folder, "{req:?}");
+    assert!(req.firewall_rule.is_none() && req.cloudflared_tunnel.is_none());
+    assert!(t.host.with(|s| s.data_folder).unwrap());
+    assert_eq!(
+        t.host.with(|s| s.report.server).unwrap(),
+        ServiceState::NotInstalled
+    );
+    // Asked: the data folder goes too.
+    let v =
+        t.b.run("capture.remove_from_computer", json!({"delete_data": true}));
+    assert_eq!(v["data_deleted"], true);
+    let req = t
+        .host
+        .with(|s| s.start_overs.last().cloned())
+        .unwrap()
+        .unwrap();
+    assert!(req.data_folder && !req.cloudflared, "{req:?}");
+    assert!(!t.host.with(|s| s.data_folder).unwrap());
+    // Only for local front ends.
+    assert!(crate::NOT_OVER_MCP.contains(&"capture.remove_from_computer"));
+}

@@ -13,9 +13,13 @@
 //!   keep-mcp in release mode, into `dist/MoneyKeep-<version>/` with the licences
 //!   and `version.json`; `--dry-run` lists the steps (release-packaging.md)
 //! - `installer`    (Windows) `release`, then the setup with NSIS's `makensis`:
-//!   `dist/moneykeep-<version>-windows-x64-setup.exe` and `dist/SHA256SUMS.txt`
-//! - `workflows`    static check of the Windows CI job, `.github/workflows/windows.yml`
-//!   (upgrade-resilience-1 UR-8; the job itself runs on GitHub)
+//!   `dist/moneykeep-<version>-windows-x64-setup.exe` and `dist/SHA256SUMS.txt`;
+//!   (macOS) `packaging/macos/package.sh`: `dist/moneykeep-<version>-macos-universal.dmg`
+//!   (macos-release.md P7)
+//! - `phone-app`    build the phone app once into `--out DIR`, for `MK_PHONE_APP=DIR`
+//! - `workflows`    static check of the workflows: the Windows CI job,
+//!   `.github/workflows/windows.yml` (upgrade-resilience-1 UR-8), and the Mac runner
+//!   rules (macos-release.md W9)
 
 #![allow(clippy::print_stdout)]
 
@@ -39,10 +43,11 @@ fn main() -> ExitCode {
         "capture-icons" => capture_icons(),
         "release" => release::release(&rest),
         "installer" => release::installer(&rest),
+        "phone-app" => phone_app_task(&rest),
         "workflows" => step("workflows", workflows::check),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|layering|names|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt]|workflows>"
+                "usage: cargo xtask <ci|layering|names|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt] (macOS: packaging/macos/package.sh's options)|phone-app --out DIR [--no-wasm-opt]|workflows>"
             );
             return ExitCode::FAILURE;
         }
@@ -364,6 +369,16 @@ pub(crate) fn phone_app(
     root: &std::path::Path,
     skip_wasm_opt: bool,
 ) -> Result<(std::path::PathBuf, wasm_opt::Sizes), String> {
+    // A phone app already built by `cargo xtask phone-app --out DIR` (release.yml builds
+    // it once, on Linux, for the Windows and macOS jobs).
+    if let Some(dir) = std::env::var_os(PHONE_APP_ENV).filter(|d| !d.is_empty()) {
+        let dir = std::path::PathBuf::from(dir);
+        println!(
+            "==> phone app: prebuilt in {} ({PHONE_APP_ENV})",
+            dir.display()
+        );
+        return prebuilt_phone_app(&dir);
+    }
     // Before anything is built: without wasm-opt the build stops at once.
     let tool = wasm_opt::find();
     if tool.is_none() && !skip_wasm_opt {
@@ -418,6 +433,96 @@ pub(crate) fn phone_app(
     }
     let sizes = wasm_opt::shrink(&dist, tool.as_deref(), skip_wasm_opt)?;
     Ok((dist, sizes))
+}
+
+/// The environment variable naming a phone app made by `cargo xtask phone-app --out`.
+pub(crate) const PHONE_APP_ENV: &str = "MK_PHONE_APP";
+/// In such a folder: the built app (what the server embeds) and its program's sizes.
+pub(crate) const PHONE_APP_DIR: &str = "app";
+pub(crate) const PHONE_SIZES_FILE: &str = "phone-program.json";
+
+/// `cargo xtask phone-app --out DIR [--no-wasm-opt]`: the phone app built once into
+/// `DIR/app`, with its program's sizes in `DIR/phone-program.json`, for `release`,
+/// `installer` and `packaging/macos/package.sh` to use through `MK_PHONE_APP=DIR`
+/// (macos-release.md: the release builds it on Linux, so the Mac needs no Trunk or
+/// wasm-opt).
+fn phone_app_task(args: &[String]) -> Result<(), String> {
+    let (skip, rest) = wasm_opt::take_flag(args);
+    let mut out: Option<std::path::PathBuf> = None;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" => out = Some(it.next().ok_or("--out needs a folder")?.into()),
+            other => return Err(format!("phone-app: unknown option {other}")),
+        }
+    }
+    let out = out.ok_or("phone-app: give the folder to write: --out DIR")?;
+    let root = release::workspace_root()?;
+    let (dist, sizes) = phone_app(&root, skip)?;
+    save_phone_app(&dist, sizes, &out)?;
+    println!("\nxtask phone-app: {} ({})", out.display(), sizes.line());
+    Ok(())
+}
+
+/// Copy the built phone app into `out/app` and write `out/phone-program.json`.
+fn save_phone_app(
+    dist: &std::path::Path,
+    sizes: wasm_opt::Sizes,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let app = out.join(PHONE_APP_DIR);
+    if app.exists() {
+        std::fs::remove_dir_all(&app)
+            .map_err(|e| format!("cannot empty {}: {e}", app.display()))?;
+    }
+    copy_dir(dist, &app)?;
+    let text = serde_json::to_string_pretty(&sizes.json()).map_err(|e| e.to_string())?;
+    let file = out.join(PHONE_SIZES_FILE);
+    std::fs::write(&file, text + "\n").map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    let entries =
+        std::fs::read_dir(from).map_err(|e| format!("cannot list {}: {e}", from.display()))?;
+    for e in entries {
+        let e = e.map_err(|e| format!("cannot list {}: {e}", from.display()))?;
+        let (src, dest) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dest)?;
+        } else {
+            std::fs::copy(&src, &dest)
+                .map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A phone app made by `phone-app --out dir`: `dir/app` and the sizes it recorded.
+fn prebuilt_phone_app(
+    dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, wasm_opt::Sizes), String> {
+    let app = dir.join(PHONE_APP_DIR);
+    if !app.join("index.html").is_file() || !app.join(wasm_opt::PROGRAM).is_file() {
+        return Err(format!(
+            "{PHONE_APP_ENV}={}: no phone app there (make it with cargo xtask phone-app --out {})",
+            dir.display(),
+            dir.display()
+        ));
+    }
+    let file = dir.join(PHONE_SIZES_FILE);
+    let v: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| format!("{} is missing or not JSON", file.display()))?;
+    let num = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+    let sizes = wasm_opt::Sizes {
+        before: num("before").ok_or_else(|| format!("{}: no before", file.display()))?,
+        after: num("after").ok_or_else(|| format!("{}: no after", file.display()))?,
+        optimized: v.get("wasm_opt").and_then(serde_json::Value::as_bool) == Some(true),
+    };
+    println!("{}", sizes.line());
+    Ok((app, sizes))
 }
 
 fn dist_capture_server(root: &std::path::Path, dist: &std::path::Path) -> Result<(), String> {
@@ -634,6 +739,41 @@ mod tests {
         let dest = place_server(&built, &release, 2).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"NEW");
         assert!(!release.join("moneykeep-server.old-1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `phone-app --out DIR` writes what `MK_PHONE_APP=DIR` reads back (release.yml builds
+    /// the phone app once for the Windows and macOS jobs).
+    #[test]
+    fn a_saved_phone_app_is_read_back() {
+        let d = scratch("phone");
+        let dist = d.join("dist");
+        std::fs::create_dir_all(dist.join("icons")).unwrap();
+        std::fs::write(dist.join("index.html"), b"<html>").unwrap();
+        std::fs::write(dist.join(wasm_opt::PROGRAM), b"wasm").unwrap();
+        std::fs::write(dist.join("icons").join("a.png"), b"png").unwrap();
+        let sizes = wasm_opt::Sizes {
+            before: 10,
+            after: 4,
+            optimized: true,
+        };
+        let out = d.join("out");
+        save_phone_app(&dist, sizes, &out).unwrap();
+        // Saving again replaces the app.
+        save_phone_app(&dist, sizes, &out).unwrap();
+        let (app, read) = prebuilt_phone_app(&out).unwrap();
+        assert_eq!(app, out.join(PHONE_APP_DIR));
+        assert_eq!(read, sizes);
+        assert_eq!(
+            std::fs::read(app.join("icons").join("a.png")).unwrap(),
+            b"png"
+        );
+        // The sizes stay outside the folder the server embeds.
+        assert!(!app.join(PHONE_SIZES_FILE).exists());
+        let e = prebuilt_phone_app(&d.join("missing")).unwrap_err();
+        assert!(e.contains("cargo xtask phone-app --out"), "{e}");
+        std::fs::remove_file(out.join(PHONE_SIZES_FILE)).unwrap();
+        assert!(prebuilt_phone_app(&out).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

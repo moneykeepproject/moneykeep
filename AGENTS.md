@@ -73,7 +73,9 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `crates/mk-store` | SQLite schema, migrations, audit log |
 | `crates/mk-dpapi` | The capture server's inbox key sealed with Windows DPAPI: the workspace's only `unsafe` code (two calls into `crypt32.dll`), lints `deny` instead of `forbid` for that one module |
 | `crates/mk-commands` | Command registry and built-in commands |
-| `xtask` | CI tasks and the layering check |
+| `xtask` | CI tasks and the layering check; `cargo xtask workflows` also enforces the Mac runner rules (only `release.yml` and `mac-runner-check.yml` may use the self-hosted Mac) |
+| `packaging/macos` | The macOS app bundle and disk image (`package.sh`, run by `cargo xtask installer` on a Mac; `--dry-run` anywhere), `docs/specs/macos-release.md` |
+| `.github/workflows/release.yml` | Releases: a pushed `v<version>` tag or a hand run; the Mac job runs on the owner's Mac after approval (`docs/deploy/mac-runner.md`) |
 | `docs/clean-room.md` | The protocol, role roster, contamination log |
 | `docs/specs/` | Behaviour specs (the only input for implementers) |
 | `docs/parity-checklist.md` | Feature parity tracking |

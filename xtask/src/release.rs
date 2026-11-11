@@ -666,17 +666,41 @@ fn sign(tool: &Path, s: &Signing, file: &Path) -> Result<(), String> {
     }
 }
 
+/// The macOS packaging script (macos-release.md Part P).
+pub const MAC_PACKAGE: &str = "packaging/macos/package.sh";
+
+/// `cargo xtask installer` on a Mac (P7): `packaging/macos/package.sh` with the same
+/// options (`--arch`, `--skip-build`, `--no-wasm-opt`, `--dry-run`).
+fn mac_installer(args: &[String]) -> Result<(), String> {
+    let root = workspace_root()?;
+    println!("==> {MAC_PACKAGE} {}", args.join(" "));
+    let status = Command::new("bash")
+        .arg(root.join(MAC_PACKAGE))
+        .args(args)
+        .current_dir(&root)
+        .status()
+        .map_err(|e| format!("cannot run {MAC_PACKAGE}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{MAC_PACKAGE} failed"))
+    }
+}
+
 pub const NO_MAKENSIS: &str = "makensis (NSIS) was not found. Install NSIS 3 from https://nsis.sourceforge.io/Download (or: winget install NSIS.NSIS), open a new terminal, and run cargo xtask installer again.";
 
 /// `cargo xtask installer`.
 pub fn installer(args: &[String]) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return mac_installer(args);
+    }
     let (skip_wasm_opt, args) = crate::wasm_opt::take_flag(args);
     let skip_release = args.iter().any(|a| a == "--skip-release");
     if let Some(other) = args.iter().find(|a| *a != "--skip-release") {
         return Err(format!("installer: unknown option {other}"));
     }
     if !cfg!(windows) {
-        return Err("cargo xtask installer makes the Windows setup from Windows programs: run it on Windows. Here, cargo xtask release builds the programs for this system.".into());
+        return Err("cargo xtask installer makes the Windows setup on Windows and the macOS disk image on a Mac. Here, cargo xtask release builds the programs for this system.".into());
     }
     let makensis = find_makensis().ok_or(NO_MAKENSIS)?;
     let sign_with = signing()?;
@@ -1371,5 +1395,185 @@ mod tests {
         let t = licence_text(&workspace_root().unwrap()).unwrap();
         assert!(t.contains("MIT license"));
         assert!(!t.replace("\r\n", "").contains('\n'));
+    }
+
+    /// The package's version (the release tag is `v` and this).
+    fn workspace_version() -> String {
+        env!("CARGO_PKG_VERSION").to_owned()
+    }
+
+    /// Runs `packaging/macos/package.sh` with `args` and `env`; (success, stdout + stderr).
+    #[cfg(unix)]
+    fn package_sh(args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+        let root = workspace_root().unwrap();
+        let mut cmd = Command::new("bash");
+        cmd.arg(root.join(MAC_PACKAGE))
+            .args(args)
+            .current_dir(&root);
+        for k in [
+            "MACOS_SIGN_IDENTITY",
+            "MACOS_KEYCHAIN",
+            "MACOS_NOTARY_PROFILE",
+            "MACOS_NOTARY_KEY",
+            "MACOS_NOTARY_KEY_ID",
+            "MACOS_NOTARY_ISSUER",
+            "MK_PHONE_APP",
+            "GITHUB_ACTIONS",
+        ] {
+            cmd.env_remove(k);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    /// macos-release.md MAC-3: `package.sh --dry-run` prints the planned steps (both
+    /// targets, lipo, the bundle's layout, the signing identity or "ad hoc", the
+    /// notarization profile, the disk image's name) without running Apple's tools or
+    /// building anything; the bundle identifier and file name are P2's and P3's.
+    #[cfg(unix)]
+    #[test]
+    fn mac3_package_dry_run_prints_the_plan() {
+        let v = workspace_version();
+        let (ok, out) = package_sh(&["--dry-run"], &[]);
+        assert!(ok, "{out}");
+        for want in [
+            format!("==> MoneyKeep {v} for macOS (universal), dry run"),
+            "--target aarch64-apple-darwin --target x86_64-apple-darwin".to_owned(),
+            "-p moneykeep-app -p moneykeep-server -p keep-mcp".to_owned(),
+            "MACOSX_DEPLOYMENT_TARGET=11.0".to_owned(),
+            "lipo -create moneykeep-app from aarch64-apple-darwin x86_64-apple-darwin".to_owned(),
+            "lipo -create moneykeep-server from".to_owned(),
+            "lipo -create keep-mcp from".to_owned(),
+            "identifier com.moneykeep.moneykeep".to_owned(),
+            "MoneyKeep.app/Contents/MacOS/MoneyKeep\n".to_owned(),
+            "MoneyKeep.app/Contents/MacOS/moneykeep-server\n".to_owned(),
+            "MoneyKeep.app/Contents/MacOS/keep-mcp\n".to_owned(),
+            "MoneyKeep.app/Contents/Resources/MoneyKeep.icns\n".to_owned(),
+            "MoneyKeep.app/Contents/Resources/THIRD-PARTY-LICENSES.txt\n".to_owned(),
+            "MoneyKeep.app/Contents/Resources/NOTICE\n".to_owned(),
+            "sign: ad hoc".to_owned(),
+            "inside out: moneykeep-server, keep-mcp, MoneyKeep, then MoneyKeep.app".to_owned(),
+            "notarize MoneyKeep.app: no (ad hoc".to_owned(),
+            format!("disk image: moneykeep-{v}-macos-universal.dmg (volume MoneyKeep"),
+            format!("SHA256SUMS.txt with moneykeep-{v}-macos-universal.dmg"),
+            "cargo xtask phone-app --out".to_owned(),
+        ] {
+            assert!(out.contains(&want), "{want:?} not in:\n{out}");
+        }
+        for apple in ["codesign --", "hdiutil create", "xcrun ", "plutil "] {
+            assert!(!out.contains(apple), "{apple} in:\n{out}");
+        }
+        // With the project's Mac's keychain (what runner-keychain.sh sets).
+        let (ok, out) = package_sh(
+            &["--dry-run", "--arch", "aarch64", "--skip-build"],
+            &[
+                (
+                    "MACOS_SIGN_IDENTITY",
+                    "0123456789ABCDEF0123456789ABCDEF01234567",
+                ),
+                (
+                    "MACOS_KEYCHAIN",
+                    "/Users/mkbuild/Library/Keychains/mk-signing.keychain-db",
+                ),
+                ("MACOS_NOTARY_PROFILE", "mk-notary"),
+                ("MK_PHONE_APP", "/tmp/phone"),
+            ],
+        );
+        assert!(ok, "{out}");
+        for want in [
+            "sign: identity 0123456789ABCDEF0123456789ABCDEF01234567 (keychain /Users/mkbuild/Library/Keychains/mk-signing.keychain-db)",
+            "xcrun notarytool submit --keychain-profile mk-notary --wait",
+            "phone app: prebuilt in /tmp/phone",
+            "build: skipped (--skip-build)",
+            "lipo -create moneykeep-app from aarch64-apple-darwin\n",
+        ] {
+            assert!(out.contains(want), "{want:?} not in:\n{out}");
+        }
+        assert!(
+            out.contains(&format!("moneykeep-{v}-macos-aarch64.dmg")),
+            "{out}"
+        );
+        assert!(!out.contains("x86_64-apple-darwin"), "{out}");
+        // A real identity without a notarization profile: signed, not notarized.
+        let (_, out) = package_sh(&["--dry-run"], &[("MACOS_SIGN_IDENTITY", "ABC")]);
+        assert!(out.contains("signed but not notarized"), "{out}");
+        // Bad options fail.
+        assert!(!package_sh(&["--dry-run", "--arch", "ppc"], &[]).0);
+        assert!(!package_sh(&["--bogus"], &[]).0);
+    }
+
+    /// P2: the bundle's Info.plist template (identifier, minimum macOS, the executable
+    /// and icon names the script uses) and empty entitlements.
+    #[test]
+    fn mac_p2_bundle_template() {
+        let root = workspace_root().unwrap();
+        let plist = std::fs::read_to_string(root.join("packaging/macos/Info.plist.in")).unwrap();
+        let script = std::fs::read_to_string(root.join(MAC_PACKAGE)).unwrap();
+        let value = |key: &str| {
+            let at = plist.find(&format!("<key>{key}</key>")).unwrap();
+            let rest = plist.get(at..).unwrap();
+            let s = rest.find("<string>").unwrap() + "<string>".len();
+            let e = rest.find("</string>").unwrap();
+            rest.get(s..e).unwrap().to_owned()
+        };
+        assert_eq!(value("CFBundleIdentifier"), "com.moneykeep.moneykeep");
+        assert!(script.contains("BUNDLE_ID=com.moneykeep.moneykeep\n"));
+        assert_eq!(value("CFBundleExecutable"), "MoneyKeep");
+        assert_eq!(value("CFBundleIconFile"), "MoneyKeep");
+        assert!(script.contains("APP_NAME=MoneyKeep "));
+        assert_eq!(value("LSMinimumSystemVersion"), "11.0");
+        assert!(script.contains("export MACOSX_DEPLOYMENT_TARGET=11.0\n"));
+        assert_eq!(value("CFBundleShortVersionString"), "@SHORT_VERSION@");
+        assert!(!plist.contains("LSUIElement"));
+        let ent = std::fs::read_to_string(root.join("packaging/macos/entitlements.plist")).unwrap();
+        assert!(ent.contains("<dict>\n</dict>"), "no entitlements");
+        // The executables the script bundles are the release's programs (the CLI aside).
+        for (pkg, _) in PROGRAMS.iter().filter(|(p, _)| *p != "moneykeep-cli") {
+            assert!(script.contains(pkg), "{pkg}");
+        }
+    }
+
+    /// The packaging scripts are stored executable in git (keep-launcher once shipped
+    /// them without the bit, so `./package.sh` failed).
+    #[test]
+    fn mac_scripts_are_executable_in_git() {
+        let root = workspace_root().unwrap();
+        let Ok(out) = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["ls-files", "-s", "--", "packaging/macos/*.sh"])
+            .output()
+        else {
+            return;
+        };
+        let listed = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() || listed.trim().is_empty() {
+            // Not a git checkout (or not yet added): nothing to check.
+            return;
+        }
+        for line in listed.lines() {
+            assert!(line.starts_with("100755 "), "not executable in git: {line}");
+        }
+        for name in [
+            "package.sh",
+            "verify.sh",
+            "runner-keychain.sh",
+            "import-cert.sh",
+        ] {
+            assert!(
+                listed.contains(&format!("packaging/macos/{name}")),
+                "{name}"
+            );
+        }
     }
 }

@@ -1,8 +1,16 @@
-//! upgrade-resilience-1 UR-8: static check of the Windows CI job
-//! (`.github/workflows/windows.yml`, Batch U3). The job itself runs on GitHub; this
-//! checks that the file is well formed as far as can be told without a YAML parser,
-//! that its steps run the spec's commands in order, that every script and xtask task
-//! it names exists, and that third-party actions are pinned to a commit.
+//! `cargo xtask workflows`: static checks of the GitHub workflows.
+//!
+//! - upgrade-resilience-1 UR-8: the Windows CI job (`.github/workflows/windows.yml`,
+//!   Batch U3). The job itself runs on GitHub; this checks that the file is well formed
+//!   as far as can be told without a YAML parser, that its steps run the spec's
+//!   commands in order, that every script and xtask task it names exists, and that
+//!   third-party actions are pinned to a commit.
+//! - macos-release.md W9 (module [`runner`]): only `release.yml` and
+//!   `mac-runner-check.yml` may use the project's Mac (a self-hosted runner), only from
+//!   a pushed tag or a hand run, only after the owner's approval, and only with GitHub's
+//!   own pinned actions. The xtask tasks and packaging scripts `release.yml` names exist.
+
+pub mod runner;
 
 use std::path::Path;
 
@@ -11,7 +19,7 @@ pub const UPGRADE_SCRIPT: &str = "scripts/ci/windows-upgrade.ps1";
 pub const FIXTURE_EXAMPLE: &str = "apps/moneykeep-server/examples/ci_fixture.rs";
 
 /// `cargo xtask` tasks (main.rs's `match`).
-pub const TASKS: [&str; 8] = [
+pub const TASKS: [&str; 9] = [
     "ci",
     "layering",
     "names",
@@ -19,8 +27,12 @@ pub const TASKS: [&str; 8] = [
     "capture-icons",
     "release",
     "installer",
+    "phone-app",
     "workflows",
 ];
+
+/// The release workflow (macos-release.md).
+pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
 /// The spec's steps, in the order they must run.
 pub const STEPS: [&str; 9] = [
@@ -56,13 +68,36 @@ pub fn check_in(root: &Path) -> Result<(), String> {
             errors.push(format!("{rel} does not exist"));
         }
     }
-    for line in wf.lines() {
+    let release = read(root, RELEASE_WORKFLOW)?;
+    for line in wf.lines().chain(release.lines()) {
         if let Some((_, rest)) = line.split_once("cargo xtask ") {
-            let task = rest.split_whitespace().next().unwrap_or("");
+            // A task named in prose ends at its first character that isn't a name's.
+            let task = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
             if !TASKS.contains(&task) {
                 errors.push(format!("cargo xtask {task} is not a task"));
             }
         }
+    }
+    // The packaging scripts the release runs exist.
+    for word in release.split_whitespace() {
+        if let Some(rel) = word
+            .strip_prefix("packaging/")
+            .filter(|r| r.ends_with(".sh"))
+        {
+            let rel = format!("packaging/{rel}");
+            if !root.join(&rel).is_file() {
+                errors.push(format!("{rel} does not exist"));
+            }
+        }
+    }
+    // W9: the Mac runner rules, over every workflow.
+    match runner::read_dir(&root.join(runner::WORKFLOWS_DIR)) {
+        Ok(files) => errors.extend(runner::check_files(&files)),
+        Err(e) => errors.push(e),
     }
     if !root.join(FIXTURE_EXAMPLE).is_file() {
         errors.push(format!("{FIXTURE_EXAMPLE} does not exist"));

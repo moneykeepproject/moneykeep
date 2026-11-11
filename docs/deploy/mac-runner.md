@@ -160,7 +160,11 @@ five repositories: Settings > **Environments** > **New environment**, name `mac-
 - No secrets are needed here for the Mac. Only if you want `macos: github` (GitHub's Mac,
   see "When the Mac is away") to sign with a Developer ID, put the `APPLE_CERTIFICATE`,
   `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` and
-  `APPLE_TEAM_ID` secrets here. Without them that path signs ad hoc too.
+  `APPLE_TEAM_ID` secrets here. MoneyKeep's own release notarizes on that path with an App
+  Store Connect API key instead of the Apple ID and password, so no password goes on a
+  command line: in MoneyKeep's `mac-release` put `APPLE_CERTIFICATE` (the `.p12`, base64),
+  `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the `.p8` key, base64), `APPLE_API_KEY_ID`
+  and `APPLE_API_ISSUER`. Without them that path signs ad hoc too.
 
 **Check:** the runner group page lists `mk-mac-1` and the five repositories. Each
 repository's Settings > Environments lists `mac-release` with you as reviewer.
@@ -252,10 +256,9 @@ the macOS version, the command line tools, the Rust targets and the free space. 
 checks the signing identity and the `mk-notary` profile (or reports "ad hoc only" before
 step 8), and signs and verifies a small test program. It must pass.
 
-That workflow arrives with MoneyKeep's macOS packaging. Until it is there, you can test
-the Mac with MoneyKeep Launcher's release instead: keep-launcher > Actions > **Release**
-> **Run workflow**, version e.g. `0.0.0-test.1`, `macos` = `runner`. Approve the macOS
-job, check it passes, and then delete the draft release it made.
+The workflow is `.github/workflows/mac-runner-check.yml`. Its summary lists what it
+found; a warning there (less than 20 GB free, the runner not running as `mkbuild`, or
+`mkbuild` being an administrator) points at the step to look at again.
 
 ## 10. Upkeep
 
@@ -280,7 +283,13 @@ job, check it passes, and then delete the draft release it made.
    run > **Review deployments** > tick `mac-release` > **Approve and deploy**. The other
    platforms don't wait.
 3. The job runs on the Mac (up to 2 hours). When every job is done, the draft release has
-   the `.dmg` and `SHA256SUMS.txt`. Publish it as usual.
+   the `.dmg` and `SHA256SUMS.txt` (for MoneyKeep also the Windows setup). Publish it as
+   usual.
+
+MoneyKeep's phone app is built once on GitHub's Linux machine and handed to the Windows
+and Mac jobs, so the Mac needs neither Trunk nor wasm-opt. MoneyKeep's Windows setup is
+signed only if the repository has an `MK_SIGN_PFX` secret (a code-signing `.pfx` without
+a password, base64); otherwise it is unsigned and the run says so.
 
 A tag push always builds on your Mac. Hand runs (Actions > Release > **Run workflow**)
 have a `macos` choice:

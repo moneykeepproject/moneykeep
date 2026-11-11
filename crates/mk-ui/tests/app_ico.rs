@@ -54,3 +54,34 @@ fn app_ico_has_every_size() {
         }
     }
 }
+
+/// macos-release.md P2: the app bundle's icon, a macOS `.icns` from the same drawing.
+/// `packaging/macos/package.sh` runs this test with `MK_ICNS_OUT=<file>` to write it;
+/// the test always checks the file's structure.
+#[test]
+fn app_icns_has_every_size() {
+    let icns = mk_ui::app_icon_icns();
+    if let Some(out) = std::env::var_os("MK_ICNS_OUT") {
+        let out = std::path::PathBuf::from(out);
+        if let Some(dir) = out.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(&out, &icns).unwrap();
+    }
+    let be32 = |i: usize| u32::from_be_bytes([icns[i], icns[i + 1], icns[i + 2], icns[i + 3]]);
+    assert_eq!(&icns[..4], b"icns");
+    assert_eq!(be32(4) as usize, icns.len(), "the file's length");
+    let mut at = 8;
+    for (kind, side) in mk_ui::ICNS_ENTRIES {
+        assert_eq!(&icns[at..at + 4], &kind, "entry {side}");
+        let len = be32(at + 4) as usize;
+        let png = &icns[at + 8..at + len];
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "PNG in {kind:?}");
+        let reader = png::Decoder::new(std::io::Cursor::new(png.to_vec()))
+            .read_info()
+            .unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (side, side));
+        at += len;
+    }
+    assert_eq!(at, icns.len(), "nothing after the last entry");
+}

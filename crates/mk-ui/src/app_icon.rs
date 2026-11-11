@@ -205,6 +205,54 @@ pub fn app_icon_ico() -> Vec<u8> {
     out
 }
 
+/// The images in [`app_icon_icns`]: (ICNS type, side in pixels). The `icp4`–`ic10`
+/// entries are the 1x images from 16 to 1024 pixels; `ic11`–`ic14` the Retina (2x)
+/// images of the 16, 32, 128 and 256 point sizes. Every image is a PNG (macOS 10.7
+/// and later read PNG in all of these types).
+pub const ICNS_ENTRIES: [([u8; 4], u32); 11] = [
+    (*b"icp4", 16),
+    (*b"icp5", 32),
+    (*b"icp6", 64),
+    (*b"ic07", 128),
+    (*b"ic08", 256),
+    (*b"ic09", 512),
+    (*b"ic10", 1024),
+    (*b"ic11", 32),
+    (*b"ic12", 64),
+    (*b"ic13", 256),
+    (*b"ic14", 512),
+];
+
+/// The icon as a macOS `.icns` file (macos-release.md P2: the app bundle's icon), built
+/// from the same drawing at build time. The container is the magic `icns` and the
+/// file's length, then one entry per image: its four-byte type, its length including
+/// that eight-byte header, and the PNG data; lengths are big-endian.
+pub fn app_icon_icns() -> Vec<u8> {
+    let mut pngs: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut body = Vec::new();
+    for (kind, side) in ICNS_ENTRIES {
+        if !pngs.iter().any(|(s, _)| *s == side) {
+            let Some(png) = png_bytes(side, &app_icon_rgba(side)) else {
+                continue;
+            };
+            pngs.push((side, png));
+        }
+        let Some((_, png)) = pngs.iter().find(|(s, _)| *s == side) else {
+            continue;
+        };
+        let len = u32::try_from(png.len() + 8).unwrap_or(u32::MAX);
+        body.extend_from_slice(&kind);
+        body.extend_from_slice(&len.to_be_bytes());
+        body.extend_from_slice(png);
+    }
+    let total = u32::try_from(body.len() + 8).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(body.len() + 8);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 fn png_bytes(side: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     {

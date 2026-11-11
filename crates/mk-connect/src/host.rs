@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use mk_commands::capture_setup::{
     CaptureHost, FirewallFix, FirewallState, HostReport, InstallOutcome, InstallRequest,
-    LocalAddress, OLD_COPY_DAYS, OldCopy, PERMISSION_DECLINED, ReinstallRequest, StartOverRequest,
+    LocalAddress, OldCopy, PERMISSION_DECLINED, ReinstallRequest, StartOverRequest,
     UninstallRequest, UpdateRequest, WifiOutcome, WifiRemove, WifiRequest,
 };
 use mk_core::{brand, legacy};
@@ -58,19 +58,14 @@ fn program_name() -> &'static str {
     }
 }
 
-/// `moneykeep-server` next to this program, or on `PATH`.
+/// `moneykeep-server` next to this program, and only there (upgrade-resilience-1
+/// U1.4: the helper ships beside the desktop app, so a server program elsewhere on
+/// `PATH`, of another version, is never used).
 fn find_server() -> Option<PathBuf> {
-    let beside = std::env::current_exe()
+    std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join(program_name())))
-        .filter(|p| p.is_file());
-    beside.or_else(|| {
-        std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|d| d.join(program_name()))
-                .find(|p| p.is_file())
-        })
-    })
+        .filter(|p| p.is_file())
 }
 
 /// A string as a single-quoted PowerShell literal.
@@ -98,9 +93,23 @@ pub fn elevation_script(exe: &Path, args: &[String]) -> String {
     )
 }
 
+/// Write the plan as a new owner-only file (upgrade-resilience-1 U1.2): to a new
+/// temporary name in the same folder, flushed, then renamed over the plan's name,
+/// so a cut-short write never leaves half a plan. A link at the name is replaced,
+/// never written through.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let _ = std::fs::remove_file(path);
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let mut r = [0u8; 6];
+    getrandom::fill(&mut r).map_err(|e| format!("no random source: {e}"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.tmp",
+        sha256_hex(&r).get(..12).unwrap_or("0")
+    ));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -108,10 +117,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o
-        .open(path)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    f.write_all(bytes).map_err(|e| e.to_string())
+    let mut f = o.open(&tmp).map_err(err)?;
+    let done = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = done.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    Ok(())
 }
 
 /// SHA-256 as 64 lower-case hexadecimal digits.
@@ -158,10 +171,14 @@ pub fn old_copy_in(dir: &Path) -> Option<OldCopy> {
 /// first of the user's old data folders (a real folder, not a link) that holds
 /// `server.toml`; the helper copies from it only when its own data folder has none,
 /// and refuses any folder that isn't one of these.
+///
+/// upgrade-resilience-1 U1.3: a folder holding the helper's marker (the data was
+/// moved out of it) is never named.
 pub fn reinstall_plan(old_dirs: &[PathBuf], req: &ReinstallRequest) -> Value {
     let source = old_dirs.iter().find(|d| {
         std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
             && d.join("server.toml").is_file()
+            && std::fs::symlink_metadata(d.join(MOVED_MARKER)).is_err()
     });
     json!({
         "reinstall_server": true,
@@ -175,6 +192,7 @@ pub fn reinstall_plan(old_dirs: &[PathBuf], req: &ReinstallRequest) -> Value {
     })
 }
 
+#[cfg(test)]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -226,12 +244,10 @@ impl SystemHost {
             .ok_or_else(|| "no application data folder on this computer".to_owned())
     }
 
-    /// The old copy of the data folder, within the 30 days it is offered.
+    /// The old copy of the data folder while it exists (upgrade-resilience-1 U1.3:
+    /// on the Status card for `OLD_COPY_DAYS` days, then under Clean up).
     pub fn old_copy(&self) -> Option<OldCopy> {
-        self.old_dirs
-            .iter()
-            .filter_map(|d| old_copy_in(d))
-            .find(|c| now_secs() < c.moved_at.saturating_add(OLD_COPY_DAYS * 86_400))
+        self.old_dirs.iter().find_map(|d| old_copy_in(d))
     }
 
     fn command(&self, exe: &Path) -> std::process::Command {
@@ -430,9 +446,11 @@ impl CaptureHost for SystemHost {
         // The helper is the newly built program (next to MoneyKeep): it copies
         // itself into the install folder, and moves an installation from before the
         // rename, data folder included (branding.md step 6).
+        // upgrade-resilience-1 L1: `--allow-lan` is kept as the service has it
+        // unless this desktop knows it is needed.
         let report = self.apply(&json!({
             "update_server": true,
-            "allow_lan": req.allow_lan,
+            "allow_lan": req.allow_lan.then_some(true),
         }))?;
         Ok(actions_of(&report))
     }
@@ -449,7 +467,7 @@ impl CaptureHost for SystemHost {
         // that (release-packaging.md).
         let report = self.apply(&json!({
             "set_aud": aud,
-            "allow_lan": update.allow_lan,
+            "allow_lan": update.allow_lan.then_some(true),
         }))?;
         let changed = report
             .get("aud_changed")
@@ -502,7 +520,7 @@ impl CaptureHost for SystemHost {
             },
             "install_server": !installed,
             "restart_server": installed,
-            "allow_lan": req.allow_lan,
+            "allow_lan": req.allow_lan.then_some(true),
             "firewall_rule": {
                 "name": req.firewall.name,
                 "ports": req.firewall.ports,
@@ -557,7 +575,7 @@ impl CaptureHost for SystemHost {
         let report = self.apply(&json!({
             "wifi_remove": true,
             "restart_server": true,
-            "allow_lan": req.allow_lan,
+            "allow_lan": req.allow_lan.then_some(true),
             "remove_firewall_rule": req.firewall_rule,
         }))?;
         Ok(actions_of(&report))
@@ -703,13 +721,14 @@ mod tests {
         .unwrap();
         let c = h.old_copy().unwrap();
         assert_eq!(c.path, old.display().to_string());
-        // After 30 days it is no longer offered.
+        // upgrade-resilience-1 U1.3: still offered after 30 days, while it exists
+        // (the Status card then moves it to Clean up).
         std::fs::write(
             old.join(MOVED_MARKER),
             json!({"to": "x", "at": now_secs() - 31 * 86_400}).to_string(),
         )
         .unwrap();
-        assert!(h.old_copy().is_none());
+        assert!(h.old_copy().is_some());
         std::fs::write(
             old.join(MOVED_MARKER),
             json!({"to": "x", "at": now_secs()}).to_string(),
@@ -758,6 +777,11 @@ mod tests {
         assert_eq!(p["allow_lan"], false);
         let p = reinstall_plan(std::slice::from_ref(&empty), &ReinstallRequest::default());
         assert!(p["source_data_dir"].is_null() && p["firewall_rule"].is_null());
+        // UR-3: a folder the data was moved out of is never named.
+        std::fs::write(old.join(MOVED_MARKER), "{}").unwrap();
+        let p = reinstall_plan(&[empty.clone(), old.clone()], &req);
+        assert!(p["source_data_dir"].is_null());
+        std::fs::remove_file(old.join(MOVED_MARKER)).unwrap();
         #[cfg(unix)]
         {
             let link = root.path().join("Link/data/capture-server");

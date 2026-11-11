@@ -151,6 +151,9 @@ struct CaptureState {
     /// Why the last collect failed (cleared by the next one that works).
     #[serde(default)]
     last_collect_error: Option<String>,
+    /// upgrade-resilience-1 U1.9: when that error first happened (Unix seconds).
+    #[serde(default)]
+    last_collect_error_at: Option<i64>,
     /// Which way the last collect reached the server (revision 16c):
     /// `this_computer`, `cloudflare` or `direct`.
     #[serde(default)]
@@ -447,8 +450,9 @@ fn settings(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
 }
 
 /// Why the last collect failed, if it did (the status light's third check).
-pub(crate) fn collect_error(ctx: &Ctx<'_>) -> CommandResult<Option<String>> {
-    Ok(state(ctx)?.last_collect_error)
+pub(crate) fn collect_error(ctx: &Ctx<'_>) -> CommandResult<Option<(String, Option<i64>)>> {
+    let st = state(ctx)?;
+    Ok(st.last_collect_error.map(|e| (e, st.last_collect_error_at)))
 }
 
 /// Keep the server's address and desktop token (guided setup, mobile-capture.md
@@ -913,9 +917,11 @@ impl Registry {
             .spec("capture.collect")
             .ok_or_else(|| CommandError::UnknownCommand("capture.collect".into()))?;
         let audit = json!({"collect_error": error.is_some()});
+        let at = error.as_ref().and(self.connector.as_ref()).map(|c| c.now());
         self.execute(store, actor, spec, audit, None, &|ctx, _| {
             let mut st = state(ctx)?;
             st.last_collect_error.clone_from(&error);
+            st.last_collect_error_at = at;
             ctx.save_setting(
                 MODULE,
                 STATE_KEY,
@@ -1396,6 +1402,7 @@ fn apply_collect(
         last_collect_at: Some(mk_store::now_rfc3339()?),
         last_count: collected.len() + trip_n,
         last_collect_error: None,
+        last_collect_error_at: None,
         last_route: state(ctx)?.last_route,
     };
     ctx.save_setting(

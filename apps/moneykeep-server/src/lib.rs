@@ -22,6 +22,7 @@ pub mod services;
 pub mod setup;
 pub mod store;
 pub mod testing;
+pub mod upgrade;
 pub mod wifi;
 
 mod api;
@@ -159,7 +160,24 @@ pub struct Options {
     pub credentials: Option<Arc<dyn secrets::CredentialStore>>,
     /// The Argon2id cost of new Capture PINs.
     pub pin_cost: pin::Cost,
+    /// upgrade-resilience-1 U1.5: how long the loopback listener keeps trying to
+    /// bind its port (another program, or the previous server, may still hold it).
+    pub bind_wait: Duration,
+    /// L8: whether this computer has an address now (tests: a fake);
+    /// `None` asks the system ([`wifi::address_present`]).
+    pub address_present: Option<AddressSource>,
+    /// L8: how often the Wi-Fi address is checked (gone: the listener stops; back:
+    /// it listens again).
+    pub wifi_recheck: Duration,
 }
+
+/// Whether this computer has an IPv4 address now.
+pub type AddressSource = Arc<dyn Fn(std::net::Ipv4Addr) -> bool + Send + Sync>;
+
+/// U1.5: the loopback listener's bind is retried for this long.
+pub const BIND_WAIT: Duration = Duration::from_secs(60);
+/// L8: the Wi-Fi address is checked this often.
+pub const WIFI_RECHECK: Duration = Duration::from_secs(5);
 
 impl std::fmt::Debug for Options {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -192,7 +210,19 @@ impl Options {
             phone_app: PhoneApp::embedded(),
             credentials: None,
             pin_cost: pin::COST,
+            bind_wait: BIND_WAIT,
+            address_present: None,
+            wifi_recheck: WIFI_RECHECK,
         })
+    }
+}
+
+/// upgrade-resilience-1 U1.4: the refusal a failed start of the server in `dir`
+/// stands for (its exit code), if it is one.
+pub fn refusal_for(dir: &Path, error: &str) -> Option<upgrade::Refusal> {
+    match upgrade::check_dir(dir) {
+        Err((r, _)) => Some(r),
+        Ok(()) => upgrade::Refusal::of_error(error),
     }
 }
 
@@ -209,6 +239,10 @@ pub(crate) struct State {
     pub access_problem: Mutex<Option<mk_capture_api::AccessProblem>>,
     /// Wi-Fi capture, when on (revision 10).
     pub wifi: Option<WifiRuntime>,
+    /// U1.2: Wi-Fi capture is set up but couldn't start (health's `wifi_error`).
+    pub wifi_error: Option<String>,
+    /// L8: whether this computer has an address now.
+    pub address_present: AddressSource,
     /// Phones' addresses behind the Wi-Fi relay, by its loopback port.
     pub peers: wifi::Peers,
     /// Unauthenticated Wi-Fi requests handled now (security-review-1 A4).
@@ -307,8 +341,8 @@ fn renew(state: &State) -> Result<bool, String> {
     if !due {
         return Ok(false);
     }
-    let computer = w.info.read().map(|i| i.ca_name.clone()).unwrap_or_default();
-    let m = wifi::ensure(&w.dir, &w.secrets, &w.listen.target, &computer, now)?;
+    // U1.2: only the server certificate is renewed; the authority stays.
+    let m = wifi::ensure_existing(&w.dir, &w.secrets, &w.listen.target, now)?;
     w.resolver.set(&m)?;
     if let Ok(mut i) = w.info.write() {
         *i = m.info.clone();
@@ -378,55 +412,63 @@ fn dispatch_wifi(
     }
 }
 
-/// Bind the Wi-Fi listeners and start their threads; false when the address is not
-/// on this computer or a port is taken (tried again every minute).
+/// The Wi-Fi listeners while bound: their threads, and the flag that stops them when
+/// the address goes away (L8).
+struct WifiBound {
+    threads: Vec<JoinHandle<()>>,
+    gone: Arc<AtomicBool>,
+}
+
+/// Bind the Wi-Fi listeners and start their threads; `None` when the address is not
+/// on this computer or a port is taken (tried again while the server runs). Errors
+/// are logged when `log` is set (the first try after a change).
 fn listen_wifi(
     state: &Arc<State>,
     backend: SocketAddr,
     stopping: &Arc<AtomicBool>,
-    extra: &Arc<Mutex<Vec<Arc<tiny_http::Server>>>>,
-) -> Option<Vec<JoinHandle<()>>> {
+    log: bool,
+) -> Option<WifiBound> {
     let w = state.wifi.as_ref()?;
     let ip = w.listen.target.ip;
+    let say = |port: u16, e: &dyn std::fmt::Display| {
+        if log {
+            (state.log)(&format!("wifi: cannot listen on {ip}:{port}: {e}"));
+        }
+    };
     let tls = match std::net::TcpListener::bind((ip, w.listen.https_port)) {
         Ok(l) => l,
         Err(e) => {
-            (state.log)(&format!(
-                "wifi: cannot listen on {ip}:{}: {e}",
-                w.listen.https_port
-            ));
+            say(w.listen.https_port, &e);
             return None;
         }
     };
     let helper = match tiny_http::Server::http((ip, w.listen.http_port)) {
         Ok(h) => Arc::new(h),
         Err(e) => {
-            (state.log)(&format!(
-                "wifi: cannot listen on {ip}:{}: {e}",
-                w.listen.http_port
-            ));
+            say(w.listen.http_port, &e);
             return None;
         }
     };
     let config = wifi::server_config(w.resolver.clone()).ok()?;
+    let gone = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     {
-        let (peers, stopping) = (state.peers.clone(), stopping.clone());
+        let (peers, stopping, gone) = (state.peers.clone(), stopping.clone(), gone.clone());
         threads.push(
             std::thread::Builder::new()
                 .name("capture-wifi-accept".into())
-                .spawn(move || wifi::accept_loop(tls, config, backend, peers, stopping))
+                .spawn(move || wifi::accept_loop(tls, config, backend, peers, stopping, gone))
                 .ok()?,
         );
     }
     {
-        let (state2, stopping, helper2) = (state.clone(), stopping.clone(), helper.clone());
+        let (state2, stopping, gone) = (state.clone(), stopping.clone(), gone.clone());
         threads.push(
             std::thread::Builder::new()
                 .name("capture-wifi-helper".into())
                 .spawn(move || {
-                    while !stopping.load(Ordering::SeqCst) {
-                        match helper2.recv_timeout(Duration::from_millis(500)) {
+                    while !stopping.load(Ordering::SeqCst) && !gone.load(Ordering::SeqCst) {
+                        match helper.recv_timeout(Duration::from_millis(250)) {
                             Ok(Some(req)) => api::helper(&state2, req),
                             Ok(None) => {}
                             Err(_) => break,
@@ -436,9 +478,6 @@ fn listen_wifi(
                 .ok()?,
         );
     }
-    if let Ok(mut x) = extra.lock() {
-        x.push(helper);
-    }
     w.listening.store(true, Ordering::SeqCst);
     (state.log)(&format!(
         "wifi: listening on https://{}:{} (certificate page http://{}:{}/)",
@@ -447,7 +486,41 @@ fn listen_wifi(
         w.listen.target.host(),
         w.listen.http_port
     ));
-    Some(threads)
+    Some(WifiBound { threads, gone })
+}
+
+/// L8: stop the Wi-Fi listeners (the address went away), freeing their ports.
+fn unlisten_wifi(state: &State, bound: WifiBound) {
+    bound.gone.store(true, Ordering::SeqCst);
+    for t in bound.threads {
+        let _ = t.join();
+    }
+    if let Some(w) = &state.wifi {
+        w.listening.store(false, Ordering::SeqCst);
+    }
+}
+
+/// U1.5: bind the loopback listener, trying again for up to `wait` (the port may
+/// still be held by the server that just stopped, or by another program for a
+/// moment).
+fn bind_loopback(addr: SocketAddr, wait: Duration, log: &Log) -> Result<tiny_http::Server, String> {
+    let started = std::time::Instant::now();
+    let mut said = false;
+    loop {
+        match tiny_http::Server::http(addr) {
+            Ok(s) => return Ok(s),
+            Err(e) if started.elapsed() >= wait => {
+                return Err(format!("cannot listen on {addr}: {e}"));
+            }
+            Err(e) => {
+                if !said {
+                    log(&format!("cannot listen on {addr} yet ({e}); trying again"));
+                    said = true;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
 }
 
 impl Drop for Running {
@@ -487,32 +560,46 @@ pub fn start(opts: Options) -> Result<Running, String> {
             );
         }
     }
+    // upgrade-resilience-1 U1.4: a newer folder or inbox, or settings this version
+    // can't read, are refused before anything is opened.
+    upgrade::check_dir(&opts.data_dir).map_err(|(_, e)| e)?;
     let store = Store::open(&opts.data_dir, opts.key_home)?;
+    // U1.2: the certificate authority is never replaced here. Damaged certificate
+    // files leave the server running without the Wi-Fi listener, saying why.
+    let mut wifi_error = None;
     let wifi_rt = match opts.config.wifi()? {
         Some(listen) => {
-            let secrets =
-                secrets::Secrets::open(&opts.data_dir, opts.key_home, opts.credentials.clone())?;
-            let m = wifi::ensure(
-                &opts.data_dir,
-                &secrets,
-                &listen.target,
-                &wifi::computer_name(),
-                opts.clock.now(),
-            )?;
-            if m.ca_created {
-                (opts.log)(
-                    "wifi: a new certificate authority was made; phones must install its certificate",
-                );
+            let made =
+                secrets::Secrets::open(&opts.data_dir, opts.key_home, opts.credentials.clone())
+                    .and_then(|secrets| {
+                        let m = wifi::ensure_existing(
+                            &opts.data_dir,
+                            &secrets,
+                            &listen.target,
+                            opts.clock.now(),
+                        )?;
+                        Ok(WifiRuntime {
+                            resolver: Arc::new(wifi::Resolver::new(&m)?),
+                            info: std::sync::RwLock::new(m.info.clone()),
+                            ca_der: std::sync::RwLock::new(m.ca_der.clone()),
+                            listening: AtomicBool::new(false),
+                            listen,
+                            secrets,
+                            dir: opts.data_dir.clone(),
+                        })
+                    });
+            match made {
+                Ok(rt) => Some(rt),
+                Err(e) => {
+                    (opts.log)(&format!("wifi: not started: {e}"));
+                    wifi_error = Some(if e.starts_with(wifi::DAMAGED) {
+                        wifi::DAMAGED.to_owned()
+                    } else {
+                        format!("{}: {e}", wifi::DAMAGED)
+                    });
+                    None
+                }
             }
-            Some(WifiRuntime {
-                resolver: Arc::new(wifi::Resolver::new(&m)?),
-                info: std::sync::RwLock::new(m.info.clone()),
-                ca_der: std::sync::RwLock::new(m.ca_der.clone()),
-                listening: AtomicBool::new(false),
-                listen,
-                secrets,
-                dir: opts.data_dir.clone(),
-            })
         }
         None => None,
     };
@@ -526,9 +613,7 @@ pub fn start(opts: Options) -> Result<Running, String> {
     } else {
         None
     };
-    let server = Arc::new(
-        tiny_http::Server::http(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?,
-    );
+    let server = Arc::new(bind_loopback(addr, opts.bind_wait, &opts.log)?);
     let actual = server
         .server_addr()
         .to_ip()
@@ -544,6 +629,10 @@ pub fn start(opts: Options) -> Result<Running, String> {
         phone_app: opts.phone_app,
         access_problem: Mutex::new(None),
         wifi: wifi_rt,
+        wifi_error,
+        address_present: opts
+            .address_present
+            .unwrap_or_else(|| Arc::new(wifi::address_present)),
         peers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         gate: wifi::Gate::new(),
         pin_cost: opts.pin_cost,
@@ -610,42 +699,64 @@ pub fn start(opts: Options) -> Result<Running, String> {
                     .map_err(|e| format!("cannot start a worker thread: {e}"))?,
             );
         }
-        let first = listen_wifi(&state, backend, &stopping, &extra);
-        let bound = first.is_some();
-        threads.extend(first.unwrap_or_default());
-        // Every minute: renew the certificate when due; listen once the address
-        // is back (an adapter switched on again).
-        let (state2, stopping2, extra2) = (state.clone(), stopping.clone(), extra.clone());
+        let first = listen_wifi(&state, backend, &stopping, true);
+        // Every few seconds (L8): the address gone (sleep, Wi-Fi dropped) stops the
+        // listener; back, it listens again. Every minute: renew the certificate
+        // when due.
+        let (state2, stopping2) = (state.clone(), stopping.clone());
+        let recheck = opts.wifi_recheck.max(Duration::from_millis(50));
         threads.push(
             std::thread::Builder::new()
                 .name("capture-wifi-watch".into())
                 .spawn(move || {
-                    let mut bound = bound;
-                    let mut more: Vec<JoinHandle<()>> = Vec::new();
-                    let mut ticks = 0u32;
+                    let mut bound = first;
+                    let mut log_next = bound.is_some();
+                    let tick = Duration::from_millis(50);
+                    let (mut since_check, mut since_renew, mut since_sweep) =
+                        (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+                    let ip = state2.wifi.as_ref().map(|w| w.listen.target.ip);
                     while !stopping2.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(tick);
+                        since_check += tick;
+                        since_renew += tick;
+                        since_sweep += tick;
                         // A4: unauthenticated requests whose body is late.
-                        if wifi::sweep(&state2.peers) > 0 {
-                            (state2.log)("wifi: closed a connection whose request body did not arrive in time");
+                        if since_sweep >= Duration::from_millis(250) {
+                            since_sweep = Duration::ZERO;
+                            if wifi::sweep(&state2.peers) > 0 {
+                                (state2.log)("wifi: closed a connection whose request body did not arrive in time");
+                            }
                         }
-                        ticks += 1;
-                        if ticks < 240 {
+                        if since_renew >= Duration::from_secs(60) {
+                            since_renew = Duration::ZERO;
+                            if let Err(e) = renew(&state2) {
+                                (state2.log)(&format!("wifi: renewing the certificate failed: {e}"));
+                            }
+                        }
+                        if since_check < recheck {
                             continue;
                         }
-                        ticks = 0;
-                        if let Err(e) = renew(&state2) {
-                            (state2.log)(&format!("wifi: renewing the certificate failed: {e}"));
-                        }
-                        if !bound
-                            && let Some(t) = listen_wifi(&state2, backend, &stopping2, &extra2)
-                        {
-                            bound = true;
-                            more.extend(t);
+                        since_check = Duration::ZERO;
+                        let Some(ip) = ip else { break };
+                        let present = (state2.address_present)(ip);
+                        match bound.take() {
+                            Some(b) if !present => {
+                                unlisten_wifi(&state2, b);
+                                (state2.log)(&format!(
+                                    "wifi: {ip} is gone from this computer; listening again when it is back"
+                                ));
+                                log_next = true;
+                            }
+                            Some(b) => bound = Some(b),
+                            None if present => {
+                                bound = listen_wifi(&state2, backend, &stopping2, log_next);
+                                log_next = bound.is_some();
+                            }
+                            None => {}
                         }
                     }
-                    for t in more {
-                        let _ = t.join();
+                    if let Some(b) = bound {
+                        unlisten_wifi(&state2, b);
                     }
                 })
                 .map_err(|e| format!("cannot start a worker thread: {e}"))?,
@@ -693,6 +804,7 @@ pub fn init(dir: &Path, key_home: KeyHome, now: i64) -> Result<zeroize::Zeroizin
     if !cfg.exists() {
         store::write_private(&cfg, config::template().as_bytes())?;
     }
+    upgrade::write_format(dir)?;
     let s = Store::open(dir, key_home)?;
     if s.has_desktop_token()? {
         return Err(

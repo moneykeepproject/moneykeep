@@ -8,6 +8,7 @@ members = [
     "apps/moneykeep-server",
     "crates/mk-capture-api",
     "crates/mk-core",
+    "crates/mk-dpapi",
     "crates/mk-store",
     "crates/mk-ui",
     "crates/mk-views",
@@ -33,6 +34,7 @@ publish = false
 
 [workspace.dependencies]
 mk-core = { path = "crates/mk-core" }
+mk-dpapi = { path = "crates/mk-dpapi" }
 mk-store = { path = "crates/mk-store" }
 mk-commands = { path = "crates/mk-commands" }
 mk-import = { path = "crates/mk-import" }

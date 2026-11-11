@@ -492,7 +492,7 @@ fn plan_install_remove_start() {
     let sm = FakeSm::default();
     *sm.cloudflared.borrow_mut() = Some(PathBuf::from("/usr/bin/cloudflared"));
     let mut p = plan(Some("SECRET-TUNNEL-TOKEN"));
-    p.allow_lan = true;
+    p.allow_lan = Some(true);
     let r = apply(
         &p,
         &sm,
@@ -750,7 +750,7 @@ fn old_install() -> OldInstall {
 fn migrate(o: &OldInstall, sm: &FakeSm, exe: &Path) -> services::Report {
     let plan = Plan {
         update_server: true,
-        allow_lan: true,
+        allow_lan: Some(true),
         ..Plan::default()
     };
     services::apply(
@@ -1636,7 +1636,13 @@ fn sr_a1_service_account_data_folder_and_move() {
     ] {
         assert_eq!(
             std::fs::read(data.join(f)).unwrap(),
-            std::fs::read(old.join(f)).unwrap(),
+            // upgrade-resilience-1 U1.3: the old server.toml is renamed.
+            std::fs::read(old.join(if f == "server.toml" {
+                services::RETIRED_CONFIG
+            } else {
+                f
+            }))
+            .unwrap(),
             "{f}"
         );
     }
@@ -2125,12 +2131,12 @@ fn l5_inbox_key_is_sealed() {
         .unwrap(),
         *plain
     );
-    // The DPAPI script reads the key on standard input, for this computer.
-    let s = services::windows::dpapi_script(true);
-    assert!(s.contains("[Console]::In.ReadToEnd()"));
-    assert!(s.contains("DataProtectionScope]::LocalMachine"));
-    assert!(s.contains("ProtectedData]::Protect("));
-    assert!(services::windows::dpapi_script(false).contains("ProtectedData]::Unprotect("));
+    // upgrade-resilience-1 U1.6: DPAPI goes through the Windows API, with the
+    // entropy the PowerShell sealing used (keys sealed then still open).
+    assert_eq!(
+        services::windows::DPAPI_ENTROPY,
+        b"MoneyKeep capture inbox key"
+    );
 }
 
 /// A stand-in for DPAPI (security-review-1 L5): "sealed" bytes are marked, so a
@@ -2360,7 +2366,13 @@ fn sr_a6_install_the_server_again() {
     ] {
         assert_eq!(
             std::fs::read(data.join(f)).unwrap(),
-            std::fs::read(old.join(f)).unwrap(),
+            // upgrade-resilience-1 U1.3: the old server.toml is renamed.
+            std::fs::read(old.join(if f == "server.toml" {
+                services::RETIRED_CONFIG
+            } else {
+                f
+            }))
+            .unwrap(),
             "{f}"
         );
     }
@@ -2372,13 +2384,19 @@ fn sr_a6_install_the_server_again() {
         sealed,
         [b"SEALED:".as_slice(), old_key.trim().as_bytes()].concat()
     );
-    // The old folder is marked moved (Remove the old copy is offered), otherwise
-    // untouched.
+    // The old folder is marked moved (Remove the old copy is offered), its
+    // server.toml renamed (upgrade-resilience-1 U1.3), otherwise untouched.
     let marker: serde_json::Value =
         serde_json::from_slice(&std::fs::read(old.join(services::MOVED_MARKER)).unwrap()).unwrap();
     assert_eq!(marker["to"], data.display().to_string());
     let mut now = snapshot(&old);
     now.retain(|(n, _)| n != services::MOVED_MARKER);
+    for (n, _) in &mut now {
+        if n == services::RETIRED_CONFIG {
+            *n = "server.toml".into();
+        }
+    }
+    now.sort();
     assert_eq!(now, before);
     // The service: installed from the install folder with the data folder, running.
     assert_eq!(sm.server_state(), State::Running);
@@ -2427,6 +2445,19 @@ fn sr_a6_install_the_server_again() {
     // Detected as installed now; a second Install the server again changes nothing.
     assert!(!services::status(&sm, None).data_found);
     let r = services::apply(&again, &built(work.path(), b"NEW"), &env);
+    // upgrade-resilience-1 UR-3: the folder moved out of is no source any more.
+    assert!(
+        r.error.as_deref().unwrap().contains("moved out of before"),
+        "{r:?}"
+    );
+    let r = services::apply(
+        &Plan {
+            source_data_dir: None,
+            ..again.clone()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
     assert!(r.error.unwrap().contains("already installed"));
     assert_eq!(sm.server_state(), State::Running);
 }
@@ -2487,4 +2518,413 @@ fn sr_a6_install_again_with_data_in_place() {
     );
     assert!(r.error.unwrap().contains("data was not found"));
     assert_eq!(sm.server_state(), State::NotInstalled);
+}
+
+// ----- upgrade-resilience-1 (Batch U1) ---------------------------------------------
+
+/// Never healthy (a server that doesn't answer after the move).
+struct DeadProbe;
+
+impl Probe for DeadProbe {
+    fn healthy(&self, _: &Path) -> bool {
+        false
+    }
+}
+
+/// The owner's computer before the move: the service runs an older program from
+/// outside the install folder (Setup's `/D=C:\MK`) with the data in the user's
+/// folder (a plain `inbox.key`, as before L5), with `--allow-lan`.
+struct PreMove {
+    root: tempfile::TempDir,
+    machine: PathBuf,
+    data: PathBuf,
+    old: PathBuf,
+    old_program: PathBuf,
+    install: PathBuf,
+    exe: PathBuf,
+}
+
+fn pre_move(sm: &FakeSm) -> PreMove {
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("ProgramData/MoneyKeep");
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
+    let data = machine.join("capture-server");
+    let old = root
+        .path()
+        .join("Users/pat/AppData/Local/MoneyKeep/data/capture-server");
+    old_user_folder(&old);
+    let old_program = root.path().join("MK").join(services::program_name());
+    std::fs::create_dir_all(old_program.parent().unwrap()).unwrap();
+    std::fs::write(&old_program, b"OLD PROGRAM").unwrap();
+    let install = root.path().join("Program Files/MoneyKeep/capture");
+    let exe = built(root.path(), b"THIS BUILD");
+    sm.install_server(&old_program, &services::server_args(&old, true))
+        .unwrap();
+    sm.log.borrow_mut().clear();
+    PreMove {
+        root,
+        machine,
+        data,
+        old,
+        old_program,
+        install,
+        exe,
+    }
+}
+
+fn move_env<'a>(
+    sm: &'a FakeSm,
+    probe: &'a dyn Probe,
+    p: &'a PreMove,
+    sig: &'a FakeSig,
+    dl: &'a FakeDl,
+) -> Env<'a> {
+    Env {
+        sm,
+        sig,
+        dl,
+        probe,
+        can_download: false,
+        tmp: p.root.path(),
+        install_dir: &p.install,
+        data_dir: &p.data,
+        machine_dir: Some(&p.machine),
+        check_cloudflared: false,
+        legacy: None,
+        source_dirs: &[],
+        sealer: Some(&FakeSealer),
+    }
+}
+
+/// UR-1 (H1, M1, M3): the move first refreshes the service's program (outside the
+/// install folder before) with this build's, and the service runs it on the new
+/// folder; a server that fails its health check after the move is pointed back with
+/// its old program and arguments, the copies are removed and no `moved.json` is
+/// left; a destination with an old sealed key and a source with a plain key ends with
+/// the source's key; a program that can't be refreshed moves nothing.
+#[test]
+fn ur1_safe_data_move() {
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    // The health check fails: everything goes back.
+    let sm = FakeSm::default();
+    let p = pre_move(&sm);
+    let before = snapshot(&p.old);
+    let r = services::move_data_only(&p.exe, &move_env(&sm, &DeadProbe, &p, &sig, &dl));
+    let e = r.error.unwrap();
+    assert!(e.contains("did not answer its health check"), "{e}");
+    assert!(e.contains("keeps using"), "{e}");
+    let args = sm.server_command().unwrap();
+    assert_eq!(PathBuf::from(&args[0]), p.old_program);
+    assert_eq!(services::data_of(&args).unwrap(), p.old);
+    assert!(args.iter().any(|a| a == "--allow-lan"));
+    assert_eq!(snapshot(&p.old), before, "the old folder is untouched");
+    assert!(!p.old.join(services::MOVED_MARKER).exists());
+    assert!(
+        std::fs::read_dir(&p.data)
+            .ok()
+            .is_none_or(|mut d| d.next().is_none()),
+        "the copies are removed"
+    );
+    assert_eq!(sm.log.borrow().last().unwrap(), "start_server");
+
+    // M3: an old sealed key in the destination (an earlier, unfinished move) and a
+    // plain key in the source: the source's key wins.
+    std::fs::create_dir_all(&p.data).unwrap();
+    std::fs::write(
+        p.data.join("inbox.key.sealed"),
+        b"SEALED:STALEKEYFROMBEFORE",
+    )
+    .unwrap();
+    let probe = FakeProbe(&sm);
+    let r = services::move_data_only(&p.exe, &move_env(&sm, &probe, &p, &sig, &dl));
+    assert!(r.ok, "{r:?}");
+    let source_key = std::fs::read_to_string(p.old.join("inbox.key")).unwrap();
+    assert_eq!(
+        std::fs::read(p.data.join("inbox.key.sealed")).unwrap(),
+        [b"SEALED:".as_slice(), source_key.trim().as_bytes()].concat()
+    );
+    // H1: the service runs this build's program from the install folder.
+    let target = p.install.join(services::program_name());
+    assert_eq!(std::fs::read(&target).unwrap(), b"THIS BUILD");
+    let args = sm.server_command().unwrap();
+    assert_eq!(PathBuf::from(&args[0]), target);
+    assert_eq!(services::data_of(&args).unwrap(), p.data);
+    assert!(args.iter().any(|a| a == "--allow-lan"));
+    // The format number, the marker and (U1.3) the retired settings.
+    assert_eq!(
+        moneykeep_server::upgrade::read_format(&p.data),
+        Some(moneykeep_server::upgrade::DATA_FORMAT)
+    );
+    assert!(p.old.join(services::MOVED_MARKER).is_file());
+    assert!(!p.old.join("server.toml").exists());
+    assert!(p.old.join(services::RETIRED_CONFIG).is_file());
+
+    // A program that can't be refreshed: nothing is moved, the old server starts.
+    let sm = FakeSm::default();
+    let p = pre_move(&sm);
+    std::fs::create_dir_all(p.install.parent().unwrap()).unwrap();
+    std::fs::write(&p.install, b"a file where the folder should be").unwrap();
+    let probe = FakeProbe(&sm);
+    let r = services::move_data_only(&p.exe, &move_env(&sm, &probe, &p, &sig, &dl));
+    let e = r.error.unwrap();
+    assert!(e.contains("program could not be updated"), "{e}");
+    assert!(!p.data.join("server.toml").exists());
+    assert_eq!(*sm.log.borrow(), ["stop_server", "start_server"]);
+    assert_eq!(
+        services::data_of(&sm.server_command().unwrap()).unwrap(),
+        p.old
+    );
+}
+
+/// UR-3 (M2): a folder holding `moved.json` is never offered or accepted as a
+/// source: not counted as data found, refused in a plan, never moved from.
+#[test]
+fn ur3_moved_folder_is_never_a_source() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("ProgramData/MoneyKeep/capture-server");
+    let old = root
+        .path()
+        .join("Users/pat/AppData/Local/MoneyKeep/data/capture-server");
+    old_user_folder(&old);
+    assert!(services::data_found(&data, std::slice::from_ref(&old)));
+    std::fs::write(old.join(services::MOVED_MARKER), b"{\"to\":\"x\",\"at\":1}").unwrap();
+    assert!(!services::data_found(&data, std::slice::from_ref(&old)));
+    let machine = data.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    let sm = FakeSm::default();
+    let probe = FakeProbe(&sm);
+    let sources = vec![old.clone()];
+    let env = Env {
+        source_dirs: &sources,
+        ..windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data)
+    };
+    let r = services::apply(
+        &Plan {
+            reinstall_server: true,
+            source_data_dir: Some(old.clone()),
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &env,
+    );
+    assert!(r.error.unwrap().contains("moved out of before"));
+    assert_eq!(sm.server_state(), State::NotInstalled);
+    // A service still naming it: not moved again.
+    sm.install_server(
+        Path::new("C:/MoneyKeep/moneykeep-server.exe"),
+        &services::server_args(&old, false),
+    )
+    .unwrap();
+    let r = services::move_data_only(&built(work.path(), b"NEW"), &env);
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("not moved again"),
+        "{r:?}"
+    );
+    assert!(!data.join("server.toml").exists());
+}
+
+/// UR-4 (helper part): the helper never touches a data folder of a newer format.
+#[test]
+fn ur4_helper_refuses_a_newer_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("capture-server");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("format.json"), b"{\"format\": 99}").unwrap();
+    std::fs::write(data.join("server.toml"), b"listen = \"127.0.0.1:8787\"\n").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let sm = FakeSm::default();
+    let r = run_apply(
+        &Plan {
+            desktop_token_sha256: Some("ab".repeat(32)),
+            install_server: true,
+            ..Plan::default()
+        },
+        &built(work.path(), b"NEW"),
+        &sm,
+        &FakeSig(Err("x".into())),
+        &FakeDl::default(),
+        false,
+        root.path(),
+        &work.path().join("install"),
+    );
+    assert_eq!(r.error.unwrap(), moneykeep_server::store::NEWER_DATA);
+    assert_eq!(sm.server_state(), State::NotInstalled);
+    assert!(!data.join("inbox.sqlite").exists());
+}
+
+/// UR-5 (M5, L1, L2): the service is registered with its failure actions; Update
+/// keeps `--allow-lan` when the plan doesn't say; installing over a program keeps
+/// it as `.prev` and puts it back when the new one fails its health check.
+#[test]
+fn ur5_service_looks_after_itself() {
+    let cfg = services::windows::install_config(Path::new("C:/x.exe"), &[]);
+    assert_eq!(cfg.restart_after_secs, [10, 30, 60]);
+    assert_eq!(cfg.failure_reset_secs, 86_400);
+    assert!(cfg.failure_actions_on_exit_code);
+    // L1.
+    let work = tempfile::tempdir().unwrap();
+    let install = work.path().join("install");
+    let target = install.join(services::program_name());
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(&target, b"OLD").unwrap();
+    let sm = FakeSm::default();
+    let data = work.path().join("capture-server");
+    sm.install_server(&target, &services::server_args(&data, true))
+        .unwrap();
+    let run = |p: &Plan, exe: &Path| {
+        run_apply(
+            p,
+            exe,
+            &sm,
+            &FakeSig(Err("x".into())),
+            &FakeDl::default(),
+            false,
+            work.path(),
+            &install,
+        )
+    };
+    let update = Plan {
+        update_server: true,
+        ..Plan::default()
+    };
+    let r = run(&update, &built(work.path(), b"NEW"));
+    assert!(r.ok, "{r:?}");
+    assert!(
+        sm.server_command()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--allow-lan")
+    );
+    let r = run(
+        &Plan {
+            allow_lan: Some(false),
+            ..update.clone()
+        },
+        &built(work.path(), b"NEW"),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(
+        !sm.server_command()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--allow-lan")
+    );
+    // L2 on install: a broken program over a working one.
+    *sm.fail_start.borrow_mut() = true;
+    let r = run(&plan(None), &built(work.path(), b"BROKEN"));
+    assert!(
+        r.error
+            .unwrap()
+            .contains("previous server program was restored"),
+        "{:?}",
+        sm.log.borrow()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+    assert!(!services::prev_program(&install).exists());
+    assert_eq!(sm.server_state(), State::Running);
+    // A working one: the previous program goes once it passed.
+    *sm.fail_start.borrow_mut() = false;
+    let r = run(&plan(None), &built(work.path(), b"NEWER"));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEWER");
+    assert!(!services::prev_program(&install).exists());
+}
+
+thread_local! {
+    static PROCESSES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A Windows stand-in that records every process it would start.
+struct RecordingApi;
+
+impl services::windows::WindowsApi for RecordingApi {
+    fn query(_: &str) -> Option<services::windows::Queried> {
+        None
+    }
+    fn install(_: &services::windows::InstallConfig) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn start(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn run_hidden(program: &Path, _: &[&str]) -> Result<std::process::Output, String> {
+        PROCESSES.with(|p| p.borrow_mut().push(program.display().to_string()));
+        Err("no processes here".into())
+    }
+    fn run_hidden_input(
+        program: &Path,
+        _: &[&str],
+        _: &[u8],
+    ) -> Result<std::process::Output, String> {
+        PROCESSES.with(|p| p.borrow_mut().push(program.display().to_string()));
+        Err("no processes here".into())
+    }
+    fn run_service(_: PathBuf, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn dpapi(protect: bool, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+        assert_eq!(entropy, services::windows::DPAPI_ENTROPY);
+        Ok(if protect {
+            [b"DPAPI:".as_slice(), data].concat()
+        } else {
+            data.strip_prefix(b"DPAPI:".as_slice())
+                .ok_or("not sealed")?
+                .to_vec()
+        })
+    }
+}
+
+/// UR-6 (M6): sealing and opening the inbox key start no process (no PowerShell);
+/// a blocked PowerShell step says so.
+#[test]
+fn ur6_key_sealing_starts_no_process() {
+    use services::windows::{POWERSHELL_BLOCKED, dpapi_with, powershell_blocked};
+    let sealed = dpapi_with::<RecordingApi>(true, b"key text").unwrap();
+    assert_eq!(
+        dpapi_with::<RecordingApi>(false, &sealed).unwrap(),
+        b"key text"
+    );
+    assert!(PROCESSES.with(|p| p.borrow().is_empty()));
+    assert!(powershell_blocked(
+        "Cannot invoke method. Method invocation is supported only on core types in this language mode."
+    ));
+    assert!(powershell_blocked(
+        "File x.ps1 cannot be loaded because running scripts is disabled on this system."
+    ));
+    assert!(!powershell_blocked("Access to the path is denied"));
+    assert!(POWERSHELL_BLOCKED.starts_with("Windows blocked a PowerShell step"));
+}
+
+/// UR-9 (L6): MoneyKeep's machine folder made by someone else: the refusal says to
+/// remove it.
+#[test]
+fn ur9_l6_machine_folder_not_ours() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("ProgramData/MoneyKeep");
+    std::fs::create_dir_all(&machine).unwrap();
+    let data = machine.join("capture-server");
+    let work = tempfile::tempdir().unwrap();
+    let (sig, dl) = (FakeSig(Err("unused".into())), FakeDl::default());
+    let sm = FakeSm::default();
+    sm.owners
+        .borrow_mut()
+        .push((machine.clone(), "S-1-5-21-1-2-3-1001".into()));
+    let probe = FakeProbe(&sm);
+    let env = windows_env(&sm, &sig, &dl, &probe, work.path(), &machine, &data);
+    let r = services::move_data_only(&built(work.path(), b"NEW"), &env);
+    assert_eq!(
+        r.error.unwrap(),
+        format!(
+            "The capture server's folder isn't safe to use: {m} Remove the folder {m} (it was not made by MoneyKeep's setup) and try again.",
+            m = machine.display()
+        )
+    );
 }

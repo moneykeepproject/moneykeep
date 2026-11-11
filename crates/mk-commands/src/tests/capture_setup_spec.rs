@@ -495,15 +495,20 @@ fn at27_status_light() {
     assert_eq!(out["started"], true);
     assert_eq!(t.host.with(|s| s.starts).unwrap(), 1);
     t.cf.with(|s| s.local_health = true);
+    // upgrade-resilience-1 U1.9: older than this passing health check, the error is
+    // a note with its time, not the status.
     let v = status(&mut t);
-    assert_eq!(v["state"], "yellow");
+    assert_eq!(v["state"], "green", "{v}");
+    let note = v["collect_note"].as_str().unwrap();
     assert!(
-        v["text"].as_str().unwrap().starts_with(text::COLLECT),
-        "{v}"
+        note.starts_with(&format!("{} at ", text::COLLECT)),
+        "{note}"
     );
     // A collect that works clears it.
     t.b.run("capture.collect", json!({}));
-    assert_eq!(status(&mut t)["state"], "green");
+    let v = status(&mut t);
+    assert_eq!(v["state"], "green");
+    assert!(v.get("collect_note").is_none(), "{v}");
     // Module off: grey.
     t.b.run("module.disable", json!({"module": "expenses"}));
     assert_eq!(status(&mut t)["state"], "grey");
@@ -538,14 +543,17 @@ fn sr_a1_status_offers_removing_the_old_copy() {
     let out = t.b.run("capture.remove_old_copy", json!({}));
     assert_eq!(out["removed"], true, "{out}");
     assert!(status(&mut t).get("old_copy").is_none());
-    // Not offered after 30 days.
+    // upgrade-resilience-1 U1.3: after 30 days, offered under Clean up instead of
+    // on the card, while the folder exists.
     t.host.with(|s| {
         s.report.old_copy = Some(OldCopy {
             path: "x".into(),
             moved_at: now - 31 * 86_400,
         });
     });
-    assert!(status(&mut t).get("old_copy").is_none());
+    let v = status(&mut t);
+    assert_eq!(v["old_copy"]["on_card"], false, "{v}");
+    assert_eq!(v["old_copy"]["path"], "x");
     let e = t.b.try_run("capture.remove_old_copy", json!({}));
     assert!(e.is_ok(), "the fake still has it: {e:?}");
     assert!(t.b.try_run("capture.remove_old_copy", json!({})).is_err());

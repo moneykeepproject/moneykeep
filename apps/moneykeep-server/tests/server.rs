@@ -139,6 +139,9 @@ fn start_full(cfg: impl FnOnce(&mut Config), phone_app: Option<PhoneApp>) -> T {
         phone_app,
         credentials: None,
         pin_cost: moneykeep_server::pin::Cost { m: 64, t: 1, p: 1 },
+        bind_wait: moneykeep_server::BIND_WAIT,
+        address_present: None,
+        wifi_recheck: moneykeep_server::WIFI_RECHECK,
     })
     .unwrap();
     T {
@@ -683,6 +686,9 @@ fn at09_unsafe_listen_refused() {
         phone_app: None,
         credentials: None,
         pin_cost: moneykeep_server::pin::COST,
+        bind_wait: moneykeep_server::BIND_WAIT,
+        address_present: None,
+        wifi_recheck: moneykeep_server::WIFI_RECHECK,
     };
     let lan = Config {
         listen: "0.0.0.0:0".into(),
@@ -927,8 +933,8 @@ fn at28_service_token_identity() {
         )
     };
     let svc = service("status-id.access");
-    // Health: only ok, version and (release-packaging.md) the capture version, which
-    // is the one the desktop was built with.
+    // Health: only ok, version, (release-packaging.md) the capture version, which
+    // is the one the desktop was built with, and (upgrade-resilience-1) the API level.
     let (s, _, body) = get_full(
         &t.base(),
         "/api/v1/health",
@@ -939,7 +945,8 @@ fn at28_service_token_identity() {
     assert_eq!(
         v,
         json!({"ok": true, "version": moneykeep_server::VERSION,
-               "capture_version": mk_capture_api::CAPTURE_VERSION})
+               "capture_version": mk_capture_api::CAPTURE_VERSION,
+               "api_level": mk_capture_api::API_LEVEL})
     );
     assert_eq!(
         moneykeep_server::CAPTURE_VERSION,

@@ -115,6 +115,11 @@ pub(crate) struct WifiRec {
     /// What was done, in words (Details).
     #[serde(default)]
     pub details: Vec<String>,
+    /// upgrade-resilience-1 U1.7: when Change address last made a new certificate
+    /// for another address (Unix seconds): phones paired over Wi-Fi not seen since
+    /// still need the new certificate.
+    #[serde(default)]
+    pub address_changed_at: Option<i64>,
 }
 
 impl WifiRec {
@@ -184,6 +189,7 @@ pub(crate) fn summary(ctx: &Ctx<'_>) -> CommandResult<Value> {
         "cert_url": if w.address.is_empty() { String::new() } else { cert_url },
         "app_url": if w.address.is_empty() { String::new() } else { app_url },
         "details": w.details,
+        "address_changed_at": w.address_changed_at,
     }))
 }
 
@@ -907,6 +913,10 @@ impl Registry {
                         w.cert_not_after = o2.cert_not_after;
                         if o2.firewall_added {
                             w.firewall_rule = Some(api::FIREWALL_RULE.to_owned());
+                        }
+                        // U1.7: the phones need the new certificate from now on.
+                        if command == "capture.wifi_change_address" && o2.ca_created {
+                            w.address_changed_at = Some(now);
                         }
                         w.installed = true;
                         w.answered = o2.answered;

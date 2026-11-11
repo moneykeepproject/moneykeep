@@ -109,6 +109,14 @@ pub struct Status {
     /// the desktop offers "Install the server again".
     #[serde(default)]
     pub data_found: bool,
+    /// upgrade-resilience-1 U1.4: the server refused to start (a newer data folder
+    /// or inbox, settings this version can't read, an inbox key that can't be
+    /// opened): what the desktop shows.
+    #[serde(default)]
+    pub refusal: Option<String>,
+    /// Which refusal ([`crate::upgrade::Refusal`], snake case).
+    #[serde(default)]
+    pub refusal_kind: Option<crate::upgrade::Refusal>,
 }
 
 /// The operating system's service control.
@@ -208,6 +216,11 @@ pub trait ServiceManager {
     fn hold_file(&self, file: &Path) -> Result<Box<dyn std::any::Any>, String> {
         hold_read_only(file).map(|f| Box::new(f) as Box<dyn std::any::Any>)
     }
+    /// upgrade-resilience-1 U1.4: the server's last exit code when it stopped by
+    /// itself (Windows: the service-specific exit code), when known.
+    fn server_exit_code(&self) -> Option<u32> {
+        None
+    }
     /// L1: `cloudflared --version` (run only after its signature was checked).
     fn cloudflared_version(&self, exe: &Path) -> Option<String> {
         let _ = exe;
@@ -259,6 +272,16 @@ pub fn unsafe_folder(dir: &Path) -> String {
     format!(
         "The capture server's folder isn't safe to use: {}",
         dir.display()
+    )
+}
+
+/// L6 (upgrade-resilience-1): MoneyKeep's machine folder exists but wasn't made by
+/// its setup (another owner).
+pub fn not_ours(machine: &Path) -> String {
+    format!(
+        "{} Remove the folder {} (it was not made by MoneyKeep's setup) and try again.",
+        unsafe_folder(machine),
+        machine.display()
     )
 }
 
@@ -745,7 +768,7 @@ pub fn data_found(data_dir: &Path, sources: &[PathBuf]) -> bool {
         || (is_real_folder(data_dir)
             && std::fs::read_dir(data_dir)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
-        || sources.iter().any(|s| has(s))
+        || sources.iter().any(|s| has(s) && !was_moved(s))
 }
 
 /// The server program's file name.
@@ -846,9 +869,10 @@ pub struct Plan {
     /// Install (or update) the server's service.
     #[serde(default)]
     pub install_server: bool,
-    /// Let the server listen on a LAN address (`--allow-lan`).
+    /// Let the server listen on a LAN address (`--allow-lan`). Left out (`None`),
+    /// the service's present command line decides (upgrade-resilience-1 L1).
     #[serde(default)]
-    pub allow_lan: bool,
+    pub allow_lan: Option<bool>,
     /// Install `cloudflared` as a service with this tunnel token.
     #[serde(default)]
     pub tunnel_token: Option<String>,
@@ -962,21 +986,12 @@ pub fn read_plan(file: &Path, sha256: &str) -> Result<Vec<u8>, String> {
 
 /// Write the report as a new owner-only file: anything already at that name (a
 /// link left there, say) is removed first and never written through.
+///
+/// upgrade-resilience-1 U1.2: written to a new temporary file, flushed and renamed
+/// over the name ([`crate::store::write_private`]), so a cut-short write leaves the
+/// old file.
 pub fn write_report(file: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let _ = std::fs::remove_file(file);
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o
-        .open(file)
-        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    f.write_all(bytes)
-        .map_err(|e| format!("cannot write {}: {e}", file.display()))
+    crate::store::write_private(file, bytes)
 }
 
 /// A3: what refuses a plan, before anything is done.
@@ -1009,6 +1024,13 @@ pub fn check_plan(plan: &Plan, env: &Env<'_>) -> Result<(), String> {
                 d.display()
             )));
         }
+        // upgrade-resilience-1 U1.3: a folder the data was moved out of is stale.
+        if d != env.data_dir && was_moved(d) {
+            return Err(refused(&format!(
+                "copying from {}, which the data was moved out of before",
+                d.display()
+            )));
+        }
     }
     if plan.reinstall_server && (plan.install_server || plan.update_server || plan.remove_server) {
         return Err(refused(
@@ -1034,7 +1056,7 @@ pub fn check_plan(plan: &Plan, env: &Env<'_>) -> Result<(), String> {
                 plan.source_data_dir
                     .iter()
                     .chain(env.source_dirs)
-                    .filter(|d| is_real_folder(d))
+                    .filter(|d| is_real_folder(d) && !was_moved(d))
                     .find_map(|d| crate::setup::wifi_ports(d))
             }),
         };
@@ -1168,6 +1190,15 @@ pub fn server_args(data_dir: &Path, allow_lan: bool) -> Vec<String> {
     args
 }
 
+/// L1 (upgrade-resilience-1): `--allow-lan` as the plan says, else as the service's
+/// present command line has it.
+fn allow_lan_of(plan: &Plan, sm: &dyn ServiceManager) -> bool {
+    plan.allow_lan.unwrap_or_else(|| {
+        sm.server_command()
+            .is_some_and(|a| a.iter().any(|w| w == "--allow-lan"))
+    })
+}
+
 /// Carry out a plan after [`check_plan`]. Stops at the first failure.
 pub fn apply(plan: &Plan, exe: &Path, env: &Env<'_>) -> Report {
     let mut report = Report {
@@ -1196,18 +1227,66 @@ pub fn apply(plan: &Plan, exe: &Path, env: &Env<'_>) -> Report {
 /// Copy `exe` into the install folder (unless it already runs from there); returns
 /// the installed path.
 fn install_copy(exe: &Path, dir: &Path) -> Result<PathBuf, String> {
+    refresh_program(exe, dir).map(|c| c.target)
+}
+
+/// The previous program kept beside the new one until it passes its health check
+/// (upgrade-resilience-1 L2).
+pub fn prev_program(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.prev", program_name()))
+}
+
+/// The service's copy of the program, refreshed.
+struct Refreshed {
+    target: PathBuf,
+    /// The previous program was kept as [`prev_program`].
+    had_prev: bool,
+}
+
+impl Refreshed {
+    /// Put the previous program back (L2).
+    fn restore(&self, dir: &Path) {
+        if self.had_prev {
+            let _ = std::fs::remove_file(&self.target);
+            let _ = std::fs::rename(prev_program(dir), &self.target);
+        }
+    }
+    /// The new one passed: the previous one goes.
+    fn keep(&self, dir: &Path) {
+        if self.had_prev {
+            let _ = std::fs::remove_file(prev_program(dir));
+        }
+    }
+}
+
+/// Copy `exe` into the install folder as the service's program (H1, L2), keeping
+/// the program that was there as `.prev`; nothing changes when the service's copy
+/// is `exe` itself. The service must be stopped first.
+fn refresh_program(exe: &Path, dir: &Path) -> Result<Refreshed, String> {
     let target = dir.join(program_name());
     if same_file(exe, &target) {
-        return Ok(target);
+        return Ok(Refreshed {
+            target,
+            had_prev: false,
+        });
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    std::fs::copy(exe, &target).map_err(|e| {
-        format!(
+    let had_prev = target.is_file();
+    if had_prev {
+        let prev = prev_program(dir);
+        let _ = std::fs::remove_file(&prev);
+        std::fs::rename(&target, &prev)
+            .map_err(|e| format!("cannot set the previous server program aside: {e}"))?;
+    }
+    let r = Refreshed { target, had_prev };
+    if let Err(e) = std::fs::copy(exe, &r.target) {
+        r.restore(dir);
+        return Err(format!(
             "cannot copy the server program to {}: {e}",
-            target.display()
-        )
-    })?;
-    Ok(target)
+            r.target.display()
+        ));
+    }
+    Ok(r)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -1297,12 +1376,42 @@ pub const MOVED_MARKER: &str = "moved.json";
 /// How long "Remove the old copy" is offered.
 pub const OLD_COPY_DAYS: i64 = 30;
 
+/// U1.3: the server's data was moved out of `dir` (it holds [`MOVED_MARKER`]): a
+/// stale copy, never used as a source again.
+pub fn was_moved(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(MOVED_MARKER)).is_ok()
+}
+
+/// U1.3: what the old folder's `server.toml` is renamed to once the move passed, so
+/// nothing takes it for a server's data folder again.
+pub const RETIRED_CONFIG: &str = "server.toml.moved";
+
+/// After a move passed its health check: the marker, then `server.toml` renamed.
+fn retire_old(old: &Path, new: &Path, report: &mut Report) {
+    if let Err(e) = mark_moved(old, new) {
+        report
+            .actions
+            .push(format!("note: the old folder could not be marked: {e}"));
+        return;
+    }
+    let cfg = old.join(crate::config::CONFIG_FILE);
+    if is_plain_file(&cfg)
+        && let Err(e) = std::fs::rename(&cfg, old.join(RETIRED_CONFIG))
+    {
+        report
+            .actions
+            .push(format!("note: {} could not be renamed: {e}", cfg.display()));
+    }
+}
+
 /// What [`copy_known`] did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Copied {
     pub files: Vec<String>,
     /// Entries that were links (or not plain files), left alone.
     pub skipped: Vec<String>,
+    /// `format.json` was written by the copy (removed with the copies).
+    pub format_written: bool,
 }
 
 /// A plain file: not a link or other reparse point.
@@ -1338,6 +1447,23 @@ fn copy_known_into(from: &Path, to: &Path, done: &mut Copied) -> Result<(), Stri
             from.display()
         ));
     }
+    // upgrade-resilience-1 U1.4: never a folder of a newer format, from or to.
+    crate::upgrade::check_format(from)?;
+    crate::upgrade::check_format(to)?;
+    // M3: a sealed file in the destination (from an earlier, unfinished move) whose
+    // source has only the plain file would win over it when opened: it goes first.
+    for name in KNOWN_FILES {
+        let Some(plain) = name.strip_suffix(".sealed") else {
+            continue;
+        };
+        if is_plain_file(&from.join(plain))
+            && std::fs::symlink_metadata(from.join(name)).is_err()
+            && std::fs::symlink_metadata(to.join(name)).is_ok()
+        {
+            std::fs::remove_file(to.join(name))
+                .map_err(|e| format!("cannot remove {}: {e}", to.join(name).display()))?;
+        }
+    }
     for name in KNOWN_FILES {
         let src = from.join(name);
         if std::fs::symlink_metadata(&src).is_err() {
@@ -1355,7 +1481,8 @@ fn copy_known_into(from: &Path, to: &Path, done: &mut Copied) -> Result<(), Stri
         crate::store::write_private(&to.join(name), &bytes)?;
         done.files.push(name.to_owned());
     }
-    Ok(())
+    done.format_written = crate::upgrade::read_format(to).is_none();
+    crate::upgrade::write_format(to)
 }
 
 /// Remove the copies [`copy_known`] made, and the folder when that leaves it empty.
@@ -1364,6 +1491,9 @@ fn remove_copies(to: &Path, copied: &Copied) {
         let _ = std::fs::remove_file(to.join(f));
     }
     let _ = std::fs::remove_file(to.join(crate::store::SEALED_KEY_FILE));
+    if copied.format_written {
+        let _ = std::fs::remove_file(to.join(crate::upgrade::FORMAT_FILE));
+    }
     let _ = std::fs::remove_dir(to);
 }
 
@@ -1396,10 +1526,19 @@ fn mark_moved(old: &Path, new: &Path) -> Result<(), String> {
 }
 
 /// A1: when the server's service still uses another data folder (the one in the
-/// user's profile from before), stop it, copy the known files into the protected
-/// data folder, seal the inbox key there, point the service at it and start it.
-/// The old folder is left in place, with [`MOVED_MARKER`].
-fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
+/// user's profile from before), move it into the protected data folder.
+///
+/// upgrade-resilience-1 U1.1 (H1, M1, M3): the service is stopped and its program
+/// in the install folder is refreshed with this build's first (the previous one kept
+/// as `.prev`): an older program never meets the moved data. Then the known files
+/// are copied (a stale sealed key in the destination never wins over the source's
+/// plain one), the inbox key is sealed there, and the service is registered with
+/// this build's program and the new folder, started and health-checked. On any
+/// failure the copies are removed, the program and the service's old command line
+/// are put back and the old server is started; only after a passing health check is
+/// the old folder marked ([`MOVED_MARKER`]) and its `server.toml` renamed
+/// ([`RETIRED_CONFIG`]).
+fn move_data(exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     let sm = env.sm;
     if env.machine_dir.is_none() || sm.server_state() == State::NotInstalled {
         return Ok(());
@@ -1413,18 +1552,48 @@ fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     if old == env.data_dir {
         return Ok(());
     }
-    sm.stop_server(std::time::Duration::from_secs(30))?;
-    let mut copied = Copied::default();
-    let restore = |why: String, copied: &Copied| -> Result<(), String> {
-        remove_copies(env.data_dir, copied);
-        let _ = sm.start_server();
-        Err(format!(
-            "{why} The capture server keeps using {}.",
+    // U1.3: a folder the data was moved out of is never a source again.
+    if was_moved(&old) {
+        return Err(format!(
+            "The capture server's service uses {}, which its data was moved out of before; it was not moved again. Open MoneyKeep: Settings → Phone capture.",
             old.display()
-        ))
+        ));
+    }
+    let old_program = args
+        .first()
+        .map(PathBuf::from)
+        .or_else(|| sm.server_path())
+        .unwrap_or_else(|| env.install_dir.join(program_name()));
+    let old_args: Vec<String> = args.iter().skip(1).cloned().collect();
+    let keeps = format!("The capture server keeps using {}.", old.display());
+    sm.stop_server(std::time::Duration::from_secs(30))?;
+    // H1: this build's program first.
+    let program = match refresh_program(exe, env.install_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = sm.start_server();
+            return Err(format!(
+                "The capture server's program could not be updated, so its data was not moved: {e}. {keeps}"
+            ));
+        }
+    };
+    let mut copied = Copied::default();
+    let back = |why: String, copied: &Copied, registered: bool| -> Result<(), String> {
+        if registered {
+            let _ = sm.stop_server(std::time::Duration::from_secs(30));
+        }
+        remove_copies(env.data_dir, copied);
+        program.restore(env.install_dir);
+        let _ = sm.install_server(&old_program, &old_args);
+        let _ = sm.start_server();
+        Err(format!("{why} {keeps}"))
     };
     if let Err(e) = copy_known_into(&old, env.data_dir, &mut copied) {
-        return restore(format!("The data folder could not be moved: {e}."), &copied);
+        return back(
+            format!("The data folder could not be moved: {e}."),
+            &copied,
+            false,
+        );
     }
     for s in &copied.skipped {
         report.actions.push(format!(
@@ -1434,25 +1603,29 @@ fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     }
     // L5: the inbox key is sealed in its new place.
     if let Err(e) = seal_key(env) {
-        return restore(format!("The inbox key could not be moved: {e}."), &copied);
+        return back(
+            format!("The inbox key could not be moved: {e}."),
+            &copied,
+            false,
+        );
     }
-    let exe = sm
-        .server_path()
-        .unwrap_or_else(|| env.install_dir.join(program_name()));
     let allow_lan = args.iter().any(|a| a == "--allow-lan");
-    if let Err(e) = sm.install_server(&exe, &server_args(env.data_dir, allow_lan)) {
-        let back: Vec<String> = args.iter().skip(1).cloned().collect();
-        let _ = sm.install_server(&exe, &back);
-        return Err(format!(
-            "The capture server could not be moved to its protected folder: {e}. It keeps using {}.",
-            old.display()
-        ));
+    if let Err(e) = sm.install_server(&program.target, &server_args(env.data_dir, allow_lan)) {
+        return back(
+            format!("The capture server could not be moved to its protected folder: {e}."),
+            &copied,
+            true,
+        );
     }
-    if let Err(e) = mark_moved(&old, env.data_dir) {
-        report
-            .actions
-            .push(format!("note: the old folder could not be marked: {e}"));
+    if !env.probe.healthy(env.data_dir) {
+        return back(
+            "The capture server did not answer its health check in its protected folder.".into(),
+            &copied,
+            true,
+        );
     }
+    program.keep(env.install_dir);
+    retire_old(&old, env.data_dir, report);
     report.actions.push(format!(
         "capture server data moved to {} ({} files); the old copy in {} is kept for now",
         env.data_dir.display(),
@@ -1463,12 +1636,14 @@ fn move_data(env: &Env<'_>, report: &mut Report) -> Result<(), String> {
 }
 
 /// `services move-data` (the installer, as administrator): only the A1 move.
-pub fn move_data_only(env: &Env<'_>) -> Report {
+pub fn move_data_only(exe: &Path, env: &Env<'_>) -> Report {
     let mut report = Report {
         data_dir: Some(env.data_dir.to_path_buf()),
         ..Report::default()
     };
-    let r = prepare_folders(env, true).and_then(|()| move_data(env, &mut report));
+    let r = crate::upgrade::check_format(env.data_dir)
+        .and_then(|()| prepare_folders(env, true))
+        .and_then(|()| move_data(exe, env, &mut report));
     match r {
         Ok(()) => report.ok = true,
         Err(e) => report.error = Some(e),
@@ -1489,7 +1664,14 @@ fn prepare_folders(env: &Env<'_>, make: bool) -> Result<(), String> {
     }
     match env.machine_dir {
         Some(machine) => {
-            ensure_protected(sm, machine, FolderUse::Machine)?;
+            ensure_protected(sm, machine, FolderUse::Machine).map_err(|e| {
+                // L6: a folder MoneyKeep's setup didn't make is in the way.
+                if e == unsafe_folder(machine) {
+                    not_ours(machine)
+                } else {
+                    e
+                }
+            })?;
             ensure_protected(sm, env.data_dir, FolderUse::Data)
         }
         None => {
@@ -1506,6 +1688,15 @@ fn prepare_folders(env: &Env<'_>, make: bool) -> Result<(), String> {
 fn data_steps(plan: &Plan, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     let dir = env.data_dir;
     let home = crate::KeyHome::File;
+    if plan.desktop_token_sha256.is_some()
+        || plan.configure.is_some()
+        || plan.wifi_configure.is_some()
+    {
+        // U1.4: setup writes the format number.
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        crate::upgrade::write_format(dir)?;
+    }
     if let Some(hash) = &plan.desktop_token_sha256 {
         report.fresh = !dir.join(crate::config::CONFIG_FILE).is_file();
         if report.fresh || !plan.desktop_token_only_if_new {
@@ -1549,9 +1740,10 @@ fn data_steps(plan: &Plan, env: &Env<'_>, report: &mut Report) -> Result<(), Str
 }
 
 /// Update server (revision 4): stop the service and wait for its process, keep the
-/// installed program as `.old`, copy the new one in, register the service with the
-/// install-folder path, start it and check its health; on failure put the old
-/// program back and start it.
+/// installed program as `.prev` (upgrade-resilience-1 L2), copy the new one in,
+/// register the service with the install-folder path, start it and check its
+/// health; on failure put the previous program back and start it. `--allow-lan`
+/// stays as the service has it unless the plan says (L1).
 fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result<(), String> {
     if let Some(old) = &env.legacy
         && old.sm.server_state() != State::NotInstalled
@@ -1560,40 +1752,31 @@ fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result
     }
     let sm = env.sm;
     let target = env.install_dir.join(program_name());
-    let old = env.install_dir.join(format!("{}.old", program_name()));
-    let args = server_args(env.data_dir, plan.allow_lan);
+    let args = server_args(env.data_dir, allow_lan_of(plan, sm));
     if sm.server_state() != State::NotInstalled {
         sm.stop_server(std::time::Duration::from_secs(30))?;
         report.actions.push("capture server stopped".into());
     }
-    std::fs::create_dir_all(env.install_dir)
-        .map_err(|e| format!("cannot create {}: {e}", env.install_dir.display()))?;
-    let had_old = target.is_file();
-    if had_old {
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&target, &old)
-            .map_err(|e| format!("cannot set the old server program aside: {e}"))?;
-    }
+    let moved = sm.server_path().is_some_and(|p| !same_file(&p, &target));
+    let program = refresh_program(exe, env.install_dir).map_err(|e| {
+        let _ = sm.start_server();
+        format!("The new server program could not be copied: {e}.")
+    })?;
     let restore = |why: String| -> Result<(), String> {
         let _ = sm.stop_server(std::time::Duration::from_secs(30));
-        if had_old {
-            let _ = std::fs::remove_file(&target);
-            let _ = std::fs::rename(&old, &target);
+        if program.had_prev {
+            program.restore(env.install_dir);
             let _ = sm.install_server(&target, &args);
         }
         Err(format!("{why} The previous server program was restored."))
     };
-    if let Err(e) = std::fs::copy(exe, &target) {
-        return restore(format!("The new server program could not be copied: {e}."));
-    }
-    let moved = sm.server_path().is_some_and(|p| !same_file(&p, &target));
     if let Err(e) = sm.install_server(&target, &args) {
         return restore(format!("The new server could not be started: {e}."));
     }
     if !env.probe.healthy(env.data_dir) {
         return restore("The new server did not answer its health check.".into());
     }
-    let _ = std::fs::remove_file(&old);
+    program.keep(env.install_dir);
     if moved {
         report
             .actions
@@ -1608,8 +1791,9 @@ fn update(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Result
 /// The data folder the old-name service uses (A3: the one old folder its command
 /// line names), when it holds a server and is not the data folder.
 fn old_data(env: &Env<'_>, old: &Legacy<'_>) -> Option<PathBuf> {
-    service_data_dir(old.sm)
-        .filter(|d| d != env.data_dir && d.join(crate::config::CONFIG_FILE).is_file())
+    service_data_dir(old.sm).filter(|d| {
+        d != env.data_dir && d.join(crate::config::CONFIG_FILE).is_file() && !was_moved(d)
+    })
 }
 
 /// branding.md step 6: Update server over an installation from before the rename.
@@ -1629,7 +1813,14 @@ fn migrate(
     let sm = env.sm;
     let old_installed = old.sm.server_state() != State::NotInstalled;
     let old_data = old_data(env, old);
-    let args = server_args(env.data_dir, plan.allow_lan);
+    let args = server_args(
+        env.data_dir,
+        plan.allow_lan.unwrap_or_else(|| {
+            old.sm
+                .server_command()
+                .is_some_and(|a| a.iter().any(|w| w == "--allow-lan"))
+        }),
+    );
     if old_installed {
         old.sm.stop_server(std::time::Duration::from_secs(30))?;
         report
@@ -1704,7 +1895,7 @@ fn migrate(
         }
     }
     if let Some(from) = &old_data {
-        let _ = mark_moved(from, env.data_dir);
+        retire_old(from, env.data_dir, report);
         report.actions.push(format!(
             "the old data folder {} is kept for now",
             from.display()
@@ -1832,6 +2023,26 @@ fn token_dir(machine: &Path) -> PathBuf {
     machine.join("cloudflared")
 }
 
+/// L4 (upgrade-resilience-1): the file that says MoneyKeep installed the
+/// `cloudflared` service (in the token folder); the uninstaller removes that service
+/// with the data.
+pub const CLOUDFLARED_MARKER: &str = "service-installed-by-moneykeep";
+
+/// Leave [`CLOUDFLARED_MARKER`] (Windows: in `%ProgramData%\MoneyKeep\cloudflared`).
+fn mark_cloudflared(env: &Env<'_>, report: &mut Report) {
+    let Some(machine) = env.machine_dir else {
+        return;
+    };
+    let dir = token_dir(machine);
+    let done = ensure_protected(env.sm, &dir, FolderUse::AdminOnly)
+        .and_then(|()| write_report(&dir.join(CLOUDFLARED_MARKER), b"MoneyKeep\n"));
+    if let Err(e) = done {
+        report.actions.push(format!(
+            "note: the uninstaller won't know MoneyKeep installed cloudflared's service: {e}"
+        ));
+    }
+}
+
 /// Remove the token files MoneyKeep wrote.
 fn remove_token_files(env: &Env<'_>) {
     let Some(machine) = env.machine_dir else {
@@ -1922,8 +2133,10 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     let (sm, sig, dl, can_download, tmp) = (env.sm, env.sig, env.dl, env.can_download, env.tmp);
     let emptying = plan.clear_data_dir || plan.remove_data_dir;
     prepare_folders(env, !emptying)?;
+    // U1.4: a data folder of a newer format is not touched.
+    crate::upgrade::check_format(env.data_dir)?;
     if !plan.remove_server && !emptying {
-        move_data(env, report)?;
+        move_data(exe, env, report)?;
     }
     data_steps(plan, env, report)?;
     if plan.update_server {
@@ -1966,11 +2179,30 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
     if plan.install_server {
         // The service runs its own copy in the install folder, never the build
         // folder (revision 4), so rebuilding never touches the running program.
+        let before = sm.server_command();
         if sm.server_state() != State::NotInstalled {
             sm.stop_server(std::time::Duration::from_secs(30))?;
         }
-        let installed = install_copy(exe, env.install_dir)?;
-        sm.install_server(&installed, &server_args(env.data_dir, plan.allow_lan))?;
+        let program = refresh_program(exe, env.install_dir)?;
+        let args = server_args(env.data_dir, allow_lan_of(plan, sm));
+        if let Err(e) = sm.install_server(&program.target, &args) {
+            program.restore(env.install_dir);
+            return Err(e);
+        }
+        // L2: a program that replaced another must pass its health check, or the
+        // previous one comes back with the service's previous command line.
+        if program.had_prev && !env.probe.healthy(env.data_dir) {
+            let _ = sm.stop_server(std::time::Duration::from_secs(30));
+            program.restore(env.install_dir);
+            if let Some(b) = &before {
+                let _ = sm.install_server(&program.target, b.get(1..).unwrap_or(&[]));
+            }
+            return Err(
+                "The new server did not answer its health check. The previous server program was restored."
+                    .into(),
+            );
+        }
+        program.keep(env.install_dir);
         report
             .actions
             .push("capture server installed as a service that starts with the computer".into());
@@ -2042,6 +2274,7 @@ fn apply_inner(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> R
         }
         install_cloudflared(sm, &cf, token, report)?;
         report.cloudflared_service = true;
+        mark_cloudflared(env, report);
         report
             .actions
             .push("cloudflared installed as a service for the tunnel".into());
@@ -2078,6 +2311,9 @@ fn remove_cloudflared(plan: &Plan, env: &Env<'_>, report: &mut Report) -> Result
             .map_err(|e| format!("The cloudflared service could not be removed: {first}; {e}"))?;
     }
     remove_token_files(env);
+    if let Some(m) = env.machine_dir {
+        let _ = std::fs::remove_file(token_dir(m).join(CLOUDFLARED_MARKER));
+    }
     report.actions.push("cloudflared service removed".into());
     // Revision 16b: its event-log source goes with it.
     if sm.delete_cloudflared_event_log()? {
@@ -2193,7 +2429,7 @@ fn reinstall(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Res
     let from = plan
         .source_data_dir
         .as_deref()
-        .filter(|d| !has_data && *d != env.data_dir && d.join(config).is_file());
+        .filter(|d| !has_data && *d != env.data_dir && d.join(config).is_file() && !was_moved(d));
     if !has_data && from.is_none() {
         return Err(
             "The capture server's data was not found, so it was not installed again. Set up phone capture again."
@@ -2238,7 +2474,11 @@ fn reinstall(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Res
             copied.files.len()
         ));
     }
-    let allow_lan = plan.allow_lan || listens_on_lan(env.data_dir);
+    let allow_lan = plan.allow_lan == Some(true) || listens_on_lan(env.data_dir);
+    // U1.4: reinstall writes the format number.
+    if let Err(e) = crate::upgrade::write_format(env.data_dir) {
+        return restore(format!("{e}."), &copied);
+    }
     let target = match install_copy(exe, env.install_dir) {
         Ok(t) => t,
         Err(e) => return restore(format!("{e}."), &copied),
@@ -2264,15 +2504,11 @@ fn reinstall(plan: &Plan, exe: &Path, env: &Env<'_>, report: &mut Report) -> Res
         );
     }
     if let Some(from) = from {
-        match mark_moved(from, env.data_dir) {
-            Ok(()) => report.actions.push(format!(
-                "the old copy in {} is kept for now",
-                from.display()
-            )),
-            Err(e) => report
-                .actions
-                .push(format!("note: the old folder could not be marked: {e}")),
-        }
+        retire_old(from, env.data_dir, report);
+        report.actions.push(format!(
+            "the old copy in {} is kept for now",
+            from.display()
+        ));
     }
     report.actions.push(format!(
         "capture server installed again as the {SERVER_SERVICE} service and running"
@@ -2579,7 +2815,10 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
         .map(|(_, line)| tunnel_of(&line))
         .unwrap_or_default();
     let server = sm.server_state();
+    let refusal = refusal_now(sm, server);
     Status {
+        refusal: refusal.as_ref().map(|r| r.1.clone()),
+        refusal_kind: refusal.map(|r| r.0),
         cloudflared_tunnel,
         cloudflared_account,
         data_found: server == State::NotInstalled && data_found(&data_dir(), &source_dirs()),
@@ -2598,6 +2837,27 @@ pub fn status(sm: &dyn ServiceManager, old: Option<&dyn ServiceManager>) -> Stat
         lan_addresses: lan_addresses(),
         notes: Vec::new(),
     }
+}
+
+/// upgrade-resilience-1 U1.4: why the server isn't running, when it refused to
+/// start: its exit code (Windows: the service-specific one), else — where this user
+/// can read the data folder — the folder itself.
+fn refusal_now(
+    sm: &dyn ServiceManager,
+    server: State,
+) -> Option<(crate::upgrade::Refusal, String)> {
+    if server == State::Running {
+        return None;
+    }
+    if server == State::Stopped
+        && let Some(r) = sm
+            .server_exit_code()
+            .and_then(crate::upgrade::Refusal::from_code)
+    {
+        return Some((r, r.message().to_owned()));
+    }
+    let dir = service_data_dir(sm).unwrap_or_else(data_dir);
+    crate::upgrade::check_dir(&dir).err()
 }
 
 /// The program of a service command line: the quoted first part, or up to the
@@ -2909,8 +3169,13 @@ pub mod linux {
                 .collect();
             let unit = format!(
                 "[Unit]\nDescription={SERVER_DISPLAY}\nAfter=network-online.target\n\n\
-                 [Service]\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-                cmd.join(" ")
+                 [Service]\nExecStart={}\nRestart=on-failure\nRestartSec=10\n\
+                 RestartPreventExitStatus={}\n\n[Install]\nWantedBy=default.target\n",
+                cmd.join(" "),
+                // upgrade-resilience-1 U1.4: a refusal is not tried again.
+                crate::upgrade::Refusal::ALL
+                    .map(|r| r.code().to_string())
+                    .join(" ")
             );
             std::fs::write(&path, unit).map_err(|e| e.to_string())?;
             systemctl(&["--user", "daemon-reload"])?;
@@ -2951,6 +3216,20 @@ pub mod linux {
                 "cloudflared",
                 &[PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")],
             )
+        }
+        fn server_exit_code(&self) -> Option<u32> {
+            systemctl(&[
+                "--user",
+                "show",
+                self.unit,
+                "-p",
+                "ExecMainStatus",
+                "--value",
+            ])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
         }
         fn server_command(&self) -> Option<Vec<String>> {
             let unit = std::fs::read_to_string(unit_path(self.unit)?).ok()?;
@@ -3167,6 +3446,9 @@ pub mod windows {
         /// The registered command line (program and arguments).
         pub command: String,
         pub pid: Option<u32>,
+        /// upgrade-resilience-1 U1.4: the service-specific exit code it stopped
+        /// with (`ERROR_SERVICE_SPECIFIC_ERROR`), if any.
+        pub exit_code: Option<u32>,
     }
 
     /// The calls into Windows. Every signature is checked on every system through
@@ -3191,6 +3473,9 @@ pub mod windows {
         ) -> Result<std::process::Output, String>;
         /// `service-run`: hand control to the Service Control Manager.
         fn run_service(data: PathBuf, allow_lan: bool) -> Result<(), String>;
+        /// upgrade-resilience-1 U1.6: DPAPI for this computer (`protect`) or opening
+        /// with it, through the Windows API ([`mk_dpapi`]), never a process.
+        fn dpapi(protect: bool, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String>;
     }
 
     #[cfg(windows)]
@@ -3215,6 +3500,14 @@ pub mod windows {
         /// Its service SID type is "unrestricted" (`SERVICE_SID_TYPE_UNRESTRICTED`),
         /// so `NT SERVICE\MoneyKeepCapture` can be given rights on its folder.
         pub sid_unrestricted: bool,
+        /// upgrade-resilience-1 U1.5: restart after these many seconds on the first,
+        /// second and later failures (`SERVICE_CONFIG_FAILURE_ACTIONS`) …
+        pub restart_after_secs: Vec<u64>,
+        /// … counting failures again after this many seconds without one …
+        pub failure_reset_secs: u64,
+        /// … also when it stops with an error (a non-zero exit code;
+        /// `SERVICE_CONFIG_FAILURE_ACTIONS_FLAG`).
+        pub failure_actions_on_exit_code: bool,
     }
 
     /// The server's service configuration for this program and command line.
@@ -3227,6 +3520,9 @@ pub mod windows {
             args: args.to_vec(),
             account: SERVICE_ACCOUNT.to_owned(),
             sid_unrestricted: true,
+            restart_after_secs: vec![10, 30, 60],
+            failure_reset_secs: 86_400,
+            failure_actions_on_exit_code: true,
         }
     }
 
@@ -3299,54 +3595,67 @@ pub mod windows {
         )
     }
 
-    /// L5: the PowerShell script that seals (`protect`) or opens the base64 bytes on
-    /// its standard input with DPAPI for this computer (`LocalMachine` scope) and
-    /// writes the result in base64.
-    pub fn dpapi_script(protect: bool) -> String {
-        format!(
-            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Security; \
-             $d = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); \
-             $e = [Text.Encoding]::UTF8.GetBytes('MoneyKeep capture inbox key'); \
-             [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::{}($d, $e, [Security.Cryptography.DataProtectionScope]::LocalMachine))",
-            if protect { "Protect" } else { "Unprotect" }
-        )
-    }
+    /// The entropy the inbox key is sealed with (the same as the PowerShell sealing
+    /// before upgrade-resilience-1 used, so keys sealed then still open).
+    pub const DPAPI_ENTROPY: &[u8] = b"MoneyKeep capture inbox key";
 
-    /// L5: the inbox key sealed with DPAPI for this computer (through PowerShell;
-    /// the key travels on standard input and output, never a command line). The
-    /// folder's permissions keep everyone but the service and administrators out;
-    /// DPAPI keeps a copy of the file useless on another computer.
+    /// L5: the inbox key sealed with DPAPI for this computer. U1.6: through the
+    /// Windows API (`CryptProtectData` / `CryptUnprotectData`), so a restricted
+    /// PowerShell can't stop the server from opening its key. The folder's
+    /// permissions keep everyone but the service and administrators out; DPAPI keeps
+    /// a copy of the file useless on another computer.
     #[derive(Debug, Clone, Copy)]
     pub struct Dpapi;
 
-    fn dpapi(protect: bool, data: &[u8]) -> Result<Vec<u8>, String> {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let input = Zeroizing::new(b64.encode(data));
-        let out = Os::run_hidden_input(
-            Path::new("powershell"),
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &dpapi_script(protect),
-            ],
-            input.as_bytes(),
-        )?;
-        if !out.status.success() {
-            return Err("Windows could not seal or open the inbox key".into());
-        }
-        let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_owned());
-        b64.decode(text.as_bytes())
-            .map_err(|_| "Windows gave back a damaged inbox key".to_owned())
+    /// Seal (`protect`) or open with `A`'s DPAPI (tests: a fake that records every
+    /// process it would start).
+    pub fn dpapi_with<A: WindowsApi>(protect: bool, data: &[u8]) -> Result<Vec<u8>, String> {
+        A::dpapi(protect, data, DPAPI_ENTROPY)
     }
 
     impl crate::store::KeySealer for Dpapi {
         fn seal(&self, plain: &[u8]) -> crate::store::StoreResult<Vec<u8>> {
-            dpapi(true, plain)
+            dpapi_with::<Os>(true, plain)
         }
         fn unseal(&self, sealed: &[u8]) -> crate::store::StoreResult<Zeroizing<Vec<u8>>> {
-            dpapi(false, sealed).map(Zeroizing::new)
+            dpapi_with::<Os>(false, sealed).map(Zeroizing::new)
+        }
+    }
+
+    /// U1.6: a PowerShell step was blocked (Constrained Language Mode, script
+    /// policy, or PowerShell not allowed to run).
+    pub const POWERSHELL_BLOCKED: &str =
+        "Windows blocked a PowerShell step (it may be restricted by your organisation).";
+
+    /// The error text of a PowerShell step that was blocked rather than failed.
+    pub fn powershell_blocked(error: &str) -> bool {
+        let e = error.to_ascii_lowercase();
+        [
+            "language mode",
+            "constrainedlanguage",
+            "only on core types",
+            "running scripts is disabled",
+            "pssecurityexception",
+            "unauthorizedaccess",
+            "blocked by group policy",
+            "blocked by your system administrator",
+            "applocker",
+            "cannot run powershell",
+        ]
+        .iter()
+        .any(|w| e.contains(w))
+    }
+
+    /// A failed PowerShell step's error, saying so when Windows blocked it.
+    fn ps_error(program: &Path, text: String) -> String {
+        let is_ps = program
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .is_some_and(|n| n.starts_with("powershell"));
+        if is_ps && powershell_blocked(&text) {
+            format!("{POWERSHELL_BLOCKED} ({})", text.trim())
+        } else {
+            text
         }
     }
 
@@ -3402,7 +3711,7 @@ pub mod windows {
     }
 
     fn hidden(program: &Path, args: &[&str]) -> Result<(), String> {
-        let out = Os::run_hidden(program, args)?;
+        let out = Os::run_hidden(program, args).map_err(|e| ps_error(program, e))?;
         if out.status.success() {
             Ok(())
         } else {
@@ -3413,7 +3722,10 @@ pub mod windows {
             } else {
                 err.into_owned()
             };
-            Err(format!("{} failed: {}", program.display(), text.trim()))
+            Err(ps_error(
+                program,
+                format!("{} failed: {}", program.display(), text.trim()),
+            ))
         }
     }
 
@@ -3447,6 +3759,9 @@ pub mod windows {
         }
         fn server_command(&self) -> Option<Vec<String>> {
             Os::query(self.name).map(|q| split_command_line(&q.command))
+        }
+        fn server_exit_code(&self) -> Option<u32> {
+            Os::query(self.name).and_then(|q| q.exit_code)
         }
         fn folder_owner(&self, dir: &Path) -> Result<Option<String>, String> {
             powershell_output(&owner_script(dir)).map(|o| Some(o.trim().to_owned()))
@@ -3588,16 +3903,18 @@ pub mod windows {
 
     /// A PowerShell script's standard output.
     fn powershell_output(script: &str) -> Result<String, String> {
-        let out = Os::run_hidden(
-            Path::new("powershell"),
-            &["-NoProfile", "-NonInteractive", "-Command", script],
-        )?;
+        let ps = Path::new("powershell");
+        let out = Os::run_hidden(ps, &["-NoProfile", "-NonInteractive", "-Command", script])
+            .map_err(|e| ps_error(ps, e))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            Err(format!(
-                "powershell failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+            Err(ps_error(
+                ps,
+                format!(
+                    "powershell failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
             ))
         }
     }
@@ -3706,6 +4023,9 @@ pub mod windows {
             fn run_service(_: PathBuf, _: bool) -> Result<(), String> {
                 Err(WINDOWS_ONLY.into())
             }
+            fn dpapi(_: bool, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+                Err(WINDOWS_ONLY.into())
+            }
         }
     }
 
@@ -3720,9 +4040,10 @@ pub mod windows {
         use std::time::Duration;
 
         use windows_service::service::{
-            ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
-            ServiceExitCode, ServiceInfo, ServiceSidType, ServiceStartType, ServiceState,
-            ServiceStatus, ServiceType,
+            ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
+            ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
+            ServiceInfo, ServiceSidType, ServiceStartType, ServiceState, ServiceStatus,
+            ServiceType,
         };
         use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
         use windows_service::service_manager::{ServiceManager as Scm, ServiceManagerAccess};
@@ -3761,10 +4082,15 @@ pub mod windows {
                     .query_config()
                     .map(|c| c.executable_path.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let exit_code = match status.exit_code {
+                    ServiceExitCode::ServiceSpecific(n) => Some(n),
+                    ServiceExitCode::Win32(_) => None,
+                };
                 Some(Queried {
                     state,
                     command,
                     pid: status.process_id,
+                    exit_code,
                 })
             }
 
@@ -3789,17 +4115,50 @@ pub mod windows {
                     | ServiceAccess::START
                     | ServiceAccess::STOP
                     | ServiceAccess::CHANGE_CONFIG;
-                let svc = match manager.open_service(name, access) {
-                    Ok(svc) => {
-                        svc.change_config(&info).map_err(err)?;
-                        svc
-                    }
+                let svc = match manager.open_service(name, access | ServiceAccess::DELETE) {
+                    Ok(svc) => match svc.change_config(&info) {
+                        Ok(()) => svc,
+                        Err(first) => {
+                            // upgrade-resilience-1 L10: ChangeServiceConfig refused
+                            // (changing a LocalSystem service to the virtual account,
+                            // say): delete it and create it again with the same
+                            // settings.
+                            let first = err(first);
+                            svc.delete()
+                                .map_err(|e| format!("{first}; deleting it failed: {}", err(e)))?;
+                            drop(svc);
+                            create_again(&manager, &info, access)
+                                .map_err(|e| format!("{first}; creating it again failed: {e}"))?
+                        }
+                    },
                     Err(_) => manager.create_service(&info, access).map_err(err)?,
                 };
                 if cfg.sid_unrestricted {
                     svc.set_config_service_sid_info(ServiceSidType::Unrestricted)
                         .map_err(err)?;
                 }
+                // U1.5: the service looks after itself: restarts after 10 s, 30 s,
+                // then 60 s, counted again after a day, also when it stops with an
+                // error.
+                svc.update_failure_actions(ServiceFailureActions {
+                    reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(
+                        cfg.failure_reset_secs,
+                    )),
+                    reboot_msg: None,
+                    command: None,
+                    actions: Some(
+                        cfg.restart_after_secs
+                            .iter()
+                            .map(|s| ServiceAction {
+                                action_type: ServiceActionType::Restart,
+                                delay: Duration::from_secs(*s),
+                            })
+                            .collect(),
+                    ),
+                })
+                .map_err(err)?;
+                svc.set_failure_actions_on_non_crash_failures(cfg.failure_actions_on_exit_code)
+                    .map_err(err)?;
                 let _ = svc.set_description(&cfg.description);
                 let running = svc
                     .query_status()
@@ -3867,6 +4226,32 @@ pub mod windows {
                 let _ = ARGS.set((data, allow_lan));
                 service_dispatcher::start(SERVER_SERVICE, ffi_service_main).map_err(err)
             }
+
+            fn dpapi(protect: bool, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+                if protect {
+                    mk_dpapi::protect(data, entropy)
+                } else {
+                    mk_dpapi::unprotect(data, entropy)
+                }
+            }
+        }
+
+        /// L10: create the service again after deleting it; the Service Control
+        /// Manager finishes a deletion once every handle is closed, so creating is
+        /// tried for up to 10 seconds.
+        fn create_again(
+            manager: &Scm,
+            info: &ServiceInfo,
+            access: ServiceAccess,
+        ) -> Result<windows_service::service::Service, String> {
+            let started = std::time::Instant::now();
+            loop {
+                match manager.create_service(info, access) {
+                    Ok(svc) => return Ok(svc),
+                    Err(e) if started.elapsed() >= Duration::from_secs(10) => return Err(err(e)),
+                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
+                }
+            }
         }
 
         static ARGS: OnceLock<(PathBuf, bool)> = OnceLock::new();
@@ -3916,11 +4301,16 @@ pub mod windows {
                 }
                 Err(e) => {
                     crate::file_log(&data.join("server.log"))(&format!("could not start: {e}"));
-                    let _ = handle.set_service_status(status(
-                        ServiceState::Stopped,
-                        ServiceControlAccept::empty(),
-                        1,
-                    ));
+                    // U1.4: each refusal has its own service-specific exit code,
+                    // which `services status` reads without opening the folder.
+                    let exit_code = match crate::refusal_for(&data, &e) {
+                        Some(r) => ServiceExitCode::ServiceSpecific(u32::from(r.code())),
+                        None => ServiceExitCode::Win32(1),
+                    };
+                    let _ = handle.set_service_status(ServiceStatus {
+                        exit_code,
+                        ..status(ServiceState::Stopped, ServiceControlAccept::empty(), 1)
+                    });
                 }
             }
             Ok(())

@@ -45,6 +45,9 @@ impl LocalServer {
             threads: 2,
             credentials: None,
             pin_cost: crate::pin::Cost { m: 64, t: 1, p: 1 },
+            bind_wait: crate::BIND_WAIT,
+            address_present: None,
+            wifi_recheck: crate::WIFI_RECHECK,
             phone_app: None,
         })?;
         Ok(Self {

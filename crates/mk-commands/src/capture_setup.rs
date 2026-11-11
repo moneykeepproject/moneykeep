@@ -130,6 +130,28 @@ pub mod text {
     pub const UPDATE_ANYWAY: &str =
         "The built server can't be compared with the running one. Update anyway?";
     pub const COLLECT: &str = "Collecting from the server failed";
+    /// upgrade-resilience-1 U1.9: the collection error with when it happened
+    /// ("Collecting from the server failed at 18:12: …").
+    pub fn collect_failed(when: &str, error: &str) -> String {
+        if when.is_empty() {
+            format!("{COLLECT}: {error}")
+        } else {
+            format!("{COLLECT} {when}: {error}")
+        }
+    }
+    /// U1.4: the capture server's API level is lower than this desktop needs.
+    pub const UPDATE_SERVER: &str = "Update the capture server";
+    pub const UPDATE_SERVER_DETAIL: &str = "The capture server on this computer is older than this MoneyKeep needs. Press Update now, or install MoneyKeep again with its installer.";
+    /// U1.2: Wi-Fi capture's certificate files are damaged; the server runs
+    /// without its Wi-Fi listener.
+    pub const WIFI_DAMAGED: &str = "Wi-Fi capture can't start: its certificate files are damaged";
+    pub const NEW_CERTIFICATE: &str = "Make a new certificate";
+    pub const NEW_CERTIFICATE_DETAIL: &str = "MoneyKeep makes a new certificate for Wi-Fi capture. Every phone will then need the certificate installed again (Certificate QR code…); pairings and waiting expenses are kept.";
+    /// U1.4: the server refused to start (its message comes from the server); the
+    /// help says downgrades aren't supported.
+    pub const REFUSED: &str = "Phone capture isn't working: the capture server refused to start";
+    /// U1.7: after Change address, the phones that haven't connected since.
+    pub const STALE_PHONES: &str = "These phones haven't connected since the address changed. Install the new certificate on each (Certificate QR code…), then open the new address:";
     /// Revision 8: the capture server's latest Access refusal, in words.
     pub fn access_problem(reason: &str) -> String {
         format!(
@@ -209,6 +231,14 @@ pub struct HostReport {
     /// (`server.toml`) is still on this computer: "Install the server again".
     #[serde(default)]
     pub data_found: bool,
+    /// upgrade-resilience-1 U1.4: the server refused to start, in words (a newer
+    /// data folder or inbox, settings this version can't read, an inbox key that
+    /// can't be opened).
+    #[serde(default)]
+    pub refusal: Option<String>,
+    /// Which refusal (`newer_format`, `newer_database`, `settings`, `key`).
+    #[serde(default)]
+    pub refusal_kind: Option<String>,
 }
 
 /// security-review-1 A6: Install the server again (one permission prompt on
@@ -1573,7 +1603,8 @@ pub(crate) enum RStep {
 pub(crate) struct StatusPlan {
     public: bool,
     desktop: bool,
-    collect_error: Option<String>,
+    /// The stored collection error and when it happened (U1.9).
+    collect_error: Option<(String, Option<i64>)>,
 }
 
 pub(crate) fn job(
@@ -2887,16 +2918,36 @@ impl Registry {
                         && host.program_capture_version == api::CAPTURE_VERSION;
                     o.insert("update_ready".into(), json!(ready));
                     o.insert("os".into(), json!(host.os));
+                    // upgrade-resilience-1 U1.4: the server refused to start; its
+                    // reason leads, and starting it again would only refuse again.
+                    let refused = host.server != ServiceState::Running
+                        && host.refusal.is_some()
+                        && o.get("state").and_then(Value::as_str) == Some("red");
                     o.insert(
                         "can_start".into(),
-                        json!(host.server == ServiceState::Stopped && !host.old_name),
+                        json!(host.server == ServiceState::Stopped && !host.old_name && !refused),
                     );
+                    if refused && let Some(why) = &host.refusal {
+                        o.insert("text".into(), json!(text::REFUSED));
+                        o.insert(
+                            "accessible_name".into(),
+                            json!(format!("Phone capture status: {}", text::REFUSED)),
+                        );
+                        o.insert("refusal".into(), json!(why));
+                        o.insert("refusal_kind".into(), json!(host.refusal_kind));
+                        if let Some(Value::Array(p)) = o.get_mut("problems") {
+                            p.retain(|x| x.as_str() != Some(text::RED));
+                            p.insert(0, json!(text::REFUSED));
+                            p.insert(1, json!(why));
+                        }
+                    }
                     o.insert("server_service".into(), json!(host.server));
                     o.insert("old_name".into(), json!(host.old_name));
                     // security-review-1 A6: the service is gone but its data is
                     // here: "the capture server isn't installed", with Install the
                     // server again.
-                    let reinstall = host.server == ServiceState::NotInstalled
+                    let reinstall = !refused
+                        && host.server == ServiceState::NotInstalled
                         && host.data_found
                         && !host.old_name
                         && o.get("state").and_then(Value::as_str) == Some("red");
@@ -2912,12 +2963,15 @@ impl Registry {
                             p.insert(0, json!(text::NOT_INSTALLED));
                         }
                     }
-                    // security-review-1 A1: "Remove the old copy" for 30 days.
+                    // security-review-1 A1, upgrade-resilience-1 U1.3: "Remove the
+                    // old copy" while the old folder exists: on the Status card for
+                    // 30 days, then under Clean up (the help menu).
                     if let Some(oc) = &host.old_copy {
                         let until = oc.moved_at.saturating_add(OLD_COPY_DAYS * 86_400);
-                        if c.now() < until {
-                            o.insert("old_copy".into(), json!({"path": oc.path, "until": until}));
-                        }
+                        o.insert(
+                            "old_copy".into(),
+                            json!({"path": oc.path, "until": until, "on_card": c.now() < until}),
+                        );
                     }
                     if host.old_name {
                         // branding.md step 6: first among the problems; the light
@@ -3623,6 +3677,12 @@ impl Registry {
             "utc_offset_secs": c.utc_offset_secs,
             "can_start": false,
         });
+        // U1.9: a collection error from before this passing health check is a note
+        // under the status, not the status; with its time.
+        let collect_line = plan
+            .collect_error
+            .as_ref()
+            .map(|(e, at)| text::collect_failed(&at.map_or_else(String::new, |at| when(at, c)), e));
         let Some(local) = local else {
             let partial = status_json("red", text::RED, vec![text::RED.to_owned()], extra);
             return match c.host {
@@ -3650,16 +3710,22 @@ impl Registry {
         if public_ok == Some(false) {
             problems.push(text::TUNNEL.to_owned());
         }
-        if let Some(e) = &plan.collect_error {
-            problems.push(format!("{}: {e}", text::COLLECT));
+        // U1.2: Wi-Fi capture is set up but couldn't start.
+        let wifi_damaged = local.wifi_error.is_some();
+        if wifi_damaged {
+            problems.push(text::WIFI_DAMAGED.to_owned());
         }
+        // U1.4: a server whose API level is lower than this desktop needs.
+        let level_low = local.api_level < api::DESKTOP_NEEDS_API_LEVEL;
         // release-packaging.md: the capture versions decide; a server without one
         // (built before it) is compared by build version.
         let differs = match &local.capture_version {
             Some(cv) => cv != api::CAPTURE_VERSION,
             None => local.version != api::BUILD_VERSION,
         };
-        if differs {
+        if level_low {
+            problems.push(text::UPDATE_SERVER.to_owned());
+        } else if differs {
             problems.push(
                 match api::compare_versions(&local.version, api::BUILD_VERSION) {
                     Some(std::cmp::Ordering::Less) => text::OLDER,
@@ -3673,9 +3739,16 @@ impl Registry {
         if let Some(o) = extra.as_object_mut() {
             // The update notice (release-packaging.md); whether Update now is
             // offered is decided once this computer's server program is known.
-            o.insert("update_needed".into(), json!(differs));
+            o.insert("update_needed".into(), json!(differs || level_low));
             o.insert("update_ready".into(), json!(false));
             o.insert("can_update".into(), json!(false));
+            o.insert("server_api_level".into(), json!(local.api_level));
+            o.insert("level_low".into(), json!(level_low));
+            o.insert("wifi_damaged".into(), json!(wifi_damaged));
+            o.insert("wifi_listening".into(), json!(local.wifi_listening));
+            if let Some(line) = &collect_line {
+                o.insert("collect_note".into(), json!(line));
+            }
         }
         let v = match problems.first() {
             None => status_json("green", text::GREEN, problems.clone(), extra),
@@ -3695,6 +3768,24 @@ impl Registry {
             ),
             None => Ok(NetStep::Done(v)),
         }
+    }
+}
+
+/// U1.9: when a collection error happened, in this computer's time: "at 18:12"
+/// today, else "on 2026-11-08 at 18:12".
+fn when(at: i64, c: &Connector) -> String {
+    let local = |t: i64| t.saturating_add(i64::from(c.utc_offset_secs));
+    let (day, now_day) = (
+        local(at).div_euclid(86_400),
+        local(c.now()).div_euclid(86_400),
+    );
+    let secs = local(at).rem_euclid(86_400);
+    let hm = format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60);
+    if day == now_day {
+        format!("at {hm}")
+    } else {
+        let (y, m, d) = api::civil_from_days(day);
+        format!("on {y:04}-{m:02}-{d:02} at {hm}")
     }
 }
 
@@ -4290,6 +4381,10 @@ pub mod testing {
         /// server refuses the desktop token (a JSON 401).
         pub loopback_down: bool,
         pub refuse_desktop_token: bool,
+        /// upgrade-resilience-1: health's `api_level` (0: a server from before it)
+        /// and `wifi_error`.
+        pub server_api_level: u32,
+        pub wifi_error: Option<String>,
     }
 
     /// A Cloudflare API and capture server answering through [`Fetcher`].
@@ -4326,6 +4421,8 @@ pub mod testing {
                     public_health: true,
                     server_version: api::BUILD_VERSION.into(),
                     server_capture_version: Some(api::CAPTURE_VERSION.into()),
+                    server_api_level: api::API_LEVEL,
+                    wifi_error: None,
                     waiting: 0,
                     pairing_code: "ABCD2345".into(),
                     hide_accounts: false,
@@ -4677,9 +4774,14 @@ pub mod testing {
                 );
             }
         }
-        let mut health = json!({"ok": true, "version": s.server_version});
+        let mut health = json!({"ok": true, "version": s.server_version,
+                                "api_level": s.server_api_level});
         if let (Some(cv), Some(o)) = (&s.server_capture_version, health.as_object_mut()) {
             o.insert("capture_version".into(), json!(cv));
+        }
+        if let (Some(e), Some(o)) = (&s.wifi_error, health.as_object_mut()) {
+            o.insert("wifi_error".into(), json!(e));
+            o.insert("wifi_listening".into(), json!(false));
         }
         match (method, path) {
             ("GET", api::HEALTH_PATH) if local => {

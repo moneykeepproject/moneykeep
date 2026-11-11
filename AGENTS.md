@@ -71,6 +71,7 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `crates/mk-views` | The views: `.slint` files (Fluent style), MoneyKeep's own SVG icons and the glue that shows `mk-ui`'s view models in Slint windows (desktop and phone); test harness on Slint's testing backend; no business logic |
 | `apps/moneykeep-app` | Desktop app: creates the window from `mk-views`; file dialogs, drag and drop, config, worker thread |
 | `crates/mk-store` | SQLite schema, migrations, audit log |
+| `crates/mk-dpapi` | The capture server's inbox key sealed with Windows DPAPI: the workspace's only `unsafe` code (two calls into `crypt32.dll`), lints `deny` instead of `forbid` for that one module |
 | `crates/mk-commands` | Command registry and built-in commands |
 | `xtask` | CI tasks and the layering check |
 | `docs/clean-room.md` | The protocol, role roster, contamination log |

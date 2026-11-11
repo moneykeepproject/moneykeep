@@ -1,7 +1,8 @@
 //! The About MoneyKeep dialog (ui-slint.md): name, tag line, version and build,
 //! MoneyKeep's licence, the project's page (release-prep.md §5), the third-party
 //! components with a link to `THIRD-PARTY-LICENSES.txt` (security-review-1 B4), and Slint's AboutSlint widget
-//! (Slint Royalty-free License 2.0, section 2(a)). Reachable from the top bar's
+//! (Slint Royalty-free License 2.0, section 2(a)), and Clean up (upgrade-resilience-1
+//! U1.3: an old copy of the capture server's data). Reachable from the top bar's
 //! "i" button and the start screen's "About" link.
 
 use super::ui::Ui;
@@ -19,6 +20,9 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
     let mut close = ui.dialog_closed("about");
     let mut open_page = false;
     let mut open_licences = false;
+    // upgrade-resilience-1 U1.3: the old copy of the capture server's data, once
+    // the Status card's 30 days are over.
+    let clean_up = super::capture::old_copy_to_clean(app);
     ui.dialog("about", "About MoneyKeep", 460, |ui| {
         ui.group(|ui| {
             ui.next().bold();
@@ -41,6 +45,11 @@ pub(crate) fn dialog(app: &mut App, ui: &mut Ui) {
                 open_licences = true;
             }
         });
+        if let Some(path) = &clean_up {
+            ui.card(super::capture::CLEAN_UP, |ui| {
+                super::capture::old_copy_banner(app, ui, path);
+            });
+        }
         ui.group(|ui| ui.about_slint());
         ui.actions(|ui| {
             if ui.primary("Close").clicked() {

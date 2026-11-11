@@ -239,9 +239,9 @@ pub struct TagLists {
 
 /// The lists document the desktop publishes (`PUT /api/v1/desktop/lists`) and the
 /// phone reads (`GET /api/v1/lists`). Names only: never balances, account numbers or
-/// transactions.
+/// transactions. Fields a later version adds are ignored (upgrade-resilience-1 U1.4:
+/// every new field has a default).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Lists {
     /// The book the lists came from (a collect into another book warns).
     #[serde(default)]
@@ -397,6 +397,17 @@ pub struct Health {
     /// before it, which the desktop compares by `version` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_version: Option<String>,
+    /// upgrade-resilience-1 U1.4: the server's API level ([`crate::API_LEVEL`]); 0
+    /// from servers built before it.
+    #[serde(default)]
+    pub api_level: u32,
+    /// U1.2: Wi-Fi capture is set up but could not start (its certificate files
+    /// are damaged); the server runs without it. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_error: Option<String>,
+    /// L8: whether the Wi-Fi listener answers now; absent when Wi-Fi capture is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_listening: Option<bool>,
 }
 
 /// `GET /api/v1/desktop/status` (desktop token): what the status light's tooltip
@@ -456,6 +467,26 @@ impl ApiError {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// upgrade-resilience-1 UR-4: readers tolerate fields a later version adds.
+    #[test]
+    fn ur4_bodies_ignore_new_fields() {
+        let l: Lists = serde_json::from_str(
+            r#"{"book_id": "b", "categories": ["Expenses:Office"], "a_later_field": {"x": 1}}"#,
+        )
+        .unwrap();
+        assert_eq!(l.categories, ["Expenses:Office"]);
+        let p: PairInfo =
+            serde_json::from_str(r#"{"pin_required": true, "way": "wifi", "later": 2}"#).unwrap();
+        assert!(p.pin_required);
+        let h: Health = serde_json::from_str(r#"{"ok": true, "version": "0.1"}"#).unwrap();
+        assert_eq!(h.api_level, 0, "a server from before api_level");
+        assert_eq!(crate::phone_server_notice(&h), None);
+        let h: Health =
+            serde_json::from_str(r#"{"ok": true, "version": "9", "api_level": 7, "new": 1}"#)
+                .unwrap();
+        assert_eq!(h.api_level, 7);
+    }
 
     #[test]
     fn flattened_fields_round_trip() {

@@ -208,6 +208,24 @@ pub const ACK_RETENTION_SECS: i64 = 24 * 3600;
 /// The health route (mobile-capture.md revision 2, section C): `{"ok", "version"}`
 /// only, no names or counts.
 pub const HEALTH_PATH: &str = "/api/v1/health";
+/// upgrade-resilience-1 U1.4: the level of this program's API, reported by
+/// `/api/v1/health` as `api_level` (servers from before report none: level 0). It
+/// goes up when the server adds something the desktop or the phone relies on.
+pub const API_LEVEL: u32 = 1;
+/// The server's API level this desktop needs; a lower one shows "Update the capture
+/// server" (level 1: `wifi_error` and the start-up refusals are reported).
+pub const DESKTOP_NEEDS_API_LEVEL: u32 = 1;
+/// The server's API level this phone app needs; a lower one shows
+/// [`msg::SERVER_NEEDS_UPDATE`].
+pub const PHONE_NEEDS_API_LEVEL: u32 = 0;
+
+/// The phone's notice for `health` (U1.4): `Some` when the computer's server is
+/// older than this phone app needs.
+pub fn phone_server_notice(health: &Health) -> Option<&'static str> {
+    (health.api_level.cmp(&PHONE_NEEDS_API_LEVEL) == core::cmp::Ordering::Less)
+        .then_some(msg::SERVER_NEEDS_UPDATE)
+}
+
 /// The desktop's status route (waiting count and last phone activity).
 pub const DESKTOP_STATUS_PATH: &str = "/api/v1/desktop/status";
 /// The fragment that carries a pairing code in the QR code's address
@@ -289,6 +307,9 @@ pub mod msg {
     pub const NO_MILEAGE: &str = "This server does not accept mileage yet; update the server";
     /// The one-time tip above the tab bar (revision 11).
     pub const MILEAGE_TIP: &str = "Tap Expense again to log mileage";
+    /// upgrade-resilience-1 U1.4: the computer's capture server is older than this
+    /// phone app needs.
+    pub const SERVER_NEEDS_UPDATE: &str = "Your computer's MoneyKeep needs updating";
 }
 
 /// A pairing code from eight random bytes (each byte picks one of 32 characters, so

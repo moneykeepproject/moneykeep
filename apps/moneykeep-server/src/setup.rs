@@ -66,7 +66,8 @@ pub fn ensure_folder(dir: &Path) -> Result<(), String> {
     if !cfg.exists() {
         store::write_private(&cfg, config::template().as_bytes())?;
     }
-    Ok(())
+    // upgrade-resilience-1 U1.4: the data folder's format number.
+    crate::upgrade::write_format(dir)
 }
 
 /// Set the desktop token by its SHA-256 hash (the desktop made the token; only the

@@ -328,10 +328,13 @@ move):
 
 1. **Before you change it, send everything in the phone's Outbox** (each phone, on the
    old address), if you can.
-2. In MoneyKeep: Settings > Phone capture > **Change address…**. Read the warning,
-   choose the new address and press Change address. MoneyKeep makes a new
-   certificate (and a new certificate authority, because it is limited to the
-   address), and lists the phones that have not been in contact for over a day.
+2. In MoneyKeep: Settings > Phone capture > **Change address…**. Read the warning
+   (every phone will need the new certificate installed again), choose the new
+   address and press Change address. MoneyKeep makes a new certificate (and a new
+   certificate authority, because it is limited to the one address it was made
+   for), and lists the phones that have not been in contact for over a day.
+   Afterwards the Status card lists the phones paired over Wi-Fi that haven't
+   connected since the change, with **Certificate QR code…**, until each one has.
 3. **Afterwards install the new certificate, open the new address on the phone,
    install the app again and pair it** (sections 4 and 5). The app at the old address
    is a different app to the phone and shows nothing new; anything still in its
@@ -340,7 +343,8 @@ move):
    App info > Uninstall); iPhone — long-press > Remove App > Delete. Remove the old
    certificate too (section 8).
 
-Then set up a DHCP reservation (section 2) so it does not happen again.
+Then set up a DHCP reservation (section 2) so it does not happen again. Wi-Fi setup
+and Change address remind you whenever you choose an address.
 
 ## 8. Removing
 
@@ -378,7 +382,22 @@ you press Update now.
 
 The server only counts as older when the parts it is built from changed (the server,
 the phone app and the code they share): an update that changes only the desktop
-program asks for nothing.
+program asks for nothing. When the running server is too old for this MoneyKeep
+altogether, the Status card says **Update the capture server**.
+
+Updating keeps the previous server program beside the new one until the new one
+answers its health check, and puts it back if it doesn't. The capture service restarts
+itself after a failure (after 10 seconds, 30 seconds, then a minute).
+
+### Going back to an earlier version
+
+Downgrades aren't supported. The capture server's data folder carries a format
+number, and an older MoneyKeep meeting data made by a newer one refuses to start
+rather than change it: the Status card says **Phone capture isn't working: the
+capture server refused to start** with "This phone capture data was made by a newer
+MoneyKeep. Install that version or a newer one." To go back to an earlier version
+anyway, uninstall MoneyKeep answering **Yes** to removing the capture server's data,
+install the earlier version, set up phone capture again and pair the phones again.
 
 ### Where the capture server keeps its data (Windows)
 
@@ -395,8 +414,20 @@ Earlier versions kept the data in your user folder
 MoneyKeep's service helper runs after an update, it stops the service, copies the
 server's files into the new folder (file contents only; a link there is skipped and
 listed), points the service at the new folder and starts it again. Phones stay paired
-and the Wi-Fi certificate does not change. The old folder is left as it was; for 30
-days Settings > Phone capture > Status offers **Remove the old copy**.
+and the Wi-Fi certificate does not change. Before it copies anything it puts this
+version's server program in the service's folder, so an older program never meets the
+moved data; then it checks that the server answers on the new folder. If anything
+fails, the service goes back to the old folder with its old program and the old
+server is started again; Setup shows what happened ("phone capture needs attention in
+MoneyKeep"). Once it worked, the old folder is left in place, marked as moved (its
+`server.toml` is renamed `server.toml.moved`), and never used again: Settings > Phone
+capture > Status offers **Remove the old copy** for 30 days, and after that the
+**About MoneyKeep** dialog (the **i** button) offers it under **Clean up** while the
+folder is there.
+
+The inbox key in that folder is sealed by Windows for this Windows installation: a
+copy of the data folder taken to another PC (or to this PC after Windows was
+reinstalled) can't open it, so phones must be paired again there.
 
 If the capture service is missing (for example MoneyKeep was uninstalled keeping the
 data, then installed again) but its data is still on the computer, the Status card
@@ -411,8 +442,10 @@ installer itself never installs a service you had removed.
 
 If `C:\ProgramData\MoneyKeep` or the data folder already exists but is a link or
 junction, or is owned by someone other than SYSTEM or Administrators, MoneyKeep
-refuses to use it: "The capture server's folder isn't safe to use: <folder>". Delete
-that folder (as administrator) and run the setup again.
+refuses to use it: "The capture server's folder isn't safe to use: <folder>". For
+`C:\ProgramData\MoneyKeep` itself it adds "Remove the folder
+C:\ProgramData\MoneyKeep (it was not made by MoneyKeep's setup) and try again", and
+Setup shows it. Delete that folder (as administrator) and run the setup again.
 
 ### Uninstalling MoneyKeep
 
@@ -422,9 +455,27 @@ then asks "Also remove the capture server's data (certificates and paired phones
 (No keeps it, for a later reinstall). Yes removes the data folder under
 `C:\ProgramData\MoneyKeep` and the old copy in your user folder, if it is still there —
 each only when it is a real folder (not a link or junction) in its usual place;
-otherwise the details say it was kept. Your books are never touched.
+otherwise the details say it was kept. With Yes it also removes the tunnel token file
+MoneyKeep kept for `cloudflared` and, when MoneyKeep installed `cloudflared`'s
+service, stops and removes that service. The old copy checked is the one of the user
+who started the uninstall, even when an administrator's account gives the
+permission. Your books are never touched.
 
 ## 9. Troubleshooting
+
+**"Wi-Fi capture can't start: its certificate files are damaged"**
+
+The Wi-Fi certificate's files in the capture server's data folder can't be read (a
+full disk or a power cut while they were written by an older version). The server
+keeps working without Wi-Fi and never replaces the certificate by itself. Press
+**Make a new certificate** on the Status card: every phone then needs the certificate
+installed again (section 4); pairings and waiting expenses are kept.
+
+**"Windows blocked a PowerShell step (it may be restricted by your organisation)"**
+
+MoneyKeep's setup uses PowerShell only for the folder permissions and the firewall
+rule. On a computer managed by an organisation, ask its IT team to allow it, or to
+make the firewall rule for you (section 3).
 
 **"This site can't be reached" / "Safari can't connect to the server"**
 

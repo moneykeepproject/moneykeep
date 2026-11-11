@@ -916,7 +916,8 @@ mod tests {
         // old copy in the current user's folder goes with the same answer.
         assert!(nsi.contains(r#"!define CAPTURE_MACHINE_DATA "MoneyKeep\capture-server""#));
         assert!(un.contains(r#"StrCpy $0 "$ProgramDataDir\${CAPTURE_MACHINE_DATA}""#));
-        assert!(un.contains(r#"StrCpy $4 "$LOCALAPPDATA\${CAPTURE_DATA}""#));
+        // upgrade-resilience-1 L5: the original user's folder, from the stub.
+        assert!(un.contains(r#"StrCpy $4 "$UserLocal\${CAPTURE_DATA}""#));
         // Removed only with the server's store file; otherwise said in the details.
         assert!(nsi.contains(r#"!define CAPTURE_MARKER "inbox.sqlite""#));
         assert_eq!(moneykeep_server_store_file(), "inbox.sqlite");
@@ -945,10 +946,7 @@ mod tests {
             f.contains(r#"$0 == "$ProgramDataDir\${CAPTURE_MACHINE_DATA}""#),
             "{f}"
         );
-        assert!(
-            f.contains(r#"$0 == "$LOCALAPPDATA\${CAPTURE_DATA}""#),
-            "{f}"
-        );
+        assert!(f.contains(r#"$0 == "$UserLocal\${CAPTURE_DATA}""#), "{f}");
         // Both folders go through the checks.
         assert_eq!(un.matches("Call un.RemoveCaptureData").count(), 2);
         // The publisher (release-prep.md §6).
@@ -1167,7 +1165,10 @@ mod tests {
             f.contains("\"$INSTDIR\\${SERVER_EXE}\" services repair-firewall --data \"$0\""),
             "{f}"
         );
-        assert!(f.contains("nsExec::ExecToLog"), "silent, logged: {f}");
+        // upgrade-resilience-1 L3: its JSON report is read; a failure is shown
+        // (CheckReport), never a question.
+        assert!(f.contains("nsExec::ExecToStack"), "{f}");
+        assert!(f.contains("Call CheckReport"), "{f}");
         assert!(!f.contains("MessageBox"), "no question: {f}");
         // Called in the main section after the files and the service.
         let main = code
@@ -1192,6 +1193,7 @@ mod tests {
             "{mv}"
         );
         assert!(!mv.contains("MessageBox"), "no question: {mv}");
+        assert!(mv.contains("Call CheckReport"), "{mv}");
         let uninstall = code.split("Section \"Uninstall\"").nth(1).unwrap();
         assert!(!uninstall.contains("RepairWifiFirewall"));
         // The installer's ServiceDataDir exists for Setup, not only the uninstaller.
@@ -1205,6 +1207,88 @@ mod tests {
             server.contains("RepairFirewall {"),
             "services repair-firewall"
         );
+    }
+
+    /// upgrade-resilience-1 UR-9 (static part) and U1.1: the service's own copy is
+    /// stopped and refreshed whatever $INSTDIR is (H1); the helper's reports are
+    /// read and a failure shown with /SD (L3); removing the data removes the tunnel
+    /// token file and the cloudflared service MoneyKeep installed (L4); Installed
+    /// apps runs the uninstaller through the stub that passes the original user's
+    /// %LOCALAPPDATA% (L5); `.prev` copies go too (L2).
+    #[test]
+    fn ur9_installer_upgrade_resilience() {
+        let root = workspace_root().unwrap();
+        let script = std::fs::read_to_string(root.join("installer").join("moneykeep.nsi")).unwrap();
+        let code: String = script
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with(';'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let func = |name: &str| -> String {
+            code.split(&format!("Function {name}\n"))
+                .nth(1)
+                .and_then(|r| r.split("FunctionEnd").next())
+                .unwrap_or_else(|| panic!("no {name}"))
+                .to_owned()
+        };
+        // H1.
+        let stop = func("StopCaptureService");
+        assert!(
+            stop.contains(r#"StrLen $0 "${CAPTURE_COPY_DIR}\""#),
+            "{stop}"
+        );
+        assert!(
+            stop.contains(r#"${If} $1 == "${CAPTURE_COPY_DIR}\""#),
+            "{stop}"
+        );
+        // L3.
+        let check = func("CheckReport");
+        assert!(check.contains(r#"StrCpy $Needle '"ok":true'"#), "{check}");
+        assert!(check.contains(r#"StrCpy $Needle '"error":"'"#), "{check}");
+        assert!(check.contains("Phone capture needs attention in MoneyKeep"));
+        assert!(check.contains("/SD IDOK") && check.contains("DetailPrint"));
+        // L4: only with Yes ($3 = 1), the token folder checked for links first.
+        let un = code.split("Section \"Uninstall\"").nth(1).unwrap();
+        let yes = un.find("${If} $3 == 1").unwrap();
+        let token = un
+            .find(r#"StrCpy $0 "$ProgramDataDir\${TOKEN_DIR}""#)
+            .unwrap();
+        let reparse = un[token..]
+            .find(r#"${GetFileAttributes} "$0" "REPARSE_POINT" $1"#)
+            .unwrap();
+        let delete_svc = un[token..]
+            .find("sc.exe\" delete ${CLOUDFLARED_SERVICE}")
+            .unwrap();
+        assert!(yes < token && reparse < delete_svc);
+        assert!(un.contains(r#"${If} ${FileExists} "$0\${CLOUDFLARED_MARKER}""#));
+        assert!(un.contains(r#"Delete "$0\*.token""#));
+        assert!(code.contains(r#"!define TOKEN_DIR "MoneyKeep\cloudflared""#));
+        assert!(code.contains(r#"!define CLOUDFLARED_MARKER "service-installed-by-moneykeep""#));
+        let server =
+            std::fs::read_to_string(root.join("apps/moneykeep-server/src/services.rs")).unwrap();
+        assert!(
+            server.contains(
+                r#"pub const CLOUDFLARED_MARKER: &str = "service-installed-by-moneykeep";"#
+            )
+        );
+        assert!(server.contains("machine.join(\"cloudflared\")"));
+        // L5: the stub, and the uninstaller reading it.
+        assert!(code.contains(
+            r#""UninstallString" '"$SYSDIR\cmd.exe" /d /c start "" "$INSTDIR\uninstall.exe" /LOCALAPPDATA="%LOCALAPPDATA%"'"#
+        ));
+        assert!(code.contains(r#""QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'"#));
+        let init = func("un.onInit");
+        assert!(
+            init.contains(r#"${GetOptions} $R0 "/LOCALAPPDATA=" $R1"#),
+            "{init}"
+        );
+        assert!(init.contains(r#"${GetFileAttributes} "$R1" "REPARSE_POINT" $R2"#));
+        assert!(init.contains("StrCpy $UserLocal $R1"));
+        // L2.
+        assert!(code.contains(r#"Delete "${dir}\${SERVER_EXE}.prev""#));
+        // L6: the helper's refusal, which Setup shows through CheckReport.
+        assert!(server.contains("(it was not made by MoneyKeep's setup) and try again."));
     }
 
     #[test]

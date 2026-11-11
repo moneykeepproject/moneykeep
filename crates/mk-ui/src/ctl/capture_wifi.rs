@@ -34,6 +34,15 @@ pub(crate) const PUBLIC_WARNING: &str = "Windows treats this network as Public, 
 /// Revision 12: the name field's label and the line under it.
 pub(crate) const NAME_LABEL: &str = "Local name (optional — leave blank)";
 pub(crate) const NAME_LINE: &str = "Blank is best: the IP address is used for the certificate and pairing. Use a name only if your router or DNS server answers for it.";
+/// upgrade-resilience-1 U1.7: whenever an address is chosen.
+pub(crate) fn reserve_tip(address: &str) -> String {
+    format!(
+        "Reserve {address} for this computer in your router (a DHCP reservation), so it never changes: a new address means installing the certificate on every phone again."
+    )
+}
+/// U1.7: Change address, before saving.
+pub(crate) const CERT_AGAIN: &str =
+    "Every phone will need the new certificate installed again (Certificate QR code…).";
 pub(crate) const CHANGE_WARNING: &str = "Before you change it, send everything in the phone's Outbox. Afterwards install the new certificate, open the new address on the phone, install the app again and pair it.";
 
 pub(crate) const ANDROID_STEPS: [&str; 5] = [
@@ -553,7 +562,15 @@ fn address_step(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.secondary("Start checks that the address is on this computer, that the ports are free and that a typed name leads to the address.");
+    let chosen = d.address.trim().to_owned();
     name_warning(ui, &mut d.name_warning, &mut d.name_anyway);
+    if !chosen.is_empty() {
+        ui.label(reserve_tip(&chosen));
+        if ui.link("How to reserve the address").clicked() {
+            app.capture.wifi.help_open = true;
+        }
+    }
+    let d = &mut app.capture.wifi;
     if let Some(l) = &list
         && !d.address.trim().is_empty()
         && !l.iter().any(|a| a.str("address") == d.address.trim())
@@ -982,6 +999,11 @@ fn change_dialog(app: &mut App, ui: &mut Ui) {
                 {
                     let d = &mut app.capture.wifi;
                     name_warning(ui, &mut d.change_warning, &mut d.change_anyway);
+                }
+                // upgrade-resilience-1 U1.7: said before saving.
+                ui.label(CERT_AGAIN);
+                if !address.trim().is_empty() {
+                    ui.secondary(reserve_tip(address.trim()));
                 }
                 if let Some(e) = &app.capture.wifi.error {
                     ui.error_text(e.clone());

@@ -11,6 +11,9 @@ use serde_json::Value;
 /// (crate, workspace crates it may depend on)
 const RULES: &[(&str, &[&str])] = &[
     ("mk-core", &[]),
+    // upgrade-resilience-1 U1.6: the inbox key sealed with Windows DPAPI; the
+    // workspace's only unsafe code (two calls into crypt32.dll), nothing else.
+    ("mk-dpapi", &[]),
     // Phone capture API types, limits and validation: pure, no IO, builds for wasm32.
     ("mk-capture-api", &[]),
     // Pure ledger rules (validation, balance arithmetic): no storage.
@@ -84,7 +87,7 @@ const RULES: &[(&str, &[&str])] = &[
     // mk-core's product names (old and new, for the migration in branding.md step 6).
     (
         "moneykeep-server",
-        &["mk-capture-api", "mk-core", "mk-import"],
+        &["mk-capture-api", "mk-core", "mk-dpapi", "mk-import"],
     ),
     // Phone capture web client (wasm32): the shared API crate, mk-ui's page builder
     // and mk-views' phone window (ui-slint.md revision 2).
@@ -118,6 +121,8 @@ const RESTRICTED_EXTERNAL: &[(&str, &[&str])] = &[
     ("tiny_http", &["moneykeep-server"]),
     // Windows service control (mobile-capture.md revision 2): the capture server only.
     ("windows-service", &["moneykeep-server"]),
+    // The Windows API itself: only the DPAPI crate (upgrade-resilience-1 U1.6).
+    ("windows-sys", &["mk-dpapi"]),
     // Browser bindings: the phone client only.
     ("web-sys", &["moneykeep-capture"]),
     ("wasm-bindgen", &["moneykeep-capture"]),

@@ -52,6 +52,8 @@ pub(crate) enum Kind {
     RemoveOldCopy,
     /// security-review-1 A6: "Install the server again".
     Reinstall,
+    /// upgrade-resilience-1 U1.2: "Make a new certificate" (damaged Wi-Fi files).
+    NewCertificate,
 }
 
 /// Why the last Update now did not update.
@@ -104,6 +106,8 @@ pub(crate) struct CaptureState {
     pub(crate) devices_gen: u64,
     /// When the last automatic collect started.
     last_collect: Option<f64>,
+    /// upgrade-resilience-1 U1.9: Check now's collection runs; the status follows.
+    status_after_collect: bool,
     /// Generation seen for the lists debounce, and when a change was first seen.
     lists_gen: u64,
     lists_dirty_since: Option<f64>,
@@ -230,6 +234,11 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             super::capture_start_over::finished(app, kind, out);
         }
         (Kind::Status { dialog: false }, Ok(v)) => app.capture.light = Some(v),
+        (Kind::NewCertificate, Ok(_)) => {
+            app.notify(NEW_CERTIFICATE_MADE);
+            app.capture.last_status = None;
+            app.generation += 1;
+        }
         (Kind::Status { dialog: false }, Err(_)) => {}
         (Kind::Update, Err(e)) if e.code == "confirm_needed" => {
             app.capture.confirm_update = true;
@@ -243,6 +252,8 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             app.notify(text);
             app.capture.update_outcome = None;
             app.capture.last_status = None;
+            // upgrade-resilience-1 U1.9: collect at once from the server that works.
+            app.capture.last_collect = None;
             app.generation += 1;
         }
         (Kind::Update, Err(e)) if e.code == "permission_declined" => {
@@ -288,6 +299,7 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         (Kind::Start, Ok(_)) => {
             app.notify("The capture server was started.");
             app.capture.last_status = None;
+            app.capture.last_collect = None;
         }
         (Kind::Reinstall, Ok(v)) => {
             app.capture.reinstall_error = None;
@@ -297,6 +309,7 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             };
             app.notify(text);
             app.capture.last_status = None;
+            app.capture.last_collect = None;
             // The firewall rule came back with it: check again.
             super::capture_wifi::check_firewall(app);
             app.generation += 1;
@@ -344,6 +357,7 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
         (Kind::Collect { report }, Ok(v)) => {
             collected(app, report, &v);
             super::capture_start_over::collected(app);
+            status_after_collect(app);
         }
         (Kind::Publish, Ok(v)) => {
             if let Some(h) = v.at("hash").as_str() {
@@ -351,8 +365,50 @@ fn finished(app: &mut App, kind: Kind, out: Result<Value, crate::UiError>) {
             }
         }
         (Kind::Test, Err(e)) => app.capture.status = Some((false, e.display())),
-        (Kind::Collect { report: false } | Kind::Publish, Err(_)) => {}
+        (Kind::Collect { report: false }, Err(_)) => status_after_collect(app),
+        (Kind::Publish, Err(_)) => {}
         (_, Err(e)) => app.notify_error(&e),
+    }
+}
+
+/// U1.9: Check now collected first; now the status.
+fn status_after_collect(app: &mut App) {
+    if std::mem::take(&mut app.capture.status_after_collect) {
+        app.capture.last_status = Some(app.now);
+        start(
+            app,
+            "capture.status",
+            json!({}),
+            Kind::Status { dialog: false },
+        );
+    }
+}
+
+/// upgrade-resilience-1 U1.9: Check now. When collecting is on for this book it
+/// collects first, so a fixed problem clears at once, then checks.
+fn check_now(app: &mut App, s: &Value) {
+    app.capture.last_status = Some(app.now);
+    let collecting = s.at("configured").as_bool() == Some(true)
+        && s.at("auto_collect").as_bool().unwrap_or(true);
+    if collecting
+        && !busy(app, Kind::Collect { report: false })
+        && !busy(app, Kind::Collect { report: true })
+    {
+        app.capture.status_after_collect = true;
+        app.capture.last_collect = Some(app.now);
+        start(
+            app,
+            "capture.collect",
+            json!({"scheduled": true}),
+            Kind::Collect { report: false },
+        );
+    } else {
+        start(
+            app,
+            "capture.status",
+            json!({}),
+            Kind::Status { dialog: false },
+        );
     }
 }
 
@@ -768,14 +824,40 @@ pub(crate) const REINSTALL_TIP: &str =
 pub(crate) const REINSTALL_TEXT: &str = "The capture server's data is still on this computer: paired phones, the Wi-Fi certificate and expenses not yet collected. Installing the server again keeps them and, for Wi-Fi capture, puts the firewall rule back. Windows asks for permission once.";
 /// The stopped service's button (A6: one permission prompt).
 pub(crate) const START_BUTTON: &str = "Start the server";
+/// upgrade-resilience-1 U1.2: after Make a new certificate.
+pub(crate) const NEW_CERTIFICATE_MADE: &str = "A new certificate was made for Wi-Fi capture. Install it on each phone again: Certificate QR code….";
+/// U1.4: going back to an earlier MoneyKeep.
+pub(crate) const NO_DOWNGRADE: &str = "Going back to an earlier version of MoneyKeep isn't supported: install this version or a newer one (see Phone capture help).";
+/// U1.4: the capture server's API level is lower than this desktop needs.
+pub(crate) const UPDATE_SERVER_DETAIL: &str = "The capture server on this computer is older than this MoneyKeep needs. Press Update now, or install MoneyKeep again with its installer.";
+/// U1.2: Make a new certificate, and what it means for the phones.
+pub(crate) const NEW_CERTIFICATE: &str = "Make a new certificate";
+pub(crate) const NEW_CERTIFICATE_DETAIL: &str = "Wi-Fi capture can't start because its certificate files are damaged. Make a new certificate: every phone will then need the certificate installed again (Certificate QR code…); pairings and waiting expenses are kept.";
+/// U1.7: after Change address, the phones that haven't connected since.
+pub(crate) const STALE_PHONES: &str = "These phones haven't connected since the address changed. Install the new certificate on each (Certificate QR code…), then open the new address:";
+/// U1.3: Clean up (the About MoneyKeep dialog) after the Status card's 30 days.
+pub(crate) const CLEAN_UP: &str = "Clean up";
 
-/// "Remove the old copy" (security-review-1 A1), for 30 days after the move.
+/// "Remove the old copy" (security-review-1 A1): on the Status card for 30 days
+/// after the move (upgrade-resilience-1 U1.3: then under Clean up).
 fn old_copy(app: &mut App, ui: &mut Ui, status: &Value) {
     let oc = status.at("old_copy");
     let path = oc.str("path");
-    if path.is_empty() {
+    if path.is_empty() || oc.at("on_card").as_bool() == Some(false) {
         return;
     }
+    old_copy_banner(app, ui, path);
+}
+
+/// U1.3: the old copy still there after the Status card's 30 days (for Clean up).
+pub(crate) fn old_copy_to_clean(app: &App) -> Option<String> {
+    let oc = app.capture.light.as_ref()?.at("old_copy");
+    (oc.at("on_card").as_bool() == Some(false) && !oc.str("path").is_empty())
+        .then(|| oc.str("path").to_owned())
+}
+
+/// The old copy's notice with Remove the old copy (the Status card and Clean up).
+pub(crate) fn old_copy_banner(app: &mut App, ui: &mut Ui, path: &str) {
     let removing = busy(app, Kind::RemoveOldCopy);
     ui.banner(Tone::Accent, |ui| {
         ui.label(OLD_COPY_TEXT);
@@ -813,6 +895,25 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
     for p in status.list("problems").iter().skip(1) {
         ui.label(p.as_str().unwrap_or(""));
     }
+    // upgrade-resilience-1 U1.9: an earlier collection error, as a note.
+    if let Some(note) = status.at("collect_note").as_str() {
+        ui.secondary(note);
+    }
+    if status.at("level_low").as_bool() == Some(true) {
+        ui.secondary(UPDATE_SERVER_DETAIL);
+    }
+    if status
+        .at("refusal_kind")
+        .as_str()
+        .is_some_and(|k| k.starts_with("newer"))
+    {
+        ui.secondary(NO_DOWNGRADE);
+        if ui.link("Phone capture help").clicked() {
+            app.capture.wifi.help_open = true;
+        }
+    }
+    new_certificate(app, ui, &status, s);
+    stale_phones(app, ui, s);
     access_check(
         app,
         ui,
@@ -824,8 +925,7 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
             let checking = busy(app, Kind::Status { dialog: false });
             ui.enabled(!checking);
             if ui.button("Check now").clicked() {
-                app.capture.last_status = Some(app.now);
-                start(app, "capture.status", json!({}), Kind::Status { dialog: false });
+                check_now(app, s);
                 super::capture_wifi::check_firewall(app);
             }
             if checking {
@@ -877,6 +977,87 @@ fn status_light(app: &mut App, ui: &mut Ui, s: &Value) {
         ui.secondary(super::capture_setup::tooltip(&status));
     }
     old_copy(app, ui, &status);
+}
+
+/// upgrade-resilience-1 U1.2: Wi-Fi capture's certificate files are damaged; Make a
+/// new certificate runs Wi-Fi setup's step again for the same address (the only
+/// way, besides Wi-Fi setup, that a new certificate authority is made).
+fn new_certificate(app: &mut App, ui: &mut Ui, status: &Value, s: &Value) {
+    if status.at("wifi_damaged").as_bool() != Some(true) {
+        return;
+    }
+    let w = s.at("wifi");
+    let making = busy(app, Kind::NewCertificate);
+    let mut go = false;
+    ui.banner(Tone::Warning, |ui| {
+        ui.label(NEW_CERTIFICATE_DETAIL);
+        ui.row(|ui| {
+            ui.enabled(!making && !w.str("address").is_empty())
+                .tip("Windows asks for permission once");
+            go = ui.primary(NEW_CERTIFICATE).clicked();
+            if making {
+                ui.progress("Making", -1);
+            }
+        });
+    });
+    if go {
+        let mut args = json!({"address": w.str("address"), "name_anyway": true});
+        if let Some(o) = args.as_object_mut() {
+            if !w.str("name").is_empty() {
+                o.insert("name".into(), json!(w.str("name")));
+            }
+            for k in ["https_port", "http_port"] {
+                if let Some(p) = w.at(k).as_u64().filter(|p| *p > 0) {
+                    o.insert(k.into(), json!(p));
+                }
+            }
+        }
+        start(app, "capture.wifi_apply", args, Kind::NewCertificate);
+    }
+}
+
+/// upgrade-resilience-1 U1.7: after Change address, the phones paired over Wi-Fi
+/// that haven't connected since, with Certificate QR code….
+pub(crate) fn stale_phone_names(app: &App, s: &Value) -> Vec<String> {
+    let Some(since) = s.at("wifi").at("address_changed_at").as_i64() else {
+        return Vec::new();
+    };
+    app.capture
+        .devices
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .filter(|d| d.str("via") == "wifi")
+                .filter(|d| {
+                    d.at("last_seen")
+                        .as_i64()
+                        .or_else(|| d.at("paired_at").as_i64())
+                        .is_none_or(|t| t < since)
+                })
+                .map(|d| d.str("name").to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn stale_phones(app: &mut App, ui: &mut Ui, s: &Value) {
+    let names = stale_phone_names(app, s);
+    if names.is_empty() {
+        return;
+    }
+    let mut open = false;
+    ui.banner(Tone::Accent, |ui| {
+        ui.label(STALE_PHONES);
+        for n in &names {
+            ui.label(format!("• {n}"));
+        }
+        ui.row(|ui| {
+            open = ui.button("Certificate QR code…").clicked();
+        });
+    });
+    if open {
+        super::capture_wifi::open(app, Some(4));
+    }
 }
 
 /// The last status says the running server is not this build's (release-packaging.md).

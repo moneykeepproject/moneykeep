@@ -669,6 +669,13 @@ fn process(state: &State, req: &mut tiny_http::Request, r: &Route, via: Via) -> 
                 ok: true,
                 version: crate::VERSION.to_owned(),
                 capture_version: Some(crate::CAPTURE_VERSION.to_owned()),
+                api_level: api::API_LEVEL,
+                wifi_error: state.wifi_error.clone(),
+                // L8: whether the Wi-Fi listener answers now.
+                wifi_listening: match &state.wifi {
+                    Some(w) => Some(w.listening.load(Ordering::SeqCst)),
+                    None => state.wifi_error.as_ref().map(|_| false),
+                },
             },
         );
     }
@@ -1411,7 +1418,7 @@ fn wifi_state(state: &State) -> api::WifiState {
         cert_not_before: info.cert_not_before,
         cert_not_after: info.cert_not_after,
         pin_set,
-        address_present: crate::wifi::address_present(w.listen.target.ip),
+        address_present: (state.address_present)(w.listen.target.ip),
         listening: w.listening.load(Ordering::SeqCst),
     }
 }

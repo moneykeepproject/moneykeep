@@ -213,6 +213,17 @@ fn start_wifi_with(access: bool, client_url: Option<&str>) -> W {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();
     let creds = MemoryCredentials::new();
+    // Wi-Fi setup makes the certificates (upgrade-resilience-1 U1.2: the server
+    // itself never makes a certificate authority).
+    let secrets = Secrets::open(dir.path(), KeyHome::File, Some(creds.clone())).unwrap();
+    wifi::ensure(
+        dir.path(),
+        &secrets,
+        &target("127.0.0.1", None),
+        "Test PC",
+        clock.now(),
+    )
+    .unwrap();
     let running = moneykeep_server::start(Options {
         data_dir: dir.path().to_path_buf(),
         config,
@@ -225,6 +236,9 @@ fn start_wifi_with(access: bool, client_url: Option<&str>) -> W {
         phone_app: None,
         credentials: Some(creds.clone()),
         pin_cost: moneykeep_server::pin::Cost { m: 64, t: 1, p: 1 },
+        bind_wait: moneykeep_server::BIND_WAIT,
+        address_present: None,
+        wifi_recheck: moneykeep_server::WIFI_RECHECK,
     })
     .unwrap();
     W {

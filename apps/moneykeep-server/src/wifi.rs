@@ -344,6 +344,9 @@ fn read_cert(dir: &Path, file: &str) -> Option<Vec<u8>> {
 /// Make what is missing for `target` and renew what is due: a new CA when there is
 /// none, it ends, or the address (its name constraints) changed; a new server
 /// certificate with a new CA, a changed address, or within 30 days of its end.
+///
+/// Wi-Fi setup only (it may make a new certificate authority, which every phone must
+/// install again); the server itself uses [`ensure_existing`].
 pub fn ensure(
     dir: &Path,
     secrets: &Secrets,
@@ -351,13 +354,58 @@ pub fn ensure(
     computer: &str,
     now: i64,
 ) -> Result<Material, String> {
+    ensure_with(dir, secrets, target, computer, now, true)
+}
+
+/// upgrade-resilience-1 U1.2: Wi-Fi capture's damaged certificate files, as health's
+/// `wifi_error` and the desktop's Status card say it.
+pub const DAMAGED: &str = "Wi-Fi capture can't start: its certificate files are damaged";
+
+/// What the server uses at start and when renewing (U1.2): the certificate
+/// authority is never replaced here. When `wifi.json`, the CA certificate or the CA
+/// key can't be read (or they are for another address, or the CA ended), [`DAMAGED`]
+/// (with why) and nothing is written; the server certificate is renewed when due.
+pub fn ensure_existing(
+    dir: &Path,
+    secrets: &Secrets,
+    target: &Target,
+    now: i64,
+) -> Result<Material, String> {
+    ensure_with(dir, secrets, target, "", now, false)
+}
+
+fn ensure_with(
+    dir: &Path,
+    secrets: &Secrets,
+    target: &Target,
+    computer: &str,
+    now: i64,
+    may_make_ca: bool,
+) -> Result<Material, String> {
     let old = read_info(dir);
-    let ca_key = secrets.get(CA_KEY)?;
+    let ca_key = match secrets.get(CA_KEY) {
+        Ok(k) => k,
+        // Setup replaces a key that can't be opened; the server never does.
+        Err(_) if may_make_ca => None,
+        Err(e) => return Err(format!("{DAMAGED} ({e})")),
+    };
     let ca_der = read_cert(dir, CA_CERT_FILE);
     let same_place = |i: &Info| i.address == target.ip.to_string() && i.name == target.name;
     let (mut info, ca_der, ca_key, ca_created) = match (old, ca_key, ca_der) {
         (Some(i), Some(k), Some(d)) if same_place(&i) && now < i.ca_not_after - DAY => {
             (i, d, k, false)
+        }
+        (old, key, der) if !may_make_ca => {
+            let why = match (old, key, der) {
+                (None, ..) => format!("{INFO_FILE} can't be read"),
+                (_, None, _) => "the certificate authority's key is missing".to_owned(),
+                (_, _, None) => format!("{CA_CERT_FILE} can't be read"),
+                (Some(i), ..) if !same_place(&i) => {
+                    format!("the certificate is for {}, not {}", i.address, target.ip)
+                }
+                _ => "the certificate authority has ended".to_owned(),
+            };
+            return Err(format!("{DAMAGED} ({why})"));
         }
         _ => {
             let ca_name = format!("MoneyKeep Capture CA ({})", clean_computer(computer));
@@ -378,7 +426,8 @@ pub fn ensure(
         }
     };
     let cert = read_cert(dir, SERVER_CERT_FILE);
-    let tls = secrets.get(TLS_KEY)?;
+    // A damaged server key is simply made again (phones trust the CA, not it).
+    let tls = secrets.get(TLS_KEY).ok().flatten();
     let due = now >= info.cert_not_after - RENEW_DAYS * DAY;
     let (cert_der, key, renewed) = match (cert, tls) {
         (Some(c), Some(k)) if !ca_created && !due => (c, k, false),
@@ -793,19 +842,21 @@ impl Drop for Ticket {
     }
 }
 
-/// Accept TLS connections until `stopping`; each is relayed to `backend`.
+/// Accept TLS connections until `stopping` or `gone` (L8: the address went away and
+/// the listener is bound again when it is back); each is relayed to `backend`.
 pub fn accept_loop(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
     backend: SocketAddr,
     peers: Peers,
     stopping: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
     if listener.set_nonblocking(true).is_err() {
         return;
     }
-    while !stopping.load(Ordering::SeqCst) {
+    while !stopping.load(Ordering::SeqCst) && !gone.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((tcp, peer)) => {
                 if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {

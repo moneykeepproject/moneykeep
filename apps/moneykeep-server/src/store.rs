@@ -84,22 +84,78 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-/// Write `bytes` to `path` readable by the owner only (on Unix).
+thread_local! {
+    /// [`cut_writes`]: tests cut this thread's writes of one file short.
+    static CUT: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests (upgrade-resilience-1 UR-2): every write of a file named `name` on this
+/// thread stops after `bytes` bytes with an error, as a full disk or a power cut
+/// would; `None` ends it.
+#[doc(hidden)]
+pub fn cut_writes(name: Option<&str>, bytes: usize) {
+    CUT.with(|c| *c.borrow_mut() = name.map(|n| (n.to_owned(), bytes)));
+}
+
+/// The temporary name a write goes to first: hidden, random, in the same folder.
+fn temp_name(path: &Path) -> StoreResult<PathBuf> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("cannot write {}: no file name", path.display()))?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    Ok(dir.join(format!(".{name}.{}.tmp", hex(&random::<6>()?))))
+}
+
+/// Write `bytes` to `path` readable by the owner only (on Unix), so that a failed or
+/// cut-short write leaves the old file as it was (upgrade-resilience-1 U1.2): the
+/// bytes go to a new temporary file in the same folder, are flushed to the disk
+/// (`FlushFileBuffers` on Windows), and the file is then renamed over `path` (on
+/// Windows `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING`). A link at `path` is
+/// replaced, never written through.
 pub fn write_private(path: &Path, bytes: &[u8]) -> StoreResult<()> {
     use std::io::Write;
+    let err = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let tmp = temp_name(path)?;
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o
-        .open(path)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    f.write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    let mut f = o.open(&tmp).map_err(err)?;
+    let cut = CUT.with(|c| {
+        c.borrow().as_ref().and_then(|(name, n)| {
+            path.file_name()
+                .is_some_and(|f| f.to_string_lossy() == name.as_str())
+                .then_some(*n)
+        })
+    });
+    let written = match cut {
+        Some(n) => f
+            .write_all(bytes.get(..n.min(bytes.len())).unwrap_or(&[]))
+            .and_then(|()| Err(std::io::Error::other("the write was cut short"))),
+        None => f.write_all(bytes),
+    }
+    .and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    // The rename reaches the disk with its folder (Unix).
+    #[cfg(unix)]
+    {
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 fn keyring_id(dir: &Path) -> String {
@@ -153,8 +209,60 @@ fn write_sealed(dir: &Path, sealer: &dyn KeySealer, text: &str) -> StoreResult<(
     write_private(&dir.join(SEALED_KEY_FILE), &sealed)
 }
 
+/// upgrade-resilience-1 U1.2: no key in any of its places opens; the server refuses
+/// to start rather than make a new one.
+pub const KEY_UNOPENABLE: &str = "The inbox key can't be opened.";
+
+/// The tables whose rows make an inbox worth keeping (everything but `meta`).
+const DATA_TABLES: [&str; 6] = ["token", "pairing", "receipt", "submission", "trip", "lists"];
+
+/// U1.2: the inbox database in `dir` holds rows (paired phones, the desktop token,
+/// expenses…), so a new key would lose them. A database that can't be read counts
+/// as holding rows.
+pub fn inbox_has_rows(dir: &Path) -> bool {
+    let path = dir.join(DB_FILE);
+    match std::fs::metadata(&path) {
+        Err(_) => return false,
+        Ok(m) if m.len() == 0 => return false,
+        Ok(_) => {}
+    }
+    let Ok(conn) = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return true;
+    };
+    DATA_TABLES.iter().any(|t| {
+        let exists = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![t],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(1)
+            > 0;
+        exists
+            && conn
+                .query_row(&format!("SELECT EXISTS (SELECT 1 FROM {t})"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(1)
+                != 0
+    })
+}
+
+/// The plain `inbox.key` file's text and key, when it is there and opens.
+fn plain_key(file: &Path) -> Option<(Zeroizing<String>, Zeroizing<[u8; 32]>)> {
+    let text = Zeroizing::new(std::fs::read_to_string(file).ok()?);
+    let key = decode_key(&text).ok()?;
+    Some((Zeroizing::new(text.trim().to_owned()), key))
+}
+
 /// [`load_key`] with a given sealer. With one, the key file is never plain text: a
 /// plain `inbox.key` left from before is sealed and then removed.
+///
+/// upgrade-resilience-1 U1.2: when `inbox.key.sealed` doesn't open (damaged, cut
+/// short) and a plain `inbox.key` that opens is present, the plain one is used and
+/// sealed again; when no key opens, [`KEY_UNOPENABLE`]. A new key is made only for
+/// an inbox without rows.
 pub fn load_key_with(
     dir: &Path,
     home: KeyHome,
@@ -165,20 +273,29 @@ pub fn load_key_with(
     if let Some(sealer) = sealer
         && sealed_file.exists()
     {
-        let blob = std::fs::read(&sealed_file)
-            .map_err(|e| format!("cannot read {}: {e}", sealed_file.display()))?;
-        let plain = sealer.unseal(&blob)?;
-        let text = Zeroizing::new(String::from_utf8_lossy(&plain).into_owned());
-        return decode_key(&text);
+        let opened = std::fs::read(&sealed_file)
+            .map_err(|e| e.to_string())
+            .and_then(|blob| sealer.unseal(&blob))
+            .and_then(|plain| {
+                let text = Zeroizing::new(String::from_utf8_lossy(&plain).into_owned());
+                decode_key(&text)
+            });
+        return match opened {
+            Ok(key) => Ok(key),
+            Err(_) => match plain_key(&file) {
+                Some((text, key)) => {
+                    write_sealed(dir, sealer, &text)?;
+                    let _ = std::fs::remove_file(&file);
+                    Ok(key)
+                }
+                None => Err(KEY_UNOPENABLE.into()),
+            },
+        };
     }
     if file.exists() {
-        let text = Zeroizing::new(
-            std::fs::read_to_string(&file)
-                .map_err(|e| format!("cannot read {}: {e}", file.display()))?,
-        );
-        let key = decode_key(&text)?;
+        let (text, key) = plain_key(&file).ok_or(KEY_UNOPENABLE)?;
         if let Some(sealer) = sealer {
-            write_sealed(dir, sealer, text.trim())?;
+            write_sealed(dir, sealer, &text)?;
             std::fs::remove_file(&file)
                 .map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
         }
@@ -190,10 +307,16 @@ pub fn load_key_with(
     };
     if let Some(e) = &entry {
         match e.get_password() {
-            Ok(text) => return decode_key(&Zeroizing::new(text)),
+            Ok(text) => {
+                return decode_key(&Zeroizing::new(text)).map_err(|_| KEY_UNOPENABLE.into());
+            }
             Err(keyring::Error::NoEntry) => {}
             Err(_) => {}
         }
+    }
+    // Never a new key for an inbox that holds rows: they could not be read again.
+    if inbox_has_rows(dir) {
+        return Err(KEY_UNOPENABLE.into());
     }
     let key = Zeroizing::new(random::<32>()?);
     let text = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*key));
@@ -325,9 +448,85 @@ CREATE TABLE IF NOT EXISTS lists (
 );
 ";
 
+/// upgrade-resilience-1 U1.4: the inbox database's schema number this program knows
+/// (`meta.schema`), the last of [`MIGRATIONS`].
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The numbered migrations: 1 the tables, 2 each phone's way in (revision 10).
+const MIGRATIONS: [i64; 2] = [1, 2];
+
+/// The refusal for an inbox made by a newer MoneyKeep (U1.4).
+pub const NEWER_DATA: &str =
+    "This phone capture data was made by a newer MoneyKeep. Install that version or a newer one.";
+
+/// The schema number of the inbox in `dir`, read without its key (`None`: no inbox
+/// yet). An inbox from before the numbers counts as 1; a number that isn't one, as
+/// newer than any.
+pub fn schema_of(dir: &Path) -> StoreResult<Option<i64>> {
+    let path = dir.join(DB_FILE);
+    if std::fs::metadata(&path).ok().is_none_or(|m| m.len() == 0) {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(db_err)?;
+    let has_meta = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(db_err)?
+        > 0;
+    if !has_meta {
+        return Ok(None);
+    }
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(db_err)?;
+    Ok(v.map(|v| v.trim().parse::<i64>().unwrap_or(i64::MAX)))
+}
+
+/// Migration `n`, then `meta.schema = n`. Each can run again safely (an inbox from
+/// before the numbers already has some of them).
+fn migrate(conn: &Connection, n: i64) -> StoreResult<()> {
+    match n {
+        1 => conn.execute_batch(SCHEMA).map_err(db_err)?,
+        2 => {
+            // Revision 10: each phone's way in. Phones paired before came through
+            // the Cloudflare address (or a manual setup of it).
+            let has_via = conn
+                .prepare("SELECT 1 FROM pragma_table_info('token') WHERE name = 'via'")
+                .and_then(|mut st| st.exists([]))
+                .map_err(db_err)?;
+            if !has_via {
+                conn.execute(
+                    "ALTER TABLE token ADD COLUMN via TEXT NOT NULL DEFAULT 'cloudflare'",
+                    [],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        _ => return Err(format!("unknown inbox migration {n}")),
+    }
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('schema', ?1)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![n.to_string()],
+    )
+    .map(|_| ())
+    .map_err(db_err)
+}
+
 impl Store {
-    /// Open (creating if needed) the inbox in `dir`.
+    /// Open (creating if needed) the inbox in `dir`. An inbox whose schema is newer
+    /// than [`SCHEMA_VERSION`] is refused before its key is touched (U1.4).
     pub fn open(dir: &Path, home: KeyHome) -> StoreResult<Self> {
+        if schema_of(dir)?.is_some_and(|v| v > SCHEMA_VERSION) {
+            return Err(NEWER_DATA.into());
+        }
         let key = load_key(dir, home)?;
         let path = dir.join(DB_FILE);
         let fresh = !path.exists();
@@ -341,24 +540,9 @@ impl Store {
         .map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(db_err)?;
-        conn.execute_batch(SCHEMA).map_err(db_err)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '1')",
-            [],
-        )
-        .map_err(db_err)?;
-        // Revision 10: each phone's way in. Phones paired before came through the
-        // Cloudflare address (or a manual setup of it).
-        let has_via = conn
-            .prepare("SELECT 1 FROM pragma_table_info('token') WHERE name = 'via'")
-            .and_then(|mut st| st.exists([]))
-            .map_err(db_err)?;
-        if !has_via {
-            conn.execute(
-                "ALTER TABLE token ADD COLUMN via TEXT NOT NULL DEFAULT 'cloudflare'",
-                [],
-            )
-            .map_err(db_err)?;
+        let at = schema_of(dir)?.unwrap_or(0);
+        for m in MIGRATIONS.into_iter().filter(|m| *m > at) {
+            migrate(&conn, m)?;
         }
         Ok(Self { conn, key, path })
     }

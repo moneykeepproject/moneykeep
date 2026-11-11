@@ -38,6 +38,15 @@
 ;   (its --data), else the current user's, and only when it holds the server's store
 ;   file (release-prep.md §2). Books are never touched: only the
 ;   files Setup installed are deleted.
+; - upgrade-resilience-1 U1.1 (H1, L3): the capture service's own copy in
+;   CAPTURE_COPY_DIR is stopped and refreshed whatever $INSTDIR is; the helper's JSON
+;   reports from `services move-data` and `services repair-firewall` are read, and an
+;   error is shown in a message box (silent installs: the log) saying phone capture
+;   needs attention in MoneyKeep.
+; - U1.8: removing the data also removes MoneyKeep's tunnel token file and, when
+;   MoneyKeep installed it, cloudflared's service (L4); Installed apps runs the
+;   uninstaller through a small cmd.exe stub that passes the original user's
+;   %LOCALAPPDATA%, captured before the permission prompt (L5).
 ;
 ; Silent mode (/S, as keep-launcher runs it; release-packaging.md revision 2):
 ; - no pages and no questions: the default options (Start menu shortcut on, Desktop
@@ -89,6 +98,12 @@ SetCompressor /SOLID lzma
 ; The folder Update server copies the service's program into
 ; (services.rs install_dir: %ProgramFiles%\MoneyKeep\capture).
 !define CAPTURE_COPY_DIR "$PROGRAMFILES64\MoneyKeep\capture"
+; cloudflared's Windows service, and the folder of MoneyKeep's tunnel token with the
+; marker the helper leaves when it installed that service (services.rs token_dir,
+; CLOUDFLARED_MARKER).
+!define CLOUDFLARED_SERVICE "Cloudflared"
+!define TOKEN_DIR "MoneyKeep\cloudflared"
+!define CLOUDFLARED_MARKER "service-installed-by-moneykeep"
 !define APP_EXE "moneykeep-app.exe"
 !define SERVER_EXE "moneykeep-server.exe"
 !define CLI_EXE "moneykeep.exe"
@@ -134,6 +149,7 @@ Var Safe            ; un.SafeFolder: 1 when $0 may be removed
 Var Haystack        ; Contains: is $Needle in $Haystack? -> $Found (1 or 0)
 Var Needle
 Var Found
+Var UserLocal       ; the uninstall's original user's %LOCALAPPDATA% (L5)
 
 ; The calculator is the setup's and the uninstaller's icon.
 !define MUI_ICON "${SOURCE_DIR}\${ICON_FILE}"
@@ -380,7 +396,8 @@ Function SkipFolderOnUpdate
 FunctionEnd
 
 ; Before files are replaced: stop the capture service when its program is in the
-; install folder (MoneyKeep's Update server puts it in capture\ there).
+; install folder, or (upgrade-resilience-1 H1) in the service's own copy folder
+; CAPTURE_COPY_DIR, whatever $INSTDIR is (Setup's /D=C:\MK).
 Function StopCaptureService
   StrCpy $ServiceHere 0
   StrCpy $ServiceWasRunning 0
@@ -389,6 +406,11 @@ Function StopCaptureService
     StrLen $0 "$INSTDIR\"
     StrCpy $1 $ServiceProgram $0
     ${If} $1 == "$INSTDIR\"
+      StrCpy $ServiceHere 1
+    ${EndIf}
+    StrLen $0 "${CAPTURE_COPY_DIR}\"
+    StrCpy $1 $ServiceProgram $0
+    ${If} $1 == "${CAPTURE_COPY_DIR}\"
       StrCpy $ServiceHere 1
     ${EndIf}
   ${EndIf}
@@ -443,9 +465,53 @@ Function RepairWifiFirewall
   ${EndIf}
   ${If} ${FileExists} "$0\server.toml"
     DetailPrint "Checking Wi-Fi capture's firewall rule ${FIREWALL_RULE}"
-    nsExec::ExecToLog `"$INSTDIR\${SERVER_EXE}" services repair-firewall --data "$0"`
-    Pop $1
+    nsExec::ExecToStack `"$INSTDIR\${SERVER_EXE}" services repair-firewall --data "$0"`
+    Pop $1 ; exit code
+    Pop $Haystack ; {"ok": true, "actions": […]} or {"ok": false, "error": "…"}
+    StrCpy $R6 "Wi-Fi capture's firewall rule could not be put back."
+    Call CheckReport
   ${EndIf}
+FunctionEnd
+
+; upgrade-resilience-1 U1.1 (L3): $1 = the helper's exit code, $Haystack = its JSON
+; report, $R6 = what to say when the report has no "error". When it failed: the error
+; in a message box (silent: the log), saying phone capture needs attention in
+; MoneyKeep.
+Function CheckReport
+  StrCpy $Needle '"ok":true'
+  Call Contains
+  ${If} $1 == 0
+  ${AndIf} $Found == 1
+    Return
+  ${EndIf}
+  ; The "error" text: from after "error":" to the next quote.
+  StrCpy $Needle '"error":"'
+  StrLen $R1 $Needle
+  StrCpy $R2 0
+  ${Do}
+    StrCpy $R3 $Haystack $R1 $R2
+    ${If} $R3 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $R3 == $Needle
+      IntOp $R2 $R2 + $R1
+      StrCpy $R4 $R2
+      ${Do}
+        StrCpy $R3 $Haystack 1 $R4
+        ${If} $R3 == '"'
+        ${OrIf} $R3 == ""
+          ${Break}
+        ${EndIf}
+        IntOp $R4 $R4 + 1
+      ${Loop}
+      IntOp $R4 $R4 - $R2
+      StrCpy $R6 $Haystack $R4 $R2
+      ${Break}
+    ${EndIf}
+    IntOp $R2 $R2 + 1
+  ${Loop}
+  DetailPrint "Phone capture needs attention in MoneyKeep: $R6"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Phone capture needs attention in MoneyKeep:$\r$\n$\r$\n$R6$\r$\n$\r$\nOpen MoneyKeep: Settings > Phone capture." /SD IDOK
 FunctionEnd
 
 ; security-review-1 A1: when the capture service still uses the data folder in a
@@ -456,8 +522,11 @@ Function MoveCaptureData
   Call ServiceProgram
   ${If} $ServiceProgram != ""
     DetailPrint "Moving the capture server's data to its protected folder, if needed"
-    nsExec::ExecToLog `"$INSTDIR\${SERVER_EXE}" services move-data`
-    Pop $0
+    nsExec::ExecToStack `"$INSTDIR\${SERVER_EXE}" services move-data`
+    Pop $1 ; exit code
+    Pop $Haystack ; the helper's report (JSON)
+    StrCpy $R6 "The capture server's data could not be moved to its protected folder."
+    Call CheckReport
   ${EndIf}
 FunctionEnd
 
@@ -493,7 +562,9 @@ Section "MoneyKeep (required)" SecMain
   WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${ICON_FILE}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  ; L5: Installed apps runs this as the user, before the permission prompt, so
+  ; cmd.exe expands that user's %LOCALAPPDATA% and hands it to the uninstaller.
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$SYSDIR\cmd.exe" /d /c start "" "$INSTDIR\uninstall.exe" /LOCALAPPDATA="%LOCALAPPDATA%"'
   WriteRegStr HKLM "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
@@ -542,12 +613,34 @@ Function un.onInit
   ${If} ${Silent}
     Call un.SilentCloseApp
   ${EndIf}
+  ; L5: the original user's %LOCALAPPDATA% (from the stub), when it is a real
+  ; folder; else this account's.
+  SetShellVarContext current
+  StrCpy $UserLocal $LOCALAPPDATA
+  SetShellVarContext all
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/LOCALAPPDATA=" $R1
+  ${IfNot} ${Errors}
+    StrCpy $R2 $R1 1
+    ${If} $R2 == '"'
+      StrCpy $R1 $R1 "" 1
+      StrCpy $R1 $R1 -1
+    ${EndIf}
+    ${GetFileAttributes} "$R1" "REPARSE_POINT" $R2
+    ${If} $R1 != ""
+    ${AndIf} ${FileExists} "$R1\*.*"
+    ${AndIf} $R2 != 1
+      StrCpy $UserLocal $R1
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 ; The capture server's program copy in `dir` (Update server's), and the folder if empty.
 !macro REMOVE_CAPTURE_COPY dir
   Delete "${dir}\${SERVER_EXE}"
   Delete "${dir}\${SERVER_EXE}.old"
+  Delete "${dir}\${SERVER_EXE}.prev"
   RMDir "${dir}"
 !macroend
 
@@ -566,12 +659,10 @@ Function un.SafeFolder
   ${If} $1 == 1
     Return
   ${EndIf}
-  SetShellVarContext current
   ${If} $0 == "$ProgramDataDir\${CAPTURE_MACHINE_DATA}"
-  ${OrIf} $0 == "$LOCALAPPDATA\${CAPTURE_DATA}"
+  ${OrIf} $0 == "$UserLocal\${CAPTURE_DATA}"
     StrCpy $Safe 1
   ${EndIf}
-  SetShellVarContext all
 FunctionEnd
 
 ; Remove the capture server's data folder $0 (asked once, before: $3 = 1 for Yes) when
@@ -645,9 +736,7 @@ Section "Uninstall"
   ${If} $0 == ""
     StrCpy $0 "$ProgramDataDir\${CAPTURE_MACHINE_DATA}"
   ${EndIf}
-  SetShellVarContext current
-  StrCpy $4 "$LOCALAPPDATA\${CAPTURE_DATA}"
-  SetShellVarContext all
+  StrCpy $4 "$UserLocal\${CAPTURE_DATA}"
   ${IfNot} ${FileExists} "$0\${CAPTURE_MARKER}"
     StrCpy $0 $4
   ${EndIf}
@@ -664,8 +753,30 @@ Section "Uninstall"
     Call un.RemoveCaptureData
   ${EndIf}
   ${If} $3 == 1
-    ; MoneyKeep's machine folder: its download folder, then the folder when empty
-    ; (a cloudflared token file stays: the cloudflared service may still use it).
+    ; L4: MoneyKeep's tunnel token file and, when MoneyKeep installed it (its
+    ; marker, or the service runs a token file of MoneyKeep's), cloudflared's
+    ; service.
+    StrCpy $0 "$ProgramDataDir\${TOKEN_DIR}"
+    ${GetFileAttributes} "$0" "REPARSE_POINT" $1
+    ${If} $1 != 1
+    ${AndIf} ${FileExists} "$0\*.*"
+      ReadRegStr $Haystack HKLM "SYSTEM\CurrentControlSet\Services\${CLOUDFLARED_SERVICE}" "ImagePath"
+      StrCpy $Needle "$0\"
+      Call un.Contains
+      ${If} ${FileExists} "$0\${CLOUDFLARED_MARKER}"
+      ${OrIf} $Found == 1
+        DetailPrint "Removing the cloudflared service MoneyKeep installed"
+        nsExec::ExecToLog `"$SYSDIR\sc.exe" stop ${CLOUDFLARED_SERVICE}`
+        Pop $1
+        nsExec::ExecToLog `"$SYSDIR\sc.exe" delete ${CLOUDFLARED_SERVICE}`
+        Pop $1
+      ${EndIf}
+      DetailPrint "Removing MoneyKeep's tunnel token file"
+      Delete "$0\*.token"
+      Delete "$0\${CLOUDFLARED_MARKER}"
+      RMDir "$0"
+    ${EndIf}
+    ; MoneyKeep's machine folder: its download folder, then the folder when empty.
     StrCpy $0 "$ProgramDataDir\${MACHINE_DIR}"
     ${GetFileAttributes} "$0" "REPARSE_POINT" $1
     ${If} $1 != 1

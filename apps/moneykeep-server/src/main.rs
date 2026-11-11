@@ -338,6 +338,21 @@ fn run(
     })
 }
 
+/// upgrade-resilience-1 U1.4: a refused start exits with the refusal's own code
+/// (systemd keeps it as the unit's exit status; `services status` reads it).
+fn run_exit(data: PathBuf, allow_lan: bool, listen: Option<String>, key_file: bool) -> ExitCode {
+    match run(data.clone(), allow_lan, listen, key_file) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("moneykeep-server: {e}");
+            match moneykeep_server::refusal_for(&data, &e) {
+                Some(r) => ExitCode::from(r.code()),
+                None => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let now = Clock::default().now();
@@ -376,18 +391,19 @@ fn main() -> ExitCode {
             allow_lan,
             listen,
             key_file,
-        } => run(data, allow_lan, listen, key_file),
+        } => return run_exit(data, allow_lan, listen, key_file),
         Cmd::ServiceRun {
             data,
             allow_lan,
             key_file,
         } => {
             // Both branches compile on every system; the Windows service always
-            // keeps its inbox key in its data folder.
+            // keeps its inbox key in its data folder (and reports a refusal through
+            // its service-specific exit code).
             if cfg!(windows) {
                 services::windows::run_service(data, allow_lan)
             } else {
-                run(data, allow_lan, None, key_file)
+                return run_exit(data, allow_lan, None, key_file);
             }
         }
         Cmd::RotateDesktopToken {
@@ -424,7 +440,15 @@ fn main() -> ExitCode {
                 let data = services::data_dir();
                 let machine = services::machine_dir();
                 let tmp = std::env::temp_dir();
-                let r = services::move_data_only(&services::Env {
+                let exe = std::env::current_exe().map_err(|e| e.to_string());
+                let exe = match exe {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!("moneykeep-server: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let r = services::move_data_only(&exe, &services::Env {
                     sm: sm.as_ref(),
                     sig: sig.as_ref(),
                     dl: &services::HttpsDownloader,
@@ -439,9 +463,12 @@ fn main() -> ExitCode {
                     source_dirs: &[],
                     sealer: moneykeep_server::store::platform_sealer(),
                 });
+                // U1.1 (L3): Setup reads this report; a failure also exits non-zero.
+                let failed = r.error.clone();
                 serde_json::to_string(&r)
                     .map(|s| println!("{s}"))
                     .map_err(|e| e.to_string())
+                    .and_then(|()| failed.map_or(Ok(()), Err))
             }
             ServicesCmd::FirewallCheck { rule } => {
                 let sm = services::system();
@@ -454,17 +481,26 @@ fn main() -> ExitCode {
                     .or_else(|| services::service_data_dir(services::system().as_ref()))
                     .unwrap_or_else(services::data_dir);
                 let path = data.join(moneykeep_server::config::CONFIG_FILE);
-                match std::fs::read_to_string(&path) {
+                // U1.1 (L3): Setup reads {"ok", "actions"} or {"ok": false, "error"}.
+                let r = match std::fs::read_to_string(&path) {
                     // No server here: nothing to repair.
-                    Err(_) => {
-                        println!("{}", serde_json::json!({"actions": ["no capture server here"]}));
+                    Err(_) => Ok(vec!["no capture server here".to_owned()]),
+                    Ok(text) => moneykeep_server::upgrade::check_format(&data)
+                        .and_then(|()| Config::parse(&text))
+                        .and_then(|c| {
+                            let sm = services::system();
+                            services::repair_firewall(sm.as_ref(), &c)
+                        }),
+                };
+                match r {
+                    Ok(a) => {
+                        println!("{}", serde_json::json!({"ok": true, "actions": a}));
                         Ok(())
                     }
-                    Ok(text) => Config::parse(&text).and_then(|c| {
-                        let sm = services::system();
-                        services::repair_firewall(sm.as_ref(), &c)
-                            .map(|a| println!("{}", serde_json::json!({ "actions": a })))
-                    }),
+                    Err(e) => {
+                        println!("{}", serde_json::json!({"ok": false, "error": e}));
+                        Err(e)
+                    }
                 }
             }
         },

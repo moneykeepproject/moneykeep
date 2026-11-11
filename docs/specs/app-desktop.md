@@ -2493,3 +2493,55 @@ the treatment in the command so every front end gets the same result) and
 - Tests: 230. Reset clears the recent list and display settings, keeps books and backup
   files, and writes the saved copy; the button needs `RESET`. 231. Screenshots light and
   dark: `reset-settings`.
+
+## Revision 42 — status messages in a corner pop-up (2026-11-11, owner request)
+
+Owner report: when a status message appears or closes, the band under the top bar
+pushes the rail, menu and page down and back up. Owner decision: show every status
+message in a pop-up in the bottom-right corner that floats over the page, so nothing
+moves.
+
+- **Where.** The message band under the top bar is removed. The current status message
+  (the same single message as today: text, its tone, and its Show / Review / Undo /
+  Details actions) is drawn in a pop-up anchored to the bottom-right of the window,
+  `Theme.s3` from the right and bottom edges. Width: the text's natural width, at most
+  420 px and never more than the window width less `2 × Theme.s3`; text wraps inside
+  it. It is drawn above the page, docked panes and the Edit pop-up, and below menus,
+  drop-down lists and modal dialogs' scrims (a message raised by a modal dialog shows
+  above that dialog's scrim so it can be read). Laying it out never changes the size or
+  position of anything else on screen.
+- **Look.** A card with the tone's banner background and border (accent for normal
+  messages, warning amber, error red), rounded corners and the theme's popup shadow.
+  An icon at the left shows the tone (✓ / ! / ×). It always has a small **×** button
+  at its right (tooltip and accessible name "Dismiss"). Light and dark themes as other
+  cards.
+- **Details.** Pressing Details opens the details inside the pop-up, which grows
+  upwards (its bottom edge stays put) to at most half the window height, scrolling
+  beyond that.
+- **Closing.** Revision 37 is unchanged in substance: with **Close status messages
+  automatically** on, a non-error message closes after the chosen seconds, held while
+  the pointer is over the pop-up, focus is in it, or its Details are open. Errors stay
+  until × is pressed. Esc while focus is in the pop-up closes it. A new message replaces
+  the current one in place.
+- **Motion.** It fades in over 150 ms and out over 150 ms; with the system's reduce
+  motion setting on, it appears and disappears without fading.
+- **Keyboard and screen readers.** The live-region announcement is unchanged. F6 (which
+  cycles focus between regions) includes the pop-up while one is shown. Opening a
+  pop-up never takes focus from what the user is typing in.
+- **Covering.** While the pointer is not over it, nothing under the pop-up is needed
+  for long: a non-error message closes by itself; the user can close any message with
+  × or Esc.
+
+Tests:
+- 232. Showing and closing an informational message leaves the top-left position and
+  size of the rail, top bar and page unchanged (compare their geometry before, during
+  and after).
+- 233. The pop-up's right and bottom edges are `Theme.s3` from the window's; with a
+  long message its width is 420 px and the text wraps; at the minimum window size it
+  fits inside the window.
+- 234. Revision 37's tests pass with the pop-up: an info message closes after 3 s,
+  hovering holds it, an error stays after 10 s, × and Esc close it.
+- 235. Details grow the pop-up upwards with its bottom edge fixed, capped at half the
+  window height.
+- 236. Screenshots light and dark: `message-info`, `message-error-details`,
+  `message-undo` (a register with the pop-up over its bottom-right corner).

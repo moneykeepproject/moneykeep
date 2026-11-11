@@ -3,7 +3,7 @@
 - **Area / module:** release, packaging, CI (all five repositories)
 - **Spec writer:** Claude session 01M83vYXyuJCXqRVVqa86eVD
 - **Date:** 2026-11-11
-- **Status:** draft (owner asked for a plan, 2026-11-11)
+- **Status:** reviewed, owner decisions O1–O3 recorded 2026-11-11
 
 ## Sources
 
@@ -24,21 +24,17 @@ than on GitHub's Mac machines, signed and notarized so they open without warning
 published with each release automatically. Pull-request testing stays on GitHub's own
 machines so strangers' code never runs on the owner's Mac.
 
-## Owner decisions needed
+## Owner decisions (2026-11-11)
 
-- **O1. Apple Developer ID.** Signing and notarization need an Apple Developer Program
-  membership (paid yearly) in the publisher's name, MoneyKeep Project. Without it the
-  plan still works but builds are signed ad hoc: macOS warns on first open, and the
-  launcher will not install them (keep-launcher AGENTS.md: an app without a Mac team is
-  only opened if present). Default: build ad hoc until the owner enrols, then set
-  `catalog::MONEYKEEP_TEAM_ID` in the launcher.
-- **O2. Phone capture on the Mac.** Default (recommended): the first Mac release has no
-  capture server. Settings → Phone capture on macOS shows only "Phone capture from a
-  Mac is coming in a later version. Your phone can keep sending to MoneyKeep on
-  Windows." A later batch (M4) adds it.
-- **O3. Approval before a release uses the Mac.** Default: no extra approval (the
-  runner group already limits it to tagged releases). Optional: a required reviewer on
-  the `release` environment, so each Mac job waits for the owner's click.
+- **O1. Apple Developer ID: ad hoc until the owner enrols.** Builds are signed ad hoc
+  now; macOS warns on first open (right-click → Open), and the launcher does not
+  install them (keep-launcher AGENTS.md: an app without a Mac team is only opened if
+  present). When the owner enrols (in MoneyKeep Project's name), Part R step 8 is done
+  and `catalog::MONEYKEEP_TEAM_ID` is set in the launcher; no other change is needed.
+- **O2. Phone capture is in the first Mac release** (Part C).
+- **O3. Each release's Mac job waits for the owner's approval.** The `macos` job uses a
+  GitHub environment `mac-release` with the owner as required reviewer, in every
+  repository. The other release jobs do not wait.
 
 ## Part R — the runner (owner setup, done once; not code)
 
@@ -147,21 +143,68 @@ Each app gets `packaging/macos/` modelled on the launcher's (Source 5): `Info.pl
 - **P4. Data locations** follow each app's existing macOS paths (for MoneyKeep the
   `dirs` locations already used: `~/Library/Application Support/MoneyKeep`, backups in
   `~/MoneyKeep Backups`). No change.
-- **P5. MoneyKeep extras.** The bundle contains only the desktop app for the first
-  release (O2). `moneykeep-server` and the helper are not included; Settings → Phone
-  capture shows the O2 sentence on macOS, and nothing else in that section. The MCP
-  server binary is included in `Contents/MacOS` if the Windows installer ships it.
+- **P5. MoneyKeep extras.** `Contents/MacOS` also holds `moneykeep-server` (the
+  capture server and its setup commands, Part C) and the MCP server binary if the
+  Windows installer ships it. Each is signed with the same identity, inside-out
+  before the bundle.
 - **P6. Launcher catalog.** Each app's macOS asset name is added to the launcher's
   catalog, with `mac_team = catalog::MONEYKEEP_TEAM_ID` (None until O1).
 - **P7. `cargo xtask` entry.** `cargo xtask installer` on macOS runs
   `packaging/macos/package.sh`; on other systems it is unchanged.
 
-## Later — M4, phone capture on the Mac (not in this plan's batches)
+## Part C — phone capture on the Mac (O2)
 
-Capture server as the existing launchd agent path in `services.rs`, its data under
-`~/Library/Application Support/MoneyKeep/capture-server`, the macOS application
-firewall prompt explained in help, Wi-Fi certificate install on the phone unchanged. A
-separate spec when the owner asks.
+The Windows design (a machine service with low rights, an administrator helper) is
+replaced on macOS by a per-user launchd agent, which needs no administrator rights.
+`services.rs` already has a `macos::Launchd` agent; this part makes it complete and
+tested.
+
+- **C1. Where things live.** Server program: the copy inside the app bundle,
+  `/Applications/MoneyKeep.app/Contents/MacOS/moneykeep-server` (the agent's plist
+  points at the bundle's path as installed; if the app is moved, Status shows "Install
+  the server again"). Data: `~/Library/Application Support/MoneyKeep/capture-server`
+  (permissions 0700). Agent: `~/Library/LaunchAgents/<existing label>.plist`,
+  `RunAtLoad` and `KeepAlive` on (restart after a crash, after 10 s:
+  `ThrottleInterval` 10). Logs: `server.log` in the data folder as on Windows.
+- **C2. When it runs.** A user agent runs while that user is logged in. Help and the
+  Status card say: "On a Mac, phone capture works while you're logged in. Expenses
+  sent while you're logged out wait on your phone." Fast user switching keeps it
+  running.
+- **C3. Setup and status** use the same Settings → Phone capture screens and wording as
+  Windows wherever they apply. Install, Start, Stop, Update and Remove use
+  `launchctl bootstrap gui/<uid>`, `kickstart -k`, `bootout`; no password prompt.
+  `services status` reports the same states as on Windows, including the U1.4 refusal
+  exit codes (read from `launchctl print`'s last exit status).
+- **C4. The inbox key** is sealed with the macOS login keychain through the existing
+  `keyring` dependency (service "MoneyKeep capture server", account the data folder's
+  path) instead of DPAPI. The U1.2 rules apply: a key that can't be opened falls back
+  to the plain key and is sealed again; with no key the server refuses and never makes
+  a new one while the inbox has rows.
+- **C5. Wi-Fi capture.** The listener and certificate are unchanged. macOS's
+  application firewall (when on) asks once whether `moneykeep-server` may accept
+  incoming connections. Help explains choosing Allow. Because ad hoc builds (O1) change
+  signature with every version, macOS may ask again after each update; with a
+  Developer ID it asks once. The firewall card on Windows (rules and Fix) is not shown
+  on macOS; instead, if the phone can't reach the server and the firewall is on
+  (`/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate`), the Status card
+  says "macOS's firewall may be blocking phone capture" with **Open Firewall settings**
+  (opens System Settings → Network → Firewall).
+- **C6. Cloudflare capture.** The existing rule stays: MoneyKeep does not download
+  cloudflared on macOS. The dialog says to install Cloudflare's own cloudflared
+  package, then press **Check again**. MoneyKeep runs cloudflared only from
+  `/usr/local/bin/cloudflared` or `/opt/homebrew/bin/cloudflared` (never PATH), and
+  only if `codesign --verify` passes and its Team ID is Cloudflare's published one
+  (the same exact-signer idea as A2). The tunnel is installed as a per-user agent with
+  the token file in the data folder (0600), not with `cloudflared service install` as
+  root; the existing `osascript` administrator path is removed.
+- **C7. Moving data, U1 safety.** The U1.1 move, U1.2 atomic writes, U1.3 old-copy and
+  U1.4 format-number rules apply unchanged; there is no machine-data folder on macOS,
+  so no move happens there.
+- **C8. Uninstall.** Dragging the app to the Trash leaves the agent pointing at a
+  missing program; launchd stops retrying it. MoneyKeep's Settings → Phone capture →
+  **Remove phone capture from this Mac…** boots the agents out, deletes their plists
+  and offers to delete the data folder (default: keep). Help says to do this before
+  deleting the app.
 
 ## Batches
 
@@ -169,6 +212,7 @@ separate spec when the owner asks.
 - **MR1:** keep-launcher — W1–W9 for its existing `macos` job; runbook
   `docs/deploy/mac-runner.md` lives in MoneyKeep and the launcher links to it.
 - **MR2:** MoneyKeep — Part P (P1–P7), W1–W9, `mac-runner-check.yml`, the runbook.
+- **MR2c:** MoneyKeep — Part C (phone capture on the Mac).
 - **MR3:** CalcKeep, GroupKeep, Form1099Keep — Part P and W1–W9 each.
 
 ## Tests
@@ -183,9 +227,21 @@ separate spec when the owner asks.
 - **MAC-4.** On the runner (manual, recorded in the release checklist): `codesign
   --verify --deep --strict`, `spctl --assess --type execute` (with O1), `xcrun stapler
   validate`, and the app opens on a second Mac with no warning.
-- **MAC-5.** MoneyKeep on macOS: Settings → Phone capture shows only the O2 sentence
-  (screenshot test with the platform forced to macOS, light and dark:
-  `phone-capture-macos`).
+- **MAC-5.** `release.yml`'s `macos` job names environment `mac-release` (O3); W9
+  fails if it doesn't.
+- **MAC-6.** The launchd plist written by C1 (golden test): label, program path inside
+  the bundle, data folder argument, `RunAtLoad`, `KeepAlive`, `ThrottleInterval` 10,
+  log paths; XML-escaped paths with spaces and `&`.
+- **MAC-7.** C4 with a mock key store: seal, open, damaged-seal fallback, refusal with
+  rows and no key.
+- **MAC-8.** C6: cloudflared outside the two paths, or with the wrong Team ID, is
+  refused with the A2-style message; no `osascript` call remains in `services.rs`.
+- **MAC-9.** Screenshots with the platform forced to macOS, light and dark:
+  `phone-capture-macos` (Status working, the logged-in note) and
+  `phone-capture-macos-firewall` (the C5 card).
+- **MAC-10.** On the runner (manual, release checklist): install from the .dmg, set up
+  Wi-Fi capture, pair a phone, send an expense, log out and back in, update to the
+  next build, and confirm the expense, pairing and certificate survive.
 
 ## Ledger effect
 

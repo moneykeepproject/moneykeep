@@ -235,11 +235,11 @@ fn backups_bk8_restore_opens_a_copy_with_the_note() {
         "the original is unchanged"
     );
     // Dismissible.
-    // The note's × is below the status message's Dismiss.
+    // The note's ×, not the status message pop-up's (app-desktop.md revision 42).
     let r = h
         .get_all_by_label("Dismiss")
+        .find(|n| !n.item_id().starts_with("msg/"))
         .map(|n| n.rect())
-        .max_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap();
     h.click_at(r.center());
     h.run();

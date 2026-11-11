@@ -17,6 +17,11 @@ struct Caches {
     dialogs: Dialogs,
     top: Items,
     banner: Sections,
+    /// The message pop-up fades out (revision 42): when it started (the
+    /// controller's clock). The last message stays in the window until then.
+    message_closing: Option<f64>,
+    /// Whether the window shows a message (or one fading out).
+    message_shown: bool,
     rail: Items,
     pane_tools: Items,
     pane: Sections,
@@ -38,6 +43,8 @@ struct Shared {
     built_size: Cell<(u32, u32)>,
     /// Called after every user action (the app shell handles events then).
     after_action: RefCell<Option<Box<dyn Fn()>>>,
+    /// The controller's clock at the last tick.
+    now: Cell<f64>,
 }
 
 /// The main window with its controller.
@@ -51,6 +58,9 @@ impl std::fmt::Debug for Views {
         f.write_str("Views")
     }
 }
+
+/// How long the message pop-up fades out, in seconds (revision 42).
+const MESSAGE_FADE: f64 = 0.15;
 
 /// A key for "which screen is this" (fresh models when it changes).
 fn page_key(app: &App) -> String {
@@ -73,6 +83,7 @@ impl Views {
             dirty: Cell::new(false),
             built_size: Cell::new((0, 0)),
             after_action: RefCell::new(None),
+            now: Cell::new(0.0),
         });
         let weak: Weak<Shared> = Rc::downgrade(&shared);
         let act = shared.window.global::<sl::Act>();
@@ -163,8 +174,26 @@ impl Views {
         };
         // A resized window: layouts that depend on its size (the dashboard grid,
         // the calculator's place) are rebuilt.
+        self.shared.now.set(now);
         let size = self.shared.window.window().size();
         let resized = self.shared.built_size.get() != (size.width, size.height);
+        // A message pop-up that finished fading out leaves the window.
+        #[allow(clippy::float_arithmetic)]
+        let faded = self
+            .shared
+            .caches
+            .try_borrow()
+            .ok()
+            .and_then(|c| c.message_closing)
+            .is_some_and(|t| now - t >= MESSAGE_FADE);
+        if faded && let Ok(mut c) = self.shared.caches.try_borrow_mut() {
+            let c = &mut *c;
+            c.message_closing = None;
+            c.message_shown = false;
+            self.shared
+                .window
+                .set_banner(c.banner.sync(&[], &mut c.images));
+        }
         if changed || resized {
             self.refresh();
             self.after();
@@ -233,7 +262,7 @@ impl Views {
         w.set_screen(i32::from(vm.main));
         if vm.main {
             w.set_top_items(c.top.sync(&vm.top, &mut c.images));
-            w.set_banner(c.banner.sync(&vm.banner, &mut c.images));
+            Self::apply_message(w, c, vm, self.shared.now.get());
             w.set_rail_items(c.rail.sync(&vm.rail, &mut c.images));
             w.set_pane_open(vm.pane.open);
             w.set_pane_pinned(vm.pane.pinned);
@@ -269,6 +298,25 @@ impl Views {
         w.set_focus_root(vm.focus_root);
         c.images.sweep();
         c.last = Some(vm.clone());
+    }
+
+    /// The message pop-up (revision 42): a new message shows at once (fading
+    /// in); a closed one stays while it fades out, then [`Views::tick`] removes
+    /// it. With reduced motion it goes at once.
+    fn apply_message(w: &sl::AppWindow, c: &mut Caches, vm: &Vm, now: f64) {
+        w.set_message_over_dialog(vm.message_over_dialog);
+        let reduce = w.global::<sl::Theme>().get_reduce_motion();
+        if vm.banner.is_empty() && c.message_shown && !reduce {
+            if c.message_closing.is_none() {
+                c.message_closing = Some(now);
+            }
+            w.set_message_open(false);
+            return;
+        }
+        c.message_closing = None;
+        c.message_shown = !vm.banner.is_empty();
+        w.set_banner(c.banner.sync(&vm.banner, &mut c.images));
+        w.set_message_open(c.message_shown);
     }
 
     /// Text size maps to the window scale factor (ui-slint.md, revision 7).

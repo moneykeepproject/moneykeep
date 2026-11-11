@@ -92,7 +92,12 @@ export component IconButton inherits Rectangle {
     in property <bool> checkable: false;
     in property <string> aid;
     in property <length> size: Theme.touch ? 48px : 32px;
+    // Focus asked for by the controller (a serial; app-desktop.md revision 42:
+    // F6 into the message pop-up), and keyboard focus coming and going.
+    in property <int> focus-request;
     callback clicked();
+    callback focus-changed(bool);
+    changed focus-request => { if focus-request > 0 { fs.focus(); } }
     width: size;
     height: size;
     border-radius: Theme.radius-small;
@@ -139,6 +144,7 @@ export component IconButton inherits Rectangle {
             if e.text == " " || e.text == Key.Return { clicked(); return accept; }
             reject
         }
+        changed has-focus => { root.focus-changed(self.has-focus); }
     }
     Rectangle {
         border-radius: parent.border-radius;

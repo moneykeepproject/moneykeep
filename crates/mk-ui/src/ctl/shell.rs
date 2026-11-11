@@ -1,4 +1,4 @@
-//! The main window's frame: top bar, message band, the main area's view switch
+//! The main window's frame: top bar, message pop-up, the main area's view switch
 //! and the Features menu (app-desktop.md revisions 5, 25, 26, 29).
 
 use super::ui::{Tone, Ui};
@@ -190,12 +190,12 @@ fn features_menu(app: &mut App, ui: &mut Ui, current: &View) {
     }
 }
 
-/// The id the views report the pointer over the message band with (`enter`,
+/// The id the views report the pointer over the message pop-up with (`enter`,
 /// `leave`).
 pub const MESSAGE_BAND: &str = "message-band";
 
-/// Whether keyboard focus is on an item of the message band (its ids are in the
-/// `msg` scope).
+/// Whether keyboard focus is on an item of the message pop-up (its ids are in
+/// the `msg` scope).
 fn band_focused(app: &App) -> bool {
     app.focused
         .as_deref()
@@ -228,9 +228,36 @@ pub(crate) fn autoclose(app: &mut App) -> bool {
     false
 }
 
-/// The message band under the top bar.
+/// Close the message from inside the pop-up (× or Esc): keyboard focus, if it
+/// was in the pop-up, goes back to where it was before F6 brought it there, else
+/// to the window.
+fn close_from_popup(app: &mut App) {
+    let had_focus = band_focused(app);
+    app.clear_message();
+    app.message_hover = false;
+    if had_focus {
+        app.focused = None;
+        match app.message_return_focus.take() {
+            Some(id) => app.request_focus(&id),
+            None => app.focus_root += 1,
+        }
+    }
+}
+
+/// The last text may be narrower than its longest word (a file path): it then
+/// wraps inside the pop-up's width instead of pushing × out of the card.
+fn shrinkable(ui: &mut Ui) {
+    if let Some(it) = ui.last() {
+        it.width = 1;
+    }
+}
+
+/// The status message (revision 42): a pop-up at the window's bottom-right
+/// corner that floats over the page (the views place it). The message, its tone
+/// (the views draw the tone's icon), its Show / Review / Undo / Details actions
+/// and a × button named "Dismiss"; open Details show under it.
 pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
-    // The pointer over the band, or leaving it (revision 37).
+    // The pointer over the pop-up, or leaving it (revision 37).
     match ui
         .action()
         .filter(|a| a.id == MESSAGE_BAND && a.ev == super::ui::Ev::Key)
@@ -250,12 +277,40 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
         }
         _ => {}
     }
+    if app.message.is_none() {
+        // Focus cannot stay on a pop-up that is gone (it would hold the next one).
+        if band_focused(app) {
+            app.focused = None;
+        }
+        app.message_return_focus = None;
+        return;
+    }
+    // Esc while focus is in the pop-up closes it.
+    if band_focused(app) && ui.key("escape") {
+        close_from_popup(app);
+        return;
+    }
+    // F6 (revision 42): into the pop-up, and from it back to where focus was.
+    let mut focus_first = false;
+    if ui.key("f6") {
+        if band_focused(app) {
+            app.focused = None;
+            match app.message_return_focus.take() {
+                Some(id) => app.request_focus(&id),
+                None => app.focus_root += 1,
+            }
+        } else {
+            app.message_return_focus = app.focused.clone();
+            focus_first = true;
+        }
+    }
     let Some((text, is_error)) = app.message.clone() else {
         return;
     };
     let tone = if is_error { Tone::Error } else { Tone::Accent };
     // Its items report keyboard focus, which holds the message.
     ui.report_focus(true);
+    let mut close = false;
     ui.banner(tone, |ui| {
         ui.row(|ui| {
             ui.next().grow();
@@ -264,6 +319,7 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
             } else {
                 ui.label(&text);
             }
+            shrinkable(ui);
             match app.message_action.clone() {
                 Some(MessageAction::Show(view)) => {
                     if ui.link("Show").clicked() {
@@ -280,25 +336,35 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
                 Some(MessageAction::Undo) => {}
                 None => {}
             }
-            if ui.button("Dismiss").clicked() {
-                app.clear_message();
+            if app.message_details.is_some() {
+                let open = app.message_details_open;
+                if ui
+                    .link(if open { "Hide details" } else { "Details" })
+                    .clicked()
+                {
+                    app.message_details_open = !open;
+                }
+            }
+            // F6 lands on × (the links take the pointer only, as elsewhere).
+            if focus_first {
+                ui.focus();
+            }
+            ui.tip("Dismiss");
+            if ui.icon_button("close", "Dismiss", false).clicked() {
+                close = true;
             }
         });
-        if let Some(d) = app.message_details.clone() {
-            let mut open = app.message_details_open;
-            if ui
-                .link(if open { "Hide details" } else { "Details" })
-                .clicked()
-            {
-                open = !open;
-            }
-            app.message_details_open = open;
-            if open {
-                ui.secondary(d);
-            }
+        if app.message_details_open
+            && let Some(d) = app.message_details.clone()
+        {
+            ui.secondary(d);
+            shrinkable(ui);
         }
     });
     ui.report_focus(false);
+    if close {
+        close_from_popup(app);
+    }
 }
 
 /// The main area: the current view.

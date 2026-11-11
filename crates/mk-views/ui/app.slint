@@ -1,13 +1,14 @@
 // The desktop window (ui-slint.md revision 2): the start screen, or the main
-// window with its top bar, message band, accounts rail with the slide-out pane,
-// the current page and its dialogs; the menu overlay and tooltips on top.
+// window with its top bar, accounts rail with the slide-out pane, the current
+// page and its dialogs, the status message pop-up at the bottom-right corner
+// (app-desktop.md revision 42); the menu overlay and tooltips on top.
 
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ItemVm, RowVm, SectionVm, PageVm, DialogVm, ColumnVm, ChartVm, LegendVm, LegendRowVm, ChartPieceVm, ChartPathVm, ChartLabelVm, K, E, Act, Keys } from "vm.slint";
 import { Card, Icon, IconButton, Chip, Overlay, MenuOverlay, TipBubble, VBar } from "widgets.slint";
-import { RowView, SectionView, Sections, PageView, DialogView } from "blocks.slint";
+import { RowView, SectionView, Sections, PageView, DialogView, AnyRow } from "blocks.slint";
 import { ItemView, Tile } from "item.slint";
 import { StartTopBar, Launcher } from "cards.slint";
 import { CalculatorView, CalcVm } from "calculator.slint";
@@ -143,6 +144,117 @@ component RailTab inherits Rectangle {
     }
 }
 
+// The status message (app-desktop.md revision 42): a card floating at the
+// window's bottom-right corner, `Theme.s3` from its edges. As wide as its text
+// (at most 420 px and the window less the margins; the text wraps), growing
+// upwards when Details open (at most half the window tall, scrolling beyond).
+// It is placed by hand, so it changes the size or place of nothing else.
+component MessagePopup inherits Rectangle {
+    in property <[SectionVm]> sections;
+    // False while it fades out (the views keep the last message for that).
+    in property <bool> open;
+    in property <length> area-width;
+    in property <length> area-height;
+    property <bool> has: sections.length > 0;
+    property <int> tone: has ? sections[0].tone : 0;
+    property <color> tone-color: tone == 2 ? Theme.error : tone == 4 ? Theme.warning : Theme.accent;
+    property <length> max-w: max(0px, min(420px, area-width - 2 * Theme.s3));
+    property <length> max-h: max(0px, area-height / 2);
+    property <length> want-h: lay.preferred-height;
+    // Open Details (a second row) keep a gutter for the scroll bar, which shows
+    // when they are taller than the room (the gutter does not depend on that,
+    // so the text does not reflow when the bar appears).
+    property <bool> gutter: has && sections[0].rows.length > 1;
+    width: min(max-w, lay.preferred-width + 2px);
+    height: min(max-h, want-h + 2px);
+    x: area-width - Theme.s3 - self.width;
+    y: area-height - Theme.s3 - self.height;
+    visible: has && self.opacity > 0.01;
+    // Fades in and out over 150 ms; at once when the system asks for reduced
+    // motion.
+    property <bool> shown: has && open;
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Theme.reduce-motion ? 0ms : 150ms; }
+    // A group (unnamed: its text is the message) with an id for tests.
+    accessible-role: groupbox;
+    accessible-id: "message|";
+    card := Rectangle {
+        border-radius: Theme.radius;
+        background: Theme.tone-bg(tone);
+        border-width: 1px;
+        border-color: tone-color;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow;
+    }
+    // The pointer over the pop-up holds a message that closes by itself
+    // (revision 37); the area sees the pointer over its children, clicks stay
+    // with them.
+    TouchArea {
+        enabled: root.shown;
+        changed has-hover => { Act.act("message-band", E.key, self.has-hover ? "enter" : "leave"); }
+        fl := Flickable {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            content-width: self.width;
+            content-height: max(self.height, want-h);
+            interactive: gutter;
+            lay := HorizontalLayout {
+                width: fl.width;
+                padding-left: Theme.s3;
+                padding-right: Theme.s1 + (gutter ? Theme.scroll-width : 0px);
+                padding-top: Theme.s2;
+                padding-bottom: Theme.s2;
+                spacing: Theme.s2;
+                // The tone: ✓ (normal), ! (warning), × (error).
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 7px;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: tone-color;
+                        if tone != 4: Icon {
+                            name: tone == 2 ? "close" : "check";
+                            width: 12px;
+                            height: 12px;
+                            tint: Theme.tone-bg(tone);
+                        }
+                        if tone == 4: Text {
+                            text: "!";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Theme.tone-bg(tone);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Theme.s1;
+                    horizontal-stretch: 1;
+                    if has: VerticalLayout {
+                        spacing: Theme.s1;
+                        for r in sections[0].rows: AnyRow { line: r; }
+                    }
+                }
+            }
+        }
+        if gutter: VBar {
+            x: parent.width - 1px - self.width;
+            y: 1px;
+            height: parent.height - 2px;
+            offset <=> fl.content-y;
+            total: fl.content-height;
+            view: fl.height;
+            aid: "message";
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "MoneyKeep";
     min-width: 800px;
@@ -158,6 +270,10 @@ export component AppWindow inherits Window {
     in property <[DialogVm]> dialogs;
     in property <[ItemVm]> top-items;
     in property <[SectionVm]> banner;
+    // The pop-up shows (false while the last message fades out).
+    in property <bool> message-open;
+    // Above the open dialog's scrim (it appeared while the dialog was open).
+    in property <bool> message-over-dialog;
     in property <[ItemVm]> rail-items;
     in property <bool> pane-open;
     in property <bool> pane-pinned;
@@ -262,6 +378,10 @@ export component AppWindow inherits Window {
             // Top bar.
             Rectangle {
                 background: Theme.surface;
+                // A group with an id: its bounds, for tests (revision 42:
+                // nothing moves).
+                accessible-role: groupbox;
+                accessible-id: "region|top";
                 min-height: top.min-height;
                 top := HorizontalLayout {
                     padding-left: Theme.s3;
@@ -277,28 +397,14 @@ export component AppWindow inherits Window {
                     background: Theme.border;
                 }
             }
-            // Messages.
-            // The pointer over the band holds a message that closes by itself
-            // (app-desktop.md revision 37); the area sees the pointer over its
-            // children, clicks stay with them.
-            if banner.length > 0: TouchArea {
-                min-height: bl.min-height;
-                preferred-height: bl.preferred-height;
-                max-height: bl.preferred-height;
-                changed has-hover => { Act.act("message-band", E.key, self.has-hover ? "enter" : "leave"); }
-                bl := VerticalLayout {
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s3;
-                    padding-top: Theme.s2;
-                    Sections { sections: banner; spacing: Theme.s2; }
-                }
-            }
             HorizontalLayout {
                 vertical-stretch: 1;
                 // The accounts rail.
                 Rectangle {
                     width: 56px;
                     background: Theme.surface;
+                    accessible-role: groupbox;
+                    accessible-id: "region|rail";
                     TouchArea {
                         changed has-hover => { root.over-rail = self.has-hover; }
                         VerticalLayout {
@@ -329,6 +435,8 @@ export component AppWindow inherits Window {
                 Rectangle {
                     horizontal-stretch: 1;
                     clip: true;
+                    accessible-role: groupbox;
+                    accessible-id: "region|page";
                     PageView {
                         page: page;
                     }
@@ -353,6 +461,16 @@ export component AppWindow inherits Window {
             }
         }
 
+        // The status message: over the page, the docked pane and the Edit
+        // pop-up; under dialogs' scrims unless it appeared while the dialog was
+        // open; always under menus and tooltips.
+        if screen == 1: MessagePopup {
+            z: message-over-dialog ? 1 : 0;
+            sections: banner;
+            open: message-open;
+            area-width: root.width;
+            area-height: root.height;
+        }
         // Dialogs over everything else.
         for d in dialogs: DialogView {
             width: root.width;
@@ -365,6 +483,7 @@ export component AppWindow inherits Window {
             area-height: root.height;
         }
         MenuOverlay {
+            z: 2;
             width: root.width;
             height: root.height;
             chosen(id, i) => {
@@ -375,6 +494,6 @@ export component AppWindow inherits Window {
                 Act.act(id, kind == 3 ? E.secondary : E.select, kind == 1 ? "=" + text : i);
             }
         }
-        TipBubble { area-width: root.width; area-height: root.height; }
+        TipBubble { z: 3; area-width: root.width; area-height: root.height; }
     }
 }

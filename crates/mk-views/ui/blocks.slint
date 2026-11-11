@@ -176,7 +176,7 @@ export component TableRowView inherits RowView {
 }
 
 // A row of either kind.
-component AnyRow inherits VerticalLayout {
+export component AnyRow inherits VerticalLayout {
     in property <RowVm> line;
     in property <[ColumnVm]> columns;
     if line.kind == 4: ListRowView { line: line; columns: columns; }

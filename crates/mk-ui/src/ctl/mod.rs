@@ -117,6 +117,9 @@ pub struct Vm {
     pub page: Page,
     pub top: Vec<Item>,
     pub banner: Vec<Section>,
+    /// The status message pop-up shows above the open dialog's scrim: it
+    /// appeared while that dialog was open (app-desktop.md revision 42).
+    pub message_over_dialog: bool,
     pub rail: Vec<Item>,
     pub pane: PaneVm,
     pub calc: CalcVm,
@@ -150,8 +153,15 @@ pub struct App {
     /// When the status message appeared, or the pointer or focus last left it
     /// (revision 37: it closes by itself that long after).
     pub(crate) message_since: f64,
-    /// The pointer is over the message band.
+    /// The pointer is over the message pop-up.
     pub(crate) message_hover: bool,
+    /// Where F6 took keyboard focus from into the message pop-up (it goes back
+    /// there on F6, Esc or ×).
+    pub(crate) message_return_focus: Option<String>,
+    /// The message the last pass showed, and whether it appeared while a dialog
+    /// was open (it then shows above that dialog's scrim).
+    message_seen: Option<(String, bool)>,
+    message_over_dialog: bool,
     events: Vec<AppEvent>,
     copied: Vec<String>,
     pub(crate) start: start::StartState,
@@ -265,6 +275,9 @@ impl App {
             message_details_open: false,
             message_since: 0.0,
             message_hover: false,
+            message_return_focus: None,
+            message_seen: None,
+            message_over_dialog: false,
             events: Vec::new(),
             copied: Vec::new(),
             start: start::StartState::default(),
@@ -584,6 +597,23 @@ impl App {
             self.notify_error(&UiError::new("test", text));
         } else {
             self.notify(text);
+        }
+    }
+
+    /// Tests and screenshots: a status message with Details (closed) and an Undo
+    /// link, as an action would show it.
+    pub fn notify_full_for_tests(
+        &mut self,
+        text: &str,
+        error: bool,
+        details: Option<&str>,
+        undo: bool,
+    ) {
+        self.notify_for_tests(text, error);
+        self.message_details = details.map(str::to_owned);
+        self.message_details_open = false;
+        if undo {
+            self.message_action = Some(MessageAction::Undo);
         }
     }
 
@@ -1161,7 +1191,7 @@ impl App {
 
     /// Build every part of the window, answering `action` on the way. Returns the
     /// view model and whether the action was answered.
-    fn pass(&mut self, action: Option<Action>) -> (Vm, bool) {
+    fn pass(&mut self, mut action: Option<Action>) -> (Vm, bool) {
         self.sync_dates();
         let mut used = false;
         let main = self.screen == Screen::Main;
@@ -1185,6 +1215,10 @@ impl App {
             });
             vm.banner = p.sections;
             used |= u;
+            // A key the pop-up took (Esc, F6) is not seen again by the page.
+            if u {
+                action = None;
+            }
             let (p, u) = self.build(&action, |app, ui| {
                 ui.scope("rail", |ui| rail::tabs(app, ui))
             });
@@ -1222,6 +1256,17 @@ impl App {
         });
         used |= u;
         vm.page = page;
+        if main {
+            // A message that appears while a dialog is open shows above its scrim
+            // (revision 42); one already shown stays under a dialog opened later.
+            if vm.page.dialogs.is_empty() || self.message.is_none() {
+                self.message_over_dialog = false;
+            } else if self.message != self.message_seen {
+                self.message_over_dialog = true;
+            }
+            self.message_seen = self.message.clone();
+            vm.message_over_dialog = self.message_over_dialog;
+        }
         vm.display = DisplayVm {
             theme: match self.config.theme {
                 crate::Theme::System => 0,

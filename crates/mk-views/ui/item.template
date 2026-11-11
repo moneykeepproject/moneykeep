@@ -1587,7 +1587,13 @@ export component ItemView inherits VerticalLayout {
         checked: item.checked;
         checkable: item.checked || item.value == "toggle";
         aid: "iconbutton|" + item.id;
+        focus-request: item.focus;
         clicked => { Act.act(item.id, E.click, ""); }
+        // The message pop-up waits while its × has the keyboard's focus
+        // (app-desktop.md revisions 37 and 42).
+        focus-changed(f) => {
+            if item.report-focus { Act.act(item.id, f ? E.focus : E.blur, ""); }
+        }
     }
     // An icon that selects a view (the Settings gear): a tab with its state.
     if item.kind == K.icon-button && item.value == "tab": IconTab {

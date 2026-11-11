@@ -229,6 +229,7 @@ pub enum Key {
     Space,
     F1,
     F2,
+    F6,
     Comma,
     Minus,
     Plus,
@@ -292,6 +293,7 @@ fn key_text(key: Key) -> SharedString {
         Key::Insert => SKey::Insert.into(),
         Key::F1 => SKey::F1.into(),
         Key::F2 => SKey::F2.into(),
+        Key::F6 => SKey::F6.into(),
         Key::Space => " ".into(),
         Key::Comma => ",".into(),
         Key::Minus => "-".into(),
@@ -1091,6 +1093,14 @@ impl Harness {
             .rfind(|f| f.tag == "dialog")
             .map(|f| (f.rect, f.item.clone()));
         out.retain(|f| f.tag != "dialog");
+        // The status message pop-up shows above the dialog's scrim when it
+        // appeared while the dialog was open (app-desktop.md revision 42).
+        let message_over = self
+            .views
+            .window()
+            .get_message_over_dialog()
+            .then(|| out.iter().find(|f| f.tag == "message").map(|f| f.rect))
+            .flatten();
         if let Some((d, top_id)) = top_dialog {
             // The controls of a dialog under the top one are behind it even where
             // the top one covers them.
@@ -1113,6 +1123,7 @@ impl Harness {
                                 | "guide"
                         )
                         || f.item.starts_with("calc/")
+                        || message_over.is_some_and(|m| m.expand(1.0).contains_rect(f.rect))
                         || (f.role == Role::ScrollBar && d.expand(1.0).intersects(f.rect)));
             }
         }

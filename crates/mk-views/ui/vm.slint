@@ -282,6 +282,7 @@ export global Keys {
         if e.text == Key.Backspace { return mods + "backspace"; }
         if e.text == Key.F1 { return mods + "f1"; }
         if e.text == Key.F2 { return mods + "f2"; }
+        if e.text == Key.F6 { return mods + "f6"; }
         if e.text == Key.Insert { return mods + "insert"; }
         if e.text == Key.Control || e.text == Key.Shift || e.text == Key.Alt || e.text == Key.Meta { return ""; }
         mods + e.text.to-lowercase()

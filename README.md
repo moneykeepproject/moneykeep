@@ -6,8 +6,8 @@ Personal and small-business accounting in pure Rust: registers, budgets and
 investments for households, and invoices, bills, AR/AP and sales tax for small
 businesses, on one double-entry ledger.
 
-**Status:** Phases 0–1 done; Phase 2 in progress (import, rules, reconciliation and
-the desktop app are in). Not yet ready for real books: back up anything you try it on.
+**Status:** early software, first public release. Back up anything you try it on, and
+see the known limits below.
 
 Version 0.1.0: [release notes](docs/release-notes/0.1.0.md) · [known limits](docs/known-limits.md).
 

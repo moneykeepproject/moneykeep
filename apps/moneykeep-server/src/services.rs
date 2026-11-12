@@ -3340,10 +3340,10 @@ pub mod macos {
     /// The only folders `cloudflared` is run from (C6): where Cloudflare's package
     /// and Homebrew install it. Never `PATH`.
     pub const CLOUDFLARED_DIRS: [&str; 2] = ["/usr/local/bin", "/opt/homebrew/bin"];
-    /// Cloudflare's Apple Team ID, as Cloudflare publishes it (C6). Not yet
-    /// recorded in the spec: until it is, every `cloudflared` is refused on macOS
-    /// with [`TEAM_UNKNOWN`] (fail closed).
-    pub const CLOUDFLARE_TEAM_ID: Option<&str> = None;
+    /// Cloudflare's Apple Team ID (C6), as recorded in macos-release.md from
+    /// Cloudflare's own signed release. If it were ever `None`, every `cloudflared`
+    /// would be refused on macOS with [`TEAM_UNKNOWN`] (fail closed).
+    pub const CLOUDFLARE_TEAM_ID: Option<&str> = Some("68WVV388M8");
     /// C6: the program is not in one of [`CLOUDFLARED_DIRS`].
     pub const NOT_CLOUDFLARED_PLACE: &str = "MoneyKeep runs cloudflared only from /usr/local/bin or /opt/homebrew/bin, where Cloudflare's package installs it, so it won't run this one.";
     /// C6: Cloudflare's Team ID is not known to this build.

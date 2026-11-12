@@ -193,8 +193,13 @@ tested.
   cloudflared on macOS. The dialog says to install Cloudflare's own cloudflared
   package, then press **Check again**. MoneyKeep runs cloudflared only from
   `/usr/local/bin/cloudflared` or `/opt/homebrew/bin/cloudflared` (never PATH), and
-  only if `codesign --verify` passes and its Team ID is Cloudflare's published one
-  (the same exact-signer idea as A2). The tunnel is installed as a per-user agent with
+  only if `codesign --verify` passes and its Team ID is Cloudflare's, `68WVV388M8`
+  (the same exact-signer idea as A2). The owner checked this on 2026-11-11 against
+  Cloudflare's own `cloudflared-darwin-arm64.tgz` release (`codesign -dv`:
+  `TeamIdentifier=68WVV388M8`), and it matches Cloudflare's WARP app. A Homebrew
+  build of cloudflared is compiled on the Mac and isn't signed by Cloudflare, so it
+  is refused with the not-signed-by-Cloudflare message; the dialog points to
+  Cloudflare's own download. The tunnel is installed as a per-user agent with
   the token file in the data folder (0600), not with `cloudflared service install` as
   root; the existing `osascript` administrator path is removed.
 - **C7. Moving data, U1 safety.** The U1.1 move, U1.2 atomic writes, U1.3 old-copy and

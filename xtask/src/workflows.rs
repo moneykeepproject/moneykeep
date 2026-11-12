@@ -155,6 +155,8 @@ pub fn workflow_errors(wf: &str) -> Vec<String> {
             errors.push(format!("{action}: no version"));
             continue;
         };
+        // A `# vX.Y.Z` comment after the commit is allowed.
+        let rev = rev.split_whitespace().next().unwrap_or("");
         // GitHub's own actions may use a tag; others are pinned to a full commit.
         let github = name.starts_with("actions/");
         let pinned = rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit());
@@ -308,14 +310,17 @@ mod tests {
         let root = crate::release::workspace_root().unwrap();
         let wf = std::fs::read_to_string(root.join(WINDOWS_WORKFLOW)).unwrap();
         assert!(workflow_errors(&wf).is_empty());
-        let unpinned = wf.replace("uses: actions/cache@v4", "uses: someone/cache@v4");
+        let unpinned = wf.replace(
+            "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+            "uses: someone/cache@v4",
+        );
         assert!(
             workflow_errors(&unpinned)
                 .iter()
                 .any(|e| e.contains("pin third-party")),
         );
         let pinned = wf.replace(
-            "uses: actions/cache@v4",
+            "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
             "uses: someone/cache@0123456789abcdef0123456789abcdef01234567",
         );
         assert!(workflow_errors(&pinned).is_empty());

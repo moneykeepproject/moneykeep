@@ -9,6 +9,8 @@ businesses, on one double-entry ledger.
 **Status:** Phases 0–1 done; Phase 2 in progress (import, rules, reconciliation and
 the desktop app are in). Not yet ready for real books: back up anything you try it on.
 
+Version 0.1.0: [release notes](docs/release-notes/0.1.0.md) · [known limits](docs/known-limits.md).
+
 MoneyKeep is an independent project and is not affiliated with or endorsed by any
 other software vendor. See [NOTICE](NOTICE).
 

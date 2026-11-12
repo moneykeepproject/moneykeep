@@ -61,6 +61,13 @@ Rule:
 
 ## 3. Version 0.1.0-alpha.1
 
+> **Revised 2026-11-11 (owner decision):** the first public release is plain `0.1.0`,
+> not `0.1.0-alpha.1`, in all five repositories, so the launcher offers it without the
+> pre-release setting. `VERSION_QUAD` is then `0.1.0.0`, the installer file
+> `moneykeep-0.1.0-windows-x64-setup.exe`, and the dry-run test lists `MoneyKeep-0.1.0`.
+> The rules below stay as written for any later pre-release (`-alpha.N`, `-beta.N`,
+> `-rc.N`).
+
 - The workspace version becomes `0.1.0-alpha.1` (semver pre-release, source 3) for the
   desktop app, CLI, keep-mcp, the capture server and the phone app.
 - Shown as "0.1.0-alpha.1" in About, the start screen footer, `--version` and

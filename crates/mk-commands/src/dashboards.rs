@@ -2017,7 +2017,8 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
         let count = |k: &str| b.get(k).and_then(Value::as_u64).unwrap_or(0);
         let on_feed_line = feed_items
             .iter()
-            .any(|it| s(it, "kind") == "batch" && s(it, "batch") == id);
+            .any(|it| arr(it.get("batches").unwrap_or(&null)).contains(&json!(id)));
+        let feed = b.get("feed").is_some_and(|f| !f.is_null());
         let what = if on_feed_line {
             None
         } else if count("to_review") > 0 {
@@ -2025,7 +2026,7 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
                 "{} to review",
                 plural(count("to_review"), "row", "rows")
             ))
-        } else if count("rows") + count("inv_rows") > 0 {
+        } else if !feed && count("rows") + count("inv_rows") > 0 {
             Some("nothing new to add".to_owned())
         } else if crate::connect::holdings_differ(ctx, &id)? {
             Some("holdings differ".to_owned())
@@ -2038,17 +2039,30 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
                 json!({"screen": "import", "batch": id}),
             ));
         }
-        if let Ok(full) = call(ctx, "import.get", json!({"batch": id})) {
-            let review = arr(full.get("rows").unwrap_or(&null))
-                .iter()
-                .filter(|r| r.get("needs_review") == Some(&json!(true)))
-                .count();
-            if review > 0 {
-                items.push(item(
-                    format!("{review} imported row(s) need review"),
-                    json!({"screen": "import", "batch": id}),
-                ));
-            }
+        let review = count("needs_review");
+        if review > 0 {
+            items.push(item(
+                format!("{review} imported row(s) need review"),
+                json!({"screen": "import", "batch": id}),
+            ));
+        }
+    }
+    // connectivity-brokerage.md revision 4: activity an import could not record.
+    if crate::investments::is_enabled(ctx)? {
+        let chart = crate::accounts::Chart::load(ctx)?;
+        for (account, n) in crate::unrecorded::counts(ctx)? {
+            items.push(item(
+                format!(
+                    "{}: {} not recorded",
+                    chart.full_name(account),
+                    plural(
+                        n as u64,
+                        "brokerage transaction",
+                        "brokerage transactions"
+                    )
+                ),
+                json!({"screen": "investments", "tab": "activity", "account": account, "filter": "unrecorded"}),
+            ));
         }
     }
     for a in arr(&call(ctx, "account.list", json!({}))?) {

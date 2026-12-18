@@ -819,10 +819,7 @@ pub(crate) fn apply(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let mut b = crate::import::load_batch(ctx, &batch_id)?;
-    b.feed = Some(conn.id.clone());
-    crate::import::save_batch(ctx, &b)?;
-    let staged = crate::import::sealed_json(ctx, &batch_id)?;
+    let staged = crate::import::set_feed(ctx, &batch_id, &conn.id)?;
     let counts = staged.get("counts").cloned().unwrap_or(Value::Null);
     let new = counts.get("new").and_then(Value::as_u64).unwrap_or(0);
     *ctx.audit_args.borrow_mut() = None;

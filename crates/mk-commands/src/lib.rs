@@ -59,6 +59,8 @@ mod statements;
 mod subscriptions;
 mod templates;
 mod txns;
+mod unrecorded;
+mod waiting;
 
 pub use mk_store::{
     BackupSource, BookKind, KdfParams, Secret, create_old_book_for_tests, latest_schema_version,
@@ -403,6 +405,7 @@ impl Registry {
         reports::register(&mut r);
         investments::register(&mut r);
         inv_import::register(&mut r);
+        unrecorded::register(&mut r);
         module_settings::register(&mut r);
         sales::register(&mut r);
         sales_reports::register(&mut r);

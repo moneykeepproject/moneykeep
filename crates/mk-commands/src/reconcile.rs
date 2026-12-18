@@ -8,6 +8,8 @@ use mk_core::{
     AccountId, AccountType, Date, Decimal, Reconcile, Split, Transaction, TransactionId, TxnStatus,
 };
 use mk_ledger::sort_splits;
+use std::collections::{HashMap, HashSet};
+
 use mk_store::{Doc, DocTable, now_rfc3339};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +56,12 @@ pub(crate) fn register(r: &mut Registry) {
         "Discard the open reconciliation; reconcile flags are untouched",
         true,
         cancel,
+    );
+    r.add(
+        "reconcile.offers",
+        "Captured statements that can be reconciled, newest first",
+        false,
+        offers,
     );
     r.add(
         "reconcile.history",
@@ -214,6 +222,25 @@ fn difference(ctx: &Ctx<'_>, s: &Session, ty: AccountType) -> CommandResult<Deci
         .ok_or_else(overflow)
 }
 
+/// What may explain a difference (revision 2): no opening balance, and transactions
+/// still waiting for review.
+fn hints(ctx: &Ctx<'_>, s: &Session) -> CommandResult<Vec<Value>> {
+    let mut out = Vec::new();
+    let list = crate::opening::checklist(ctx, Some(&[s.account.to_string()]))?;
+    if list
+        .get("need_opening")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        > 0
+    {
+        out.push(json!({"kind": "no_opening_balance"}));
+    }
+    if let Some((count, batch)) = crate::waiting::for_account(ctx, s.account, s.statement_date)? {
+        out.push(json!({"kind": "waiting", "count": count, "batch": batch}));
+    }
+    Ok(out)
+}
+
 fn session_json(ctx: &Ctx<'_>, s: &Session) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let acc = chart
@@ -239,7 +266,14 @@ fn session_json(ctx: &Ctx<'_>, s: &Session) -> CommandResult<Value> {
                 })
                 .collect();
             o.insert("candidates".into(), Value::Array(cands));
-            o.insert("difference".into(), json!(fmt(difference(ctx, s, ty)?)));
+            let diff = difference(ctx, s, ty)?;
+            o.insert("difference".into(), json!(fmt(diff)));
+            let hints = if diff.is_zero() {
+                Vec::new()
+            } else {
+                hints(ctx, s)?
+            };
+            o.insert("hints".into(), Value::Array(hints));
         }
     }
     Ok(v)
@@ -264,9 +298,11 @@ struct StartArgs {
 fn start(ctx: &Ctx<'_>, a: StartArgs) -> CommandResult<Value> {
     let (_, account, ty) = account_of(ctx, &a.account)?;
     if sessions(ctx, account)?.iter().any(|s| s.status == "open") {
-        return Err(CommandError::Rejected(
-            "this account already has an open reconciliation; finish or cancel it first".into(),
-        ));
+        return Err(CommandError::Coded {
+            code: "already_open",
+            message: "this account already has an open reconciliation; finish or cancel it first"
+                .into(),
+        });
     }
     let (date, balance) = match (&a.statement, a.statement_date, a.statement_balance) {
         (Some(sid), None, None) => {
@@ -324,6 +360,94 @@ fn start(ctx: &Ctx<'_>, a: StartArgs) -> CommandResult<Value> {
     };
     save(ctx, &s)?;
     session_json(ctx, &s)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OffersArgs {
+    /// Only this account (id, full name or code).
+    #[serde(default)]
+    account: Option<String>,
+}
+
+/// A statement an import captured.
+#[derive(Debug, Deserialize)]
+struct Captured {
+    id: String,
+    account: AccountId,
+    date: Date,
+    /// Debit-positive.
+    balance: Decimal,
+    #[serde(default)]
+    batch: Option<String>,
+}
+
+fn offers(ctx: &Ctx<'_>, a: OffersArgs) -> CommandResult<Value> {
+    let chart = Chart::load(ctx)?;
+    let only = a
+        .account
+        .as_deref()
+        .map(|r| account_of(ctx, r).map(|(_, id, _)| id))
+        .transpose()?;
+    // Only what is in the books: statements of committed batches.
+    let mut sources: HashMap<String, String> = HashMap::new();
+    for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
+        if d.json.get("status").and_then(Value::as_str) == Some("committed") {
+            let source = d.json.get("source").and_then(Value::as_str);
+            sources.insert(d.id, source.unwrap_or_default().to_owned());
+        }
+    }
+    let group = only.map(|id| id.to_string());
+    let mut found: Vec<(Captured, String)> = Vec::new();
+    for d in ctx.tx.docs(DocTable::Statement, group.as_deref())? {
+        let Ok(c) = serde_json::from_value::<Captured>(d.json) else {
+            continue;
+        };
+        let source = c.batch.as_ref().and_then(|b| sources.get(b)).cloned();
+        if let Some(source) = source {
+            found.push((c, source));
+        }
+    }
+    // Newest first; ids are in time order, so the latest captured of a date leads.
+    found.sort_by(|(a, _), (b, _)| (b.date, &b.id).cmp(&(a.date, &a.id)));
+    let mut seen: HashSet<(AccountId, Date)> = HashSet::new();
+    let mut done: HashMap<AccountId, Option<Date>> = HashMap::new();
+    let mut out = Vec::new();
+    for (c, source) in found {
+        if !seen.insert((c.account, c.date)) {
+            continue;
+        }
+        let Some(acc) = chart.get(c.account) else {
+            continue;
+        };
+        if acc.archived || account_of(ctx, &c.account.to_string()).is_err() {
+            continue;
+        }
+        let last = match done.get(&c.account) {
+            Some(d) => *d,
+            None => {
+                let d = sessions(ctx, c.account)?
+                    .iter()
+                    .filter(|s| s.status == "finished")
+                    .map(|s| s.statement_date)
+                    .max();
+                done.insert(c.account, d);
+                d
+            }
+        };
+        if last.is_some_and(|l| c.date <= l) {
+            continue;
+        }
+        let dp = Some(mk_core::currency::minor_units(acc.commodity.as_str()));
+        let shown = acc.account_type.display(c.balance);
+        out.push(json!({
+            "account": c.account, "full_name": chart.full_name(c.account),
+            "statement": c.id, "date": c.date,
+            "balance": mk_core::currency::format_amount(shown, dp),
+            "source": source, "batch": c.batch,
+        }));
+    }
+    Ok(Value::Array(out))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

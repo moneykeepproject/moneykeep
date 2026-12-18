@@ -652,6 +652,8 @@ fn inv_row(a: &Activity, date: Date, action: InvAction, line: usize) -> InvRow {
 fn unsupported(a: &Activity, date: Date, why: String, line: usize) -> InvRow {
     let mut r = inv_row(a, date, InvAction::Unsupported, line);
     r.unsupported = Some(why);
+    // Nothing says which way the money went but the amount's own sign.
+    r.amount = a.amount;
     r
 }
 

@@ -3,8 +3,23 @@
 
 use std::process::Command;
 
+/// An app config folder for these tests only, whose backup folder is inside it: the
+/// tests never read the user's settings nor write in the user's backup folders.
+fn config_dir() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-config");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = serde_json::json!({"backup": {"folder": dir.join("Backups")}});
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        dir
+    })
+}
+
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_moneykeep"))
+    let mut c = Command::new(env!("CARGO_BIN_EXE_moneykeep"));
+    c.env("MONEYKEEP_CONFIG_DIR", config_dir());
+    c
 }
 
 fn run_ok(args: &[&str]) -> serde_json::Value {

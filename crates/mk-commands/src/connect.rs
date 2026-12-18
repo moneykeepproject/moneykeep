@@ -499,10 +499,7 @@ pub(crate) fn stage_feed(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let mut b = crate::import::load_batch(ctx, &batch_id)?;
-    b.feed = Some(conn.id.clone());
-    crate::import::save_batch(ctx, &b)?;
-    let sealed = crate::import::sealed_json(ctx, &batch_id)?;
+    let sealed = crate::import::set_feed(ctx, &batch_id, &conn.id)?;
     let counts = sealed.get("counts").cloned().unwrap_or(Value::Null);
     let new = counts.get("new").and_then(Value::as_u64).unwrap_or(0);
     *ctx.audit_args.borrow_mut() = None;
@@ -2424,6 +2421,24 @@ fn plan_one(
     )))
 }
 
+/// After a connection synced: its staged batches with nothing left to do are
+/// discarded (connectivity.md revision 6); `v`, the sync's answer, then names no
+/// batch when its own was one of them.
+fn tidy(ctx: &Ctx<'_>, conn: &ConnDoc, v: &mut Value) -> CommandResult<()> {
+    if v.get("error").is_some() {
+        return Ok(());
+    }
+    let gone = crate::waiting::discard_finished(ctx, &conn.id)?;
+    if let Some(o) = v.as_object_mut()
+        && o.get("batch")
+            .and_then(Value::as_str)
+            .is_some_and(|b| gone.iter().any(|g| g == b))
+    {
+        o.insert("batch".into(), Value::Null);
+    }
+    Ok(())
+}
+
 /// Apply a sync's answers in one write.
 fn apply_sync(
     ctx: &Ctx<'_>,
@@ -2457,6 +2472,7 @@ fn apply_sync(
                     .unwrap_or_else(|| Err(FetchError::Network("no answer".into())));
                 let mut v = apply_fetch(ctx, c, &mut conn, now, resp)?;
                 save_conn(ctx, &conn)?;
+                tidy(ctx, &conn, &mut v)?;
                 if !plan.notes.is_empty() {
                     let mut notes = plan.notes.clone();
                     if let Some(n) = v.get("notes").and_then(Value::as_array) {
@@ -2477,8 +2493,9 @@ fn apply_sync(
                         "no answer".into(),
                     )))
                 });
-                let v = crate::processors::apply(ctx, c, &mut conn, now, result)?;
+                let mut v = crate::processors::apply(ctx, c, &mut conn, now, result)?;
                 save_conn(ctx, &conn)?;
+                tidy(ctx, &conn, &mut v)?;
                 out.push(v);
             }
             PlanAction::Ofx(i) => {
@@ -2488,8 +2505,9 @@ fn apply_sync(
                 let result = f.ofx_out.get(*i).cloned().unwrap_or_else(|| {
                     crate::ofx_conn::OfxResult::Fetch(FetchError::Network("no answer".into()))
                 });
-                let v = crate::ofx_conn::apply(ctx, c, &mut conn, now, result)?;
+                let mut v = crate::ofx_conn::apply(ctx, c, &mut conn, now, result)?;
                 save_conn(ctx, &conn)?;
+                tidy(ctx, &conn, &mut v)?;
                 out.push(v);
             }
             PlanAction::Snap(i) => {
@@ -2499,8 +2517,9 @@ fn apply_sync(
                 let result = f.snap_out.get(*i).cloned().unwrap_or_else(|| {
                     crate::snap_conn::SnapResult::Fetch(FetchError::Network("no answer".into()))
                 });
-                let v = crate::snap_conn::apply(ctx, c, &mut conn, now, result)?;
+                let mut v = crate::snap_conn::apply(ctx, c, &mut conn, now, result)?;
                 save_conn(ctx, &conn)?;
+                tidy(ctx, &conn, &mut v)?;
                 out.push(v);
             }
         }
@@ -2599,10 +2618,7 @@ fn apply_fetch(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let mut b = crate::import::load_batch(ctx, &batch_id)?;
-    b.feed = Some(conn.id.clone());
-    crate::import::save_batch(ctx, &b)?;
-    let staged = crate::import::sealed_json(ctx, &batch_id)?;
+    let staged = crate::import::set_feed(ctx, &batch_id, &conn.id)?;
     let counts = staged.get("counts").cloned().unwrap_or(Value::Null);
     let new = counts.get("new").and_then(Value::as_u64).unwrap_or(0);
     let mut committed = Value::Null;
@@ -2901,8 +2917,8 @@ pub(crate) fn holdings_differ(ctx: &Ctx<'_>, batch: &str) -> CommandResult<bool>
 
 /// connectivity-brokerage.md revision 3: every staged batch of the connection without
 /// rows (no bank rows and no investment rows) is discarded, except one behind a
-/// holdings check that does not agree. Batches with rows are never touched. Returns
-/// the discarded batches' ids.
+/// holdings check that does not agree. Batches with rows are for
+/// [`crate::waiting::discard_finished`]. Returns the discarded batches' ids.
 pub(crate) fn discard_rowless(ctx: &Ctx<'_>, conn: &ConnDoc) -> CommandResult<Vec<String>> {
     let mut gone = Vec::new();
     for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
@@ -2912,8 +2928,8 @@ pub(crate) fn discard_rowless(ctx: &Ctx<'_>, conn: &ConnDoc) -> CommandResult<Ve
         if b.status != "staged" || b.feed.as_deref() != Some(conn.id.as_str()) {
             continue;
         }
-        let n = crate::import::row_counts(ctx, &b.id)?;
-        if n.rows > 0 || n.inv_rows > 0 || holdings_differ(ctx, &b.id)? {
+        let n = crate::waiting::stored(ctx, &b)?.total;
+        if n != (0, 0) || holdings_differ(ctx, &b.id)? {
             continue;
         }
         b.status = "discarded".into();
@@ -2994,76 +3010,9 @@ fn enable(ctx: &Ctx<'_>, a: ConnRef) -> CommandResult<Value> {
 /// Home's attention items for feeds: staged feed batches and connections needing
 /// attention (used by `connect.attention`).
 pub(crate) fn attention(ctx: &Ctx<'_>) -> CommandResult<Value> {
-    let mut items = Vec::new();
     let conns = connections(ctx)?;
-    for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
-        let Ok(b) = serde_json::from_value::<crate::import::BatchDoc>(d.json) else {
-            continue;
-        };
-        if b.status != "staged" {
-            continue;
-        }
-        let Some(feed) = b.feed.as_deref() else {
-            continue;
-        };
-        let rows = crate::import::load_rows(ctx, &b.id)?;
-        // app-desktop.md revision 43: new, not skipped investment rows count as well
-        // as bank rows, in the total and per account.
-        let inv = crate::inv_import::load_rows(ctx, &b.id)?;
-        let waiting: Vec<usize> = rows
-            .iter()
-            .filter(|r| {
-                r.class == crate::import::Class::New && r.action != crate::import::RowAction::Skip
-            })
-            .map(|r| r.section)
-            .chain(
-                inv.iter()
-                    .filter(|r| r.class == "new" && r.action != "skip")
-                    .map(|r| r.section),
-            )
-            .collect();
-        let n = waiting.len();
-        if n == 0 {
-            continue;
-        }
-        // connectivity.md revision 4: how many wait for each MoneyKeep account, so a
-        // register can offer Review.
-        let mut per: Vec<(AccountId, usize)> = Vec::new();
-        for section in &waiting {
-            let Some(acc) = b
-                .sections
-                .iter()
-                .find(|s| s.index == *section)
-                .and_then(|s| s.account)
-            else {
-                continue;
-            };
-            match per.iter_mut().find(|(a, _)| *a == acc) {
-                Some((_, k)) => *k += 1,
-                None => per.push((acc, 1)),
-            }
-        }
-        let per_account: Vec<Value> = per
-            .iter()
-            .map(|(a, k)| json!({"account": a, "count": k}))
-            .collect();
-        let provider = match conns.iter().find(|c| c.id == feed) {
-            Some(c) if c.provider == crate::ofx_conn::PROVIDER => "OFX",
-            Some(c) if c.provider == crate::snap_conn::PROVIDER => "SnapTrade",
-            Some(c) => crate::processors::Provider::parse(&c.provider)
-                .map_or("SimpleFIN", crate::processors::Provider::title),
-            None => "Bank feed",
-        };
-        let what = match (n == 1, b.format == "processor") {
-            (true, true) => "row",
-            (false, true) => "rows",
-            (true, false) => "transaction",
-            (false, false) => "transactions",
-        };
-        items.push(json!({"kind": "batch", "batch": b.id, "connection": feed,
-            "provider": provider, "count": n, "accounts": per_account,
-            "message": format!("{provider}: {n} new {what} to review")}));
-    }
+    // connectivity.md revision 6: one line per connection, counted from the books.
+    let mut items = crate::waiting::feed_items(ctx, &conns)?;
     for c in &conns {
         items.extend(crate::ofx_conn::attention_items(c));
         let provider = if c.provider == crate::snap_conn::PROVIDER {

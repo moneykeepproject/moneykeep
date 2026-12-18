@@ -56,6 +56,8 @@ pub(crate) struct ObcForm {
     pub group: &'static str,
     /// The investment transaction being edited (revision 2), saved with `inv.update`.
     pub editing: Option<String>,
+    /// The unrecorded activity this form records (its row id).
+    pub record: Option<String>,
     pub confirm_delete: bool,
     pub what: String,
     /// Options bought or sold: `open` or `close`.
@@ -300,7 +302,7 @@ fn refresh(app: &mut App, f: &mut ObcForm) {
 }
 
 /// A command message with its first letter capitalised and the prefix dropped.
-fn plain(msg: &str) -> String {
+pub(crate) fn plain(msg: &str) -> String {
     let m = msg.strip_prefix("invalid arguments: ").unwrap_or(msg);
     let mut c = m.chars();
     c.next().map_or(String::new(), |x| {
@@ -735,7 +737,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 set(&mut a, "action", json!(cmd));
                 app.run("inv.update", a)
             }
-            None => app.run(&format!("inv.{cmd}"), args(&f)),
+            None => match &f.record {
+                Some(row) => super::activity::record(app, row, cmd, args(&f)),
+                None => app.run(&format!("inv.{cmd}"), args(&f)),
+            },
         };
         match result {
             Ok(_) if f.editing.is_some() => {
@@ -931,7 +936,12 @@ fn open_as_splits(app: &mut App, txn: &str, m: &Value) {
         .find(|a| !a.is_empty())
         .map(str::to_owned);
     app.notify(HAND_EDITED);
-    if let Some(account) = register {
+    show_splits(app, txn, register);
+}
+
+/// Open a transaction's split editor in the register of `account`.
+pub(crate) fn show_splits(app: &mut App, txn: &str, account: Option<String>) {
+    if let Some(account) = account {
         app.register.pending_select = Some(txn.to_owned());
         app.register.pending_splits = true;
         app.navigate(super::View::Register { account });

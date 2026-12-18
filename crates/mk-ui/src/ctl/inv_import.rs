@@ -553,6 +553,17 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         return;
     }
     let staged = b.str("status") == "staged";
+    let account = b
+        .list("sections")
+        .get(si)
+        .map(|s| s.str("account").to_owned())
+        .unwrap_or_default();
+    // What can be done with the rows that could not be recorded (revision 44).
+    let loose = if rows.iter().any(|r| r.str("class") == "unsupported") {
+        super::activity::Loose::load(app, &account)
+    } else {
+        super::activity::Loose::default()
+    };
     let cols = vec![
         Column {
             title: "Date".into(),
@@ -650,6 +661,9 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
             if let Some(skip) = skip_change {
                 set_inv_row(app, b, r.str("id"), json!({"skip": skip}));
             }
+            if r.str("class") == "unsupported" {
+                super::activity::import_actions(app, ui, &loose, r, &label);
+            }
             let needs_basis = r.str("inv_action") == "shares_in"
                 && r.at("row").at("basis").is_null()
                 && r.at("overrides").at("basis").is_null()
@@ -690,6 +704,12 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         }
     });
     basis_dialog(app, ui, b);
+}
+
+/// The forms the rows' actions open.
+pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
+    super::investments::form_dialog(app, ui);
+    super::activity::dialogs(app, ui);
 }
 
 fn set_inv_row(app: &mut App, b: &Value, row: &str, mut args: Value) {

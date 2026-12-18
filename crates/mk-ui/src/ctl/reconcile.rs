@@ -27,9 +27,20 @@ impl App {
             Ok(_) => self.navigate(View::Reconcile {
                 account: account.to_owned(),
             }),
+            // Started meanwhile: open it (reconciliation.md revision 2).
+            Err(e) if e.code == "already_open" => self.navigate(View::Reconcile {
+                account: account.to_owned(),
+            }),
             Err(e) => self.notify_error(&e),
         }
     }
+}
+
+/// Whether `account` has an open reconciliation.
+pub(crate) fn is_open(app: &mut App, account: &str) -> bool {
+    app.backend
+        .invoke("reconcile.get", json!({"account": account}))
+        .is_ok()
 }
 
 pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
@@ -49,30 +60,26 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
 }
 
 fn start(app: &mut App, ui: &mut Ui, account: &str) {
-    let batches = array(app.read("import.list", json!({"status": "committed"})));
-    let mut offers = Vec::new();
-    for b in batches {
-        if let Some(full) = app.read("import.get", json!({"batch": b.str("id")})) {
-            for s in full.list("sections") {
-                if s.str("account") == account && !s.at("statement").is_null() {
-                    let c = s.at("closing");
-                    let file = if b.str("source").is_empty() {
-                        "an imported file"
-                    } else {
-                        b.str("source")
-                    };
-                    offers.push((
-                        format!(
-                            "Use statement from {file} ({}, {})",
-                            fmt::date(c.str("date")),
-                            fmt::group(c.str("amount"))
-                        ),
-                        s.str("statement").to_owned(),
-                    ));
-                }
-            }
-        }
-    }
+    // The newest three captured statements (reconciliation.md revision 2).
+    let offers: Vec<(String, String)> =
+        array(app.read("reconcile.offers", json!({"account": account})))
+            .iter()
+            .take(3)
+            .map(|o| {
+                let file = match o.str("source") {
+                    "" => "an imported file",
+                    s => s,
+                };
+                (
+                    format!(
+                        "Use statement from {file} ({}, {})",
+                        fmt::date(o.str("date")),
+                        fmt::group(o.str("balance"))
+                    ),
+                    o.str("statement").to_owned(),
+                )
+            })
+            .collect();
     if app.reconcile.date.is_empty() {
         app.reconcile.date = fmt::date(&app.today());
     }
@@ -106,6 +113,30 @@ fn start(app: &mut App, ui: &mut Ui, account: &str) {
                 }
             }
         });
+    });
+}
+
+/// One line explaining a difference, with the button that helps (revision 44).
+fn hint(app: &mut App, ui: &mut Ui, account: &str, h: &Value) {
+    ui.row(|ui| match h.str("kind") {
+        "no_opening_balance" => {
+            ui.label("This account has no opening balance.");
+            if ui.button("Set opening balance…").clicked() {
+                super::opening::open_for(app, account);
+            }
+        }
+        "waiting" => {
+            let n = h.at("count").as_u64().unwrap_or(0);
+            ui.label(if n == 1 {
+                "1 transaction up to this date waits for review.".to_owned()
+            } else {
+                format!("{n} transactions up to this date wait for review.")
+            });
+            if ui.button("Review").clicked() {
+                super::connections::review(app, h.str("batch"));
+            }
+        }
+        _ => {}
     });
 }
 
@@ -179,6 +210,9 @@ fn open_session(app: &mut App, ui: &mut Ui, account: &str, s: &Value) {
             Tone::Normal
         });
         ui.big_heading(diff_text);
+        for h in s.list("hints") {
+            hint(app, ui, account, h);
+        }
         if let Some(e) = app.reconcile.error.clone() {
             ui.error_text(e);
         }

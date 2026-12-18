@@ -799,7 +799,10 @@ fn at13_resent_activity_with_a_new_id() {
     });
     set_now(&mut p.b, NOW + 86_400);
     let r = snap_sync(&mut p);
-    let rows = inv_rows(&snap_batch(&mut p, &r));
+    // Nothing in it is left to do, so the sync discards it (connectivity.md revision 6).
+    assert_eq!(r["batch"], Value::Null, "{r}");
+    let gone = p.b.run("import.list", json!({"status": "discarded"}));
+    let rows = inv_rows(&p.b.run("import.get", json!({"batch": gone[0]["id"]})));
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["class"], "duplicate", "{:?}", rows[0]);
     assert!(
@@ -1434,4 +1437,212 @@ fn rev3_test25_batches_with_rows_survive_a_later_sync() {
     assert_eq!(s.len(), 1, "{s:?}");
     assert_eq!(s[0]["id"], first["batch"]);
     assert_eq!(s[0]["inv_rows"], 1);
+}
+
+// ----- connectivity.md revision 6 and connectivity-brokerage.md revision 4 -------------
+
+/// A connection whose only activity is an adjustment of 12.34.
+fn adjustment() -> (Snap, Value) {
+    let mut p = snap_book();
+    p.fake.with(|s| {
+        s.activities.insert(
+            "acct-1".into(),
+            vec![act(
+                "x1",
+                "ADJUSTMENT",
+                "2026-09-05",
+                "0",
+                "0",
+                "12.34",
+                "0",
+            )],
+        );
+    });
+    snap_connect(&mut p);
+    let r = snap_sync(&mut p);
+    let batch = snap_batch(&mut p, &r);
+    (p, batch)
+}
+
+fn unrecorded(p: &mut Snap, ignored: bool) -> Vec<Value> {
+    p.b.run("inv.unrecorded", json!({"ignored": ignored}))
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn connectivity_rev6_at29_brokerage_activity_counted_once() {
+    let mut p = snap_book();
+    p.fake.with(|s| {
+        s.activities.insert(
+            "acct-1".into(),
+            vec![act(
+                "b1",
+                "BUY",
+                "2026-09-02",
+                "10",
+                "220.00",
+                "-2200.00",
+                "0",
+            )],
+        );
+    });
+    snap_connect(&mut p);
+    snap_sync(&mut p);
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    let att = p.b.run("connect.attention", json!({}));
+    let lines: Vec<&Value> = att
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "batch")
+        .collect();
+    assert_eq!(lines.len(), 1, "{att}");
+    assert_eq!(lines[0]["count"], 1);
+    assert_eq!(lines[0]["batches"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn brokerage_rev4_at26_unrecorded_activity_is_listed_once() {
+    let (mut p, batch) = adjustment();
+    let got = unrecorded(&mut p, false);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["reason"], "Unknown activity: ADJUSTMENT");
+    assert_eq!(got[0]["amount"], "12.34");
+    assert_eq!(got[0]["date"], "2026-09-05");
+    assert_eq!(got[0]["symbol"], "VTI");
+    p.b.commit(&batch);
+    assert_eq!(unrecorded(&mut p, false).len(), 1);
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    assert_eq!(unrecorded(&mut p, false).len(), 1);
+    // Home says so, once.
+    let att = p.b.run(
+        "dashboard.block_data",
+        json!({"dashboard": "home", "block": "attention", "today": "2026-10-05"}),
+    );
+    assert_eq!(
+        att.to_string()
+            .matches("1 brokerage transaction not recorded")
+            .count(),
+        1,
+        "{att}"
+    );
+}
+
+#[test]
+fn brokerage_rev4_at27_recorded_as_interest() {
+    let (mut p, batch) = adjustment();
+    p.b.commit(&batch);
+    let row = unrecorded(&mut p, false)[0].clone();
+    // Another account is refused.
+    assert_eq!(
+        p.b.err(
+            "inv.record_row",
+            json!({"row": row["row"], "action": "interest",
+                   "args": {"account": "Assets:Checking", "amount": "12.34"}}),
+        )
+        .code(),
+        "rejected"
+    );
+    let r = p.b.run(
+        "inv.record_row",
+        json!({"row": row["row"], "action": "interest", "args": {"amount": "12.34"}}),
+    );
+    assert_eq!(r["transaction"]["date"], "2026-09-05");
+    assert!(
+        r["transaction"]["splits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["fingerprint"].is_string() && s["reconcile"] == "c"),
+        "{r}"
+    );
+    assert!(unrecorded(&mut p, false).is_empty());
+    // Twice is refused.
+    assert_eq!(
+        p.b.err(
+            "inv.record_row",
+            json!({"row": row["row"], "action": "interest", "args": {"amount": "12.34"}}),
+        )
+        .code(),
+        "rejected"
+    );
+    p.b.run("history.undo", json!({}));
+    assert_eq!(unrecorded(&mut p, false).len(), 1, "undo lists it again");
+    p.b.run(
+        "inv.record_row",
+        json!({"row": row["row"], "action": "interest", "args": {"amount": "12.34"}}),
+    );
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    let gone = p.b.run("import.list", json!({"status": "discarded"}));
+    let rows = inv_rows(&p.b.run("import.get", json!({"batch": gone[0]["id"]})));
+    assert_eq!(rows[0]["class"], "duplicate", "{:?}", rows[0]);
+    assert!(unrecorded(&mut p, false).is_empty());
+}
+
+#[test]
+fn brokerage_rev4_at28_recorded_as_cash() {
+    let (mut p, _) = adjustment();
+    let row = unrecorded(&mut p, false)[0].clone();
+    let account = row["account"].as_str().unwrap().to_owned();
+    let before: mk_core::Decimal = p.b.shown(&account, "USD").parse().unwrap_or_default();
+    p.b.run(
+        "inv.record_row",
+        json!({"row": row["row"], "action": "cash",
+               "args": {"amount": "-12.34", "other_account": "Expenses:Groceries", "memo": "Correction"}}),
+    );
+    let after: mk_core::Decimal = p.b.shown(&account, "USD").parse().unwrap();
+    assert_eq!(before - after, "12.34".parse().unwrap());
+    assert_eq!(p.b.shown("Expenses:Groceries", "USD"), "12.34");
+    assert!(unrecorded(&mut p, false).is_empty());
+}
+
+#[test]
+fn brokerage_rev4_at29_linked_to_a_hand_entry() {
+    let (mut p, _) = adjustment();
+    let row = unrecorded(&mut p, false)[0].clone();
+    let account = row["account"].as_str().unwrap().to_owned();
+    let elsewhere = p.b.transfer(
+        "2026-09-05",
+        "Assets:Checking",
+        "Expenses:Groceries",
+        "12.34",
+    );
+    let mine =
+        p.b.transfer("2026-09-05", &account, "Expenses:Groceries", "12.34");
+    let voided =
+        p.b.transfer("2026-09-05", &account, "Expenses:Groceries", "12.34");
+    p.b.run("txn.void", json!({"id": voided, "reason": "Twice"}));
+    for bad in [&elsewhere, &voided] {
+        let e =
+            p.b.err("inv.link_row", json!({"row": row["row"], "txn": bad}));
+        assert_eq!(e.code(), "rejected", "{e}");
+    }
+    let n = p.b.txn_count();
+    p.b.run("inv.link_row", json!({"row": row["row"], "txn": mine}));
+    assert_eq!(p.b.txn_count(), n);
+    assert!(unrecorded(&mut p, false).is_empty());
+}
+
+#[test]
+fn brokerage_rev4_at30_ignored_stays_ignored() {
+    let (mut p, batch) = adjustment();
+    p.b.commit(&batch);
+    let row = unrecorded(&mut p, false)[0]["row"].clone();
+    p.b.run("inv.ignore_row", json!({"row": row, "ignored": true}));
+    set_now(&mut p.b, NOW + 86_400);
+    snap_sync(&mut p);
+    assert!(unrecorded(&mut p, false).is_empty());
+    let hidden = unrecorded(&mut p, true);
+    assert_eq!(hidden.len(), 1);
+    p.b.run(
+        "inv.ignore_row",
+        json!({"row": hidden[0]["row"], "ignored": false}),
+    );
+    assert_eq!(unrecorded(&mut p, false).len(), 1);
+    assert!(unrecorded(&mut p, true).is_empty());
 }

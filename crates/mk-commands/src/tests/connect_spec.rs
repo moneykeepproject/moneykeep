@@ -1197,3 +1197,164 @@ fn app_desktop_rev43_test238_feed_batch_appears_once_in_attention() {
         "{att}"
     );
 }
+
+// ----- revision 6: what waits for review is counted once and stays true ----------------
+
+/// A feed whose Checking account sends these transactions, `(id, posted, payee)`.
+fn checking_with(rows: &[(&str, i64, &str)]) -> String {
+    let txns: Vec<Value> = rows
+        .iter()
+        .map(|(id, posted, payee)| {
+            json!({"id": id, "posted": posted, "amount": "-10.00", "description": payee})
+        })
+        .collect();
+    let mut v: Value = serde_json::from_str(V2).unwrap();
+    v["accounts"][0]["transactions"] = json!(txns);
+    v["accounts"][1]["transactions"] = json!([]);
+    v["accounts"][2]["transactions"] = json!([]);
+    v.to_string()
+}
+
+const DAY: i64 = 86_400;
+
+/// A linked feed, synced once with `first` and again a day later with `second`:
+/// the two batches' ids.
+fn two_syncs(first: &[&str], second: &[&str]) -> (Feed, Value, Value) {
+    let rows = |ids: &[&str]| -> String {
+        let all = [
+            ("t1", OCT1 - 6 * DAY, "Alpha"),
+            ("t2", OCT1 - 5 * DAY, "Bravo"),
+            ("t3", OCT1 - 4 * DAY, "Charlie"),
+            ("t4", OCT1 - 3 * DAY, "Delta"),
+            ("t5", OCT1 - 2 * DAY, "Echo"),
+        ];
+        let some: Vec<(&str, i64, &str)> = all
+            .into_iter()
+            .filter(|(id, _, _)| ids.contains(id))
+            .collect();
+        checking_with(&some)
+    };
+    let (mut f, id) = connected(&rows(first));
+    link(&mut f, &id, "a1", "Assets:Checking", json!({}));
+    let a = sync(&mut f, true)["connections"][0]["batch"].clone();
+    f.fake.set_accounts(&rows(second));
+    set_now(&mut f, OCT1 + DAY);
+    let b = sync(&mut f, true)["connections"][0]["batch"].clone();
+    (f, a, b)
+}
+
+fn feed_lines(f: &mut Feed) -> Vec<Value> {
+    f.b.run("connect.attention", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "batch")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn connectivity_rev6_at23_overlapping_syncs_count_once() {
+    let t = ["t1", "t2", "t3"];
+    let (mut f, a, b) = two_syncs(&t, &t);
+    let lines = feed_lines(&mut f);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["count"], 3);
+    assert_eq!(lines[0]["batches"], json!([a, b]));
+    assert_eq!(lines[0]["batch"], a);
+    assert_eq!(f.b.run("import.get", json!({"batch": b}))["stale"], false);
+    f.b.run("import.commit", json!({"batch": a}));
+    assert!(feed_lines(&mut f).is_empty());
+    assert_eq!(f.b.run("import.get", json!({"batch": b}))["stale"], true);
+    // Home has no line for it either.
+    let att = f.b.run(
+        "dashboard.block_data",
+        json!({"dashboard": "home", "block": "attention", "today": "2026-10-02"}),
+    );
+    assert!(!att.to_string().contains("review"), "{att}");
+}
+
+#[test]
+fn connectivity_rev6_at24_at25_at27_refresh_after_a_commit() {
+    let (mut f, a, b) = two_syncs(&["t1", "t2", "t3"], &["t3", "t4", "t5"]);
+    assert_eq!(feed_lines(&mut f)[0]["count"], 5);
+    let second = f.b.run("import.get", json!({"batch": b}));
+    f.b.run(
+        "import.set_row",
+        json!({"batch": b, "row": row_by_payee(&second, "Delta")["id"], "other_account": "Expenses:Groceries"}),
+    );
+    f.b.run("import.commit", json!({"batch": a}));
+    let lines = feed_lines(&mut f);
+    assert_eq!(lines[0]["count"], 2, "{lines:?}");
+    assert_eq!(lines[0]["batch"], b);
+    // Undo of the commit brings the count back, and the commit can be made again.
+    f.b.run("history.undo", json!({}));
+    assert_eq!(feed_lines(&mut f)[0]["count"], 5);
+    f.b.run("import.refresh", json!({"batch": a}));
+    f.b.run("import.commit", json!({"batch": a}));
+
+    let r = f.b.run("import.refresh", json!({"batch": b}));
+    assert_eq!(r["stale"], false);
+    assert_eq!(row_by_payee(&r, "Charlie")["class"], "duplicate");
+    let before = f.b.txn_count();
+    f.b.run("import.commit", json!({"batch": b}));
+    assert_eq!(f.b.txn_count(), before + 2);
+    assert_eq!(f.b.shown("Expenses:Groceries", "USD"), "10.00");
+    // A batch that is not staged is refused.
+    assert_eq!(
+        f.b.err("import.refresh", json!({"batch": b})).code(),
+        "rejected"
+    );
+}
+
+#[test]
+fn connectivity_rev6_at26_skipped_stays_skipped() {
+    let (mut f, id) = connected(&checking_with(&[
+        ("t1", OCT1 - 3 * DAY, "Alpha"),
+        ("t2", OCT1 - 2 * DAY, "Bravo"),
+    ]));
+    link(&mut f, &id, "a1", "Assets:Checking", json!({}));
+    let a = sync(&mut f, true)["connections"][0]["batch"].clone();
+    let batch = f.b.run("import.get", json!({"batch": a}));
+    f.b.run(
+        "import.set_row",
+        json!({"batch": a, "row": row_by_payee(&batch, "Alpha")["id"], "action": "skip"}),
+    );
+    f.b.run("import.commit", json!({"batch": a}));
+    f.fake.set_accounts(&checking_with(&[
+        ("t1", OCT1 - 3 * DAY, "Alpha"),
+        ("t3", OCT1 - DAY, "Charlie"),
+    ]));
+    set_now(&mut f, OCT1 + DAY);
+    let b = sync(&mut f, true)["connections"][0]["batch"].clone();
+    let batch = f.b.run("import.get", json!({"batch": b}));
+    let alpha = row_by_payee(&batch, "Alpha").clone();
+    assert_eq!(alpha["action"], "skip", "{alpha}");
+    assert!(
+        alpha.to_string().contains("You skipped this earlier"),
+        "{alpha}"
+    );
+    assert_eq!(feed_lines(&mut f)[0]["count"], 1);
+    // The user can bring it back.
+    f.b.run(
+        "import.set_row",
+        json!({"batch": b, "row": alpha["id"], "action": "create"}),
+    );
+    assert_eq!(feed_lines(&mut f)[0]["count"], 2);
+}
+
+#[test]
+fn connectivity_rev6_at28_finished_batches_are_discarded() {
+    let (mut f, a, b) = two_syncs(&["t1", "t2"], &["t1", "t2"]);
+    f.b.run("import.commit", json!({"batch": a}));
+    f.fake.set_accounts(&checking_with(&[("t5", OCT1, "Echo")]));
+    set_now(&mut f, OCT1 + 2 * DAY);
+    let c = sync(&mut f, true)["connections"][0]["batch"].clone();
+    let status =
+        |f: &mut Feed, id: &Value| f.b.run("import.get", json!({"batch": id}))["status"].clone();
+    assert_eq!(status(&mut f, &b), "discarded");
+    assert_eq!(status(&mut f, &c), "staged");
+    set_now(&mut f, OCT1 + 3 * DAY);
+    sync(&mut f, true);
+    assert_eq!(status(&mut f, &c), "staged", "Echo still waits");
+}

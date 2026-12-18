@@ -15,6 +15,8 @@ use crate::fmt;
 #[derive(Debug, Default)]
 pub(crate) struct ImportState {
     cache: Option<(u64, String, Value)>,
+    /// The batch this state belongs to (revision 44): another one starts afresh.
+    batch: String,
     pub accounts: Vec<Value>,
     pub picks: Vec<(String, bool)>,
     pub searches: std::collections::HashMap<String, String>,
@@ -70,6 +72,20 @@ pub(crate) fn stage(app: &mut App, name: &str, bytes: &[u8], profile: Option<&st
     }
 }
 
+/// Revision 44: everything here belongs to one batch; opening another, by any
+/// route, starts afresh. (A layout editor opens before its file has a batch.)
+fn belong_to(app: &mut App, batch: &str) {
+    if app.import.batch == batch {
+        return;
+    }
+    let old = std::mem::take(&mut app.import);
+    app.import.batch = batch.to_owned();
+    if batch.is_empty() {
+        app.import.csv = old.csv;
+        app.import.inv.editor = old.inv.editor;
+    }
+}
+
 fn load(app: &mut App, batch: &str) -> Option<Value> {
     if let Some((g, b, v)) = &app.import.cache
         && *g == app.generation
@@ -77,7 +93,15 @@ fn load(app: &mut App, batch: &str) -> Option<Value> {
     {
         return Some(v.clone());
     }
-    let v = app.read("import.get", json!({"batch": batch}))?;
+    let mut v = app.read("import.get", json!({"batch": batch}))?;
+    // What other batches added since this one was classified (connectivity.md
+    // revision 6).
+    if v.at("stale").as_bool() == Some(true) {
+        match app.run("import.refresh", json!({"batch": batch})) {
+            Ok(now) => v = now,
+            Err(e) => app.import.error = Some(e.display()),
+        }
+    }
     app.import.accounts = array(app.read("account.list", json!({})));
     app.import.cache = Some((app.generation, batch.to_owned(), v.clone()));
     let sections = v.list("sections");
@@ -126,7 +150,97 @@ fn chip_tone(chip: &str) -> Tone {
     }
 }
 
+/// What an added batch reports, the reconciliations it offers, and what its
+/// connection still has to review.
+fn result(app: &mut App, ui: &mut Ui, b: &Value, done: &Value) {
+    let corrected = done.at("date_corrected").as_u64().unwrap_or(0);
+    // Only statements whose transactions are in the books, in display sign
+    // (reconciliation.md revision 2).
+    let offers = array(app.read("reconcile.offers", json!({})));
+    ui.card("", |ui| {
+        ui.label(format!(
+            "Added to books: {} new, {} matched, {} skipped{}.",
+            done.at("created"),
+            done.at("matched"),
+            done.at("skipped"),
+            if corrected > 0 {
+                format!(", {corrected} dates corrected")
+            } else {
+                String::new()
+            }
+        ));
+        // app-desktop.md revision 43: each reconciliation offered is its own
+        // line naming the account and the statement balance.
+        for (i, s) in b.list("sections").iter().enumerate() {
+            let Some(o) = offers
+                .iter()
+                .find(|o| !s.at("statement").is_null() && o.at("statement") == s.at("statement"))
+            else {
+                continue;
+            };
+            let name = o.str("full_name");
+            let open = super::reconcile::is_open(app, o.str("account"));
+            let pressed = ui.scope(format!("reconcile-offer-{i}"), |ui| {
+                ui.row(|ui| {
+                    ui.label(format!(
+                        "{name} — statement balance {} on {}",
+                        fmt::group(o.str("balance")),
+                        fmt::date(o.str("date"))
+                    ));
+                    ui.spacer();
+                    if open {
+                        ui.named(format!("Continue reconciling {name}"));
+                        ui.button("Continue reconciling").clicked()
+                    } else {
+                        ui.named(format!("Reconcile {name} now"));
+                        ui.button("Reconcile now").clicked()
+                    }
+                })
+            });
+            if pressed {
+                app.reconcile_start_statement(o.str("account"), o.str("statement"));
+            }
+        }
+    });
+    let Some(feed) = b.at("feed").as_str() else {
+        return;
+    };
+    let next = super::connections::staged_batches(app)
+        .into_iter()
+        .find(|i| i.str("connection") == feed);
+    if let Some(next) = next {
+        let n = next.at("count").as_u64().unwrap_or(0);
+        ui.card("", |ui| {
+            ui.row(|ui| {
+                ui.label(if n == 1 {
+                    "1 more transaction to review".to_owned()
+                } else {
+                    format!("{n} more transactions to review")
+                });
+                ui.spacer();
+                if ui.primary("Review next").clicked() {
+                    super::connections::review(app, next.str("batch"));
+                }
+            });
+        });
+    }
+}
+
+fn discard(app: &mut App, b: &Value) {
+    match app.run("import.discard", json!({"batch": b.str("id")})) {
+        Ok(_) => app.navigate(View::Home),
+        Err(e) => app.import.error = Some(e.display()),
+    }
+}
+
+/// Whether every row of a batch is already in the books.
+fn all_imported(b: &Value) -> bool {
+    let rows = || b.list("rows").iter().chain(b.list("inv_rows"));
+    rows().next().is_some() && rows().all(|r| r.str("class") == "duplicate")
+}
+
 pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
+    belong_to(app, batch);
     if super::inv_import::editing(app) {
         super::inv_import::profile_editor(app, ui);
         return;
@@ -140,53 +254,27 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
     for w in b.list("warnings") {
         ui.secondary(w.as_str().unwrap_or(""));
     }
-    if let Some(done) = app.import.committed.clone() {
-        let corrected = done.at("date_corrected").as_u64().unwrap_or(0);
-        ui.card("", |ui| {
-            ui.label(format!(
-                "Added to books: {} new, {} matched, {} skipped{}.",
-                done.at("created"),
-                done.at("matched"),
-                done.at("skipped"),
-                if corrected > 0 {
-                    format!(", {corrected} dates corrected")
-                } else {
-                    String::new()
-                }
-            ));
-            // app-desktop.md revision 43: each reconciliation offered is its own
-            // line naming the account and the statement balance.
-            for (i, s) in b.list("sections").to_vec().into_iter().enumerate() {
-                if s.at("statement").is_null() {
-                    continue;
-                }
-                let Some(acc) = s.at("account").as_str() else {
-                    continue;
-                };
-                let name = s.str("account_name_resolved");
-                let c = s.at("closing");
-                let pressed = ui.scope(format!("reconcile-offer-{i}"), |ui| {
-                    ui.row(|ui| {
-                        ui.label(format!(
-                            "{name} — statement balance {} on {}",
-                            fmt::group(c.str("amount")),
-                            fmt::date(c.str("date"))
-                        ));
-                        ui.spacer();
-                        ui.named(format!("Reconcile {name} now"));
-                        ui.button("Reconcile now").clicked()
-                    })
-                });
-                if pressed {
-                    app.reconcile_start_statement(acc, s.str("statement"));
-                }
-            }
-        });
+    // Undoing the import brings its review back.
+    if b.str("status") == "committed"
+        && let Some(done) = app.import.committed.clone()
+    {
+        result(app, ui, &b, &done);
         return;
     }
     let staged = b.str("status") == "staged";
     if !staged {
         ui.label(format!("This batch is {}.", b.str("status")));
+    }
+    if staged && all_imported(&b) {
+        ui.card("", |ui| {
+            ui.row(|ui| {
+                ui.label("Everything here is already in your books");
+                ui.spacer();
+                if ui.button("Close this import").clicked() {
+                    discard(app, &b);
+                }
+            });
+        });
     }
     let accounts = app.import.accounts.clone();
     let iif = b.str("format") == "iif";
@@ -264,6 +352,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
             }
         }
     }
+    super::inv_import::dialogs(app, ui);
     let rows: Vec<Value> = b.list("rows").to_vec();
     let resolved_sections: Vec<bool> = b
         .list("sections")
@@ -353,10 +442,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, batch: &str) {
             }
             ui.enabled(staged);
             if ui.button("Discard").clicked() {
-                match app.run("import.discard", json!({"batch": b.str("id")})) {
-                    Ok(_) => app.navigate(View::Home),
-                    Err(e) => app.import.error = Some(e.display()),
-                }
+                discard(app, &b);
             }
         });
     });

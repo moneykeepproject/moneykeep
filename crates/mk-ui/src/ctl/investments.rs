@@ -107,6 +107,8 @@ fn index_of(table: &[(&str, &str)], key: &str) -> usize {
 pub(crate) struct ActionForm {
     pub action: &'static str,
     pub editing: Option<String>,
+    /// The unrecorded activity this form records (its row id).
+    pub record: Option<String>,
     pub account: String,
     pub date: String,
     pub security: String,
@@ -189,6 +191,8 @@ pub(crate) struct InvState {
     pub obc: Option<super::inv_more::ObcForm>,
     /// The dialog of an expired option.
     pub expiry: Option<super::inv_more::ExpiryForm>,
+    /// The Activity tab: its filter, menus and forms (revision 44).
+    pub act: super::activity::ActivityState,
 }
 
 /// Whether the investments module is on.
@@ -279,7 +283,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     if app.inv.tab == 0 {
         holdings_tab(app, ui, account);
     } else {
-        activity_tab(app, ui, account);
+        super::activity::tab(app, ui, account);
     }
     form_dialog(app, ui);
     lots_dialog(app, ui);
@@ -481,105 +485,6 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
     }
 }
 
-fn activity_tab(app: &mut App, ui: &mut Ui, account: &str) {
-    let Some(a) = app.read("inv.activity", json!({"account": account})) else {
-        return;
-    };
-    // The command lists oldest first with running cash balances; Sort transactions
-    // by date (revision 27) only changes the order they are shown in.
-    let mut rows = a.list("rows").to_vec();
-    if app.config.date_order == crate::DateOrder::Descending {
-        rows.reverse();
-    }
-    let cols = vec![
-        Column {
-            width: 110,
-            ..col("Date")
-        },
-        Column {
-            width: 130,
-            ..col("Action")
-        },
-        Column {
-            weight: 2,
-            ..col("Security")
-        },
-        Column {
-            width: 90,
-            ..col_num("Shares")
-        },
-        Column {
-            width: 90,
-            ..col_num("Price")
-        },
-        Column {
-            width: 100,
-            ..col_num("Commission")
-        },
-        Column {
-            width: 120,
-            ..col_num("Cash amount")
-        },
-        Column {
-            width: 120,
-            ..col_num("Cash balance")
-        },
-    ];
-    let mut edit = None;
-    ui.table("Activity", cols, |ui| {
-        for r in &rows {
-            let voided = r.at("voided").as_bool() == Some(true);
-            let what = if r.at("action").is_null() {
-                format!("Transfer {}", r.str("other"))
-            } else {
-                r.str("label").to_owned()
-            };
-            let summary = format!(
-                "Activity {} {} {} {}, cash {}",
-                fmt::date(r.str("date")),
-                what,
-                r.str("symbol"),
-                r.str("shares"),
-                r.str("cash")
-            );
-            let resp = ui.table_row(&summary, false, true, |ui| {
-                ui.strike(voided);
-                ui.label(fmt::date(r.str("date")));
-                ui.strike(voided).tip(what.clone());
-                ui.label(what.clone());
-                ui.strike(voided);
-                ui.label(r.str("symbol"));
-                ui.strike(voided).mono();
-                ui.amount(r.str("shares"));
-                ui.strike(voided).mono();
-                ui.amount(fmt::group(r.str("price")));
-                ui.strike(voided).mono();
-                ui.amount(fmt::group(r.str("commission")));
-                ui.strike(voided);
-                money(ui, r.str("cash"));
-                ui.strike(voided);
-                money(ui, r.str("balance"));
-            });
-            // A click (or Enter) opens the edit form (revision 24); options, bonds
-            // and crypto open their own form (investments-options-bonds-crypto.md
-            // revision 2).
-            if resp.clicked()
-                && !r.at("action").is_null()
-                && !voided
-                && r.at("reconciled").as_bool() != Some(true)
-            {
-                edit = Some((r.str("txn").to_owned(), r.str("action").to_owned()));
-            }
-        }
-    });
-    if let Some((t, action)) = edit
-        && !super::inv_more::open_edit(app, &t, account)
-        && ACTIONS.iter().any(|(k, _)| *k == action)
-    {
-        open_edit(app, &t, account);
-    }
-}
-
 // ----- action forms ----------------------------------------------------------------------
 
 pub(crate) fn open_form(app: &mut App, action: &str, account: &str) {
@@ -599,7 +504,7 @@ pub(crate) fn open_form(app: &mut App, action: &str, account: &str) {
 }
 
 /// Open an investment transaction's form pre-filled from its stored arguments.
-fn open_edit(app: &mut App, txn: &str, account: &str) {
+pub(crate) fn open_edit(app: &mut App, txn: &str, account: &str) {
     let Some(m) = app.read("inv.get", json!({"txn": txn})) else {
         return;
     };
@@ -958,7 +863,7 @@ fn number_row(
     changed
 }
 
-fn form_dialog(app: &mut App, ui: &mut Ui) {
+pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.inv.form.take() else {
         return;
     };
@@ -1242,7 +1147,10 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                 set(&mut args, "action", json!(f.action));
                 Some(app.run("inv.update", args))
             }
-            None => Some(app.run(&format!("inv.{}", f.action), args)),
+            None => Some(match &f.record {
+                Some(row) => super::activity::record(app, row, f.action, args),
+                None => app.run(&format!("inv.{}", f.action), args),
+            }),
         }
     } else {
         None

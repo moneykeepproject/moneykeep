@@ -3,6 +3,7 @@
 //! classification against the ledger, and commit.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use base64::Engine;
 use mk_core::{
@@ -75,6 +76,12 @@ pub(crate) fn register(r: &mut Registry) {
         "Override one staged row: action, matched transaction, other-side account, payee, memo",
         true,
         set_row,
+    );
+    r.add(
+        "import.refresh",
+        "Classify a staged batch again against the books as they are now, keeping your choices",
+        true,
+        refresh,
     );
     r.add(
         "import.commit",
@@ -691,6 +698,19 @@ pub(crate) fn stage_statement_with(
     sealed_json(ctx, &batch.id)
 }
 
+/// Mark a freshly staged batch as a connection's, apply what depends on that (rows
+/// the user skipped before, connectivity.md revision 6) and seal it.
+pub(crate) fn set_feed(ctx: &Ctx<'_>, id: &str, conn: &str) -> CommandResult<Value> {
+    let mut b = load_batch(ctx, id)?;
+    b.feed = Some(conn.to_owned());
+    save_batch(ctx, &b)?;
+    if !Shared::default().skips(ctx, conn)?.is_empty() {
+        classify(ctx, &b)?;
+        crate::inv_import::classify(ctx, &mut b)?;
+    }
+    sealed_json(ctx, id)
+}
+
 pub(crate) fn check_section_account(
     chart: &Chart,
     sec: &SectionDoc,
@@ -846,6 +866,9 @@ struct Env<'c> {
     /// Projects (a rule's set_project brings the project's fund and billable flag).
     projects: Vec<crate::projects::Project>,
     funds_on: bool,
+    /// Fingerprints the user skipped in the connection's committed batches
+    /// (connectivity.md revision 6).
+    skips: Rc<HashSet<String>>,
     /// Fingerprint → the date its transaction was given when last imported (built on
     /// first use).
     imported: std::cell::RefCell<Option<HashMap<String, Date>>>,
@@ -919,8 +942,75 @@ fn imported_dates(ctx: &Ctx<'_>) -> CommandResult<HashMap<String, Date>> {
     Ok(map)
 }
 
+/// The note on a row skipped because the user skipped it before.
+pub(crate) const SKIPPED_EARLIER: &str = "You skipped this earlier";
+
+/// What classifying several batches in one command reads once.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    skips: std::cell::RefCell<HashMap<String, Rc<HashSet<String>>>>,
+}
+
+impl Shared {
+    /// The fingerprints of rows the user skipped in committed batches of connection
+    /// `feed`. Pending bank rows don't count: a sync skips those by itself when it
+    /// fetches their posted version.
+    pub(crate) fn skips(&self, ctx: &Ctx<'_>, feed: &str) -> CommandResult<Rc<HashSet<String>>> {
+        if let Some(s) = self.skips.borrow().get(feed) {
+            return Ok(s.clone());
+        }
+        let mut out = HashSet::new();
+        for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
+            let b: BatchDoc = from_doc(&d)?;
+            if b.status != "committed" || b.feed.as_deref() != Some(feed) {
+                continue;
+            }
+            out.extend(
+                load_rows(ctx, &b.id)?
+                    .into_iter()
+                    .filter(|r| r.overrides.action == Some(RowAction::Skip) && !r.raw.pending)
+                    .filter_map(|r| r.fingerprint),
+            );
+            out.extend(
+                crate::inv_import::load_rows(ctx, &b.id)?
+                    .into_iter()
+                    .filter(|r| r.overrides.skip == Some(true))
+                    .filter_map(|r| r.fingerprint),
+            );
+        }
+        let out = Rc::new(out);
+        self.skips.borrow_mut().insert(feed.to_owned(), out.clone());
+        Ok(out)
+    }
+
+    /// [`Shared::skips`] for a batch (none for a file).
+    pub(crate) fn skips_of(
+        &self,
+        ctx: &Ctx<'_>,
+        batch: &BatchDoc,
+    ) -> CommandResult<Rc<HashSet<String>>> {
+        match &batch.feed {
+            Some(f) => self.skips(ctx, f),
+            None => Ok(Rc::default()),
+        }
+    }
+}
+
 /// Recompute fingerprints, classification and proposals for every row of a batch.
 pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
+    for r in &classified(ctx, batch, &Shared::default())? {
+        save_row(ctx, r)?;
+    }
+    Ok(())
+}
+
+/// The bank rows of a batch, in file order, as classifying them now gives them;
+/// nothing is saved.
+pub(crate) fn classified(
+    ctx: &Ctx<'_>,
+    batch: &BatchDoc,
+    shared: &Shared,
+) -> CommandResult<Vec<RowDoc>> {
     let env = Env {
         chart: Chart::load(ctx)?,
         rules: load_rules(ctx)?
@@ -933,6 +1023,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
         class_map: crate::iif::class_map(batch),
         projects: crate::projects::all(ctx)?,
         funds_on: crate::is_module_enabled(ctx.tx, crate::dimensions::FUNDS)?,
+        skips: shared.skips_of(ctx, batch)?,
         imported: std::cell::RefCell::new(None),
     };
     let mut rows = load_rows(ctx, &batch.id)?;
@@ -993,10 +1084,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<()> {
             *r = updated;
         }
     }
-    for r in &rows {
-        save_row(ctx, r)?;
-    }
-    Ok(())
+    Ok(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1066,15 +1154,30 @@ fn classify_row(
     if row.overrides.action == Some(RowAction::Match)
         && let Some(txn) = row.overrides.match_txn
     {
-        let split = user_match_split(ctx, txn, target, amount)?;
-        used.insert((txn, split));
-        row.class = Class::Match;
-        row.action = RowAction::Match;
-        row.link = Some(Link::Split { txn, split });
-        return Ok(row);
+        match user_match_split(ctx, txn, target, amount) {
+            Ok(split) => {
+                used.insert((txn, split));
+                row.class = Class::Match;
+                row.action = RowAction::Match;
+                row.link = Some(Link::Split { txn, split });
+                return Ok(row);
+            }
+            // Deleted, changed or matched by another batch since it was chosen: the
+            // row is classified as if nothing had been chosen.
+            Err(CommandError::NotFound(_) | CommandError::Rejected(_)) => {
+                row.overrides.action = None;
+                row.overrides.match_txn = None;
+                row.warnings
+                    .push("The transaction you chose is no longer available".into());
+            }
+            Err(e) => return Err(e),
+        }
     }
+    // connectivity.md revision 6: skipped before, so it starts skipped.
+    let skipped_earlier = row.overrides.action.is_none() && env.skips.contains(&fp);
     // 2. Match to an existing unfingerprinted split.
     if row.overrides.action.is_none()
+        && !skipped_earlier
         && let Some((txn, split)) = find_match(env, target, &row, used)?
     {
         used.insert((txn, split));
@@ -1115,6 +1218,10 @@ fn classify_row(
         row.action = RowAction::Skip;
     } else if row.overrides.action == Some(RowAction::Create) {
         row.action = RowAction::Create;
+    } else if skipped_earlier {
+        row.action = RowAction::Skip;
+        row.needs_review = false;
+        row.warnings.push(SKIPPED_EARLIER.into());
     }
     if row.overrides.action.is_none() && row.action == RowAction::Create {
         link_transfer(env, &mut row, target, used, rows, batch)?;
@@ -1695,10 +1802,11 @@ pub(crate) fn sealed_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
         batch.proposal = Some(digest);
         save_batch(ctx, &batch)?;
     }
-    batch_json(ctx, id)
+    batch_json(ctx, id, false)
 }
 
-pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
+/// A batch's review JSON; `stale`: classifying it now would change a row.
+fn batch_json(ctx: &Ctx<'_>, id: &str, stale: bool) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let batch = load_batch(ctx, id)?;
     let mut rows = load_rows(ctx, id)?;
@@ -1768,6 +1876,7 @@ pub(crate) fn batch_json(ctx: &Ctx<'_>, id: &str) -> CommandResult<Value> {
         "actor": batch.actor, "warnings": batch.warnings, "sections": sections,
         "counts": counts, "rows": row_values, "inv_rows": inv_rows,
         "names": crate::iif::names_json(ctx, &batch)?, "lists": batch.lists,
+        "feed": batch.feed, "stale": stale,
     }))
 }
 
@@ -1781,17 +1890,19 @@ struct ListArgs {
 
 fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
     let mut out = Vec::new();
+    let shared = Shared::default();
     for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
         let b: BatchDoc = from_doc(&d)?;
         if a.status.as_ref().is_some_and(|s| *s != b.status) {
             continue;
         }
         // app-desktop.md revision 43: investment rows and the rows to review.
-        let n = row_counts(ctx, &b.id)?;
+        let n = row_counts(ctx, &b, &shared)?;
         out.push(json!({
             "id": b.id, "format": b.format, "status": b.status, "created_at": b.created_at,
             "source": b.source, "sections": b.sections.len(), "rows": n.rows,
             "inv_rows": n.inv_rows, "to_review": n.to_review,
+            "needs_review": n.needs_review, "feed": b.feed,
         }));
     }
     Ok(Value::Array(out))
@@ -1799,28 +1910,48 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
 
 /// A batch's bank rows, investment rows and rows to review (app-desktop.md revision
 /// 43): a row is to review when it is marked needs review, or when it is neither
-/// already imported (class `duplicate`) nor skipped.
+/// already imported (class `duplicate`) nor skipped. Revision 44: a staged row already
+/// in the books is not; a feed's staged batch is counted as classifying it now gives
+/// it.
 pub(crate) struct RowCounts {
     pub rows: usize,
     pub inv_rows: usize,
     pub to_review: usize,
+    /// Bank rows marked needs review.
+    pub needs_review: usize,
 }
 
-pub(crate) fn row_counts(ctx: &Ctx<'_>, batch: &str) -> CommandResult<RowCounts> {
-    let rows = load_rows(ctx, batch)?;
-    let inv = crate::inv_import::load_rows(ctx, batch)?;
-    let to_review = rows
+pub(crate) fn row_counts(
+    ctx: &Ctx<'_>,
+    batch: &BatchDoc,
+    shared: &Shared,
+) -> CommandResult<RowCounts> {
+    let staged = batch.status == "staged";
+    let live = if staged && batch.feed.is_some() {
+        crate::waiting::live(ctx, batch, shared)?
+    } else {
+        let mut live = crate::waiting::stored(ctx, batch)?;
+        if staged {
+            live.drop_recorded(ctx)?;
+        }
+        live
+    };
+    let needs_review = live.rows.iter().filter(|r| r.needs_review).count();
+    let to_review = live
+        .rows
         .iter()
         .filter(|r| r.needs_review || (r.class != Class::Duplicate && r.action != RowAction::Skip))
         .count()
-        + inv
+        + live
+            .inv
             .iter()
             .filter(|r| r.needs_review || (r.class != "duplicate" && r.action != "skip"))
             .count();
     Ok(RowCounts {
-        rows: rows.len(),
-        inv_rows: inv.len(),
+        rows: live.total.0,
+        inv_rows: live.total.1,
         to_review,
+        needs_review,
     })
 }
 
@@ -1832,7 +1963,17 @@ pub(crate) struct BatchRef {
 }
 
 fn get(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
-    batch_json(ctx, &a.batch)
+    let b = load_batch(ctx, &a.batch)?;
+    let stale = b.status == "staged" && crate::waiting::stale(ctx, &b)?;
+    batch_json(ctx, &a.batch, stale)
+}
+
+/// connectivity.md revision 6: classify a staged batch again and seal the result.
+fn refresh(ctx: &Ctx<'_>, a: BatchRef) -> CommandResult<Value> {
+    let mut batch = staged(ctx, &a.batch)?;
+    classify(ctx, &batch)?;
+    crate::inv_import::classify(ctx, &mut batch)?;
+    sealed_json(ctx, &batch.id)
 }
 
 pub(crate) fn staged(ctx: &Ctx<'_>, id: &str) -> CommandResult<BatchDoc> {

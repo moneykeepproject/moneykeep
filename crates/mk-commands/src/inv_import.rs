@@ -573,7 +573,7 @@ fn fingerprint(account: AccountId, r: &InvRow, occurrence: usize) -> String {
 
 /// A fingerprint already on a split in the brokerage account or its security
 /// accounts: that transaction.
-fn fingerprint_txn(
+pub(crate) fn fingerprint_txn(
     ctx: &Ctx<'_>,
     chart: &Chart,
     account: AccountId,
@@ -587,6 +587,19 @@ fn fingerprint_txn(
     Ok(None)
 }
 
+/// Why an investment row can't be recorded by an import (`None`: it can, or it
+/// reverses another one).
+pub(crate) fn unsupported_reason(sec: &SectionDoc, r: &InvRowDoc) -> Option<String> {
+    if r.row.reversal_of.is_some() {
+        return None;
+    }
+    r.row.unsupported.clone().or_else(|| {
+        res_of(sec, r.row.security.as_deref())
+            .filter(|x| x.how == "unsupported")
+            .map(|_| "options are not supported".to_owned())
+    })
+}
+
 /// Resolve securities and classify every investment row of a batch. Saves the batch
 /// (with the resolution) and the rows.
 pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()> {
@@ -597,6 +610,27 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
     {
         return Ok(());
     }
+    for r in &classified(ctx, batch, &crate::import::Shared::default())? {
+        save_row(ctx, r)?;
+    }
+    crate::import::save_batch(ctx, batch)
+}
+
+/// The investment rows of a batch as classifying them now gives them, with the
+/// securities resolved in `batch`; nothing is saved.
+pub(crate) fn classified(
+    ctx: &Ctx<'_>,
+    batch: &mut BatchDoc,
+    shared: &crate::import::Shared,
+) -> CommandResult<Vec<InvRowDoc>> {
+    if !batch
+        .sections
+        .iter()
+        .any(|s| s.kind == SectionKind::Investment)
+    {
+        return Ok(Vec::new());
+    }
+    let skips = shared.skips_of(ctx, batch)?;
     for sec in &mut batch.sections {
         if sec.kind == SectionKind::Investment {
             resolve_securities(ctx, sec)?;
@@ -651,6 +685,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
             r.action = "skip".into();
             continue;
         }
+        let skipped_earlier = r.overrides.skip.is_none() && skips.contains(&fp);
         seen.insert(fp);
         // 3. Reverse.
         if let Some(orig) = &r.row.reversal_of {
@@ -673,11 +708,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
         }
         // 4. Unsupported.
         let res = res_of(sec, r.row.security.as_deref());
-        let why = r.row.unsupported.clone().or_else(|| {
-            res.filter(|x| x.how == "unsupported")
-                .map(|_| "options are not supported".to_owned())
-        });
-        if let Some(w) = why {
+        if let Some(w) = unsupported_reason(sec, r) {
             r.class = "unsupported".into();
             r.action = "skip".into();
             if !r.notes.contains(&w) {
@@ -689,7 +720,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
         let existing_sec = res.and_then(|x| x.security.clone());
         // 2. Match.
         let mut matched = None;
-        if let (Some(a), Some(sid)) = (action, &existing_sec) {
+        if let (Some(a), Some(sid), false) = (action, &existing_sec, skipped_earlier) {
             for m in metas.values() {
                 if m.account != Some(target)
                     || m.action != a
@@ -726,6 +757,13 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
         } else {
             "create".into()
         };
+        // connectivity.md revision 6: skipped before, so it starts skipped.
+        if skipped_earlier {
+            r.action = "skip".into();
+            r.needs_review = false;
+            r.notes.push(crate::import::SKIPPED_EARLIER.into());
+            continue;
+        }
         for n in &r.row.notes {
             if let Some(text) = n.strip_prefix(UNVERIFIED)
                 && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
@@ -820,10 +858,7 @@ pub(crate) fn classify(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<()>
             }
         }
     }
-    for r in &rows {
-        save_row(ctx, r)?;
-    }
-    crate::import::save_batch(ctx, batch)
+    Ok(rows)
 }
 
 // ----- review commands ---------------------------------------------------------------
@@ -1102,7 +1137,7 @@ pub(crate) struct Committed {
     pub skipped: usize,
 }
 
-fn cleared_fingerprint(
+pub(crate) fn cleared_fingerprint(
     ctx: &Ctx<'_>,
     txn: TransactionId,
     chart: &Chart,

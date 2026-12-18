@@ -319,3 +319,53 @@ Acceptance tests:
 22. A connection message ("Authentication failed") dismissed from Attention disappears;
     the next sync with the same failure and no success in between keeps it hidden; a
     sync that succeeds and then a sync that fails again shows it again. Undo restores it.
+
+## Revision 6 (2026-12-18) — what waits for review is counted once and stays true (owner report)
+
+Owner report: Home → Attention listed nine feed lines ("SimpleFIN: 13 new transactions to
+review", "SnapTrade: 1 new transaction to review", …), and opening them showed nothing
+waiting.
+
+Causes, from MoneyKeep's own code: each sync stages its own batch and starts some days
+before the previous one, so one bank transaction waits in several batches; a batch's rows
+are classified only when it is staged or edited, so adding one batch to the books leaves
+the same transactions marked new in the others; and the review showed another batch's
+result (app-desktop.md revision 44).
+
+Terms: a row is *waiting* when its batch is staged, it is new and not skipped (bank rows
+and investment rows), its fingerprint is not on a transaction in its account, and it is
+not a row the user skipped before (rule 3).
+
+1. **One line per connection.** `connect.attention` gives at most one `batch` item per
+   connection. `count` and the per-account counts are its waiting rows over all its staged
+   batches, each fingerprint counted once per account. `batch` is the oldest staged batch
+   with a waiting row; `batches` lists every one, oldest first. No waiting rows: no item.
+   The Review button and band of revision 4 use the same counts and batch.
+2. **Counted from the books as they are now**, at each read, not from the stored class.
+   This also corrects books that already hold stale batches.
+3. **Skipped stays skipped.** A feed row with the fingerprint of a row the user skipped in
+   a committed batch of the same connection starts skipped, with the note "You skipped
+   this earlier". The user can untick Skip.
+4. **`import.get`** gives `stale`: true when the batch is staged and classifying it now
+   would change a row's class, action or link. **`import.refresh` {batch}** (new, changes
+   the book, audited) classifies a staged batch again, keeps the user's choices on each
+   row and seals the result for commit. A batch that is not staged is refused.
+5. **Finished feed batches.** A sync discards the connection's staged batches that have
+   rows but none waiting, needing review, matching an existing transaction or correcting
+   one, except a batch behind a holdings check that does not agree. This amends
+   connectivity-brokerage.md revision 3 ("Batches with rows are never discarded"); its
+   test 25 holds for batches with something left to do.
+
+Acceptance tests:
+23. Two syncs bring the same 3 transactions: one item, `count` 3, `batches` 2. After the
+    first batch is committed there is no item, and the second batch is `stale`.
+24. A first batch holds t1–t3 and a second t3–t5: `count` 5; after committing the first,
+    `count` 2 and `batch` is the second.
+25. `import.refresh` on that second batch makes t3 a duplicate, and keeps a category the
+    user had chosen for t4; `import.commit` then creates 2 transactions.
+26. t1 skipped in a committed batch and fetched again is skipped with the note, and is
+    not counted.
+27. Undoing the commit of test 24 brings `count` back to 5.
+28. A later sync discards a staged batch whose rows are all in the books, and keeps one
+    with a waiting row.
+29. Brokerage activity fetched by two syncs is counted once.

@@ -406,3 +406,37 @@ rows, nothing in it can be added to the books, and every later sync added anothe
     exactly one staged batch without rows for the connection: the newest.
 25. A staged batch with rows from an earlier sync is still staged after a later sync
     that brings nothing.
+
+## Revision 4 (2026-12-18) — brokerage activity MoneyKeep could not record (owner request)
+
+Owner request: manage the other brokerage transactions. Today an activity classed
+*unsupported* (options, adjustments, unknown types, foreign currency) is skipped with its
+batch and is not shown anywhere afterwards.
+
+An *unrecorded* row is an unsupported investment row of a staged or committed batch whose
+fingerprint is not on a transaction in its account and which the user has not ignored.
+The same fingerprint in several batches is one row.
+
+- **`inv.unrecorded` {account?, ignored?: bool}** (read only): `row`, `batch`, `account`,
+  `date`, `symbol`, `quantity`, `price`, `amount`, `reason`, `raw`, newest first. With
+  `ignored` true it lists the ignored ones instead.
+- **`inv.record_row` {row, action, args}** (changes the book): posts an investment action
+  with the arguments and rules of that action's own command, or with `action` `cash` a
+  plain cash transaction {date, amount, other_account, payee, memo}. The transaction
+  carries the row's fingerprint and starts cleared, so later syncs class the activity as a
+  duplicate. The row's account is used; another one is refused. Undo removes the
+  transaction and the row is unrecorded again.
+- **`inv.link_row` {row, txn}** (changes the book): attaches the fingerprint to a
+  transaction already entered by hand in that account. Refused when the transaction
+  is voided or already has a fingerprint.
+- **`inv.ignore_row` {row, ignored: bool}** (changes the book): hides the row or brings it
+  back, for every batch with that fingerprint, including later syncs.
+
+Acceptance tests (fake SnapTrade server):
+26. An `ADJUSTMENT` of 12.34 is listed with its reason, before and after its batch is
+    committed; a second sync does not list it twice.
+27. Recording it as `interest` 12.34 posts it, removes it from the list, and a new sync
+    classes it duplicate; undo lists it again.
+28. Recording as `cash` to a category changes the account's cash by the amount.
+29. Linking to a hand-entered transaction removes it without posting anything.
+30. An ignored row stays ignored after the next sync, and can be brought back.

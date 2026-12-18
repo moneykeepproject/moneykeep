@@ -2594,3 +2594,83 @@ Tests:
   page shows two lines naming the two accounts with their balances, and two buttons
   named "Reconcile <account> now"; pressing the second starts that account's
   reconciliation.
+
+## Revision 44 — each import review shows its own batch; reconcile offers that work; managing brokerage activity (2026-12-18, owner report)
+
+Owner report, with two screenshots: Attention lists feed transactions to review, but
+opening them shows nothing pending; reconciling the accounts offered does not work; and
+the other brokerage transactions can't be managed.
+
+Cause of the first, from MoneyKeep's own code: after **Add to books** the review keeps the
+"Added to books" result until a new file is staged, whichever batch is opened next. Every
+other Attention line then opens on the old result, with that batch's own accounts offered
+for reconciling although its transactions are not in the books.
+
+### Import review
+
+- The result, account pickers, "Remember" ticks, category searches, "Always" ticks, open
+  dialogs and error text belong to one batch. Opening another batch, by any route
+  (Attention, Review, Back, Forward), starts them afresh. The result shows only for the
+  batch that was added.
+- Opening a staged batch that `import.get` reports `stale` runs `import.refresh` first.
+- Below the result, while the connection still has waiting rows: "N more transactions to
+  review" with **Review next**, which opens the next batch.
+- A staged batch with nothing to add says "Everything here is already in your books" and
+  offers **Close this import** (`import.discard`).
+
+### Attention
+
+- The feed line follows connectivity.md revision 6: one per connection.
+- This amends revision 43: a feed batch with no rows to review is not listed ("nothing new
+  to add" stays for files). Revision 43's `to_review` also leaves out rows whose
+  fingerprint is already in the books.
+- "N brokerage transactions not recorded" opens that account's Activity on **Not
+  recorded**; one line per account.
+
+### Reconcile
+
+- Offers (after Add to books and on the Reconcile page) come from `reconcile.offers`, with
+  balances in display sign: a card owing 927.36 reads 927.36. The Reconcile page lists the
+  newest three.
+- With a reconciliation already open for the account, the button is **Continue
+  reconciling** (accessible name "Continue reconciling <account full name>") and opens it.
+- Under a difference that is not zero, one line per hint: "This account has no opening
+  balance." with **Set opening balance…**, and "N transactions up to this date wait for
+  review." with **Review**.
+
+### Brokerage account: Activity
+
+- A filter above the table: **All**, **Trades**, **Income and fees**, **Cash and
+  transfers**, **Not recorded (N)** (shown only when N is not zero).
+- Every row opens something when clicked. Investment actions open their form as today.
+  Cash and transfer rows open a form with date, payee, category (or the other account),
+  amount and memo, saved with `txn.update`; a transaction with more than two splits opens
+  the split editor.
+- Each row has a menu: **Edit…**, **Void…** or **Restore**, **Delete…**. Void and Delete
+  ask first and use `txn.void`, `txn.unvoid` and `txn.delete`; a refusal (for example
+  shares sold later) is shown in plain words. A reconciled row offers none of these and
+  says "Reconciled: undo the reconciliation to change it".
+- **Not recorded** lists `inv.unrecorded` with the reason, and for each row **Record
+  as…** (choose an action or Cash; its form opens filled in from the activity), **It's
+  already entered…** (choose a transaction) and **Ignore**. "Show ignored" lists ignored
+  rows with **Bring back**.
+- Import review shows the same three actions on its "Not supported" rows.
+
+Tests:
+- 241. Two staged batches: add the first to the books, then open the second from
+  Attention. The second's own rows and **Add to books** show, not "Added to books".
+- 242. Two batches with one section each, for different accounts: opening the second shows
+  its own account in the picker.
+- 243. After adding the first of two overlapping feed batches, Attention's count is what
+  the second really has left, and **Review next** opens it with the overlap shown as
+  "Already imported".
+- 244. When nothing is left in any feed batch, Attention has no feed line.
+- 245. With a reconciliation open, **Continue reconciling** opens it without an error.
+- 246. A card's offer shows the amount owed without a minus sign.
+- 247. Both hints show with their buttons, and go when the difference is zero.
+- 248. Clicking a cash row in Activity, changing its category and saving updates the
+  transaction; Void and Delete work from the menu, with confirmation.
+- 249. A not-supported activity is recorded as a fee from **Not recorded**; N drops by one
+  and the fee shows under Income and fees.
+- 250. Screenshots light and dark: `import-review-next`, `reconcile-hints`,
+  `activity-not-recorded`.

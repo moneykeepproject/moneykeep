@@ -108,6 +108,19 @@ float_arithmetic = "deny"
 dbg_macro = "deny"
 print_stdout = "warn"
 
+# Development builds (cargo build, test, clippy) keep the target folder small:
+# - No incremental cache. rustc keeps a copy per crate for every build flavour (test,
+#   clippy, doc tests, features), the copies of mk-views run to gigabytes each, and the
+#   old ones are not cleaned up: the cache alone reached 110 GB. Set
+#   CARGO_INCREMENTAL=1 for a quicker edit-and-rebuild loop on one crate.
+# - Line tables only for MoneyKeep's own crates (dependencies have none, below):
+#   panics and backtraces keep their files and line numbers; a debugger no longer
+#   shows local variables. Without full debug information the rlibs and .pdb files
+#   are several times smaller (mk-views' rlib was 930 MB, the app's .pdb 520 MB).
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

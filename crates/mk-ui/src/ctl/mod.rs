@@ -11,6 +11,7 @@ pub mod ui;
 
 mod about;
 mod accounts;
+mod activity;
 pub mod ai;
 mod backups;
 mod budget;
@@ -1008,6 +1009,11 @@ impl App {
         };
         let rows = list.as_array().cloned().unwrap_or_default();
         let cmd = |e: &Value| crate::base::describe_command(e.str("command"));
+        // Undo passes over a staged batch classified again.
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .filter(|e| e.str("command") != "import.refresh")
+            .collect();
         self.undo_hint = rows
             .iter()
             .find(|e| e.at("undoes").is_null() && e.at("undone_by").is_null())

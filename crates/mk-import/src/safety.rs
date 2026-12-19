@@ -223,6 +223,12 @@ pub fn sanitize_statement(st: &mut Statement) {
             fix_opt(&mut s.ticker, "symbol", TEXT_CHARS, &mut ignore);
             fix_opt(&mut s.cusip, "CUSIP", TEXT_CHARS, &mut ignore);
             fix_opt(&mut s.kind, "kind", TEXT_CHARS, &mut ignore);
+            // Terms out of range name no contract.
+            if s.option.as_ref().is_some_and(|o| {
+                !date_ok(o.expiration) || !amount_ok(o.strike) || !amount_ok(o.multiplier)
+            }) {
+                s.option = None;
+            }
         }
         sec.rows.retain(|r| {
             let why = if !date_ok(r.date) {
@@ -270,6 +276,9 @@ pub fn sanitize_statement(st: &mut Statement) {
             fix(&mut r.memo, "memo", TEXT_CHARS, &mut n);
             fix_opt(&mut r.external_id, "id", TEXT_CHARS, &mut n);
             fix_opt(&mut r.unsupported, "action", TEXT_CHARS, &mut n);
+            fix_opt(&mut r.link.time, "time", TEXT_CHARS, &mut n);
+            fix_opt(&mut r.link.reference, "reference", TEXT_CHARS, &mut n);
+            fix_opt(&mut r.link.related, "related id", TEXT_CHARS, &mut n);
             for note in &mut r.notes {
                 fix(note, "note", TEXT_CHARS, &mut Vec::new());
             }

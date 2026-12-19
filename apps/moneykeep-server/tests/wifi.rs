@@ -2,7 +2,12 @@
 //! listeners and pairing with the Capture PIN. The Wi-Fi listener runs on 127.0.0.1
 //! (any address on this computer works the same); certificates are checked with
 //! rustls' WebPKI verifier, which enforces name constraints. No internet.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -193,7 +198,30 @@ fn start_wifi(access: bool) -> W {
     start_wifi_with(access, None)
 }
 
+/// Start a server with Wi-Fi capture listening.
+///
+/// `free_port` hands back a port that was free a moment ago. On Linux the kernel
+/// gives out released ports again at random, so another test running alongside
+/// (or the server's own `127.0.0.1:0` listeners) can take it before the Wi-Fi
+/// listener binds it, and the listener doesn't start. Only that case is retried,
+/// with fresh ports; any other reason the listener is missing fails here.
 fn start_wifi_with(access: bool, client_url: Option<&str>) -> W {
+    const TRIES: usize = 5;
+    for _ in 0..TRIES {
+        let w = try_start_wifi(access, client_url);
+        if w.running.wifi_addr().is_some() {
+            return w;
+        }
+        let logs = w.logs.lock().unwrap().join("\n");
+        assert!(
+            logs.contains("wifi: cannot listen on"),
+            "the Wi-Fi listener did not start:\n{logs}"
+        );
+    }
+    panic!("the Wi-Fi listener found no free port in {TRIES} tries");
+}
+
+fn try_start_wifi(access: bool, client_url: Option<&str>) -> W {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Clock::default());
     let desktop = moneykeep_server::init(dir.path(), KeyHome::File, clock.now())

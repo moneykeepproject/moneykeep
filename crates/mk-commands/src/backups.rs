@@ -128,10 +128,16 @@ impl BackupSettings {
 
     /// The settings in the desktop app's per-user config (`config.json`, key
     /// `backup`), so the command line backs up to the same folders; defaults when
-    /// there is none.
+    /// there is none. `MONEYKEEP_CONFIG_DIR` names another config folder (the command
+    /// line's tests, which must not read or write the user's own backup folders).
     pub fn from_app_config() -> Self {
-        directories::ProjectDirs::from("org", mk_core::brand::FOLDER, mk_core::brand::FOLDER)
-            .and_then(|d| std::fs::read_to_string(d.config_dir().join("config.json")).ok())
+        std::env::var_os("MONEYKEEP_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let (f, dirs) = (mk_core::brand::FOLDER, directories::ProjectDirs::from);
+                dirs("org", f, f).map(|d| d.config_dir().to_path_buf())
+            })
+            .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .map(|v| Self::from_json(v.get("backup").unwrap_or(&Value::Null)))
             .unwrap_or_default()

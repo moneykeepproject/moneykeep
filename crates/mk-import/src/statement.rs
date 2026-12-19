@@ -122,7 +122,8 @@ pub struct SourceSecurity {
     pub ticker: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-    /// `stock`, `mutual_fund`, `bond`, `other` (or `option`, which is unsupported).
+    /// `stock`, `etf`, `mutual_fund`, `bond`, `other`, or `option` (which needs its
+    /// terms in `option` to be recorded).
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -132,6 +133,9 @@ pub struct SourceSecurity {
     /// FIGI (SnapTrade), a further identifier for matching securities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figi: Option<String>,
+    /// Kind `option`: the contract's terms, when the source gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<crate::options::OptionContract>,
 }
 
 /// An investment action named by the file.
@@ -153,7 +157,44 @@ pub enum InvAction {
     Spinoff,
     SymbolChange,
     CashInLieu,
+    // Options (connectivity-brokerage.md revision 5), quantities in contracts.
+    OptionBuy,
+    OptionSell,
+    OptionWrite,
+    OptionCover,
+    /// A purchase or sale that does not say whether it opens or closes: decided from
+    /// the contracts held when it is classified.
+    OptionBuyAny,
+    OptionSellAny,
+    OptionExpire,
+    OptionExercise,
+    OptionAssigned,
+    /// Written contracts moved in (a holdings difference).
+    WrittenIn,
     Unsupported,
+}
+
+/// What ties an option activity to its share trade, and orders trades within a day.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RowLink {
+    /// Time of day as sent (`15:04:05.000Z`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    /// SnapTrade `external_reference_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// OFX `RELFITID`: the source id of the related trade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related: Option<String>,
+    /// The quantity came with a plus sign: the event takes written contracts away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
+}
+
+impl RowLink {
+    pub fn is_empty(&self) -> bool {
+        *self == RowLink::default()
+    }
 }
 
 /// One investment row (amounts are absolute; the action gives the direction).
@@ -205,6 +246,8 @@ pub struct InvRow {
     /// What text cleaning changed (input-safety.md R3).
     #[serde(default)]
     pub cleaned: Vec<String>,
+    #[serde(default, skip_serializing_if = "RowLink::is_empty")]
+    pub link: RowLink,
 }
 
 /// A holding reported by the file.

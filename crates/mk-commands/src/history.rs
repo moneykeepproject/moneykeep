@@ -78,6 +78,9 @@ fn is_session_record(e: &AuditEntry) -> bool {
             | "book.password_changed"
             | "book.recovery_key_changed"
             | "book.decrypted"
+            // Classifying a staged batch again when it is opened is not a change the
+            // user made; undoing it would only be repeated (connectivity.md revision 6).
+            | "import.refresh"
             | crate::ai_access::CHANGED_RECORD
             | crate::ai_access::SESSION_ALLOWED_RECORD
     )

@@ -7,8 +7,10 @@
 use mk_core::{CommodityCode, Date, Decimal};
 
 use crate::ofx::{Node, last_four, parse_ofx_amount, parse_ofx_date, status_error, transaction};
+use crate::options::{self, OptionContract, OptionRight, PART_CONTRACT};
 use crate::statement::{
-    ClosingBalance, InvAction, InvRow, Position, Section, SectionKind, SourceSecurity, Statement,
+    ClosingBalance, InvAction, InvRow, Position, RowLink, Section, SectionKind, SourceSecurity,
+    Statement,
 };
 use crate::{ImportError, ImportResult};
 
@@ -20,6 +22,66 @@ fn sec_key(secid: Option<&Node>) -> Option<String> {
         .text_of("UNIQUEIDTYPE")
         .map_or_else(|| "ID".to_owned(), |t| t.to_ascii_uppercase());
     Some(format!("{ty}:{id}"))
+}
+
+/// The file names no contract MoneyKeep can read.
+const OPTION_NOT_SAID: &str = "The file does not say which option this is";
+
+/// The terms of an `OPTINFO` (§13.8.5.4). The underlying's `SECID` is resolved against
+/// the file's other securities by [`underlyings`].
+fn option_terms(info: &Node) -> Option<OptionContract> {
+    let right = match info.text_of("OPTTYPE")?.to_ascii_uppercase().as_str() {
+        "CALL" => OptionRight::Call,
+        "PUT" => OptionRight::Put,
+        _ => return None,
+    };
+    let positive = |tag| amount(info, tag).filter(|v| *v > Decimal::ZERO);
+    Some(OptionContract {
+        underlying: sec_key(info.child("SECID")).unwrap_or_default(),
+        right,
+        strike: positive("STRIKEPRICE")?.normalize(),
+        expiration: info.text_of("DTEXPIRE").and_then(|d| parse_ofx_date(&d))?,
+        multiplier: positive("SHPERCTRCT")?.normalize(),
+    })
+}
+
+/// Point each option at its underlying: the file's security with the `SECID` its
+/// `OPTINFO` names, else the root of an OCC ticker. Without either the option keeps no
+/// terms and its rows stay unsupported.
+fn underlyings(secs: &mut Vec<SourceSecurity>) {
+    let plain: Vec<(String, Option<String>)> = secs
+        .iter()
+        .filter(|s| s.kind.as_deref() != Some("option"))
+        .map(|s| (s.key.clone(), s.ticker.clone()))
+        .collect();
+    let mut added: Vec<SourceSecurity> = Vec::new();
+    for s in secs.iter_mut() {
+        let Some(o) = &mut s.option else { continue };
+        if plain.iter().any(|(k, _)| *k == o.underlying) {
+            continue;
+        }
+        let Some(occ) = s.ticker.as_deref().and_then(options::parse_occ) else {
+            s.option = None;
+            continue;
+        };
+        let same =
+            |t: &Option<String>| t.as_deref().is_some_and(|t| options::root_is(&occ.root, t));
+        o.underlying = match plain.iter().find(|(_, t)| same(t)) {
+            Some((k, _)) => k.clone(),
+            None => format!("TICKER:{}", occ.root),
+        };
+        if !plain.iter().any(|(k, _)| *k == o.underlying)
+            && !added.iter().any(|a| a.key == o.underlying)
+        {
+            added.push(SourceSecurity {
+                key: o.underlying.clone(),
+                ticker: Some(occ.root.clone()),
+                kind: Some("stock".into()),
+                ..SourceSecurity::default()
+            });
+        }
+    }
+    secs.extend(added);
 }
 
 fn securities(ofx: &Node) -> Vec<SourceSecurity> {
@@ -61,10 +123,12 @@ fn securities(ofx: &Node) -> Vec<SourceSecurity> {
                         .and_then(|d| parse_ofx_date(&d))
                         .filter(|d| d.year() > 1990),
                     figi: None,
+                    option: (agg == "OPTINFO").then(|| option_terms(info)).flatten(),
                 });
             }
         }
     }
+    underlyings(&mut out);
     out
 }
 
@@ -101,6 +165,7 @@ fn inv_row(
     agg: &Node,
     curdef: Option<&str>,
     div_kind: &str,
+    secs: &[SourceSecurity],
     warnings: &mut Vec<String>,
 ) -> Option<InvRow> {
     let name = agg.name.as_str();
@@ -148,6 +213,7 @@ fn inv_row(
             t.text_of("DTTRADE").unwrap_or_default(),
             total.map(|v| v.to_string()).unwrap_or_default()
         ),
+        link: RowLink::default(),
     };
     let unsupported = |row: &mut InvRow, why: &str| {
         row.action = InvAction::Unsupported;
@@ -283,12 +349,24 @@ fn inv_row(
         "JRNLFUND" | "JRNLSEC" => {
             unsupported(&mut row, "journals between sub-accounts are not supported");
         }
-        "CLOSUREOPT" | "BUYOPT" | "SELLOPT" => {
-            unsupported(&mut row, "options are not supported");
-        }
+        "CLOSUREOPT" | "BUYOPT" | "SELLOPT" => option_row(agg, body, secs, total, &mut row),
         other => {
             unsupported(&mut row, &format!("{other} is not supported"));
         }
+    }
+    let on_option = secs
+        .iter()
+        .any(|s| Some(&s.key) == row.security.as_ref() && s.kind.as_deref() == Some("option"));
+    if on_option
+        && matches!(
+            name,
+            "INCOME" | "REINVEST" | "RETOFCAP" | "TRANSFER" | "JRNLSEC" | "SPLIT"
+        )
+    {
+        unsupported(
+            &mut row,
+            &format!("This option activity is not supported yet ({name})"),
+        );
     }
     let foreign = ["CURRENCY", "ORIGCURRENCY"].iter().find_map(|a| {
         let sym = body
@@ -302,6 +380,91 @@ fn inv_row(
         unsupported(&mut row, &format!("foreign-currency transaction ({c})"));
     }
     Some(row)
+}
+
+/// `BUYOPT`, `SELLOPT` and `CLOSUREOPT` (§13.9.2.4.4): units are contracts and the unit
+/// price is per share (§13.3.1).
+fn option_row(
+    agg: &Node,
+    body: &Node,
+    secs: &[SourceSecurity],
+    total: Option<Decimal>,
+    row: &mut InvRow,
+) {
+    let word = |tag: &str| agg.text_of(tag).map(|t| t.to_ascii_uppercase());
+    let terms = secs
+        .iter()
+        .find(|s| Some(&s.key) == row.security.as_ref())
+        .and_then(|s| s.option.as_ref());
+    let Some(terms) = terms else {
+        row.unsupported = Some(OPTION_NOT_SAID.into());
+        return;
+    };
+    if row.quantity.is_some_and(|q| !q.fract().is_zero()) {
+        row.unsupported = Some(PART_CONTRACT.into());
+        return;
+    }
+    row.quantity = row.quantity.map(|q| q.normalize()).filter(|q| !q.is_zero());
+    let action = match agg.name.as_str() {
+        "BUYOPT" => match word("OPTBUYTYPE").as_deref() {
+            Some("BUYTOOPEN") => InvAction::OptionBuy,
+            Some("BUYTOCLOSE") => InvAction::OptionCover,
+            _ => InvAction::OptionBuyAny,
+        },
+        "SELLOPT" => match word("OPTSELLTYPE").as_deref() {
+            Some("SELLTOCLOSE") => InvAction::OptionSell,
+            Some("SELLTOOPEN") => InvAction::OptionWrite,
+            _ => InvAction::OptionSellAny,
+        },
+        _ => match word("OPTACTION").as_deref() {
+            Some("EXPIRE") => InvAction::OptionExpire,
+            Some("EXERCISE") => InvAction::OptionExercise,
+            Some("ASSIGN") => InvAction::OptionAssigned,
+            _ => {
+                row.unsupported = Some("The file does not say how this option closed".into());
+                return;
+            }
+        },
+    };
+    if row.quantity.is_none() && action != InvAction::OptionExpire {
+        row.unsupported = Some("The file does not say how many contracts".into());
+        return;
+    }
+    row.action = action;
+    row.link.related = agg.text_of("RELFITID").or_else(|| body.text_of("RELFITID"));
+    row.link.written = amount(body, "UNITS").is_some_and(|u| u > Decimal::ZERO);
+    if amount(agg, "SHPERCTRCT").is_some_and(|m| m != terms.multiplier) {
+        row.needs_review = true;
+        row.notes.push(
+            "The shares per contract of this row differ from the option's: check this contract"
+                .into(),
+        );
+    }
+    let buy = match agg.name.as_str() {
+        "BUYOPT" => true,
+        "SELLOPT" => false,
+        _ => {
+            row.price = None;
+            row.amount = None;
+            return;
+        }
+    };
+    row.commission = sum(
+        body,
+        if buy {
+            &["COMMISSION", "FEES", "TAXES", "LOAD"]
+        } else {
+            &[
+                "COMMISSION",
+                "FEES",
+                "TAXES",
+                "LOAD",
+                "WITHHOLDING",
+                "PENALTY",
+            ]
+        },
+    );
+    options::check_trade(row, terms.multiplier, total, buy);
 }
 
 const INV_AGGREGATES: &[&str] = &[
@@ -400,7 +563,8 @@ pub(crate) fn extract_investments(
                         }
                     }
                 } else if INV_AGGREGATES.contains(&child.name.as_str())
-                    && let Some(row) = inv_row(child, curdef.as_deref(), div_kind, &mut st.warnings)
+                    && let Some(row) =
+                        inv_row(child, curdef.as_deref(), div_kind, &secs, &mut st.warnings)
                 {
                     sec.inv_rows.push(row);
                 }
@@ -408,16 +572,26 @@ pub(crate) fn extract_investments(
         }
         if let Some(list) = rs.child("INVPOSLIST") {
             for p in &list.children {
-                if p.name == "POSOPT" {
-                    continue;
-                }
                 let Some(pos) = p.child("INVPOS") else {
                     continue;
                 };
-                let (Some(key), Some(q)) = (sec_key(pos.child("SECID")), amount(pos, "UNITS"))
+                let (Some(key), Some(mut q)) = (sec_key(pos.child("SECID")), amount(pos, "UNITS"))
                 else {
                     continue;
                 };
+                if p.name == "POSOPT" {
+                    if !secs.iter().any(|s| s.key == key && s.option.is_some()) {
+                        continue;
+                    }
+                    // Units are contracts; the position type gives the side (§13.9.2.6).
+                    q = q.abs();
+                    if pos
+                        .text_of("POSTYPE")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("SHORT"))
+                    {
+                        q = -q;
+                    }
+                }
                 let date = pos
                     .text_of("DTPRICEASOF")
                     .and_then(|d| parse_ofx_date(&d))

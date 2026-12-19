@@ -18,6 +18,7 @@ pub mod jpeg;
 mod ofx;
 pub mod ofx_dc;
 mod ofx_inv;
+pub mod options;
 pub mod processors;
 mod qif;
 pub mod receipt;
@@ -50,7 +51,7 @@ pub use rules::{
 };
 pub use statement::{
     ClearedFlag, ClosingBalance, DateKind, InvAction, InvRow, InvoiceApply, ListItem, Parser,
-    Position, RawRow, RawSplit, Section, SectionKind, SourceSecurity, Statement,
+    Position, RawRow, RawSplit, RowLink, Section, SectionKind, SourceSecurity, Statement,
 };
 
 /// Largest file accepted for import (50 MB).

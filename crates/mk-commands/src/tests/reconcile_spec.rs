@@ -204,7 +204,7 @@ fn reconciliation_at4_later_split_not_candidate() {
 fn reconciliation_at5_one_open_session() {
     let (mut b, _) = scenario();
     b.run("reconcile.start", json!({"account": "Assets:Checking", "statement_date": "2026-10-31", "statement_balance": "925.00"}));
-    assert_eq!(b.err("reconcile.start", json!({"account": "Assets:Checking", "statement_date": "2026-10-31", "statement_balance": "925.00"})).code(), "rejected");
+    assert_eq!(b.err("reconcile.start", json!({"account": "Assets:Checking", "statement_date": "2026-10-31", "statement_balance": "925.00"})).code(), "already_open");
     b.run("reconcile.cancel", json!({"account": "Assets:Checking"}));
     b.run("reconcile.start", json!({"account": "Assets:Checking", "statement_date": "2026-10-31", "statement_balance": "925.00"}));
 }
@@ -319,4 +319,108 @@ fn reconciliation_history_undo_rules() {
     // Finishing into the closed period is rejected.
     b.run("reconcile.cancel", json!({"account": "Assets:Checking"}))
         .to_string();
+}
+
+// ----- revision 2: starting from a captured balance --------------------------------
+
+/// An OFX card statement (balance owed 927.36), staged into Liabilities:Visa.
+fn card_statement(b: &mut Book, id: &str, amount: &str, balance: &str, date: &str) -> Value {
+    let ofx = format!(
+        "OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS>\
+<CURDEF>USD<CCACCTFROM><ACCTID>4111</CCACCTFROM><BANKTRANLIST><DTSTART>{date}<DTEND>{date}\
+<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>{date}<TRNAMT>{amount}<FITID>{id}<NAME>Shop</STMTTRN></BANKTRANLIST>\
+<LEDGERBAL><BALAMT>{balance}<DTASOF>{date}</LEDGERBAL></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>"
+    );
+    b.run(
+        "import.stage",
+        json!({"format": "ofx", "content": ofx, "account": "Liabilities:Visa"}),
+    )
+}
+
+#[test]
+fn rev2_at9_at10_offers_come_from_the_books() {
+    let mut b = Book::new();
+    b.standard();
+    let batch = card_statement(&mut b, "f1", "-927.36", "-927.36", "20261005");
+    let offers = |b: &mut Book| b.run("reconcile.offers", json!({}));
+    assert_eq!(offers(&mut b), json!([]), "a staged batch offers nothing");
+    b.commit(&batch);
+    let o = offers(&mut b);
+    assert_eq!(o.as_array().unwrap().len(), 1, "{o}");
+    assert_eq!(o[0]["full_name"], "Liabilities:Visa");
+    assert_eq!(o[0]["balance"], "927.36");
+    assert_eq!(o[0]["date"], "2026-10-05");
+    assert_eq!(o[0]["batch"], batch["id"]);
+    // Only the latest captured for a date, newest date first.
+    let again = card_statement(&mut b, "f2", "-1.00", "-928.36", "20261005");
+    b.commit(&again);
+    let later = card_statement(&mut b, "f3", "-2.00", "-930.36", "20261009");
+    b.commit(&later);
+    let o = b.run("reconcile.offers", json!({"account": "Liabilities:Visa"}));
+    let got: Vec<(&str, &str)> = o
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["date"].as_str().unwrap(), x["balance"].as_str().unwrap()))
+        .collect();
+    assert_eq!(got, [("2026-10-09", "930.36"), ("2026-10-05", "928.36")]);
+    assert_eq!(
+        b.run("reconcile.offers", json!({"account": "Assets:Checking"})),
+        json!([])
+    );
+    // Starting from one, and finishing it, leaves only later ones.
+    let s = b.run(
+        "reconcile.start",
+        json!({"account": "Liabilities:Visa", "statement": o[1]["statement"]}),
+    );
+    assert_eq!(s["statement_balance"], "928.36");
+    assert_eq!(s["difference"], "0.00", "{s}");
+    b.run("reconcile.finish", json!({"account": "Liabilities:Visa"}));
+    let o = offers(&mut b);
+    assert_eq!(o.as_array().unwrap().len(), 1, "{o}");
+    assert_eq!(o[0]["date"], "2026-10-09");
+    // Undoing the finish offers it again.
+    b.run(
+        "reconcile.undo_last",
+        json!({"account": "Liabilities:Visa"}),
+    );
+    assert_eq!(offers(&mut b).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn rev2_at11_hints_explain_a_difference() {
+    let mut b = Book::new();
+    b.standard();
+    let first = card_statement(&mut b, "f1", "-20.00", "-120.00", "20261005");
+    b.commit(&first);
+    let waiting = card_statement(&mut b, "f2", "-5.00", "-125.00", "20261004");
+    card_statement(&mut b, "f3", "-6.00", "-131.00", "20261006");
+    let s = b.run(
+        "reconcile.start",
+        json!({"account": "Liabilities:Visa", "statement_date": "2026-10-05", "statement_balance": "120.00"}),
+    );
+    assert_eq!(s["difference"], "100.00", "{s}");
+    assert_eq!(
+        s["hints"],
+        json!([
+            {"kind": "no_opening_balance"},
+            {"kind": "waiting", "count": 1, "batch": waiting["id"]},
+        ])
+    );
+    b.run("reconcile.cancel", json!({"account": "Liabilities:Visa"}));
+    let s = b.run(
+        "reconcile.start",
+        json!({"account": "Liabilities:Visa", "statement_date": "2026-10-05", "statement_balance": "20.00"}),
+    );
+    assert_eq!(s["difference"], "0.00");
+    assert_eq!(s["hints"], json!([]));
+}
+
+#[test]
+fn rev2_at12_second_start_has_its_own_code() {
+    let mut b = Book::new();
+    b.standard();
+    let args = json!({"account": "Liabilities:Visa", "statement_date": "2026-10-05", "statement_balance": "1.00"});
+    b.run("reconcile.start", args.clone());
+    assert_eq!(b.err("reconcile.start", args).code(), "already_open");
 }

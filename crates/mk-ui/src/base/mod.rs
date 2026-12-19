@@ -450,6 +450,7 @@ fn is_mutating(command: &str) -> bool {
             | "csv.profile_export"
             | "reconcile.get"
             | "reconcile.history"
+            | "reconcile.offers"
             | "schedule.get"
             | "schedule.list"
             | "schedule.upcoming"
@@ -469,6 +470,7 @@ fn is_mutating(command: &str) -> bool {
             | "inv.holdings"
             | "inv.lots"
             | "inv.activity"
+            | "inv.unrecorded"
             | "definition.inspect"
             | "definition.list"
             | "definition.export"
@@ -591,6 +593,9 @@ pub(crate) fn describe_command(command: &str) -> String {
         "import.discard" => "import discard",
         "import.map_account" => "import account choice",
         "import.set_row" => "import row change",
+        "inv.record_row" => "recorded activity",
+        "inv.link_row" => "activity link",
+        "inv.ignore_row" => "ignored activity",
         "definition.install" => "definition install",
         "definition.uninstall" => "definition uninstall",
         "reconcile.finish" => "reconciliation",

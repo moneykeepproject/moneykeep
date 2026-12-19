@@ -346,6 +346,8 @@ fn go(app: &mut App, t: &Value) {
         (_, "home") => app.navigate(View::Home),
         // opening-balances.md: the setup checklist (a dialog over Home).
         (_, "opening") => super::opening::open_checklist(app, None),
+        // connectivity-brokerage.md revision 4: activity not recorded.
+        (_, "investments") => super::activity::open_unrecorded(app, t.str("account")),
         // investments-options-bonds-crypto.md: an expired option, a matured bond.
         (_, "option_expiry") => {
             super::inv_more::open_expiry(app, t.str("account"), t.str("security"))

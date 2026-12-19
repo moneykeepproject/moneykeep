@@ -119,6 +119,8 @@ fn build_in(root: &Path, dir: &Path, manifest: &str) -> Result<Outcome, String> 
             // the build output is several gigabytes. Nothing here is debugged.
             .env("CARGO_PROFILE_DEV_DEBUG", "false")
             .env("CARGO_PROFILE_TEST_DEBUG", "false")
+            // No incremental cache either (the root manifest's [profile.dev]).
+            .env("CARGO_INCREMENTAL", "0")
             // This task runs under `cargo run`; the temporary workspace is its own.
             .env_remove("CARGO_MANIFEST_DIR")
             .env_remove("CARGO_PKG_NAME");

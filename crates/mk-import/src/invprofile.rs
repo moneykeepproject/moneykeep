@@ -790,6 +790,7 @@ pub fn parse_with_profile(
                         price: None,
                         price_date: None,
                         figi: None,
+                        option: None,
                     });
                 }
                 Some(key)
@@ -803,6 +804,7 @@ pub fn parse_with_profile(
             .unwrap_or_default();
         let mut row = InvRow {
             cleaned: Vec::new(),
+            link: crate::RowLink::default(),
             external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
             date,
             action: InvAction::Unsupported,

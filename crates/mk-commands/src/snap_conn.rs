@@ -193,6 +193,8 @@ pub struct SnapJob {
     pub(crate) key: Key,
     /// (link id, remote account id, first day).
     pub(crate) accounts: Vec<(String, String, Date)>,
+    /// Links whose earlier option activity is asked for again.
+    pub(crate) reread: Vec<String>,
     pub(crate) end: Date,
     pub(crate) base: String,
     pub(crate) now: i64,
@@ -264,6 +266,8 @@ pub struct AccountData {
     pub holdings: Vec<Holding>,
     pub cash: Option<Decimal>,
     pub pages: Vec<u64>,
+    /// Earlier option activity was asked for again.
+    pub reread: bool,
     /// The parts that could not be read (the rest is imported).
     pub failed: Vec<Failure>,
     /// Notes for the sync summary ("2 option positions not imported").
@@ -475,6 +479,7 @@ pub(crate) fn run(
             holdings: Vec::new(),
             cash: None,
             pages: Vec::new(),
+            reread: job.reread.contains(link),
             failed: Vec::new(),
             notes: Vec::new(),
         })
@@ -706,6 +711,7 @@ pub(crate) fn plan(
     let history = crate::module_settings::get_i64(ctx, "brokerage.history_days_first_sync")?;
     let history = i32::try_from(history).unwrap_or(365);
     let mut accounts = Vec::new();
+    let mut reread = Vec::new();
     for l in crate::connect::links_of(ctx, &conn.id)? {
         let Some(r) = l.remote.clone() else { continue };
         if !l.active || l.account.is_none() || r.kind != "investment" {
@@ -718,6 +724,14 @@ pub(crate) fn plan(
                 .or_else(|| today.add_days(-history))
                 .unwrap_or(today),
         };
+        let old = match l.account.as_ref().and_then(|a| a.parse().ok()) {
+            Some(a) if !r.options_read => crate::unrecorded::earliest_old_option(ctx, a)?,
+            _ => None,
+        };
+        if old.is_some() {
+            reread.push(l.id.clone());
+        }
+        let start = old.map_or(start, |d| d.min(start));
         accounts.push((l.id.clone(), l.remote_account_id.clone(), start));
     }
     if accounts.is_empty() {
@@ -726,6 +740,7 @@ pub(crate) fn plan(
     Ok(Ok(SnapJob {
         key,
         accounts,
+        reread,
         end: today,
         base: ctx.tx.info()?.base_currency,
         now,
@@ -836,6 +851,7 @@ pub(crate) fn apply(
     let mut line = 0usize;
     let mut partial: Vec<String> = Vec::new();
     let several = data.len() > 1;
+    let mut auto = true;
     for d in &data {
         let Some(l) = links.iter_mut().find(|l| l.id == d.link) else {
             continue;
@@ -854,6 +870,12 @@ pub(crate) fn apply(
         };
         pages.push(json!({"account": l.name, "offsets": d.pages}));
         let mut r = l.remote.clone().unwrap_or_default();
+        if d.read(Part::Activities) {
+            r.options_read = true;
+            // The user may have allowed for these trades in another way.
+            auto &= !d.reread;
+        }
+        auto &= l.auto_commit;
         // Re-sent activities: a new id with the content of one seen in the last days
         // takes the earlier id (the pipeline then classes it a duplicate).
         let mut acts = d.activities.clone();
@@ -920,7 +942,7 @@ pub(crate) fn apply(
             .iter()
             .filter_map(|h| {
                 Some(Position {
-                    security: h.symbol.key()?,
+                    security: h.key()?,
                     quantity: h.units,
                     price: h.price,
                     market_value: None,
@@ -997,7 +1019,28 @@ pub(crate) fn apply(
         o.insert("pages".into(), json!(pages));
         o.insert("partial".into(), json!(conn.partial));
     }
+    if auto
+        && !gone.contains(&batch)
+        && clean(&crate::import::sealed_json(ctx, &batch)?)
+        && !crate::unrecorded::waits_elsewhere(ctx, &batch)?
+    {
+        let committed = crate::import::commit_batch(ctx, &batch)?;
+        if let Some(o) = out.as_object_mut() {
+            o.insert("committed".into(), committed);
+        }
+    }
     Ok(out)
+}
+
+/// Whether a batch records something and no row of it needs the user.
+fn clean(batch: &Value) -> bool {
+    // A batch that would record nothing is left as it is.
+    let any = ["rows", "inv_rows"].iter().any(|k| {
+        batch[*k]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["action"] != "skip"))
+    });
+    any && crate::import::auto_committable(batch)
 }
 
 /// The new connection's record after the accounts check.

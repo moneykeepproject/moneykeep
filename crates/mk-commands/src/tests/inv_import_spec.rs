@@ -1,4 +1,4 @@
-//! import-investments.md acceptance tests 1–24.
+//! import-investments.md acceptance tests 1–29.
 
 use base64::Engine;
 
@@ -82,7 +82,7 @@ fn inv_import_at1_ofx_section_securities_option_and_cash() {
         opt["notes"][0]
             .as_str()
             .unwrap()
-            .contains("options are not supported")
+            .contains("The file does not say which option this is")
     );
     // The deposit is a cash row (an ordinary bank row of the section).
     let cash = batch["rows"].as_array().unwrap();
@@ -815,4 +815,135 @@ fn inv_import_at24_cd_without_price_valued_at_face() {
     let h = b.run("inv.holdings", json!({"as_of": "2026-10-19"}));
     assert!(holding(&h, "BOND1")["price"].is_null());
     assert_eq!(h["accounts"][0]["unpriced"], true);
+}
+
+// ----- revision 5: options in OFX statements ---------------------------------------------
+
+fn options_file(b: &mut Book) -> Value {
+    stage(
+        b,
+        "investment-options.ofx",
+        &fixture("ofx/investment-options.ofx"),
+        Some("Assets:Brokerage"),
+    )
+}
+
+fn by_fitid<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+    rows.iter()
+        .find(|r| r["row"]["external_id"] == id)
+        .unwrap_or_else(|| panic!("no {id} in {rows:?}"))
+}
+
+fn gain_of(b: &mut Book, symbol: &str) -> Vec<String> {
+    let r = b.run(
+        "report.realized_gains",
+        json!({"from": "2026-01-01", "to": "2026-12-31"}),
+    );
+    r["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["rows"].as_array().unwrap().clone())
+        .filter(|g| g.to_string().contains(symbol))
+        .map(|g| g["gain"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn inv_import_rev5_at25_to_at28_options_in_a_statement() {
+    let mut b = book();
+    let batch = options_file(&mut b);
+    let rows = inv_rows(&batch);
+    assert_eq!(rows.len(), 8, "{rows:?}");
+    for r in &rows {
+        assert_eq!(r["needs_review"], false, "{r}");
+    }
+    assert_eq!(by_fitid(&rows, "OPT-0001")["inv_action"], "option_buy");
+    assert_eq!(by_fitid(&rows, "OPT-0002")["inv_action"], "option_sell");
+    assert_eq!(by_fitid(&rows, "OPT-0003")["inv_action"], "option_write");
+    // 26: the assignment and its share trade are one row.
+    let e = by_fitid(&rows, "OPT-0004");
+    assert_eq!(e["inv_action"], "option_assigned");
+    assert_eq!(e["summary"], "Assigned: 100 sh. XYZ at 50");
+    assert_eq!(by_fitid(&rows, "OPT-0005")["class"], "paired");
+    let n = b.txn_count();
+    commit(&mut b, &batch);
+    assert_eq!(b.txn_count(), n + 7);
+    // 25.
+    assert_eq!(gain_of(&mut b, "ACME 261218 C200"), ["377.40"]);
+    let symbols: Vec<Value> = b
+        .run("security.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["symbol"].clone())
+        .filter(|s| s.as_str().unwrap().starts_with("ACME"))
+        .collect();
+    assert_eq!(symbols.len(), 2, "{symbols:?}");
+    let o = b.run("security.get", json!({"security": "ACME 261218 C200"}));
+    assert_eq!(o["option"]["multiplier"], "100");
+    // 26.
+    let stock = b.run(
+        "account.balance",
+        json!({"account": "Assets:Brokerage:XYZ"}),
+    );
+    assert_eq!(stock["value"], "4800.65", "{stock}");
+    assert_eq!(stock["display"]["XYZ"], "100");
+    // 27.
+    assert_eq!(gain_of(&mut b, "XYZ 261016 C60"), ["-120.65"]);
+    // 28: one put was written again, as the file's position says.
+    assert_eq!(
+        b.shown("Assets:Brokerage:XYZ 261218 P50", "XYZ 261218 P50"),
+        "-1"
+    );
+    // The same file again.
+    let again = options_file(&mut b);
+    for r in inv_rows(&again) {
+        assert_eq!(r["class"], "duplicate", "{r}");
+    }
+}
+
+#[test]
+fn inv_import_rev5_at29_file_imported_before() {
+    let mut b = book();
+    // Before this revision an import could not tell the contracts: the same file without
+    // their terms leaves the same rows.
+    let text = String::from_utf8(fixture("ofx/investment-options.ofx")).unwrap();
+    let old: String = text
+        .split("<OPTINFO>")
+        .enumerate()
+        .map(|(i, part)| match part.split_once("</OPTINFO>") {
+            Some((_, rest)) if i > 0 => rest.to_owned(),
+            _ => part.to_owned(),
+        })
+        .collect();
+    let batch = stage(
+        &mut b,
+        "investment-options.ofx",
+        old.as_bytes(),
+        Some("Assets:Brokerage"),
+    );
+    assert_eq!(by_fitid(&inv_rows(&batch), "OPT-0005")["class"], "new");
+    commit(&mut b, &batch);
+    let count = |b: &mut Book| b.run("inv.unrecorded", json!({})).as_array().unwrap().len();
+    assert_eq!(count(&mut b), 7);
+    let again = options_file(&mut b);
+    let rows = inv_rows(&again);
+    assert_eq!(by_fitid(&rows, "OPT-0001")["class"], "new");
+    assert_eq!(by_fitid(&rows, "OPT-0005")["class"], "duplicate");
+    assert_eq!(count(&mut b), 0);
+    // Its assignment takes the place of the plain purchase once the user agrees.
+    let e = by_fitid(&rows, "OPT-0004");
+    assert_eq!(e["needs_review"], true, "{e}");
+    b.run(
+        "import.set_inv_row",
+        json!({"batch": again["id"], "row": e["id"], "replace": true}),
+    );
+    commit(&mut b, &again);
+    assert_eq!(count(&mut b), 0);
+    let stock = b.run(
+        "account.balance",
+        json!({"account": "Assets:Brokerage:XYZ"}),
+    );
+    assert_eq!(stock["display"]["XYZ"], "100", "{stock}");
 }

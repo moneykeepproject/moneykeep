@@ -39,6 +39,7 @@ mod app_desktop_r4;
 mod app_desktop_r40;
 mod app_desktop_r41;
 mod app_desktop_r42;
+mod app_desktop_r44;
 mod app_desktop_r6;
 mod app_desktop_r7;
 mod app_desktop_r8;

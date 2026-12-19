@@ -127,3 +127,36 @@ Only reconcile flags change, plus an explicit adjustment transaction when reques
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-12-18) — starting from a captured balance (owner report)
+
+Owner report: after adding downloaded transactions, reconciling the accounts offered does
+not work.
+
+Causes, from MoneyKeep's own code: the offers could belong to a batch that was not yet in
+the books (app-desktop.md revision 44), so its transactions were missing from the
+candidates; an account with an open reconciliation only answered with an error; and
+nothing explained a difference caused by a missing opening balance or by transactions
+still waiting for review.
+
+1. **`reconcile.offers` {account?}** (new, read only) lists captured statements that can
+   be reconciled, newest first: `account`, `full_name`, `statement`, `date`, `balance`
+   (display sign), `source`, `batch`. Only statements of committed batches count; for
+   each account and date only the latest captured; none dated on or before the account's
+   newest finished reconciliation.
+2. **`reconcile.get`** (and the answers of start, select and unselect) adds `hints` while
+   the difference is not zero:
+   - `no_opening_balance`: the account needs an opening balance (opening-balances.md);
+   - `waiting` {count, batch}: rows for this account dated on or before the statement date
+     still wait for review (connectivity.md revision 6, and staged file batches).
+3. **`reconcile.start`** on an account with an open session is still refused; its error
+   gets the code `already_open`, so a front end can open that session.
+
+Acceptance tests:
+9. A card whose captured balance is −927.36 is offered as 927.36; starting from it gives
+   statement balance 927.36.
+10. A statement of a staged batch is not offered; after commit it is. After a finished
+    reconciliation dated the same day or later it is not.
+11. With no opening balance and one waiting row dated before the statement date, `hints`
+    has both; at difference zero it is empty.
+12. A second start gives the code `already_open`.

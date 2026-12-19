@@ -2411,6 +2411,7 @@ fn activity(ctx: &Ctx<'_>, a: ActivityArgs) -> CommandResult<Value> {
             "payee": t.payee,
             "memo": t.memo,
             "voided": !posted,
+            "imported": t.splits.iter().any(|s| s.fingerprint.is_some()),
             "reconciled": t.splits.iter().any(|s| s.reconcile == Reconcile::Reconciled),
         }));
     }

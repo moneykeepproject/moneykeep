@@ -25,6 +25,7 @@ mod iif;
 mod import;
 mod inv_import;
 mod inv_kinds;
+mod inv_options;
 mod inv_reports;
 mod investments;
 mod mileage;

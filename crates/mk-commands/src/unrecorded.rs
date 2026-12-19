@@ -67,7 +67,11 @@ fn ignored_id(account: AccountId, fingerprint: &str) -> String {
     format!("inv-ignored|{account}|{fingerprint}")
 }
 
-fn is_ignored(ctx: &Ctx<'_>, account: AccountId, fingerprint: &str) -> CommandResult<bool> {
+pub(crate) fn is_ignored(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+    fingerprint: &str,
+) -> CommandResult<bool> {
     Ok(ctx
         .tx
         .get_doc(DocTable::ImportForgotten, &ignored_id(account, fingerprint))?
@@ -97,12 +101,22 @@ fn of_row(batch: &BatchDoc, row: InvRowDoc) -> Option<Unrecorded> {
     })
 }
 
+/// Why an activity that could be recorded by now still is not.
+const SKIPPED: &str = "Skipped in the import";
+/// How the reason of option activity imported before revision 5 starts.
+const OLD_OPTION: &str = "Options are not supported";
+
 /// Every activity of staged and committed batches that is not in the books, each
 /// fingerprint once; ignored ones when `ignored`.
+///
+/// Revision 5: one that a staged batch holds as a row that can be recorded is left out;
+/// one that a committed batch held so was skipped there.
 fn all(ctx: &Ctx<'_>, ignored: bool) -> CommandResult<Vec<Unrecorded>> {
     let chart = Chart::load(ctx)?;
     let mut seen: HashSet<(AccountId, String)> = HashSet::new();
-    let mut out = Vec::new();
+    let mut found = Vec::new();
+    let mut waiting: HashSet<(AccountId, String)> = HashSet::new();
+    let mut skipped: HashMap<(AccountId, String), Option<String>> = HashMap::new();
     for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
         let Ok(b) = serde_json::from_value::<BatchDoc>(d.json) else {
             continue;
@@ -111,19 +125,96 @@ fn all(ctx: &Ctx<'_>, ignored: bool) -> CommandResult<Vec<Unrecorded>> {
             continue;
         }
         for r in crate::inv_import::load_rows(ctx, &b.id)? {
-            let Some(u) = of_row(&b, r) else { continue };
-            if !seen.insert((u.account, u.fingerprint.clone()))
-                || fingerprint_txn(ctx, &chart, u.account, &u.fingerprint)?.is_some()
-                || is_ignored(ctx, u.account, &u.fingerprint)? != ignored
-            {
+            if let Some((key, symbol)) = recordable(&b, &r) {
+                if b.status == "staged" {
+                    waiting.insert(key);
+                } else {
+                    skipped.insert(key, symbol);
+                }
                 continue;
             }
-            out.push(u);
+            found.extend(of_row(&b, r));
         }
+    }
+    let mut out = Vec::new();
+    for mut u in found {
+        let key = (u.account, u.fingerprint.clone());
+        if waiting.contains(&key) {
+            continue;
+        }
+        if let Some(symbol) = skipped.get(&key) {
+            u.reason = SKIPPED.into();
+            u.symbol = symbol.clone().or(u.symbol);
+        }
+        if !seen.insert(key)
+            || fingerprint_txn(ctx, &chart, u.account, &u.fingerprint)?.is_some()
+            || is_ignored(ctx, u.account, &u.fingerprint)? != ignored
+        {
+            continue;
+        }
+        out.push(u);
     }
     // Newest first; a stable order within a day.
     out.sort_by_key(|u| std::cmp::Reverse(u.row.row.date));
     Ok(out)
+}
+
+/// The activity a batch's row holds when an import can record it, with its symbol.
+fn recordable(batch: &BatchDoc, row: &InvRowDoc) -> Option<((AccountId, String), Option<String>)> {
+    let sec = batch.sections.get(row.section)?;
+    if unsupported_reason(sec, row).is_some() || row.row.reversal_of.is_some() {
+        return None;
+    }
+    let res = sec
+        .securities
+        .iter()
+        .find(|r| Some(r.source.key.as_str()) == row.row.security.as_deref());
+    let symbol = res.and_then(|r| {
+        r.proposed
+            .as_ref()
+            .map(|p| p.symbol.clone())
+            .or_else(|| r.source.ticker.clone())
+    });
+    Some(((sec.account?, row.fingerprint.clone()?), symbol))
+}
+
+/// The date of an account's earliest option activity that was imported before options
+/// were supported, is not in the books and is not ignored.
+pub(crate) fn earliest_old_option(
+    ctx: &Ctx<'_>,
+    account: AccountId,
+) -> CommandResult<Option<Date>> {
+    Ok(all(ctx, false)?
+        .iter()
+        .filter(|u| u.account == account && u.reason.starts_with(OLD_OPTION))
+        .map(|u| u.row.row.date)
+        .min())
+}
+
+/// Whether another staged batch of the same connection holds one of `batch`'s new
+/// investment rows for review.
+pub(crate) fn waits_elsewhere(ctx: &Ctx<'_>, batch: &str) -> CommandResult<bool> {
+    let mine = crate::waiting::batch_of(ctx, batch)?;
+    let mut keys: HashSet<(AccountId, String)> = HashSet::new();
+    for r in crate::inv_import::load_rows(ctx, &mine.id)? {
+        if r.action != "skip" {
+            keys.extend(recordable(&mine, &r).map(|x| x.0));
+        }
+    }
+    for d in ctx.tx.docs(DocTable::ImportBatch, None)? {
+        let Ok(b) = serde_json::from_value::<BatchDoc>(d.json) else {
+            continue;
+        };
+        if b.id == mine.id || b.status != "staged" || b.feed != mine.feed {
+            continue;
+        }
+        for r in crate::inv_import::load_rows(ctx, &b.id)? {
+            if recordable(&b, &r).is_some_and(|x| keys.contains(&x.0)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// How many activities are not recorded, per account.

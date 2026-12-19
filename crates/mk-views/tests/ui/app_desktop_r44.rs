@@ -380,16 +380,34 @@ fn t247_hints() {
 
 /// A brokerage connection whose only activity is an adjustment of −12.34, synced.
 fn brokerage() -> (H, tempfile::TempDir, String) {
-    let fake = FakeSnaptrade::standard();
-    fake.with(|s| {
-        let act: Value = serde_json::from_str(
+    brokerage_with(vec![
+        serde_json::from_str(
             r#"{"id": "x1", "type": "ADJUSTMENT", "trade_date": "2026-09-05T00:00:00.000Z",
                 "units": 0, "price": 0, "amount": -12.34, "fee": 0, "currency": {"code": "USD"},
                 "description": "ADR fee", "option_symbol": null, "symbol": null}"#,
         )
-        .unwrap();
-        s.activities.insert("acct-1".into(), vec![act]);
-    });
+        .unwrap(),
+    ])
+}
+
+/// A brokerage connection with these activities, synced: its batch.
+fn brokerage_with(acts: Vec<Value>) -> (H, tempfile::TempDir, String) {
+    let (mut h, d) = brokerage_linked(acts);
+    let batch = sync_batch(&mut h);
+    (h, d, batch)
+}
+
+fn sync_batch(h: &mut H) -> String {
+    let out = cmd(h, "connect.sync", json!({"now": true}));
+    out["connections"][0]["batch"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_owned()
+}
+
+fn brokerage_linked(acts: Vec<Value>) -> (H, tempfile::TempDir) {
+    let fake = FakeSnaptrade::standard();
+    fake.with(|s| s.activities.insert("acct-1".into(), acts));
     let (mut h, d) = app_with(Arc::new(fake));
     let c = cmd(
         &mut h,
@@ -401,9 +419,7 @@ fn brokerage() -> (H, tempfile::TempDir, String) {
         "connect.link_account",
         json!({"connection": c["id"], "remote_account": "acct-1", "account": "Assets:Brokerage"}),
     );
-    let out = cmd(&mut h, "connect.sync", json!({"now": true}));
-    let batch = out["connections"][0]["batch"].as_str().unwrap().to_owned();
-    (h, d, batch)
+    (h, d)
 }
 
 fn activity(h: &mut H) {
@@ -538,4 +554,147 @@ fn r44_ignore_link_and_import_review() {
     assert!(!has_contains(&h, "Not recorded ("));
     let t = cmd(&mut h, "txn.get", json!({"id": txn}));
     assert!(t.to_string().contains("x1"), "{t}");
+}
+
+// ----- connectivity-brokerage.md revision 5: options in the import review -----------------
+
+fn stock(ticker: &str) -> Value {
+    json!({"id": ticker, "symbol": ticker, "raw_symbol": ticker, "description": format!("{ticker} Inc"),
+           "currency": {"code": "USD"}, "type": {"code": "cs", "description": "Common Stock"}})
+}
+
+/// An activity with `v` as units, price, amount and fee, of XYZ or of its 50 put.
+fn trade(id: &str, kind: &str, side: &str, date: &str, v: [&str; 4], option: bool) -> Value {
+    let mut a: Value = serde_json::from_str(&format!(
+        r#"{{"id": "{id}", "type": "{kind}", "option_type": "{side}", "trade_date": "{date}T00:00:00.000Z",
+            "units": {}, "price": {}, "amount": {}, "fee": {}, "currency": {{"code": "USD"}},
+            "description": "{id} {kind}", "option_symbol": null, "symbol": null}}"#,
+        v[0], v[1], v[2], v[3]
+    ))
+    .unwrap();
+    if option {
+        a["option_symbol"] = json!({"id": "o1", "ticker": "XYZ   261218P00050000", "option_type": "PUT",
+            "strike_price": 50, "expiration_date": "2026-12-18", "is_mini_option": false,
+            "underlying_symbol": stock("XYZ")});
+    } else {
+        a["symbol"] = stock("XYZ");
+    }
+    a
+}
+
+fn written() -> Value {
+    let v = ["-1", "2.00", "199.35", "0.65"];
+    trade("p1", "SELL", "SELL_TO_OPEN", "2026-09-02", v, true)
+}
+
+fn assignment() -> Value {
+    let v = ["1", "0", "0", "0"];
+    trade("e1", "OPTIONASSIGNMENT", "", "2026-09-18", v, true)
+}
+
+fn purchase() -> Value {
+    let v = ["100", "50.00", "-5000.00", "0"];
+    trade("t1", "BUY", "", "2026-09-19", v, false)
+}
+
+fn review(h: &mut H, batch: &str) {
+    h.state_mut().open_view_spec(&format!("import:{batch}"));
+    h.run_steps(3);
+}
+
+#[test]
+fn options_rev5_an_assignment_is_one_row() {
+    let (mut h, _d, batch) = brokerage_with(vec![written(), assignment(), purchase()]);
+    review(&mut h, &batch);
+    let rows = labels_containing(&h, "Investment row");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Sell to open XYZ 261218 P50")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Assigned 100 sh. XYZ at 50 5,000.00: New")),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|r| r.contains(": Buy")), "{rows:?}");
+    assert!(has(&h, "New option"), "{:?}", labels_containing(&h, "New"));
+    cmd(&mut h, "import.commit", json!({"batch": batch}));
+    let b = cmd(
+        &mut h,
+        "account.balance",
+        json!({"account": "Assets:Brokerage:XYZ"}),
+    );
+    assert_eq!(b["value"], "4800.65", "{b}");
+}
+
+#[test]
+fn options_rev5_contracts_moved_in_first() {
+    let v = ["1", "0.50", "-50.65", "0.65"];
+    let cover = trade("c1", "BUY", "BUY_TO_CLOSE", "2026-09-10", v, true);
+    let (mut h, _d, batch) = brokerage_with(vec![cover]);
+    review(&mut h, &batch);
+    click(&mut h, "Move contracts in first… (1 contract)");
+    assert!(
+        has(&h, "Premium received"),
+        "{:?}",
+        labels_containing(&h, "")
+    );
+    type_into(&mut h, "Premium received", "199.35");
+    click(&mut h, "Save");
+    assert!(
+        has(&h, "Move contracts in first: accepted (change…)"),
+        "{:?}",
+        labels_containing(&h, "")
+    );
+    cmd(&mut h, "import.commit", json!({"batch": batch}));
+    let b = cmd(
+        &mut h,
+        "account.balance",
+        json!({"account": "Assets:Brokerage"}),
+    );
+    // Only what the purchase cost: the premium came in before.
+    assert_eq!(b["display"]["USD"], "-50.65", "{b}");
+}
+
+#[test]
+fn options_rev5_replace_and_already_entered() {
+    let (mut h, _d) = brokerage_linked(vec![written(), assignment(), purchase()]);
+    for (c, a) in [
+        (
+            "security.create",
+            json!({"kind": "option", "underlying": "XYZ", "right": "put", "strike": "50",
+                   "expiration": "2026-12-18"}),
+        ),
+        (
+            "inv.option_write",
+            json!({"account": "Assets:Brokerage", "security": "XYZ 261218 P50", "date": "2026-09-02",
+                   "quantity": "1", "price": "2.00"}),
+        ),
+        (
+            "inv.buy",
+            json!({"account": "Assets:Brokerage", "security": "XYZ", "date": "2026-09-19",
+                   "quantity": "100", "price": "50.00"}),
+        ),
+    ] {
+        cmd(&mut h, c, a);
+    }
+    let batch = sync_batch(&mut h);
+    review(&mut h, &batch);
+    click(&mut h, "It's already entered…");
+    assert!(!has(&h, "It's already entered…"));
+    click(&mut h, "Replace the share trade");
+    assert!(
+        has(&h, "Replace the share trade: accepted"),
+        "{:?}",
+        labels_containing(&h, "")
+    );
+    cmd(&mut h, "import.commit", json!({"batch": batch}));
+    let b = cmd(
+        &mut h,
+        "account.balance",
+        json!({"account": "Assets:Brokerage:XYZ"}),
+    );
+    assert_eq!(b["display"]["XYZ"], "100", "{b}");
+    assert_eq!(b["value"], "4800.00", "{b}");
 }

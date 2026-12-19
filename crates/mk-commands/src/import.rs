@@ -1856,6 +1856,8 @@ fn batch_json(ctx: &Ctx<'_>, id: &str, stale: bool) -> CommandResult<Value> {
     for r in &inv_rows {
         if let Some(c) = r.get("class").and_then(Value::as_str) {
             let k: &'static str = match c {
+                // Shown as one row with the one it is recorded with.
+                "paired" => continue,
                 "duplicate" => "duplicate",
                 "match" => "match",
                 "new" => "new",
@@ -2630,5 +2632,14 @@ pub fn auto_committable(batch: &Value) -> bool {
                     || r["action"] == "skip")
         })
     });
-    resolved && rows_ok
+    let inv_ok = batch["inv_rows"]
+        .as_array()
+        .is_none_or(|rows| rows.iter().all(|r| r["needs_review"] != true));
+    let secs_ok = batch["sections"].as_array().is_some_and(|s| {
+        s.iter()
+            .filter_map(|x| x["securities"].as_array())
+            .flatten()
+            .all(|x| x["problem"].is_null())
+    });
+    resolved && rows_ok && inv_ok && secs_ok
 }

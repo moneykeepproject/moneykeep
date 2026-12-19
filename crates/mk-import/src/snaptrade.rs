@@ -30,7 +30,10 @@
 //!   `symbol` (`symbol`, `raw_symbol`, `description`, `figi_code`, `currency.code`),
 //!   `option_symbol`, `price`, `units`, `amount`, `currency.code`, `type`,
 //!   `description`, `trade_date`, `fee`; the id can change when a transaction is
-//!   deleted and re-added).
+//!   deleted and re-added). Options (read 2026-12-18, connectivity-brokerage.md
+//!   revision 5): `option_symbol` {`ticker` (OCC symbol), `option_type`,
+//!   `strike_price`, `expiration_date`, `is_mini_option`, `underlying_symbol`}, the
+//!   activity's own `option_type` (`BUY_TO_OPEN`...) and `external_reference_id`.
 //! - Positions: <https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getAllAccountPositions>
 //!   ("List all account positions", read 2026-11-08: `GET
 //!   https://api.snaptrade.com/accounts/{accountId}/positions/all`, answer
@@ -60,7 +63,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::statement::{InvAction, InvRow, RawRow, SourceSecurity};
+use crate::options::{
+    self, CHECK_CONTRACT, KIND_UNSUPPORTED, NO_QUANTITY, NOT_SAID, OptionContract, OptionRight,
+    PART_CONTRACT,
+};
+use crate::statement::{InvAction, InvRow, RawRow, RowLink, SourceSecurity};
 use crate::{ImportError, ImportResult};
 
 /// The only host requests go to.
@@ -360,6 +367,7 @@ impl Sym {
             price: None,
             price_date: None,
             figi: self.figi.clone(),
+            option: None,
         })
     }
 }
@@ -389,6 +397,130 @@ fn sym_of(v: Option<&Value>) -> Option<Sym> {
     (sym.ticker.is_some() || sym.figi.is_some() || sym.name.is_some()).then_some(sym)
 }
 
+/// An option contract named by an activity (`option_symbol`) or a position
+/// (`instrument` of kind `option`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contract {
+    /// The OCC symbol without padding.
+    pub occ: String,
+    pub underlying: Sym,
+    /// The underlying's type code or instrument kind, lower case.
+    pub underlying_kind: String,
+    pub right: OptionRight,
+    pub strike: Decimal,
+    pub expiration: Date,
+    pub multiplier: Decimal,
+    /// The OCC symbol says something else than the fields, or its root is not the
+    /// underlying's ticker.
+    pub check: bool,
+}
+
+/// Kinds of underlying MoneyKeep has no options on (type codes of activities and
+/// instrument kinds of positions).
+const NO_OPTIONS_ON: [&str; 7] = [
+    "index",
+    "crypto",
+    "bnd",
+    "bond",
+    "oef",
+    "mutualfund",
+    "future",
+];
+
+impl Contract {
+    pub fn key(&self) -> String {
+        format!("OCC:{}", self.occ)
+    }
+
+    /// Whether the underlying is of a kind options are recorded on.
+    pub fn supported(&self) -> bool {
+        !NO_OPTIONS_ON.contains(&self.underlying_kind.as_str())
+    }
+
+    /// The contract's and its underlying's source securities.
+    fn sources(&self) -> Option<(SourceSecurity, SourceSecurity)> {
+        let mut under = self.underlying.source()?;
+        if matches!(self.underlying_kind.as_str(), "et" | "etf") {
+            under.kind = Some("etf".into());
+        }
+        let contract = SourceSecurity {
+            key: self.key(),
+            ticker: Some(self.occ.clone()),
+            kind: Some("option".into()),
+            option: self.supported().then(|| OptionContract {
+                underlying: under.key.clone(),
+                right: self.right,
+                strike: self.strike,
+                expiration: self.expiration,
+                multiplier: self.multiplier,
+            }),
+            ..SourceSecurity::default()
+        };
+        Some((under, contract))
+    }
+}
+
+/// The contract of an `option_symbol` or an option instrument; `None` when it does not
+/// say which one it is.
+fn contract_of(v: &Value) -> Option<Contract> {
+    let text = opt(v, "ticker").or_else(|| opt(v, "symbol"))?;
+    let occ = options::parse_occ(&text);
+    let right = match s(v, "option_type").to_ascii_uppercase().as_str() {
+        "CALL" => Some(OptionRight::Call),
+        "PUT" => Some(OptionRight::Put),
+        _ => None,
+    }
+    .or_else(|| occ.as_ref().map(|o| o.right))?;
+    let strike = v
+        .get("strike_price")
+        .and_then(decimal_of)
+        .or_else(|| occ.as_ref().map(|o| o.strike))
+        .filter(|x| *x > Decimal::ZERO)?
+        .normalize();
+    let expiration =
+        date_of(&s(v, "expiration_date")).or_else(|| occ.as_ref().map(|o| o.expiration))?;
+    let under = v
+        .get("underlying_symbol")
+        .or_else(|| v.get("underlying"))
+        .filter(|u| u.is_object())?;
+    let underlying = sym_of(Some(under))?;
+    let underlying_kind = opt(under, "kind")
+        .or_else(|| under.get("type").and_then(|t| opt(t, "code")))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mini = match v.get("is_mini_option") {
+        Some(Value::Bool(b)) => *b,
+        _ => false,
+    };
+    let multiplier = v
+        .get("multiplier")
+        .and_then(decimal_of)
+        .filter(|m| *m > Decimal::ZERO)
+        .map_or_else(
+            || Decimal::from(if mini { 10 } else { 100 }),
+            |m| m.normalize(),
+        );
+    let check = occ.as_ref().is_none_or(|o| {
+        o.right != right
+            || o.strike != strike
+            || o.expiration != expiration
+            || underlying
+                .ticker
+                .as_ref()
+                .is_some_and(|t| !options::root_is(&o.root, t))
+    });
+    Some(Contract {
+        occ: options::occ_compact(&text),
+        underlying,
+        underlying_kind,
+        right,
+        strike,
+        expiration,
+        multiplier,
+        check,
+    })
+}
+
 /// One activity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
@@ -396,7 +528,16 @@ pub struct Activity {
     /// `type`, upper case.
     pub kind: String,
     pub symbol: Option<Sym>,
+    /// The contract of an option activity, when the brokerage says which one.
+    pub contract: Option<Contract>,
+    /// Has an `option_symbol`, readable or not.
     pub option: bool,
+    /// The activity's own `option_type` (`BUY_TO_OPEN`...), upper case.
+    pub option_type: String,
+    /// Time of day of the trade, as sent.
+    pub time: Option<String>,
+    /// `external_reference_id`.
+    pub reference: Option<String>,
     pub price: Option<Decimal>,
     pub units: Option<Decimal>,
     pub amount: Option<Decimal>,
@@ -406,11 +547,37 @@ pub struct Activity {
     pub description: String,
 }
 
+/// Activity types that buy or sell a contract: (type, buy, opens).
+const OPTION_TRADES: [(&str, bool, bool); 4] = [
+    ("BUY_TO_OPEN", true, true),
+    ("BUY_TO_CLOSE", true, false),
+    ("SELL_TO_OPEN", false, true),
+    ("SELL_TO_CLOSE", false, false),
+];
+
+fn option_trade(t: &str) -> Option<(bool, bool)> {
+    OPTION_TRADES.iter().find(|x| x.0 == t).map(|x| (x.1, x.2))
+}
+
 impl Activity {
+    /// connectivity-brokerage.md revision 5, part 1.
+    pub fn is_option(&self) -> bool {
+        self.option
+            || option_trade(&self.option_type).is_some()
+            || option_trade(&self.kind).is_some()
+            || matches!(
+                self.kind.as_str(),
+                "OPTIONEXPIRATION" | "OPTIONASSIGNMENT" | "OPTIONEXERCISE"
+            )
+    }
+
     /// The content of the activity without its id (a re-sent activity with a new id
     /// has the same hash).
+    ///
+    /// Option activities also count their contract: two contracts traded alike are two
+    /// trades.
     pub fn content_hash(&self) -> String {
-        let text = format!(
+        let mut text = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}",
             self.kind,
             self.date.map(|d| d.to_string()).unwrap_or_default(),
@@ -427,6 +594,10 @@ impl Activity {
             self.fee.normalize(),
             self.currency.clone().unwrap_or_default(),
         );
+        if let Some(c) = &self.contract {
+            text.push('|');
+            text.push_str(&c.key());
+        }
         Sha256::digest(text.as_bytes())
             .iter()
             .take(16)
@@ -463,7 +634,17 @@ pub fn activities(body: &[u8]) -> ImportResult<(Vec<Activity>, u64)> {
             id,
             kind: clean(&s(a, "type"), 40).to_ascii_uppercase(),
             symbol: sym_of(a.get("symbol")),
+            contract: a
+                .get("option_symbol")
+                .filter(|o| o.is_object())
+                .and_then(contract_of),
             option: a.get("option_symbol").is_some_and(|o| o.is_object()),
+            option_type: clean(&s(a, "option_type"), 40).to_ascii_uppercase(),
+            time: s(a, "trade_date")
+                .get(11..)
+                .map(|t| clean(t, 40))
+                .filter(|t| !t.is_empty()),
+            reference: opt(a, "external_reference_id"),
             price: num("price"),
             units: num("units"),
             amount: num("amount"),
@@ -487,6 +668,19 @@ pub struct Holding {
     pub price: Option<Decimal>,
     /// Average purchase price per share (`cost_basis`).
     pub average_price: Option<Decimal>,
+    /// An option position: its contract (`units` are contracts, negative for written
+    /// ones; `price` is per share of the contract).
+    pub contract: Option<Contract>,
+}
+
+impl Holding {
+    /// The source key of what is held.
+    pub fn key(&self) -> Option<String> {
+        match &self.contract {
+            Some(c) => Some(c.key()),
+            None => self.symbol.key(),
+        }
+    }
 }
 
 /// The instrument kinds imported as holdings (securities); other kinds are counted
@@ -572,6 +766,20 @@ pub fn positions(body: &[u8], base: &str) -> ImportResult<Positions> {
             }
             continue;
         }
+        if kind == "option"
+            && let Some(c) = instrument.and_then(contract_of)
+            && c.supported()
+            && units.fract().is_zero()
+        {
+            out.holdings.push(Holding {
+                symbol: c.underlying.clone(),
+                units,
+                price: num("price"),
+                average_price: num("cost_basis"),
+                contract: Some(c),
+            });
+            continue;
+        }
         if !kind.is_empty() && !SECURITY_KINDS.contains(&kind.as_str()) {
             *out.skipped.entry(kind).or_insert(0) += 1;
             continue;
@@ -584,6 +792,7 @@ pub fn positions(body: &[u8], base: &str) -> ImportResult<Positions> {
             units,
             price: num("price"),
             average_price: num("cost_basis").or_else(|| num("average_purchase_price")),
+            contract: None,
         });
     }
     Ok(out)
@@ -646,7 +855,79 @@ fn inv_row(a: &Activity, date: Date, action: InvAction, line: usize) -> InvRow {
         line,
         raw: format!("{} {}", a.kind, a.description).trim().to_owned(),
         cleaned: Vec::new(),
+        link: RowLink::default(),
     }
+}
+
+/// An option activity's row (connectivity-brokerage.md revision 5, parts 1 to 3).
+fn option_row(a: &Activity, date: Date, base: &str, line: usize) -> InvRow {
+    let trade = option_trade(&a.option_type).or_else(|| option_trade(&a.kind));
+    let side = match a.kind.as_str() {
+        "BUY" => Some(true),
+        "SELL" => Some(false),
+        k => option_trade(k).map(|t| t.0),
+    };
+    let event = match a.kind.as_str() {
+        "OPTIONEXPIRATION" => Some(InvAction::OptionExpire),
+        "OPTIONEXERCISE" => Some(InvAction::OptionExercise),
+        "OPTIONASSIGNMENT" => Some(InvAction::OptionAssigned),
+        _ => None,
+    };
+    let units = a.units.unwrap_or_default();
+    let foreign = a
+        .currency
+        .as_deref()
+        .filter(|c| !c.eq_ignore_ascii_case(base));
+    let why = match &a.contract {
+        None => Some(NOT_SAID.to_owned()),
+        Some(_) if event.is_none() && side.is_none() => Some(format!(
+            "This option activity is not supported yet ({})",
+            a.kind
+        )),
+        Some(c) if !c.supported() => Some(KIND_UNSUPPORTED.to_owned()),
+        Some(_) if !units.fract().is_zero() => Some(PART_CONTRACT.to_owned()),
+        Some(_) if units.is_zero() && event != Some(InvAction::OptionExpire) => {
+            Some(NO_QUANTITY.to_owned())
+        }
+        Some(_) => foreign.map(|c| format!("Foreign currency ({c}) is not supported yet")),
+    };
+    let key = a.contract.as_ref().map(Contract::key);
+    let (Some(contract), None) = (&a.contract, &why) else {
+        let mut r = unsupported(a, date, why.unwrap_or_default(), line);
+        r.security = key.or(r.security);
+        return r;
+    };
+    let action = event.unwrap_or(match (trade, side.unwrap_or(true)) {
+        (Some((true, true)), _) => InvAction::OptionBuy,
+        (Some((true, false)), _) => InvAction::OptionCover,
+        (Some((false, true)), _) => InvAction::OptionWrite,
+        (Some((false, false)), _) => InvAction::OptionSell,
+        (None, true) => InvAction::OptionBuyAny,
+        (None, false) => InvAction::OptionSellAny,
+    });
+    let mut r = inv_row(a, date, action, line);
+    r.security = key;
+    r.quantity = Some(units.abs().normalize()).filter(|u| !u.is_zero());
+    r.link = RowLink {
+        time: a.time.clone(),
+        reference: a.reference.clone(),
+        related: None,
+        written: units > Decimal::ZERO,
+    };
+    if contract.check {
+        r.needs_review = true;
+        r.notes.push(CHECK_CONTRACT.into());
+    }
+    if event.is_none() {
+        let buy = trade.map_or(side.unwrap_or(true), |t| t.0);
+        if side.is_some_and(|s| s != buy) {
+            r.needs_review = true;
+            r.notes
+                .push("The brokerage calls this both a purchase and a sale: check it".into());
+        }
+        options::check_trade(&mut r, contract.multiplier, a.amount, buy);
+    }
+    r
 }
 
 fn unsupported(a: &Activity, date: Date, why: String, line: usize) -> InvRow {
@@ -708,18 +989,25 @@ pub fn map(
         if let Some(src) = a.symbol.as_ref().and_then(Sym::source) {
             keys.entry(src.key.clone()).or_insert(src);
         }
+        // Fees, interest and taxes keep their own mapping even on a contract.
+        let option = a.is_option() && !matches!(a.kind.as_str(), "FEE" | "INTEREST" | "TAX");
+        if option && let Some((under, contract)) = a.contract.as_ref().and_then(Contract::sources) {
+            // The contract says what its underlying is, a plain trade does not.
+            match keys.get_mut(&under.key) {
+                Some(k) => k.kind = under.kind,
+                None => {
+                    keys.insert(under.key.clone(), under);
+                }
+            }
+            keys.entry(contract.key.clone()).or_insert(contract);
+        }
         let Some(date) = a.date else {
             m.warnings
                 .push(format!("Activity {} has no date and was left out", a.id));
             continue;
         };
-        if a.option || a.kind.starts_with("OPTION") {
-            m.inv_rows.push(unsupported(
-                a,
-                date,
-                "Options are not supported yet".into(),
-                line,
-            ));
+        if option {
+            m.inv_rows.push(option_row(a, date, base, line));
             continue;
         }
         if let Some(c) = a
@@ -754,6 +1042,7 @@ pub fn map(
                     r.needs_review = true;
                     r.notes.push("The trade names no security".into());
                 }
+                r.link.reference.clone_from(&a.reference);
                 m.inv_rows.push(r);
             }
             "DIVIDEND" | "SUBSTITUTE_DIVIDEND" => {
@@ -836,7 +1125,7 @@ pub fn map(
                 if incoming {
                     let avg = holdings
                         .iter()
-                        .find(|h| h.symbol.key() == key)
+                        .find(|h| h.contract.is_none() && h.symbol.key() == key)
                         .and_then(|h| h.average_price);
                     match (avg, r.quantity) {
                         (Some(p), Some(q)) => {
@@ -888,6 +1177,11 @@ pub fn map(
         }
     }
     for h in holdings {
+        if let Some((under, contract)) = h.contract.as_ref().and_then(Contract::sources) {
+            keys.entry(under.key.clone()).or_insert(under);
+            keys.entry(contract.key.clone()).or_insert(contract);
+            continue;
+        }
         if let Some(src) = h.symbol.source() {
             keys.entry(src.key.clone()).or_insert(src);
         }

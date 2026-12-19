@@ -158,7 +158,7 @@ pub(crate) fn stale(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<bool> {
             .map(|r| {
                 (
                     r.id.clone(),
-                    format!("{} {} {:?}", r.class, r.action, r.link),
+                    format!("{} {} {:?} {:?}", r.class, r.action, r.link, r.plan),
                 )
             })
             .collect()

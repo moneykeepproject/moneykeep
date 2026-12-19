@@ -274,6 +274,10 @@ pub(crate) struct RemoteInfo {
     /// SnapTrade: content hash → (activity id, trade date) of activities seen.
     #[serde(default)]
     pub seen: BTreeMap<String, (String, Date)>,
+    /// SnapTrade: option activity imported before options were supported was asked for
+    /// again (connectivity-brokerage.md revision 5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options_read: bool,
     /// The latest holdings check.
     #[serde(default)]
     pub holdings: Option<Value>,

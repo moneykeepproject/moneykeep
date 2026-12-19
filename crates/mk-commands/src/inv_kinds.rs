@@ -261,6 +261,12 @@ pub(crate) struct Extra {
     pub fee_value: Option<Decimal>,
     #[serde(default)]
     pub fee_account: Option<AccountId>,
+    /// Exercise / assignment from a download: whether the brokerage's option activity
+    /// and its share trade are remembered on the transaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub event_known: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shares_known: bool,
 }
 
 /// The figures a replay worked out for one transaction's split in the replayed

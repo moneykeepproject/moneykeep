@@ -19,10 +19,11 @@ use sha2::{Digest, Sha256};
 
 use crate::accounts::Chart;
 use crate::import::{BatchDoc, SectionDoc, hex, match_window};
+use crate::inv_options::{self as opts, Day, Held, MoveOf, Open, Plan};
 use crate::investments::{
-    Action, ActionArgs, BasisMethod, LotArg, Security, SecurityKind, all_metas, create_security,
-    find_security, held_on, is_enabled, post, prices_of, sec_account_of, securities, store_price,
-    valuations,
+    Action, ActionArgs, BasisMethod, LotArg, Security, SecurityCreateArgs, SecurityKind, all_metas,
+    create_security, create_security_with, find_security, is_enabled, post, prices_of,
+    sec_account_of, securities, store_price, valuations,
 };
 use crate::txns::validate_change;
 use crate::{CommandError, CommandResult, Ctx, Registry};
@@ -137,6 +138,9 @@ pub(crate) struct SecRes {
     /// Why the proposal cannot be committed (empty or clashing symbol).
     #[serde(default)]
     pub problem: Option<String>,
+    /// Why nothing on it can be recorded (how `unsupported`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -153,13 +157,24 @@ pub(crate) struct InvOverrides {
     /// without the security and date, which come from the row).
     #[serde(default)]
     pub terms: Option<Value>,
+    /// Exercise or assignment: whether to replace the plain share trade in the books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+    /// The transaction entered by hand this row is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered: Option<TransactionId>,
 }
 
-/// A Move shares in first proposal.
+/// A Move shares (or contracts) in first proposal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct MoveIn {
     pub quantity: Decimal,
     pub basis: Option<Decimal>,
+    #[serde(default)]
+    pub of: MoveOf,
+    /// Source key, when it is not the row's own security.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,7 +185,8 @@ pub(crate) struct InvRowDoc {
     pub index: usize,
     pub row: InvRow,
     pub fingerprint: Option<String>,
-    /// `pending`, `duplicate`, `match`, `reverse`, `unsupported`, `new`.
+    /// `pending`, `duplicate`, `match`, `reverse`, `unsupported`, `new`, or `paired`
+    /// (recorded with another row).
     pub class: String,
     /// `create`, `match`, `void`, `skip`.
     pub action: String,
@@ -180,6 +196,12 @@ pub(crate) struct InvRowDoc {
     pub overrides: InvOverrides,
     pub proposal: Option<MoveIn>,
     pub result: Option<Value>,
+    /// Option rows: what is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    /// The row's place in the recording order of a section with option rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<usize>,
 }
 
 fn row_ord(r: &InvRowDoc) -> i64 {
@@ -282,6 +304,7 @@ pub(crate) fn fill_section(doc: &mut SectionDoc, s: &Section, profile: Option<&s
             proposed: None,
             flagged: false,
             problem: None,
+            why: None,
         })
         .collect();
     doc.positions = s.positions.clone();
@@ -311,6 +334,8 @@ pub(crate) fn stage_rows(ctx: &Ctx<'_>, batch: &str, si: usize, s: &Section) -> 
                 overrides: InvOverrides::default(),
                 proposal: None,
                 result: None,
+                plan: None,
+                seq: None,
             },
         )?;
     }
@@ -374,13 +399,16 @@ fn mapped_security(ctx: &Ctx<'_>, key: &str) -> CommandResult<Option<String>> {
 /// Resolve every source security of a section (in place).
 fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> {
     let all = securities(ctx)?;
+    let mut mapped: HashMap<String, String> = HashMap::new();
     for r in &mut sec.securities {
         r.security = None;
         r.proposed = None;
         r.flagged = false;
         r.problem = None;
-        if r.source.kind.as_deref() == Some("option") {
-            r.how = "unsupported".into();
+        if opts::is_option(r) {
+            if let Some(id) = mapped_security(ctx, &r.source.key)? {
+                mapped.insert(r.source.key.clone(), id);
+            }
             continue;
         }
         match &r.choice {
@@ -470,6 +498,7 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
         r.flagged = flagged;
         r.how = "new".into();
     }
+    opts::resolve(sec, &all, &mapped);
     Ok(())
 }
 
@@ -515,15 +544,12 @@ fn action_of(a: InvAction) -> Option<Action> {
         InvAction::Reinvest => Action::Reinvest,
         InvAction::Interest => Action::Interest,
         InvAction::Fee => Action::Fee,
-        InvAction::SharesIn => Action::SharesIn,
+        InvAction::SharesIn | InvAction::WrittenIn => Action::SharesIn,
         InvAction::SharesOut => Action::SharesOut,
         InvAction::Split => Action::Split,
         InvAction::ReturnOfCapital => Action::ReturnOfCapital,
         InvAction::CashInLieu => Action::CashInLieu,
-        InvAction::Merger
-        | InvAction::Spinoff
-        | InvAction::SymbolChange
-        | InvAction::Unsupported => return None,
+        a => return opts::action_of(a),
     })
 }
 
@@ -543,6 +569,14 @@ fn action_word(a: InvAction) -> &'static str {
         InvAction::Spinoff => "spinoff",
         InvAction::SymbolChange => "symbol_change",
         InvAction::CashInLieu => "cash_in_lieu",
+        InvAction::OptionBuy | InvAction::OptionBuyAny => "option_buy",
+        InvAction::OptionSell | InvAction::OptionSellAny => "option_sell",
+        InvAction::OptionWrite => "option_write",
+        InvAction::OptionCover => "option_cover",
+        InvAction::OptionExpire => "option_expire",
+        InvAction::OptionExercise => "option_exercise",
+        InvAction::OptionAssigned => "option_assigned",
+        InvAction::WrittenIn => "written_in",
         InvAction::Unsupported => "unsupported",
     }
 }
@@ -596,7 +630,11 @@ pub(crate) fn unsupported_reason(sec: &SectionDoc, r: &InvRowDoc) -> Option<Stri
     r.row.unsupported.clone().or_else(|| {
         res_of(sec, r.row.security.as_deref())
             .filter(|x| x.how == "unsupported")
-            .map(|_| "options are not supported".to_owned())
+            .map(|x| {
+                x.why
+                    .clone()
+                    .unwrap_or_else(|| "options are not supported".to_owned())
+            })
     })
 }
 
@@ -646,10 +684,11 @@ pub(crate) fn classified(
     let mut occ: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut used: HashSet<TransactionId> = HashSet::new();
-    // Shares the batch adds or removes before each row (per security key), in date order.
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by_key(|i| rows.get(*i).map(|r| (r.section, r.row.date, r.index)));
-    let mut batch_delta: HashMap<(usize, String), Decimal> = HashMap::new();
+    // Rows that may be new or match, and why some of them start skipped.
+    let mut live: HashSet<usize> = HashSet::new();
+    let mut earlier: HashMap<usize, &'static str> = HashMap::new();
     for i in order {
         let Some(r) = rows.get_mut(i) else { continue };
         let Some(sec) = batch.sections.get(r.section) else {
@@ -659,6 +698,8 @@ pub(crate) fn classified(
         r.needs_review = r.row.needs_review;
         r.link = None;
         r.proposal = None;
+        r.plan = None;
+        r.seq = None;
         let Some(target) = sec.account else {
             r.class = "pending".into();
             r.action = "skip".into();
@@ -685,16 +726,24 @@ pub(crate) fn classified(
             r.action = "skip".into();
             continue;
         }
-        let skipped_earlier = r.overrides.skip.is_none() && skips.contains(&fp);
-        seen.insert(fp);
         // 3. Reverse.
         if let Some(orig) = &r.row.reversal_of {
+            seen.insert(fp);
             let ofp = format!("ext:{target}:{orig}");
             match fingerprint_txn(ctx, &chart, target, &ofp)? {
                 Some(t) => {
                     r.class = "reverse".into();
                     r.action = "void".into();
                     r.link = Some(t);
+                    if metas.get(&t).is_some_and(|m| {
+                        matches!(m.action, Action::OptionExercise | Action::OptionAssigned)
+                    }) {
+                        r.needs_review = true;
+                        r.notes.push(
+                            "This reverses one side of an exercise or assignment; adding it voids both: check it"
+                                .into(),
+                        );
+                    }
                 }
                 None => {
                     r.class = "reverse".into();
@@ -707,8 +756,8 @@ pub(crate) fn classified(
             continue;
         }
         // 4. Unsupported.
-        let res = res_of(sec, r.row.security.as_deref());
         if let Some(w) = unsupported_reason(sec, r) {
+            seen.insert(fp);
             r.class = "unsupported".into();
             r.action = "skip".into();
             if !r.notes.contains(&w) {
@@ -716,149 +765,209 @@ pub(crate) fn classified(
             }
             continue;
         }
-        let action = action_of(r.row.action);
-        let existing_sec = res.and_then(|x| x.security.clone());
-        // 2. Match.
-        let mut matched = None;
-        if let (Some(a), Some(sid), false) = (action, &existing_sec, skipped_earlier) {
-            for m in metas.values() {
-                if m.account != Some(target)
-                    || m.action != a
-                    || m.security.as_deref() != Some(sid.as_str())
-                    || used.contains(&m.txn)
-                    || (m.date.days_until(r.row.date)).abs() > window
-                    || m.quantity != r.row.quantity
-                    || m.amount != r.row.amount
-                {
-                    continue;
-                }
-                let Some(t) = ctx.tx.transaction(m.txn)? else {
-                    continue;
-                };
-                if t.status != TxnStatus::Posted || t.splits.iter().any(|s| s.fingerprint.is_some())
-                {
-                    continue;
-                }
-                matched = Some(t.id);
-                break;
+        if r.overrides.skip.is_none() {
+            // connectivity.md revision 6: skipped before, so it starts skipped.
+            if skips.contains(&fp) {
+                earlier.insert(i, crate::import::SKIPPED_EARLIER);
+            } else if crate::unrecorded::is_ignored(ctx, target, &fp)? {
+                earlier.insert(i, opts::IGNORED_EARLIER);
             }
         }
-        if let Some(t) = matched {
-            used.insert(t);
-            r.class = "match".into();
-            r.action = "match".into();
-            r.link = Some(t);
-            continue;
-        }
-        // 5. New.
+        seen.insert(fp);
         r.class = "new".into();
         r.action = if r.overrides.skip == Some(true) {
             "skip".into()
         } else {
             "create".into()
         };
-        // connectivity.md revision 6: skipped before, so it starts skipped.
-        if skipped_earlier {
-            r.action = "skip".into();
-            r.needs_review = false;
-            r.notes.push(crate::import::SKIPPED_EARLIER.into());
-            continue;
-        }
-        for n in &r.row.notes {
-            if let Some(text) = n.strip_prefix(UNVERIFIED)
-                && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
-            {
-                r.needs_review = true;
+        live.insert(i);
+    }
+    let needs_held = rows.iter().enumerate().any(|(i, r)| {
+        live.contains(&i)
+            && (opts::is_option_action(r.row.action)
+                || matches!(
+                    r.row.action,
+                    InvAction::Sell | InvAction::SharesOut | InvAction::CashInLieu
+                ))
+    });
+    let held = if needs_held {
+        Held::load(ctx)?
+    } else {
+        Held::default()
+    };
+    for (si, sec) in batch.sections.iter().enumerate() {
+        let Some(target) = sec.account else { continue };
+        let mine: HashSet<usize> = live
+            .iter()
+            .copied()
+            .filter(|i| rows.get(*i).is_some_and(|r| r.section == si))
+            .collect();
+        let day = Day {
+            ctx,
+            chart: &chart,
+            all: &all,
+            metas: &metas,
+            held: &held,
+            window,
+            sec,
+            target,
+        };
+        day.plans(&mut rows, &mine);
+        let options = rows.iter().any(|r| r.section == si && r.plan.is_some());
+        let open = Open {
+            live: &mine,
+            earlier: &earlier,
+        };
+        day.events(&mut rows, &open, &mut used)?;
+        // Units the batch adds or removes before each row (per security), in order.
+        let mut delta: HashMap<String, Decimal> = HashMap::new();
+        let mut days: std::collections::BTreeMap<Date, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            if r.section == si {
+                days.entry(r.on()).or_default().push(i);
             }
         }
-        if r.row.action == InvAction::SharesIn
-            && r.row.basis.is_none()
-            && r.overrides.basis.is_none()
-        {
-            r.needs_review = true;
-        }
-        // Corporate actions always need review (files rarely carry their terms).
-        if matches!(
-            r.row.action,
-            InvAction::Merger
-                | InvAction::Spinoff
-                | InvAction::SymbolChange
-                | InvAction::CashInLieu
-        ) {
-            r.needs_review = true;
-        }
-        if r.row.action == InvAction::Split
-            && r.row.ratio.is_none()
-            && (r.overrides.ratio_new.is_none() || r.overrides.ratio_old.is_none())
-        {
-            r.needs_review = true;
-        }
-        // Shares available for a sell or move out.
-        if let (Some(key), true) = (
-            r.row.security.clone(),
-            matches!(
-                r.row.action,
-                InvAction::Sell | InvAction::SharesOut | InvAction::CashInLieu
-            ),
-        ) {
-            let book = match existing_sec
-                .as_ref()
-                .and_then(|id| all.iter().find(|s| s.id == *id))
-                .and_then(|s| sec_account_of(&chart, target, &s.symbol))
-            {
-                Some(acc) => held_on(ctx, &[acc], r.row.date)?
-                    .get(&acc)
-                    .copied()
-                    .unwrap_or_default(),
-                None => Decimal::ZERO,
-            };
-            let before = batch_delta
-                .get(&(r.section, key.clone()))
-                .copied()
-                .unwrap_or_default();
-            let available = book.checked_add(before).unwrap_or(book);
-            let q = r.row.quantity.unwrap_or_default();
-            if q > available && r.action == "create" {
-                let short = q.checked_sub(available).unwrap_or(q);
-                let per100 = res.is_some_and(|x| kind_of_res(x, &all).per_hundred());
-                r.proposal = Some(MoveIn {
-                    quantity: short,
-                    basis: per100.then_some(short),
+        let mut seq = 0usize;
+        for (date, mut list) in days {
+            list.sort_by_key(|i| rows.get(*i).map(|r| r.index));
+            if options {
+                let before = date.previous_day().unwrap_or(date);
+                day.order(&rows, &mut list, &|key| {
+                    let d = delta.get(&opts::ident(sec, key)).copied();
+                    plus(day.book(key, before), d.unwrap_or_default())
                 });
-                if r.overrides.move_in != Some(true) {
-                    r.needs_review = true;
-                    r.notes.push(format!(
-                        "you hold {} on that date: Move shares in first",
-                        format_amount(available, None)
-                    ));
-                }
             }
-        }
-        if r.action == "create"
-            && let Some(key) = &r.row.security
-        {
-            let q = r.row.quantity.unwrap_or_default();
-            let slot = batch_delta.entry((r.section, key.clone())).or_default();
-            match r.row.action {
-                InvAction::Buy | InvAction::Reinvest | InvAction::SharesIn => {
-                    *slot = slot.checked_add(q).unwrap_or(*slot);
+            for i in list {
+                let Some(r) = rows.get_mut(i) else { continue };
+                if options {
+                    r.seq = Some(seq);
+                    seq += 1;
                 }
-                InvAction::Sell | InvAction::SharesOut => {
-                    let moved_in = if r.overrides.move_in == Some(true) {
-                        r.proposal.as_ref().map_or(Decimal::ZERO, |p| p.quantity)
-                    } else {
-                        Decimal::ZERO
-                    };
-                    *slot = slot
-                        .checked_add(moved_in)
-                        .and_then(|x| x.checked_sub(q))
-                        .unwrap_or(*slot);
+                if !live.contains(&i) || r.class != "new" {
+                    continue;
                 }
-                _ => {}
+                if let Some(note) = earlier.get(&i) {
+                    r.action = "skip".into();
+                    r.needs_review = false;
+                    r.notes.push((*note).to_owned());
+                    continue;
+                }
+                if r.plan.is_some() {
+                    day.classify(r, &delta, &mut used)?;
+                } else {
+                    classify_plain(&day, r, &delta, &mut used, &confirmed)?;
+                }
+                if r.class == "new" && r.action == "create" {
+                    for (key, n) in r.moves() {
+                        let slot = delta.entry(opts::ident(sec, &key)).or_default();
+                        *slot = plus(*slot, n);
+                    }
+                }
             }
         }
     }
     Ok(rows)
+}
+
+/// Match a row that is not an option trade, or check what it needs.
+fn classify_plain(
+    day: &Day<'_, '_>,
+    r: &mut InvRowDoc,
+    delta: &HashMap<String, Decimal>,
+    used: &mut HashSet<TransactionId>,
+    confirmed: &[String],
+) -> CommandResult<()> {
+    let res = res_of(day.sec, r.row.security.as_deref());
+    // 2. Match.
+    if let (Some(a), Some(sid)) = (
+        action_of(r.row.action),
+        res.and_then(|x| x.security.clone()),
+    ) {
+        for m in day.metas.values() {
+            if m.account != Some(day.target)
+                || m.action != a
+                || m.security.as_deref() != Some(sid.as_str())
+                || used.contains(&m.txn)
+                || (m.date.days_until(r.row.date)).abs() > day.window
+                || m.quantity != r.row.quantity
+                || m.amount != r.row.amount
+            {
+                continue;
+            }
+            let Some(t) = day.ctx.tx.transaction(m.txn)? else {
+                continue;
+            };
+            if t.status != TxnStatus::Posted || t.splits.iter().any(|s| s.fingerprint.is_some()) {
+                continue;
+            }
+            used.insert(t.id);
+            r.class = "match".into();
+            r.action = "match".into();
+            r.link = Some(t.id);
+            return Ok(());
+        }
+    }
+    // 5. New.
+    for n in &r.row.notes {
+        if let Some(text) = n.strip_prefix(UNVERIFIED)
+            && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
+        {
+            r.needs_review = true;
+        }
+    }
+    if matches!(r.row.action, InvAction::SharesIn | InvAction::WrittenIn)
+        && r.row.basis.is_none()
+        && r.overrides.basis.is_none()
+    {
+        r.needs_review = true;
+    }
+    // Corporate actions always need review (files rarely carry their terms).
+    if matches!(
+        r.row.action,
+        InvAction::Merger | InvAction::Spinoff | InvAction::SymbolChange | InvAction::CashInLieu
+    ) {
+        r.needs_review = true;
+    }
+    if r.row.action == InvAction::Split
+        && r.row.ratio.is_none()
+        && (r.overrides.ratio_new.is_none() || r.overrides.ratio_old.is_none())
+    {
+        r.needs_review = true;
+    }
+    // Shares available for a sell or move out.
+    if let (Some(key), true) = (
+        r.row.security.clone(),
+        matches!(
+            r.row.action,
+            InvAction::Sell | InvAction::SharesOut | InvAction::CashInLieu
+        ),
+    ) {
+        let before = delta
+            .get(&opts::ident(day.sec, &key))
+            .copied()
+            .unwrap_or_default();
+        let available = plus(day.book(&key, r.row.date), before);
+        let q = r.row.quantity.unwrap_or_default();
+        if q > available && r.action == "create" {
+            let short = q.checked_sub(available).unwrap_or(q);
+            let per100 = res.is_some_and(|x| kind_of_res(x, day.all).per_hundred());
+            r.proposal = Some(MoveIn {
+                quantity: short,
+                basis: per100.then_some(short),
+                of: MoveOf::Shares,
+                security: None,
+            });
+            if r.overrides.move_in != Some(true) {
+                r.needs_review = true;
+                r.notes.push(format!(
+                    "you hold {} on that date: Move shares in first",
+                    format_amount(available, None)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ----- review commands ---------------------------------------------------------------
@@ -899,12 +1008,19 @@ fn set_security(ctx: &Ctx<'_>, a: SetSecurityArgs) -> CommandResult<Value> {
         .iter_mut()
         .find(|r| r.source.key == a.key)
         .ok_or_else(|| CommandError::NotFound(format!("security {} in the file", a.key)))?;
-    if a.reset {
+    if a.reset || (opts::is_option(r) && a.security.is_none()) {
+        // An option's symbol and name come from its terms.
         r.choice = None;
     } else if let Some(s) = &a.security {
-        r.choice = Some(SecChoice::Existing {
-            security: find_security(ctx, s)?.id,
-        });
+        let s = find_security(ctx, s)?;
+        if opts::is_option(r) != (s.kind == SecurityKind::OptionContract) {
+            return Err(CommandError::Rejected(if opts::is_option(r) {
+                format!("{} is not an option; choose an option", s.symbol)
+            } else {
+                format!("{} is an option; choose another security", s.symbol)
+            }));
+        }
+        r.choice = Some(SecChoice::Existing { security: s.id });
     } else {
         let base = r.proposed.clone().unwrap_or(NewSec {
             symbol: String::new(),
@@ -960,6 +1076,13 @@ struct SetInvRowArgs {
     /// spin-off; new_symbol for a symbol change).
     #[serde(default)]
     terms: Option<Value>,
+    /// Exercise or assignment: replace the plain share trade already in the book (true)
+    /// or leave it (false).
+    #[serde(default)]
+    replace: Option<bool>,
+    /// This row is already entered as this transaction (attach it instead of adding).
+    #[serde(default)]
+    entered: Option<TransactionId>,
 }
 
 fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
@@ -970,9 +1093,28 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
         .filter(|d| d.grp.as_deref() == Some(a.batch.as_str()))
         .ok_or_else(|| CommandError::NotFound(format!("row {} in batch {}", a.row, a.batch)))?;
     let mut r: InvRowDoc = serde_json::from_value(d.json).map_err(bad_doc)?;
+    if let Some(id) = a.entered {
+        check_entered(ctx, &batch, &r, id)?;
+    }
+    if a.skip.is_some() {
+        // Rows recorded with this one are skipped with it.
+        for id in r.plan.iter().flat_map(|p| p.with.iter()) {
+            if let Some(d) = ctx.tx.get_doc(DocTable::InvImportRow, id)? {
+                let mut x: InvRowDoc = serde_json::from_value(d.json).map_err(bad_doc)?;
+                x.overrides.skip = a.skip;
+                save_row(ctx, &x)?;
+            }
+        }
+    }
     let o = &mut r.overrides;
     if a.skip.is_some() {
         o.skip = a.skip;
+    }
+    if a.replace.is_some() {
+        o.replace = a.replace;
+    }
+    if a.entered.is_some() {
+        o.entered = a.entered;
     }
     if a.basis.is_some() {
         o.basis = a.basis;
@@ -1001,6 +1143,45 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     save_row(ctx, &r)?;
     classify(ctx, &mut batch)?;
     crate::import::sealed_json(ctx, &batch.id)
+}
+
+/// "It's already entered…": the transaction must be one this option row can be.
+fn check_entered(
+    ctx: &Ctx<'_>,
+    batch: &BatchDoc,
+    r: &InvRowDoc,
+    id: TransactionId,
+) -> CommandResult<()> {
+    let t = ctx
+        .tx
+        .transaction(id)?
+        .ok_or_else(|| CommandError::NotFound(format!("transaction {id}")))?;
+    if r.plan.as_ref().is_none_or(|p| p.shares.is_some()) {
+        return Err(CommandError::Rejected(
+            "only an option trade or expiration can be linked here".into(),
+        ));
+    }
+    if t.status != TxnStatus::Posted {
+        return Err(CommandError::Rejected("that transaction is voided".into()));
+    }
+    if t.splits.iter().any(|s| s.fingerprint.is_some()) {
+        return Err(CommandError::Rejected(
+            "that transaction already came from a download".into(),
+        ));
+    }
+    let chart = Chart::load(ctx)?;
+    let target = batch.sections.get(r.section).and_then(|s| s.account);
+    let here = target.is_some_and(|a| {
+        t.splits
+            .iter()
+            .any(|s| chart.subtree(a).contains(&s.account))
+    });
+    if !here {
+        return Err(CommandError::Rejected(
+            "that transaction changes nothing in this account".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1065,6 +1246,55 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
         .unwrap_or_default()
         .to_owned();
     let date = as_of.map_or_else(mk_store::today_utc, Ok)?;
+    let units = |k: &str| -> Decimal {
+        d.get(k)
+            .and_then(Value::as_str)
+            .and_then(|t| t.replace(',', "").parse().ok())
+            .unwrap_or_default()
+    };
+    let (theirs, ours) = (units("provider"), units("book_after"));
+    let all = securities(ctx)?;
+    let option = batch.sections.get(si).is_some_and(|s| {
+        s.securities
+            .iter()
+            .any(|r| r.source.key == key && opts::is_option(r))
+    }) || all
+        .iter()
+        .any(|s| s.kind == SecurityKind::OptionContract && key == format!("TICKER:{}", s.symbol));
+    let written = option && diff < Decimal::ZERO && ours <= Decimal::ZERO && theirs < Decimal::ZERO;
+    if option && !written && ours < Decimal::ZERO {
+        return Err(CommandError::Rejected(
+            "written contracts can't be moved out: record how they closed (expired, assigned or bought back)"
+                .into(),
+        ));
+    }
+    // Held here and written there: the held ones leave first.
+    let diff = if option && !written && diff < Decimal::ZERO {
+        diff.max(-ours)
+    } else {
+        diff
+    };
+    // A holding the provider does not list has no source security yet.
+    if let Some(sec) = batch.sections.get_mut(si)
+        && !sec.securities.iter().any(|r| r.source.key == key)
+        && let Some(s) = all.iter().find(|s| key == format!("TICKER:{}", s.symbol))
+    {
+        sec.securities.push(SecRes {
+            source: SourceSecurity {
+                key: key.clone(),
+                ticker: Some(s.symbol.clone()),
+                name: Some(s.name.clone()),
+                ..SourceSecurity::default()
+            },
+            choice: None,
+            security: None,
+            how: String::new(),
+            proposed: None,
+            flagged: false,
+            problem: None,
+            why: None,
+        });
+    }
     let incoming = diff > Decimal::ZERO;
     let index = rows
         .iter()
@@ -1072,7 +1302,11 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
         .map(|r| r.index + 1)
         .max()
         .unwrap_or(0);
-    let note = if incoming {
+    let note = if written {
+        "Added for the holdings difference: enter the premium received for these written contracts"
+    } else if incoming && option {
+        "Added for the holdings difference: enter the cost of these contracts"
+    } else if incoming {
         "Added for the holdings difference: enter the basis of these shares"
     } else {
         "Added for the holdings difference: check which lots leave"
@@ -1087,7 +1321,9 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
             row: InvRow {
                 external_id: None,
                 date,
-                action: if incoming {
+                action: if written {
+                    InvAction::WrittenIn
+                } else if incoming {
                     InvAction::SharesIn
                 } else {
                     InvAction::SharesOut
@@ -1110,6 +1346,7 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
                 line: 0,
                 raw: "holdings difference".into(),
                 cleaned: Vec::new(),
+                link: mk_import::RowLink::default(),
             },
             fingerprint: None,
             class: "pending".into(),
@@ -1120,6 +1357,8 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
             overrides: InvOverrides::default(),
             proposal: None,
             result: None,
+            plan: None,
+            seq: None,
         },
     )?;
     classify(ctx, &mut batch)?;
@@ -1212,10 +1451,31 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
         let needed: HashSet<String> = rows
             .iter()
             .filter(|r| r.section == sec.index && matches!(r.action.as_str(), "create" | "match"))
-            .filter_map(|r| r.row.security.clone())
+            .flat_map(|r| {
+                let under = r.plan.as_ref().and_then(|p| p.shares.as_ref());
+                [
+                    r.sec_key().map(str::to_owned),
+                    r.row.security.clone(),
+                    under.map(|s| s.security.clone()),
+                ]
+            })
+            .flatten()
             .chain(sec.positions.iter().map(|p| p.security.clone()))
             .collect();
-        for r in &mut sec.securities {
+        let unders: Vec<String> = sec
+            .securities
+            .iter()
+            .filter(|r| needed.contains(&r.source.key))
+            .filter_map(|r| r.source.option.as_ref().map(|o| o.underlying.clone()))
+            .collect();
+        let needed: HashSet<String> = needed.into_iter().chain(unders).collect();
+        // Options after what they are options on.
+        let mut order: Vec<usize> = (0..sec.securities.len()).collect();
+        order.sort_by_key(|i| sec.securities.get(*i).is_some_and(opts::is_option));
+        for i in order {
+            let Some(r) = sec.securities.get_mut(i) else {
+                continue;
+            };
             let id = match (&r.security, &r.proposed) {
                 (Some(id), _) => Some(id.clone()),
                 (None, Some(p)) if needed.contains(&r.source.key) => {
@@ -1225,14 +1485,29 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                             r.source.key
                         )));
                     }
-                    let mut s = create_security(
-                        ctx,
-                        &p.symbol,
-                        &p.name,
-                        parse_kind(&p.kind)?,
-                        Some(parse_method(&p.basis_method)?),
-                        r.source.cusip.clone(),
-                    )?;
+                    let mut s = match &r.source.option {
+                        Some(o) => create_security_with(
+                            ctx,
+                            SecurityCreateArgs {
+                                kind: SecurityKind::OptionContract,
+                                cusip: r.source.cusip.clone(),
+                                underlying: ids.get(&(sec.index, o.underlying.clone())).cloned(),
+                                right: Some(opts::right_of(o.right)),
+                                strike: Some(o.strike),
+                                expiration: Some(o.expiration),
+                                multiplier: Some(o.multiplier),
+                                ..SecurityCreateArgs::default()
+                            },
+                        )?,
+                        None => create_security(
+                            ctx,
+                            &p.symbol,
+                            &p.name,
+                            parse_kind(&p.kind)?,
+                            Some(parse_method(&p.basis_method)?),
+                            r.source.cusip.clone(),
+                        )?,
+                    };
                     if r.source.figi.is_some() {
                         s.figi.clone_from(&r.source.figi);
                         crate::investments::save_security(ctx, &s)?;
@@ -1280,7 +1555,13 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
         }
     }
     // Rows in date order, then file order.
-    rows.sort_by_key(|r| (r.row.date, r.section, r.index));
+    rows.sort_by_key(|r| (r.on(), r.section, r.seq.unwrap_or(r.index)));
+    // The fingerprints of rows recorded with another one.
+    let partners: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|r| Some((r.id.clone(), r.fingerprint.clone()?)))
+        .collect();
+    let mut together: HashMap<String, Value> = HashMap::new();
     let chart = Chart::load(ctx)?;
     for r in &mut rows {
         let Some(sec) = batch.sections.get(r.section) else {
@@ -1290,12 +1571,49 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
         let Some(fp) = r.fingerprint.clone() else {
             continue;
         };
+        if r.class == "paired" {
+            continue;
+        }
         if fingerprint_txn(ctx, &chart, target, &fp)?.is_some() {
             out.skipped += 1;
             r.result = Some(json!({"skipped": true}));
             continue;
         }
+        let with: Vec<String> = r
+            .plan
+            .iter()
+            .flat_map(|p| p.with.iter())
+            .filter_map(|id| partners.get(id).cloned())
+            .collect();
+        if matches!(r.action.as_str(), "create" | "match") {
+            for other in &with {
+                if fingerprint_txn(ctx, &chart, target, other)?.is_some() {
+                    return Err(row_error(
+                        CommandError::Rejected(
+                            "part of it was recorded since this was reviewed; open the review again"
+                                .into(),
+                        ),
+                        r,
+                    ));
+                }
+            }
+        }
         match r.action.as_str() {
+            "match" if is_event_txn(ctx, r.link)? => {
+                let t = r
+                    .link
+                    .ok_or_else(|| CommandError::Integrity("match without a link".into()))?;
+                for f in std::iter::once(&fp).chain(&with) {
+                    opts::remember(ctx, &chart, target, t, f)?;
+                }
+                let (event, shares) = r
+                    .plan
+                    .as_ref()
+                    .map_or((false, true), |p| (p.shares.is_some(), p.has_shares));
+                opts::mark(ctx, t, event, shares)?;
+                out.matched += 1;
+                r.result = Some(json!({"matched": t}));
+            }
             "match" => {
                 let t = r
                     .link
@@ -1350,32 +1668,49 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                 r.result = Some(json!({"created": id}));
             }
             "create" => {
-                let action = action_of(r.row.action).ok_or_else(|| {
+                let action = action_of(r.act()).ok_or_else(|| {
                     CommandError::Integrity("unsupported row marked create".into())
                 })?;
-                let sec_id = match &r.row.security {
-                    Some(k) => ids.get(&(r.section, k.clone())).cloned(),
-                    None => None,
-                };
-                // Move shares in first.
+                let sec_id = r
+                    .sec_key()
+                    .and_then(|k| ids.get(&(r.section, k.to_owned())).cloned());
+                let date = r.on();
+                // Move shares (or contracts) in first.
+                let moved = r.proposal.clone().and_then(|p| {
+                    let id = match &p.security {
+                        Some(k) => ids.get(&(r.section, k.clone())).cloned(),
+                        None => sec_id.clone(),
+                    };
+                    Some((p, id?))
+                });
                 if r.overrides.move_in == Some(true)
-                    && let (Some(p), Some(sid)) = (r.proposal.clone(), &sec_id)
+                    && let Some((p, sid)) = moved
                 {
                     let basis = r.overrides.move_in_basis.or(p.basis).ok_or_else(|| {
-                        row_error(invalid("enter the basis of the shares moved in"), r)
+                        row_error(
+                            invalid(match p.of {
+                                MoveOf::Shares => "enter the basis of the shares moved in",
+                                MoveOf::Contracts => "enter the cost of the contracts moved in",
+                                MoveOf::Written => {
+                                    "enter the premium received for the contracts moved in"
+                                }
+                            }),
+                            r,
+                        )
                     })?;
-                    let s = find_security(ctx, sid)?;
+                    let s = find_security(ctx, &sid)?;
                     let acquired = match r.overrides.move_in_acquired {
                         Some(d) => d,
                         None => first_date(ctx, &chart, target, &s)?
-                            .unwrap_or(r.row.date)
+                            .unwrap_or(date)
+                            .min(date)
                             .previous_day()
-                            .unwrap_or(r.row.date),
+                            .unwrap_or(date),
                     };
                     let args = ActionArgs {
                         account: Some(target.to_string()),
-                        security: Some(sid.clone()),
-                        date: Some(acquired.min(r.row.date)),
+                        security: Some(sid),
+                        date: Some(acquired.min(date)),
                         quantity: Some(p.quantity),
                         lots: Some(vec![LotArg {
                             lot: None,
@@ -1387,15 +1722,53 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                         memo: Some(
                             "Moved in before an imported sale (acquired date assumed)".into(),
                         ),
+                        short: p.of == MoveOf::Written,
                         ..ActionArgs::default()
                     };
                     post(ctx, Action::SharesIn, args, None).map_err(|e| row_error(e, r))?;
                 }
-                let args = action_args(ctx, r, target, sec_id.clone())?;
+                let args = match (&r.plan, &sec_id) {
+                    (Some(p), Some(sid)) => {
+                        let m = find_security(ctx, sid)?
+                            .option
+                            .map_or(Decimal::ONE_HUNDRED, |o| o.multiplier);
+                        opts::action_args(p, r.row.price, m, target, sid.clone())
+                    }
+                    (Some(_), None) => {
+                        return Err(row_error(invalid("choose the option"), r));
+                    }
+                    (None, _) => action_args(ctx, r, target, sec_id.clone())?,
+                };
+                if let Some(p) = r.plan.as_ref().filter(|p| !p.replaces.is_empty()) {
+                    let done = opts::replace_trades(ctx, p, &args).map_err(|e| row_error(e, r))?;
+                    let chart = Chart::load(ctx)?;
+                    for (n, t) in done.iter().enumerate() {
+                        if n == 0 {
+                            opts::remember(ctx, &chart, target, *t, &fp)?;
+                        }
+                        let row = p.replaces.get(n).and_then(|x| x.row.as_ref());
+                        if let Some(f) = row.and_then(|id| partners.get(id)) {
+                            opts::remember(ctx, &chart, target, *t, f)?;
+                        }
+                        opts::mark(ctx, *t, true, true)?;
+                    }
+                    out.created += 1;
+                    r.result = Some(json!({"created": done.first(), "replaced": done}));
+                    continue;
+                }
                 let v = post(ctx, action, args, None).map_err(|e| row_error(e, r))?;
                 // The trade price as that day's price, unless one exists (revision 4).
                 if store_prices
-                    && matches!(action, Action::Buy | Action::Sell | Action::Reinvest)
+                    && matches!(
+                        action,
+                        Action::Buy
+                            | Action::Sell
+                            | Action::Reinvest
+                            | Action::OptionBuy
+                            | Action::OptionSell
+                            | Action::OptionWrite
+                            | Action::OptionCover
+                    )
                     && let (Some(p), Some(sid)) =
                         (r.row.price.filter(|p| *p > Decimal::ZERO), &sec_id)
                 {
@@ -1414,6 +1787,14 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                     })?;
                 let chart = Chart::load(ctx)?;
                 cleared_fingerprint(ctx, id, &chart, target, &fp)?;
+                for f in &with {
+                    opts::remember(ctx, &chart, target, id, f)?;
+                }
+                if let Some(p) = &r.plan {
+                    // A part without its own activity still has it remembered on another
+                    // part's transaction.
+                    opts::mark(ctx, id, p.shares.is_some(), p.has_shares)?;
+                }
                 for n in &r.row.notes {
                     if let Some(text) = n.strip_prefix(UNVERIFIED)
                         && !confirmed.iter().any(|c| c.eq_ignore_ascii_case(text))
@@ -1431,12 +1812,31 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
         }
     }
     for r in &rows {
+        for id in r.plan.iter().flat_map(|p| p.with.iter()) {
+            if let Some(v) = &r.result {
+                together.insert(id.clone(), v.clone());
+            }
+        }
+    }
+    for r in rows.iter_mut().filter(|r| r.class == "paired") {
+        r.result = together.get(&r.id).cloned();
+        if r.result.as_ref().is_none_or(|v| v.get("skipped").is_some()) {
+            out.skipped += 1;
+        }
+    }
+    for r in &rows {
         save_row(ctx, r)?;
     }
     if confirmed != confirmed_texts(ctx)? {
         ctx.save_setting("core", CONFIRMED_KEY, Some(&json!(confirmed)))?;
     }
     Ok(out)
+}
+
+fn is_event_txn(ctx: &Ctx<'_>, txn: Option<TransactionId>) -> CommandResult<bool> {
+    let Some(t) = txn else { return Ok(false) };
+    Ok(crate::investments::meta_of(ctx, t)?
+        .is_some_and(|m| matches!(m.action, Action::OptionExercise | Action::OptionAssigned)))
 }
 
 /// The first transaction date in the book for a security in an account.
@@ -1516,13 +1916,22 @@ fn action_args(
                 .as_deref()
                 .and_then(|k| serde_json::from_value(json!(k)).ok());
         }
-        InvAction::SharesIn => {
+        InvAction::SharesIn | InvAction::WrittenIn => {
+            let written = row.action == InvAction::WrittenIn;
             let q = row
                 .quantity
                 .ok_or_else(|| row_error(invalid("the row has no quantity"), r))?;
             let basis = r.overrides.basis.or(row.basis).ok_or_else(|| {
-                row_error(invalid("enter the cost basis of the shares moved in"), r)
+                row_error(
+                    invalid(if written {
+                        "enter the premium received for the written contracts"
+                    } else {
+                        "enter the cost basis of the shares moved in"
+                    }),
+                    r,
+                )
             })?;
+            a.short = written;
             a.quantity = Some(q);
             a.lots = Some(vec![LotArg {
                 lot: None,
@@ -1545,10 +1954,8 @@ fn action_args(
             a.ratio_new = Some(n);
             a.ratio_old = Some(o);
         }
-        InvAction::Unsupported
-        | InvAction::Merger
-        | InvAction::Spinoff
-        | InvAction::SymbolChange => {}
+        // Options take their arguments from their plan.
+        _ => {}
     }
     Ok(a)
 }
@@ -1561,11 +1968,17 @@ fn existing_security(
     all: &[Security],
     key: &str,
     src: Option<&SourceSecurity>,
+    section: &[SourceSecurity],
 ) -> CommandResult<Option<Security>> {
     if let Some(id) = mapped_security(ctx, key)?
         && let Some(s) = all.iter().find(|s| s.id == id)
     {
         return Ok(Some(s.clone()));
+    }
+    if let Some(o) = src.and_then(|s| s.option.as_ref()) {
+        let under = section.iter().find(|s| s.key == o.underlying);
+        let under = existing_security(ctx, all, &o.underlying, under, &[])?;
+        return Ok(under.and_then(|u| opts::existing_option(all, &u.id, o).cloned()));
     }
     if let Some(src) = src {
         if let Some(c) = &src.cusip
@@ -1605,7 +2018,7 @@ pub(crate) fn store_feed_prices(ctx: &Ctx<'_>, st: &Statement, source: &str) -> 
                 continue;
             }
             let src = sec.securities.iter().find(|s| s.key == p.security);
-            let Some(s) = existing_security(ctx, &all, &p.security, src)? else {
+            let Some(s) = existing_security(ctx, &all, &p.security, src, &sec.securities)? else {
                 continue;
             };
             if !prices_of(ctx, &s.id)?.contains_key(&date) {
@@ -1630,7 +2043,7 @@ pub(crate) fn book_quantity_before(
     date: Date,
 ) -> CommandResult<Option<Decimal>> {
     let all = securities(ctx)?;
-    let Some(s) = existing_security(ctx, &all, key, None)? else {
+    let Some(s) = existing_security(ctx, &all, key, None, &[])? else {
         return Ok(None);
     };
     let chart = Chart::load(ctx)?;
@@ -1692,7 +2105,7 @@ pub(crate) fn feed_holdings(
             .iter()
             .filter(|r| r.section == sec.index && r.action == "create")
             .collect();
-        mine.sort_by_key(|r| (r.row.date, r.index));
+        mine.sort_by_key(|r| (r.on(), r.seq.unwrap_or(r.index)));
         // The symbol of a source key: resolved, proposed, or the key itself.
         let symbol_of = |key: &str| -> String {
             let res = sec.securities.iter().find(|r| r.source.key == key);
@@ -1704,10 +2117,11 @@ pub(crate) fn feed_holdings(
         };
         let mut keys: Vec<String> = sec.positions.iter().map(|p| p.security.clone()).collect();
         for r in mine.iter().filter(|_| !sec.positions_unread) {
-            if let Some(k) = &r.row.security
-                && !keys.contains(k)
-            {
-                keys.push(k.clone());
+            let own = r.sec_key().map(str::to_owned);
+            for k in own.into_iter().chain(r.moves().into_iter().map(|m| m.0)) {
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
             }
         }
         // Securities the book holds in the account that the provider does not list.
@@ -1727,23 +2141,19 @@ pub(crate) fn feed_holdings(
             let mut q = sec_account_of(&chart, account, &symbol)
                 .and_then(|a| vals.get(&a))
                 .map_or(Decimal::ZERO, |v| v.quantity);
-            for r in mine
-                .iter()
-                .filter(|r| r.row.security.as_deref() == Some(key.as_str()))
-            {
-                let n = r.row.quantity.unwrap_or_default();
-                q = match r.row.action {
-                    InvAction::Buy | InvAction::Reinvest | InvAction::SharesIn => plus(q, n),
-                    InvAction::Sell | InvAction::SharesOut => plus(q, -n),
-                    InvAction::Split => match r.row.ratio {
-                        Some((new, old)) if !old.is_zero() => q
-                            .checked_mul(new)
-                            .and_then(|x| x.checked_div(old))
-                            .unwrap_or(q),
-                        _ => q,
-                    },
-                    _ => q,
-                };
+            for r in &mine {
+                if r.row.action == InvAction::Split
+                    && r.row.security.as_deref() == Some(key.as_str())
+                    && let Some((new, old)) = r.row.ratio.filter(|x| !x.1.is_zero())
+                {
+                    q = q
+                        .checked_mul(new)
+                        .and_then(|x| x.checked_div(old))
+                        .unwrap_or(q);
+                }
+                for (_, n) in r.moves().into_iter().filter(|m| m.0 == *key) {
+                    q = plus(q, n);
+                }
             }
             let provider_q = sec
                 .positions
@@ -1753,12 +2163,19 @@ pub(crate) fn feed_holdings(
             let diff = plus(provider_q, -q);
             let differs = diff.abs() > tolerance;
             let shown = |d: Decimal| format_amount(d.normalize(), None);
+            // Negative holdings are written contracts.
+            let held = |d: Decimal| shown(d).replace('-', "\u{2212}");
+            let written = if provider_q.is_sign_negative() && !provider_q.is_zero() {
+                " (written)"
+            } else {
+                ""
+            };
             let line = json!({
                 "security": symbol, "key": key, "provider": shown(provider_q),
                 "book_after": shown(q), "difference": shown(diff), "differs": differs,
-                "message": format!("{} holds {} {symbol}; MoneyKeep will hold {} after this import",
+                "message": format!("{} holds {} {symbol}{written}; MoneyKeep will hold {} after this import",
                     if provider == "SnapTrade" { "SnapTrade" } else { "The bank" },
-                    shown(provider_q), shown(q)),
+                    held(provider_q), held(q)),
             });
             if differs {
                 diffs.push(line.clone());
@@ -1774,17 +2191,7 @@ pub(crate) fn feed_holdings(
                     .filter(|r| r.account == account)
                     .fold(Decimal::ZERO, |a, r| plus(a, r.quantity));
                 for r in &mine {
-                    let amt = r.row.amount.unwrap_or_default();
-                    book = match r.row.action {
-                        InvAction::Buy => plus(book, -amt),
-                        InvAction::Fee => plus(book, -amt),
-                        InvAction::Sell
-                        | InvAction::Dividend
-                        | InvAction::Interest
-                        | InvAction::ReturnOfCapital
-                        | InvAction::CashInLieu => plus(book, amt),
-                        _ => book,
-                    };
+                    book = plus(book, r.cash());
                 }
                 for r in cash_rows.iter().filter(|r| {
                     r.section == sec.index && r.action == crate::import::RowAction::Create
@@ -1932,14 +2339,40 @@ pub(crate) fn section_extra(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Va
     }))
 }
 
+/// An exercise or assignment in words: "Assigned: 100 sh. XYZ at 50".
+fn summary(r: &InvRowDoc, sec: Option<&SectionDoc>, all: &[Security]) -> Option<String> {
+    let s = r.plan.as_ref()?.shares.as_ref()?;
+    let res = sec.and_then(|x| res_of(x, Some(&s.security)))?;
+    let symbol = res
+        .security
+        .as_ref()
+        .and_then(|id| all.iter().find(|x| x.id == *id))
+        .map(|x| x.symbol.clone())
+        .or_else(|| res.proposed.as_ref().map(|p| p.symbol.clone()))?;
+    let word = if r.act() == InvAction::OptionAssigned {
+        "Assigned"
+    } else {
+        "Exercised"
+    };
+    Some(format!(
+        "{word}: {} sh. {symbol} at {}",
+        format_amount(s.quantity, None),
+        s.strike.normalize()
+    ))
+}
+
 /// Investment rows of a batch in `import.get`.
 pub(crate) fn rows_json(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<Vec<Value>> {
     let all = securities(ctx)?;
     let rows = load_rows(ctx, &batch.id)?;
+    let raws: HashMap<String, String> = rows
+        .iter()
+        .map(|r| (r.id.clone(), r.row.raw.clone()))
+        .collect();
     let mut out = Vec::new();
     for r in rows {
         let sec = batch.sections.get(r.section);
-        let res = sec.and_then(|s| res_of(s, r.row.security.as_deref()));
+        let res = sec.and_then(|s| res_of(s, r.sec_key()));
         let symbol = res
             .and_then(|x| {
                 x.security
@@ -1951,12 +2384,23 @@ pub(crate) fn rows_json(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<Vec<Va
             .or_else(|| res.and_then(|x| x.source.ticker.clone()));
         let mut v = serde_json::to_value(&r)?;
         if let Some(o) = v.as_object_mut() {
-            o.insert("date".into(), json!(r.row.date));
-            o.insert("inv_action".into(), json!(action_word(r.row.action)));
+            o.insert("date".into(), json!(r.on()));
+            o.insert("inv_action".into(), json!(action_word(r.act())));
+            o.insert("summary".into(), json!(summary(&r, sec, &all)));
+            let parts: Vec<&String> = std::iter::once(&r.id)
+                .chain(r.plan.iter().flat_map(|p| p.with.iter()))
+                .filter_map(|id| raws.get(id))
+                .collect();
+            o.insert("raws".into(), json!(parts));
             o.insert("symbol".into(), json!(symbol));
             o.insert(
                 "quantity".into(),
-                json!(r.row.quantity.map(|q| format_amount(q, None))),
+                json!(
+                    r.plan
+                        .as_ref()
+                        .map_or(r.row.quantity, |p| p.quantity)
+                        .map(|q| format_amount(q, None))
+                ),
             );
             o.insert(
                 "price".into(),
@@ -1964,11 +2408,19 @@ pub(crate) fn rows_json(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<Vec<Va
             );
             o.insert(
                 "amount".into(),
-                json!(r.row.amount.map(|a| format_amount(a, Some(2)))),
+                json!(
+                    r.plan
+                        .as_ref()
+                        .map_or(r.row.amount, |p| p.amount)
+                        .map(|a| format_amount(a, Some(2)))
+                ),
             );
             o.insert(
                 "commission".into(),
-                json!(format_amount(r.row.commission, Some(2))),
+                json!(format_amount(
+                    r.plan.as_ref().map_or(r.row.commission, |p| p.commission),
+                    Some(2)
+                )),
             );
         }
         out.push(v);
@@ -1982,6 +2434,8 @@ pub(crate) fn securities_ready(batch: &BatchDoc) -> Option<String> {
         .sections
         .iter()
         .flat_map(|s| s.securities.iter())
+        // An option's problem matters only to the rows that need it: commit says so.
+        .filter(|r| !opts::is_option(r))
         .find_map(|r| {
             r.problem
                 .clone()

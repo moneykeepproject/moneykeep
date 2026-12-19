@@ -7,6 +7,8 @@ use crate::connect::{Connector, Fetcher, HttpRequest, HttpResponse, MemorySecret
 use crate::ofx_conn::FakeOfx;
 use crate::snap_conn::FakeSnaptrade;
 
+mod options;
+
 /// 2026-10-04 00:00 UTC.
 const NOW: i64 = 1_791_072_000;
 
@@ -721,9 +723,7 @@ fn inv_rows(batch: &Value) -> Vec<Value> {
 fn at12_activity_mapping() {
     let mut p = snap_book();
     p.fake.with(|s| {
-        let mut opt = act("o1", "OPTIONEXPIRATION", "2026-09-04", "1", "0", "0", "0");
-        opt["option_symbol"] =
-            json!({"id": "x", "ticker": "VTI  261016C00250000", "option_type": "CALL"});
+        let opt = act("o1", "OPTIONEXPIRATION", "2026-09-04", "1", "0", "0", "0");
         s.activities.insert(
             "acct-1".into(),
             vec![
@@ -756,7 +756,7 @@ fn at12_activity_mapping() {
         .map(|r| r["row"]["unsupported"].as_str().unwrap().to_owned())
         .collect();
     assert!(
-        unsupported.contains(&"Options are not supported yet".to_owned()),
+        unsupported.contains(&"The brokerage did not say which option this is".to_owned()),
         "{unsupported:?}"
     );
     assert!(unsupported.contains(&"Unknown activity: ADJUSTMENT".to_owned()));

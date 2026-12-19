@@ -114,11 +114,23 @@ pub(crate) struct ProfileEditor {
     pub error: Option<String>,
 }
 
+/// The form for a basis or a premium.
+#[derive(Debug, Default)]
+pub(crate) struct BasisForm {
+    row: String,
+    basis: String,
+    acquired: String,
+    /// For the shares or contracts moved in first, not for the row itself.
+    move_in: bool,
+    /// `shares`, `contracts` or `written`.
+    of: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct InvState {
     pub editor: Option<ProfileEditor>,
     pub edits: HashMap<String, (String, String)>,
-    pub basis_form: Option<(String, String, String, bool)>,
+    pub basis_form: Option<BasisForm>,
     pub changing: HashSet<String>,
 }
 
@@ -414,7 +426,18 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
             .join(" · ");
         ui.wrap(|ui| {
             ui.label(file_label);
-            if x.str("how") == "new" {
+            if x.str("how") == "new" && x.str("file_kind") == "option" {
+                // Its symbol and name come from its terms.
+                ui.badge("New option", Tone::Accent);
+                let p = x.at("proposed");
+                ui.label(format!("{} · {}", p.str("symbol"), p.str("name")));
+                if staged {
+                    use_existing(app, ui, b, si, &key, &of_kind(&existing, true));
+                }
+                if !x.at("problem").is_null() {
+                    ui.error_text(x.str("problem"));
+                }
+            } else if x.str("how") == "new" {
                 ui.badge("New security", Tone::Accent);
                 let p = x.at("proposed");
                 let entry = app
@@ -462,7 +485,7 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
                     }
                 }
                 if staged {
-                    use_existing(app, ui, b, si, &key, &existing);
+                    use_existing(app, ui, b, si, &key, &of_kind(&existing, false));
                 }
                 if !x.at("problem").is_null() {
                     ui.error_text(x.str("problem"));
@@ -473,7 +496,8 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
                 ui.label(format!("Matches {}", x.str("symbol")));
                 if staged {
                     if app.import.inv.changing.contains(&key) {
-                        use_existing(app, ui, b, si, &key, &existing);
+                        let option = x.str("file_kind") == "option";
+                        use_existing(app, ui, b, si, &key, &of_kind(&existing, option));
                         if ui.button("New security").clicked() {
                             app.import.inv.changing.remove(&key);
                             let symbol = if x.str("ticker").is_empty() {
@@ -494,6 +518,15 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
             }
         });
     }
+}
+
+/// The book's options, or its other securities.
+fn of_kind(existing: &[Value], option: bool) -> Vec<Value> {
+    existing
+        .iter()
+        .filter(|s| (s.str("kind") == "option") == option)
+        .cloned()
+        .collect()
 }
 
 fn use_existing(app: &mut App, ui: &mut Ui, b: &Value, si: usize, key: &str, existing: &[Value]) {
@@ -526,6 +559,14 @@ fn action_label(a: &str) -> &'static str {
         "shares_out" => "Shares out",
         "split" => "Split",
         "return_of_capital" => "Return of capital",
+        "option_buy" => "Buy to open",
+        "option_sell" => "Sell to close",
+        "option_write" => "Sell to open",
+        "option_cover" => "Buy to close",
+        "option_expire" => "Expired",
+        "option_exercise" => "Exercised",
+        "option_assigned" => "Assigned",
+        "written_in" => "Contracts in",
         _ => "Other",
     }
 }
@@ -547,6 +588,8 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         .list("inv_rows")
         .iter()
         .filter(|r| r.at("section").as_u64() == u64::try_from(si).ok())
+        // Shown in the row it is recorded with.
+        .filter(|r| r.str("class") != "paired")
         .cloned()
         .collect();
     if rows.is_empty() {
@@ -618,16 +661,23 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
                 .iter()
                 .filter_map(|n| n.as_str().map(str::to_owned))
                 .collect();
-            let tip = format!(
-                "{}\n{}",
-                notes.join("\n"),
-                mk_core::text::escape_raw(r.at("row").str("raw"))
-            );
+            // An exercise or assignment has its share trade's record too.
+            let raws: Vec<String> = r
+                .list("raws")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(mk_core::text::escape_raw)
+                .collect();
+            let tip = format!("{}\n{}", notes.join("\n"), raws.join("\n"));
+            // "Assigned: 100 sh. XYZ at 50" in the Action and Security columns.
+            let security = r
+                .str("summary")
+                .split_once(": ")
+                .map_or_else(|| r.str("symbol").to_owned(), |x| x.1.to_owned());
             let label = format!(
-                "Investment row {}: {} {} {}: {c}",
+                "Investment row {}: {} {security} {}: {c}",
                 i + 1,
                 action_label(r.str("inv_action")),
-                r.str("symbol"),
                 fmt::group(r.str("amount"))
             );
             let mut skip_change = None;
@@ -635,7 +685,7 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
                 ui.label(fmt::date(r.str("date")));
                 ui.label(action_label(r.str("inv_action")));
                 ui.tip(r.str("symbol"));
-                ui.label(r.str("symbol"));
+                ui.label(security.clone());
                 ui.amount(r.str("quantity"));
                 ui.amount(r.str("price"));
                 ui.amount(fmt::group(r.str("amount")));
@@ -664,38 +714,70 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
             if r.str("class") == "unsupported" {
                 super::activity::import_actions(app, ui, &loose, r, &label);
             }
-            let needs_basis = r.str("inv_action") == "shares_in"
+            let written = r.str("inv_action") == "written_in";
+            let needs_basis = (written || r.str("inv_action") == "shares_in")
                 && r.at("row").at("basis").is_null()
                 && r.at("overrides").at("basis").is_null()
                 && r.str("class") == "new";
             let proposal = !r.at("proposal").is_null() && r.str("class") == "new";
-            if staged && (needs_basis || proposal) {
+            let replaces = r.str("class") == "new" && !r.at("plan").list("replaces").is_empty();
+            let suspect = r.at("plan").at("suspect").clone();
+            let suspect = r.str("class") == "new" && !suspect.is_null();
+            if staged && (needs_basis || proposal || replaces || suspect) {
                 ui.table_row(&format!("{label} actions"), false, false, |ui| {
                     ui.label("");
                     ui.row(|ui| {
-                        if needs_basis && ui.link("Enter basis…").clicked() {
-                            app.import.inv.basis_form = Some((
-                                r.str("id").to_owned(),
-                                String::new(),
-                                fmt::date(r.at("row").str("acquired")),
-                                false,
-                            ));
+                        let ask = if written {
+                            "Enter premium…"
+                        } else {
+                            "Enter basis…"
+                        };
+                        if needs_basis && ui.link(ask).clicked() {
+                            app.import.inv.basis_form = Some(BasisForm {
+                                row: r.str("id").to_owned(),
+                                acquired: fmt::date(r.at("row").str("acquired")),
+                                of: if written { "written" } else { "shares" }.to_owned(),
+                                ..BasisForm::default()
+                            });
+                        }
+                        if replaces {
+                            let on = r.at("overrides").at("replace").as_bool() == Some(true);
+                            if on {
+                                ui.secondary("Replace the share trade: accepted");
+                            } else if ui.link("Replace the share trade").clicked() {
+                                set_inv_row(app, b, r.str("id"), json!({"replace": true}));
+                            }
+                        }
+                        if suspect && ui.link("It's already entered…").clicked() {
+                            let txn = r.at("plan").at("suspect").at("txn").clone();
+                            set_inv_row(app, b, r.str("id"), json!({"entered": txn}));
                         }
                         if proposal {
                             let p = r.at("proposal");
                             let accepted = r.at("overrides").at("move_in").as_bool() == Some(true);
+                            let what = match p.str("of") {
+                                "contracts" | "written" => "contracts",
+                                _ => "shares",
+                            };
                             let label = if accepted {
-                                "Move shares in first: accepted (change…)".to_owned()
+                                format!("Move {what} in first: accepted (change…)")
                             } else {
-                                format!("Move shares in first… ({} shares)", p.str("quantity"))
+                                let n = p.str("quantity");
+                                let unit = if n == "1" && what == "contracts" {
+                                    "contract"
+                                } else {
+                                    what
+                                };
+                                format!("Move {what} in first… ({n} {unit})")
                             };
                             if ui.link(label).clicked() {
-                                app.import.inv.basis_form = Some((
-                                    r.str("id").to_owned(),
-                                    p.str("basis").to_owned(),
-                                    String::new(),
-                                    true,
-                                ));
+                                app.import.inv.basis_form = Some(BasisForm {
+                                    row: r.str("id").to_owned(),
+                                    basis: p.str("basis").to_owned(),
+                                    acquired: String::new(),
+                                    move_in: true,
+                                    of: p.str("of").to_owned(),
+                                });
                             }
                         }
                     });
@@ -721,25 +803,42 @@ fn set_inv_row(app: &mut App, b: &Value, row: &str, mut args: Value) {
 }
 
 fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
-    let Some((row, mut basis, mut acquired, move_in)) = app.import.inv.basis_form.take() else {
+    let Some(BasisForm {
+        row,
+        mut basis,
+        mut acquired,
+        move_in,
+        of,
+    }) = app.import.inv.basis_form.take()
+    else {
         return;
     };
     let mut save = false;
     let mut cancel = ui.dialog_closed("inv-basis");
-    let title = if move_in {
-        "Move shares in first"
-    } else {
-        "Enter basis"
+    let options = of == "contracts" || of == "written";
+    let title = match (move_in, of.as_str()) {
+        (true, "contracts" | "written") => "Move contracts in first",
+        (true, _) => "Move shares in first",
+        (false, "written") => "Enter premium",
+        (false, _) => "Enter basis",
+    };
+    // What is asked for, and the day it goes with.
+    let (amount, field, day) = match of.as_str() {
+        "written" => ("Premium received", "Premium received", "Written on"),
+        "contracts" => ("Cost", "Cost of the contracts", "Acquired"),
+        _ => ("Cost basis", "Cost basis", "Acquired"),
     };
     ui.dialog("inv-basis", title, 440, |ui| {
-        if move_in {
+        if move_in && options {
+            ui.secondary("These contracts were opened before this import. Enter what they cost, or for written ones the premium received; the date may be left blank.");
+        } else if move_in {
             ui.secondary("The sale needs shares bought before this file. Enter their cost basis; the acquired date may be left blank.");
         }
-        ui.form("Cost basis", |ui| {
+        ui.form(amount, |ui| {
             ui.width(140).mono();
-            ui.field("Cost basis", &mut basis);
+            ui.field(field, &mut basis);
         });
-        ui.form("Acquired", |ui| {
+        ui.form(day, |ui| {
             super::register::date_field(ui, "Acquired date", &mut acquired);
         });
         ui.actions(|ui| {
@@ -772,7 +871,13 @@ fn basis_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
         return;
     }
     if !cancel {
-        app.import.inv.basis_form = Some((row, basis, acquired, move_in));
+        app.import.inv.basis_form = Some(BasisForm {
+            row,
+            basis,
+            acquired,
+            move_in,
+            of,
+        });
     }
 }
 
@@ -828,6 +933,8 @@ pub(crate) fn securities_blocked(b: &Value) -> bool {
     b.list("sections").iter().any(|s| {
         s.list("securities")
             .iter()
+            // An option's problem matters only to the rows that need it.
+            .filter(|x| x.str("file_kind") != "option")
             .any(|x| x.str("how") == "new" && !x.at("problem").is_null())
     })
 }

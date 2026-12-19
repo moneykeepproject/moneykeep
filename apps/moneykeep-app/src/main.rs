@@ -819,6 +819,17 @@ fn window_icon() -> (Vec<u8>, u32) {
     (mk_ui::app_icon_rgba(side), side)
 }
 
+/// The title-bar icon's side at this display scale. Windows shows the window's
+/// small icon at 16 logical pixels and shrinks a larger image coarsely (the
+/// calculator's keys smear into blocks), so on Windows the title bar gets the
+/// drawing made at its own size and the 256-pixel one goes to the taskbar.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn small_icon_side(scale: f32) -> u32 {
+    u32::try_from(mk_ui::to_pixels(16.0, scale))
+        .unwrap_or(16)
+        .clamp(16, 64)
+}
+
 /// `--version`: the product name and version.
 fn version_text() -> String {
     format!("{} {}", brand::PRODUCT, env!("CARGO_PKG_VERSION"))
@@ -878,7 +889,22 @@ fn main() -> Result<(), slint::PlatformError> {
         let known = window::screens(win);
         window::apply(win, &window::restore(&saved, &known));
         let (rgba, side) = window_icon();
+        #[cfg(windows)]
+        let small = {
+            let s = small_icon_side(win.scale_factor());
+            (mk_ui::app_icon_rgba(s), s)
+        };
         win.with_winit_window(|w| {
+            // winit sets ICON_SMALL (the title bar) on Windows and the only icon
+            // elsewhere.
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowExtWindows;
+                let (small_rgba, s) = small;
+                w.set_window_icon(winit::window::Icon::from_rgba(small_rgba, s, s).ok());
+                w.set_taskbar_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
+            }
+            #[cfg(not(windows))]
             w.set_window_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
         });
         // Files dropped onto the window go to the controller.
@@ -1039,5 +1065,16 @@ mod tests {
         let (rgba, side) = window_icon();
         assert!(side >= 256, "{side}");
         assert_eq!(rgba.len(), (side * side * 4) as usize);
+    }
+
+    /// The title bar's icon is drawn at 16 logical pixels for the display scale.
+    #[test]
+    fn small_window_icon_follows_the_scale() {
+        assert_eq!(small_icon_side(1.0), 16);
+        assert_eq!(small_icon_side(1.25), 20);
+        assert_eq!(small_icon_side(1.5), 24);
+        assert_eq!(small_icon_side(2.0), 32);
+        assert_eq!(small_icon_side(0.0), 16);
+        assert_eq!(small_icon_side(f32::NAN), 16);
     }
 }

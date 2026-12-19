@@ -406,3 +406,53 @@ account total omitted 40,000.00.
     cash + 40,000.00.
 24. A CD created by `inv.shares_in` with no price anywhere is valued at face with the
     "at face value" marker.
+
+## Revision 5 (2026-12-18) — options in OFX statements
+
+Extends revision 1 in step with connectivity-brokerage.md revision 5 ("CB5"), whose parts 2
+to 5 and 7 apply here unless stated: opening and closing, the amount check, Move contracts
+in first, pairing an exercise or assignment with its share trade, the order within a day,
+trades already entered by hand, and the holdings check.
+
+Source: OFX 2.2 Specification (source 1) — §13.3.1 (units are contracts, the unit price is
+per share), §13.3.3 (signs), §13.8.5.4 `OPTINFO`, §13.9.2.4.4 `BUYOPT`, `SELLOPT`,
+`CLOSUREOPT`, §13.9.2.6 `POSOPT` and `POSTYPE`. Read 2026-12-18.
+
+- **Contract:** `OPTINFO` gives `OPTTYPE`, `STRIKEPRICE`, `DTEXPIRE`, `SHPERCTRCT` (the
+  multiplier) and the `SECID` of the underlying. The source key stays
+  `UNIQUEIDTYPE:UNIQUEID`. The underlying is the security of the same file with that
+  `SECID`; without one, it is read from the option's `TICKER` when that is an OCC symbol.
+  The option is then matched to an existing one by its terms, or proposed, as in CB5 part 1.
+- A `SHPERCTRCT` on the transaction that differs from `OPTINFO`: needs review.
+- No `OPTINFO` for the `SECID`, or no underlying found: the row stays unsupported, "The file
+  does not say which option this is". (So the option row of the existing fixture, whose
+  `OPTINFO` names no underlying, stays unsupported, and test 1 holds.)
+
+| OFX aggregate | MoneyKeep row |
+|---|---|
+| `BUYOPT` with `OPTBUYTYPE` `BUYTOOPEN` / `BUYTOCLOSE` | `option_buy` / `option_cover`: quantity \|`UNITS`\|, price, commission and amount as for `BUYSTOCK` |
+| `SELLOPT` with `OPTSELLTYPE` `SELLTOCLOSE` / `SELLTOOPEN` | `option_sell` / `option_write`, as for `SELLSTOCK`; `GAIN` ignored |
+| `CLOSUREOPT` with `OPTACTION` `EXPIRE` | `option_expire`, dated as in CB5 part 3 |
+| `CLOSUREOPT` with `OPTACTION` `EXERCISE` / `ASSIGN` | `option_exercise` / `option_assigned`. The specification requires a separate buy or sell of the underlying, named by `RELFITID`: that row is the share trade when its side, shares and strike fit, whatever its date. Without a usable `RELFITID`, CB5's rule finds it |
+| `POSOPT` | a position in contracts, negative when `POSTYPE` is `SHORT`; `UNITPRICE` per share |
+
+- `INCOME`, `TRANSFER`, `JRNLSEC` and `SPLIT` of an option stay unsupported. `REVERSALFITID`
+  works as for other rows; reversing one side of a paired exercise or assignment needs
+  review.
+- **Files imported earlier:** importing the same file again stages its option rows, since
+  their `FITID`s are not on any transaction; its other rows are duplicates. CB5 part 6's
+  rule for what `inv.unrecorded` lists applies. Nothing is re-read automatically.
+
+Acceptance tests (a new synthetic fixture, `examples/fixtures/ofx/investment-options.ofx`,
+written by the implementer from the sections above):
+
+25. `BUYOPT` `BUYTOOPEN` 2 units at 5.10, commission 1.30, `TOTAL` −1021.30 and `SELLOPT`
+    `SELLTOCLOSE` −2 units at 7.00, commission 1.30, `TOTAL` 1398.70, with an `OPTINFO` of
+    100 shares naming a `STOCKINFO`: gain 377.40, and one option and one stock created.
+26. `SELLOPT` `SELLTOOPEN` of a 50 put for 199.35 net, then `CLOSUREOPT` `ASSIGN` with a
+    `RELFITID` naming a `BUYSTOCK` of 100 at 50.00: one transaction, 100 shares with basis
+    4,800.65. Staging the file again gives duplicates only.
+27. `CLOSUREOPT` `EXPIRE` of a held contract: loss of its basis on `DTEXPIRE`.
+28. `POSOPT` `SHORT` 1 agrees with one written contract in the book.
+29. A file first imported before this revision, imported again: its option rows are new, its
+    other rows duplicates, and after commit **Not recorded** no longer lists them.

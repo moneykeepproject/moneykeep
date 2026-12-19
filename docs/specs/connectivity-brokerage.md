@@ -440,3 +440,274 @@ Acceptance tests (fake SnapTrade server):
 28. Recording as `cash` to a category changes the account's cash by the amount.
 29. Linking to a hand-entered transaction removes it without posting anything.
 30. An ignored row stays ignored after the next sync, and can be brought back.
+
+## Revision 5 (2026-12-18) — option trades from SnapTrade (owner request)
+
+Owner report, with a screenshot of MoneyKeep's **Not recorded** list: option trades arrive
+from the brokerage and stop there as "Options are not supported yet". They should be
+recorded like other trades. The actions exist (`investments-options-bonds-crypto.md`,
+"OBC" below); this revision maps SnapTrade's option activities and positions to them.
+
+### Sources (read 2026-12-18)
+
+| Reference | Used for |
+|---|---|
+| SnapTrade API reference, "List account activities" (https://docs.snaptrade.com/reference/Account%20Information/AccountInformation_getAccountActivities) and the published OpenAPI document (https://docs.snaptrade.com/openapi.yaml), schemas `AccountUniversalActivity`, `OptionsSymbol`, `UnderlyingSymbol`, `SecurityType` | `option_symbol` {`ticker` (OCC symbol), `option_type` CALL/PUT, `strike_price`, `expiration_date`, `is_mini_option` (10 shares instead of 100), `underlying_symbol`}, null when SnapTrade does not recognise the contract; the activity's own `option_type` (`BUY_TO_OPEN`, `BUY_TO_CLOSE`, `SELL_TO_OPEN`, `SELL_TO_CLOSE`) on a `BUY` or `SELL`; `price` is per share of the contract |
+| SnapTrade guide "Account Data" (https://docs.snaptrade.com/docs/account-data) | `units` is the effect on the position and `amount` the effect on cash; for `OPTIONEXPIRATION`, `OPTIONASSIGNMENT` and `OPTIONEXERCISE` the contract leaves the account and the activity is not a trade |
+| SnapTrade reference, "List all account positions", schemas `AccountPosition`, `OptionInstrument` | Instrument kind `option` with `symbol`, `option_type`, `strike_price`, `expiration_date`, `multiplier`, `underlying`; negative `units` are a short position; `price` and `cost_basis` per share |
+| SnapTrade guide "Symbology" (https://docs.snaptrade.com/docs/symbology) | Option tickers are OCC symbols, padded with spaces or not |
+| `investments-options-bonds-crypto.md`, `investments-core.md`, `import-investments.md` | Actions, lots, matching, review |
+| Owner's screenshot, 2026-12-18 | Two one-contract rows: each amount is 100 × price, give or take a fee of under a dollar. So there `units` counts contracts and `amount` is net of the fee |
+
+**Not stated by the documentation**, so checked on each row instead of assumed: that
+`units` always counts contracts; that the share trade of an exercise or assignment always
+arrives as its own `BUY` or `SELL`, and on which date; the sign of `units` on the three
+option events.
+
+**Endpoint.** The activities reference now marks the operation deprecated in favour of
+`/accounts/{accountId}/transactions`, with no planned sunset. This revision stays on
+`/activities`. The replacement has no `id` field, only a `transaction_id` that can be
+null, so moving changes the fingerprints and needs its own revision.
+
+### 1. Which contract
+
+- An activity is an *option activity* when it has an `option_symbol`, an action
+  `option_type`, or one of the types `OPTIONEXPIRATION`, `OPTIONASSIGNMENT`,
+  `OPTIONEXERCISE`, `BUY_TO_OPEN`, `BUY_TO_CLOSE`, `SELL_TO_OPEN`, `SELL_TO_CLOSE`.
+- The contract is underlying, expiration, right, strike and multiplier (10 when
+  `is_mini_option`, else 100; a position gives its own `multiplier`). Its source key is
+  `OCC:` + the OCC symbol with spaces removed, the same from an activity and a position.
+- **Underlying:** resolved like any other security (import-investments.md), from
+  `underlying_symbol`. If new, it is proposed with its ticker, name and FIGI, as `etf` for
+  type code `et` (instrument kind `etf`), else `stock`.
+- **Option:** an existing option security with the same five terms is used, however it was
+  created. Otherwise one is proposed with the symbol and name OBC generates. A remembered
+  mapping or the user's own choice comes first; only an option may be chosen.
+- Both are created on commit, and only when a committed row or a position needs them.
+- **Needs review**, "Check this contract", when the OCC symbol disagrees with the separate
+  fields (the fields are used), when its root is not the underlying's ticker (an adjusted
+  contract may not deliver 100 shares), or when an option with the same underlying,
+  expiration, right and strike but another multiplier exists.
+- **Still unsupported**, with these reasons:
+
+| Case | Reason shown |
+|---|---|
+| No `option_symbol` | "The brokerage did not say which option this is" |
+| Underlying is an index, crypto or anything OBC does not allow | "Options on this kind of security are not supported yet" |
+| `units` not a whole number | "Part of a contract is not supported" |
+| `TRANSFER`, `EXTERNAL_ASSET_TRANSFER_*`, `ADJUSTMENT`, `SPLIT` or another type on a contract | "This option activity is not supported yet (<type>)" |
+| Currency other than the book's | as today |
+
+`FEE`, `INTEREST` and `TAX` activities follow their usual mapping even when they name a
+contract.
+
+### 2. Trades
+
+| SnapTrade says | Action |
+|---|---|
+| buy to open | `option_buy` |
+| sell to close | `option_sell` |
+| sell to open | `option_write` |
+| buy to close | `option_cover` |
+| `BUY` without opening or closing | `option_cover` when at least that many contracts are written on that date, else `option_buy` |
+| `SELL` without opening or closing | `option_sell` when at least that many contracts are held, `option_write` when none is; needs review when fewer are held than sold |
+
+- "Opening or closing" comes from the activity's `option_type`, or from its `type`. If the
+  two disagree about buy or sell: needs review.
+- "Held" and "written" count the book plus earlier rows of the batch, in the order of
+  part 4.
+- Quantity \|`units`\|, price `price`, commission `fee`, amount \|`amount`\|. The amount is
+  used as given, because it is the cash that moved; without one it is contracts ×
+  multiplier × price, plus the fee for a buy and minus it for a sale.
+- **Check:** contracts × multiplier × price is compared with the amount. Needs review,
+  "The amount does not fit N contracts at this price", when they differ by more than the
+  fee plus the larger of 1.00 and 1%. Needs review also when a buy's `amount` is positive
+  or a sale's negative.
+- A closing trade with price and amount both zero stages as `option_expire` on the trade
+  date, needs review: the contract was given up for nothing.
+- **Contracts from before the history.** When a closing trade or an option event needs more
+  contracts than are held or written, the review offers **Move contracts in first**: for
+  held contracts the cost and acquired date, for written ones the premium received and the
+  date. It uses `inv.shares_in` (`short` for written ones), like Move shares in first.
+- `option_write` while the same contract is held is refused by OBC: the row needs review
+  and says so.
+
+### 3. Expiration, exercise and assignment
+
+- **Expiration** → `option_expire` for \|`units`\| contracts, or for all open ones when
+  `units` is missing or zero. The sign of `units` does not matter: the book knows whether
+  the contracts are held or written. An activity dated up to 7 days after the contract's
+  expiration is recorded on the expiration date (OBC: an expired option is sold on that
+  date), with the brokerage's date in the memo.
+- **Exercise and assignment** → `option_exercise` and `option_assigned`. Each of these posts
+  the option side *and* the shares and cash, so the brokerage's separate share trade must
+  not be recorded again.
+
+**The share trade** of an event is a `BUY` or `SELL` in the same account:
+
+| Event | Call | Put |
+|---|---|---|
+| Exercise | `BUY` | `SELL` |
+| Assignment | `SELL` | `BUY` |
+
+of the underlying, at exactly the strike, for contracts × multiplier shares, dated within
+5 days of the event. The nearest date wins, then the same `external_reference_id`, then the
+lowest activity id.
+
+1. **Both in the batch:** they show as one row, "Assigned: 100 sh. XYZ at 50", with both
+   raw records. It is dated as the share trade. The commission is what the share trade's
+   amount differs from the strike total, so cash matches the brokerage to the cent. If
+   that would be negative: needs review.
+2. **Split share trades.** One event may pair with several share trades, or several events
+   for one contract and date with one share trade, when the totals are equal. One
+   transaction is posted per record on the side that has more. Any other combination needs
+   review and nothing is paired.
+3. **Share trade not there yet:** the event needs review, "The share trade at the strike
+   has not arrived yet", so it is never added by itself. A later sync re-reads the last
+   days and pairs them. If the user adds the event anyway, the share trade is a *match* for
+   it when it arrives.
+4. **Share trade already in the books as a plain buy or sell:** the event needs review and
+   proposes **Replace the share trade**. Committing replaces it with the exercise or
+   assignment in the same command. It is never done without review, and is refused when the
+   trade is reconciled or a later sale depends on it, with the reason in plain words.
+
+Every activity behind a transaction is remembered on it, so each is a duplicate in later
+syncs. A transaction may be recorded with only one of the two remembered (case 3).
+
+### 4. Order within a day
+
+Activities often carry only a date, and their ids say nothing about order. For the rows
+that touch a contract or its underlying, on a day with option activity:
+
+1. Option trades. If no contract is written at the start of the day: buy to open, sell to
+   close, sell to open, buy to close. If some are: sell to open, buy to close, buy to open,
+   sell to close. Times of day are used instead when every one of that contract's trades
+   that day has a different one.
+2. Purchases and transfers in of the underlying.
+3. Expiration, exercise and assignment.
+4. Everything else, in today's order.
+
+Other rows keep today's order. Review, the shares-available check, the holdings check and
+commit all use the same order.
+
+### 5. Trades already entered by hand
+
+- The match rule of import-investments.md applies: same account, action, contract, quantity
+  and amount, a date within the match window, and no fingerprint yet. `option_buy` and
+  `option_cover` count as the same action when the hand-entered one closed written
+  contracts.
+- An expiration entered by hand (for example from the Attention item) matches on contract
+  and quantity, comparing dates after part 3's move to the expiration date.
+- An exercise or assignment entered by hand matches the event on contract, quantity and
+  kind, and its share trade on shares and strike. If the commission differs, the row needs
+  review instead, because the cash would not agree.
+- Same action, contract and quantity within the window but **another amount**: the row stays
+  new and needs review, "You may have entered this already: <date>, <amount>", with **It's
+  already entered…** for that transaction.
+
+### 6. Activity already under Not recorded
+
+The stored rows do not hold the contract, so they cannot be converted; SnapTrade is asked
+again.
+
+- The first sync after this revision reads each linked account's activities from the
+  earliest date of its unrecorded option rows that are not ignored, if that is earlier than
+  the usual start. This happens once per linked account, and again only if that read failed.
+- The activities come back with the same ids, so they have the same fingerprints: one
+  recorded or linked by hand is a duplicate; an ignored one starts skipped with the note
+  "You ignored this earlier".
+- `inv.unrecorded` leaves out a fingerprint that a staged batch holds as a row that can be
+  recorded. It returns if that row is skipped and the batch committed, with the reason
+  "Skipped in the import".
+- A batch from this re-read is **never auto-committed**, even when the link is set to
+  auto-commit: the user may have allowed for these trades in another way, such as a cash
+  adjustment.
+- An activity SnapTrade no longer returns stays under Not recorded, where **Record as…**
+  works as before.
+- The re-sent-id check (Activities, part B) includes the contract for option activities, so
+  two contracts traded alike are not taken for one another. For all others it is unchanged.
+
+Later syncs auto-commit option rows under the usual rule: only when no row needs review.
+
+### 7. Holdings check and prices
+
+- Option positions are compared like others, by contract, with negative quantities for
+  written ones: "SnapTrade holds −1 AAPL 261218 C200 (written)". Only positions that stay
+  unsupported (part 1) count in the "not imported" note.
+- The position's `price` is stored as the option's price per share, as OBC expects.
+- Quantities and cash "after this import" include the option rows: what trades pay and
+  bring in, and for exercise and assignment the shares and the strike total with its
+  commission.
+- The row offered for a difference is contracts moved in (cost asked), written contracts
+  moved in (premium asked), or contracts moved out, according to the side.
+
+### Ledger effect
+
+None new: the transactions are those of OBC and `investments-core.md`.
+
+### Out of scope
+
+Options on indexes and other cash-settled contracts, futures options, option transfers
+between brokerages, contracts changed by a stock split or merger, multi-leg orders shown as
+one, and the Schwab file profiles' option texts (import-investments.md revision 2, which
+stay unsupported).
+
+### Acceptance tests (fake SnapTrade server)
+
+These replace the option parts of two earlier tests: in test 12 an `OPTIONEXPIRATION` is
+unsupported only without an `option_symbol`, and in test 19 an option position is counted as
+"not imported" only when its contract is unsupported.
+
+Unless stated, the contract is AAPL 2026-12-18 200 call, multiplier 100, and the book has no
+AAPL.
+
+31. Buy to open 2 at 5.10, fee 1.30, amount −1,021.30; sell to close 2 at 7.00, fee 1.30,
+    amount 1,398.70. Both stage without review; commit creates AAPL and
+    `AAPL 261218 C200`; gain 377.40, short-term. The next sync classes both duplicate.
+32. An XYZ 50 put: sell to open 1 at 2.00, fee 0.65, amount 199.35; buy to close at 0.50,
+    fee 0.65, amount −50.65: gain 148.70, short-term; no contract left.
+33. Both trades of test 32 on the same date, with the buy's id sorting first: same result,
+    no review.
+34. Contracts already held from a hand-created option security with the same terms: no new
+    security is proposed. `AAPL  261218C00200000` (activity) and `AAPL261218C00200000`
+    (position) are one contract.
+35. `SELL` 1 with no opening or closing: `option_sell` when 1 is held, `option_write` when
+    none is, needs review for `SELL` 2 when 1 is held.
+36. A mini option: 1 contract at 3.00, fee 0, amount −30.00 stages without review with
+    multiplier 10. The same activity not marked mini needs review for its amount.
+37. Expiration of 1 written contract dated 2026-12-21 posts on 2026-12-18 with the premium
+    as a short-term gain, whether `units` is 1, −1 or 0.
+38. The put of test 32 is assigned instead: `OPTIONASSIGNMENT` 1 and `BUY` 100 XYZ at 50.00,
+    amount −5,000.00, dated the next day. One row; 100 shares with basis 4,800.65; cash
+    −5,000.00; both activities are duplicates in the next sync.
+39. A held call with strike 100 and basis 300 is exercised: `BUY` 100 at 100.00, amount
+    −10,005.00 gives commission 5.00 and basis 10,305.00.
+40. The assignment of test 38 without its share trade needs review and is not
+    auto-committed. (a) The share trade arrives in the next sync: one paired row. (b) The
+    event was added first: the share trade is a match and posts nothing.
+41. The share trade of test 38 is already committed as a plain buy: the event proposes
+    Replace; after commit there are 100 shares, not 200, with basis 4,800.65, and one undo
+    restores the plain buy. With the buy reconciled, Replace is refused.
+42. Assignment of 3 written puts at 50 with share trades of 100 and 200: two transactions,
+    300 shares, no contracts left. With share trades of 100 and 100: needs review, nothing
+    paired.
+43. Sell to close 1 with nothing held offers Move contracts in first; with cost 400.00 and a
+    sale amount of 650.00 the gain is 250.00.
+44. A hand-entered `inv.option_buy` equal to test 31's first activity is a match. With amount
+    1,020.00 instead, the row is new and needs review, naming the hand-entered one.
+45. A book whose committed batch holds two option activities as unsupported, 60 days old: the
+    next sync's request starts at the older one's date; both stage as option trades, leave
+    **Not recorded**, and are not auto-committed although the link is. After commit the list
+    is empty. The following sync starts at the usual date.
+46. As test 45, with one ignored and one recorded by hand: the ignored one does not move the
+    start date and, if returned, starts skipped; the other is a duplicate.
+47. `option_symbol` null, an index underlying, 0.5 contracts and a `TRANSFER` of a contract
+    are each unsupported with their reason and listed by `inv.unrecorded`.
+48. Positions: −1 of a contract with 1 written in the book agrees, and its price is stored
+    per share; with none in the book the difference offers written contracts moved in.
+    After a batch with test 38's row the check expects 100 more XYZ and 5,000.00 less cash.
+49. Two different contracts bought on one date with equal units, price and amount are two
+    trades; a re-sent activity with a new id is still recognised.
+
+The clean-room check above holds for this revision: vendor documentation, MoneyKeep's own
+specs and code, and the owner's screenshot of MoneyKeep only.

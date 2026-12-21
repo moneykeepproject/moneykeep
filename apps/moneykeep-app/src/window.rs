@@ -85,6 +85,35 @@ pub fn apply(window: &slint::Window, g: &Geometry) {
     });
 }
 
+/// What to change once the real window exists and the screens are known: the
+/// size and position from `settled` when they differ from what the window opened
+/// with (`opened`, from no screen information: an off-screen position moves back
+/// onto the primary screen). Nothing while maximised: changing the size then would
+/// take the window out of the maximised state.
+pub fn moved(opened: &Geometry, settled: &Geometry) -> Option<Geometry> {
+    let same = (opened.width, opened.height, opened.position)
+        == (settled.width, settled.height, settled.position);
+    (!settled.maximized && !same).then_some(*settled)
+}
+
+/// Once the real window exists (Slint creates it when the event loop starts, after
+/// a zero-length timer has already run): the minimum size and the off-screen
+/// fallback, which both need the winit window and the screens.
+pub fn settle(window: &slint::Window, saved: &WindowState) {
+    let opened = restore(saved, &[]);
+    let settled = restore(saved, &screens(window));
+    let (mw, mh) = (settled.min_width, settled.min_height);
+    window.with_winit_window(|w| {
+        w.set_min_inner_size(Some(winit::dpi::LogicalSize::new(mw, mh)));
+    });
+    if let Some(g) = moved(&opened, &settled) {
+        window.set_size(slint::LogicalSize::new(g.width, g.height));
+        if let Some((x, y)) = g.position {
+            window.set_position(slint::LogicalPosition::new(x, y));
+        }
+    }
+}
+
 /// The window's current state (logical pixels). While maximised the last normal
 /// size and position are kept; while minimised nothing changes.
 pub fn current(window: &slint::Window, last: WindowState) -> WindowState {
@@ -179,5 +208,37 @@ mod tests {
         };
         let g = restore(&big, &screen);
         assert_eq!((g.width, g.height), (1400.0, 900.0));
+    }
+
+    /// A window saved off every screen moves onto the primary screen once the
+    /// screens are known; a maximised one, or one already in place, is left alone.
+    #[test]
+    fn settle_moves_only_an_off_screen_normal_window() {
+        let screen = [ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        let off = WindowState {
+            width: 1200,
+            height: 800,
+            x: Some(5000),
+            y: Some(3000),
+            maximized: false,
+        };
+        let g = moved(&restore(&off, &[]), &restore(&off, &screen));
+        assert_eq!(g.map(|g| g.position), Some(Some((360.0, 140.0))));
+        let max = WindowState {
+            maximized: true,
+            ..off
+        };
+        assert_eq!(moved(&restore(&max, &[]), &restore(&max, &screen)), None);
+        let on = WindowState {
+            x: Some(100),
+            y: Some(80),
+            ..off
+        };
+        assert_eq!(moved(&restore(&on, &[]), &restore(&on, &screen)), None);
     }
 }

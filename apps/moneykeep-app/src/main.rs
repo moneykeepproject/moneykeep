@@ -888,25 +888,6 @@ fn main() -> Result<(), slint::PlatformError> {
         let win = setup_views.window().window();
         let known = window::screens(win);
         window::apply(win, &window::restore(&saved, &known));
-        let (rgba, side) = window_icon();
-        #[cfg(windows)]
-        let small = {
-            let s = small_icon_side(win.scale_factor());
-            (mk_ui::app_icon_rgba(s), s)
-        };
-        win.with_winit_window(|w| {
-            // winit sets ICON_SMALL (the title bar) on Windows and the only icon
-            // elsewhere.
-            #[cfg(windows)]
-            {
-                use winit::platform::windows::WindowExtWindows;
-                let (small_rgba, s) = small;
-                w.set_window_icon(winit::window::Icon::from_rgba(small_rgba, s, s).ok());
-                w.set_taskbar_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
-            }
-            #[cfg(not(windows))]
-            w.set_window_icon(winit::window::Icon::from_rgba(rgba, side, side).ok());
-        });
         // Files dropped onto the window go to the controller.
         let drop_views = setup_views.clone();
         win.on_winit_window_event(move |_, event| {
@@ -918,6 +899,32 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     views.show()?;
+    // The icons (and the window's minimum size and off-screen fallback) need the
+    // real window, which Slint creates only once the event loop runs (a zero-length
+    // timer fires before that). On Windows the title bar
+    // (ICON_SMALL) gets the drawing made at its own size and the taskbar (ICON_BIG)
+    // the 256-pixel one; elsewhere the window has one icon.
+    let icon_views = views.clone();
+    slint::spawn_local(async move {
+        let win = icon_views.window().window();
+        let Ok(w) = win.winit_window().await else {
+            return;
+        };
+        // The minimum size and the off-screen fallback need it too.
+        window::settle(win, &saved);
+        let (rgba, side) = window_icon();
+        let icon = winit::window::Icon::from_rgba(rgba, side, side).ok();
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowExtWindows;
+            let s = small_icon_side(win.scale_factor());
+            w.set_window_icon(winit::window::Icon::from_rgba(mk_ui::app_icon_rgba(s), s, s).ok());
+            w.set_taskbar_icon(icon);
+        }
+        #[cfg(not(windows))]
+        w.set_window_icon(icon);
+    })
+    .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     slint::run_event_loop()
 }
 

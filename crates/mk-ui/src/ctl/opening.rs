@@ -28,13 +28,14 @@ const OTHER_SIDE: &str = "Opening Balances is where the starting money comes fro
 
 /// The kinds a security not in the book yet can be created as
 /// (investments-options-bonds-crypto.md: options, bonds and crypto too).
-const SEC_KINDS: [(&str, &str); 8] = [
+const SEC_KINDS: [(&str, &str); 9] = [
     ("stock", "Stock"),
     ("etf", "ETF"),
     ("mutual_fund", "Mutual fund"),
     ("money_market", "Money market"),
     ("option", "Option"),
     ("bond", "Bond"),
+    ("cd", "CD"),
     ("crypto", "Crypto"),
     ("other", "Other"),
 ];
@@ -862,12 +863,14 @@ fn holding_arg(h: &Holding) -> Option<Value> {
     }
     if let Some(k) = SEC_KINDS.get(h.kind) {
         set(&mut v, "kind", json!(k.0));
-        if k.0 == "bond" && !h.maturity.trim().is_empty() {
-            set(
-                &mut v,
-                "maturity",
-                json!(fmt::date_arg_lenient(&h.maturity)),
-            );
+        if k.0 == "bond" && !h.maturity.trim().is_empty() || k.0 == "cd" {
+            if !h.maturity.trim().is_empty() {
+                set(
+                    &mut v,
+                    "maturity",
+                    json!(fmt::date_arg_lenient(&h.maturity)),
+                );
+            }
             if let Some(c) = amount(&h.coupon) {
                 set(&mut v, "coupon_rate", json!(c));
             }
@@ -1051,6 +1054,7 @@ fn inv_dialog(app: &mut App, ui: &mut Ui) {
                     d.retirement_set = true;
                 }
                 if d.retirement {
+                    ui.secondary(super::accounts::RETIREMENT_NOTE);
                     ui.secondary("Holdings in a retirement account are recorded at market value: no cost basis is needed.");
                 }
                 let ex = p.at("existing");
@@ -1284,14 +1288,20 @@ fn holdings_step(
                     ui.width(160);
                     ui.combo("Security kind", &mut h.kind, &labels);
                 });
-                if SEC_KINDS.get(h.kind).is_some_and(|k| k.0 == "bond") {
+                let new_kind = SEC_KINDS.get(h.kind).map_or("", |k| k.0);
+                if matches!(new_kind, "bond" | "cd") {
+                    let (matures, rate, rate_label) = if new_kind == "cd" {
+                        ("CD maturity", "CD rate", "Rate %")
+                    } else {
+                        ("Bond maturity", "Bond coupon", "Coupon %")
+                    };
                     ui.row(|ui| {
                         ui.secondary("Matures");
                         ui.width(130);
-                        super::register::date_field(ui, "Bond maturity", &mut h.maturity);
-                        ui.secondary("Coupon %");
+                        super::register::date_field(ui, matures, &mut h.maturity);
+                        ui.secondary(rate_label);
                         ui.width(80);
-                        ui.field("Bond coupon", &mut h.coupon);
+                        ui.field(rate, &mut h.coupon);
                     });
                 }
             }

@@ -735,6 +735,11 @@ fn inv_import_at23_trade_prices_stored_and_value_the_cd() {
         json!({"security": "11223EXA4", "as_of": "2026-10-19"}),
     );
     assert_eq!(p["date"], "2026-10-01");
+    // investments-cds.md: a new CD is held at cost; the price counts at market.
+    b.run(
+        "security.update",
+        json!({"security": "11223EXA4", "hold_at": "market"}),
+    );
     let h = b.run("inv.holdings", json!({"as_of": "2026-10-19"}));
     let cd = holding(&h, "11223EXA4");
     assert_eq!(cd["price"], "100.00");
@@ -785,7 +790,7 @@ fn inv_import_at24_cd_without_price_valued_at_face() {
     let mut b = book();
     b.run(
         "security.create",
-        json!({"symbol": "CD123", "name": "Example Bank CD", "kind": "cd"}),
+        json!({"symbol": "CD123", "name": "Example Bank CD", "kind": "cd", "hold_at": "market"}),
     );
     b.run(
         "inv.shares_in",

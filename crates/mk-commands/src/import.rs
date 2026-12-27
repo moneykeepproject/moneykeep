@@ -704,7 +704,8 @@ pub(crate) fn set_feed(ctx: &Ctx<'_>, id: &str, conn: &str) -> CommandResult<Val
     let mut b = load_batch(ctx, id)?;
     b.feed = Some(conn.to_owned());
     save_batch(ctx, &b)?;
-    if !Shared::default().skips(ctx, conn)?.is_empty() {
+    if !Shared::default().skips(ctx, conn)?.is_empty() || crate::inv_import::counts_bonds(ctx, &b)?
+    {
         classify(ctx, &b)?;
         crate::inv_import::classify(ctx, &mut b)?;
     }
@@ -1845,7 +1846,7 @@ fn batch_json(ctx: &Ctx<'_>, id: &str, stale: bool) -> CommandResult<Value> {
         .collect();
     let mut sections = sections;
     for (v, s) in sections.iter_mut().zip(&batch.sections) {
-        let extra = crate::inv_import::section_extra(ctx, s)?;
+        let extra = crate::inv_import::section_extra(ctx, &batch, s)?;
         if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
             for (k, x) in e {
                 o.insert(k.clone(), x.clone());

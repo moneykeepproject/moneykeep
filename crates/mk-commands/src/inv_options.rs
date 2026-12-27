@@ -365,6 +365,9 @@ pub(crate) fn resolve(sec: &mut SectionDoc, all: &[Security], mapped: &HashMap<S
             name: option_name(&symbol, c.expiration, right, c.strike),
             kind: "option".into(),
             basis_method: "fifo".into(),
+            coupon_rate: None,
+            maturity: None,
+            payments_per_year: None,
         };
         r.problem = if book.is_some_and(|u| same_option(all, &u.id, c).next().is_some()) {
             Some(format!(

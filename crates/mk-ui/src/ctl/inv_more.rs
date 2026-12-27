@@ -17,7 +17,7 @@ const NOTE: &str = "MoneyKeep keeps records; it does not give tax advice.";
 /// The groups of the brokerage view's action menu.
 pub(crate) const GROUPS: [(&str, &str); 3] = [
     ("option", "Option…"),
-    ("bond", "Bond…"),
+    ("bond", "Bond or CD…"),
     ("crypto", "Crypto…"),
 ];
 
@@ -30,10 +30,10 @@ const OPTION_WHAT: [(&str, &str); 5] = [
     ("assigned", "They were assigned to me"),
 ];
 const BOND_WHAT: [(&str, &str); 4] = [
-    ("buy", "I bought bonds"),
-    ("sell", "I sold bonds"),
+    ("buy", "I bought a bond or CD"),
+    ("sell", "I sold a bond or CD"),
     ("interest", "I received interest"),
-    ("redeem", "They matured or were called"),
+    ("redeem", "It matured or was called"),
 ];
 const CRYPTO_WHAT: [(&str, &str); 6] = [
     ("buy", "I bought coins"),
@@ -89,6 +89,11 @@ pub(crate) struct ObcForm {
     pub n_coupon: String,
     pub n_maturity: String,
     pub n_tax: usize,
+    pub n_cd: bool,
+    pub n_paid: usize,
+    /// The security chosen is a CD, and what it lacks for interest reminders is known.
+    pub cd: bool,
+    pub can_remind: bool,
     pub preview_key: String,
     pub preview: Option<Value>,
     pub preview_error: Option<String>,
@@ -126,7 +131,7 @@ fn whats(group: &str) -> &'static [(&'static str, &'static str)] {
 fn title(group: &str) -> &'static str {
     match group {
         "option" => "Option",
-        "bond" => "Bond",
+        "bond" => "Bond or CD",
         _ => "Crypto",
     }
 }
@@ -144,6 +149,7 @@ pub(crate) fn open(app: &mut App, group: &str, account: &str) {
         account: account.to_owned(),
         date: fmt::date(&app.today()),
         n_right: "call".into(),
+        n_paid: super::investments::paid_index(&Value::Null),
         reminders: true,
         ..ObcForm::default()
     });
@@ -239,7 +245,7 @@ fn missing(f: &ObcForm) -> Option<&'static str> {
     if empty(&f.security) {
         return Some(match f.group {
             "option" => "Choose the option",
-            "bond" => "Choose the bond",
+            "bond" => "Choose the bond or CD",
             _ => "Choose the coin",
         });
     }
@@ -250,6 +256,7 @@ fn missing(f: &ObcForm) -> Option<&'static str> {
     if needs_quantity && empty(&f.quantity) {
         return Some(match f.group {
             "option" => "Enter the number of contracts",
+            "bond" if f.cd => "Enter the face amount",
             "bond" => "Enter the number of bonds",
             _ => "Enter the quantity",
         });
@@ -272,7 +279,32 @@ fn missing(f: &ObcForm) -> Option<&'static str> {
     }
 }
 
+/// Whether the form's security is a CD, and whether its interest dates are known.
+fn learn(app: &mut App, f: &mut ObcForm) {
+    f.cd = false;
+    f.can_remind = true;
+    if f.group != "bond" || f.security.trim().is_empty() {
+        return;
+    }
+    let list = super::util::array(app.read("security.list", json!({})));
+    let sym = f.security.trim();
+    let Some(s) = list
+        .iter()
+        .find(|s| s.str("symbol").eq_ignore_ascii_case(sym))
+    else {
+        return;
+    };
+    f.cd = s.str("kind") == "cd";
+    if f.cd {
+        let c = s.at("cd");
+        f.can_remind = c.at("coupon_rate").is_string()
+            && c.at("maturity").is_string()
+            && c.at("payments_per_year").is_number();
+    }
+}
+
 fn refresh(app: &mut App, f: &mut ObcForm) {
+    learn(app, f);
     if let Some(m) = missing(f) {
         f.preview = None;
         f.preview_key.clear();
@@ -329,7 +361,7 @@ fn choices(app: &mut App, group: &str) -> Vec<(String, String)> {
     };
     super::util::array(app.read("security.list", json!({})))
         .iter()
-        .filter(|s| s.str("kind") == kind)
+        .filter(|s| s.str("kind") == kind || (kind == "bond" && s.str("kind") == "cd"))
         .map(|s| {
             let label = if kind == "crypto" {
                 format!("{} — {}", s.str("symbol"), s.str("name"))
@@ -366,7 +398,7 @@ fn new_security(ui: &mut Ui, f: &mut ObcForm) -> bool {
     ui.card(
         match f.group {
             "option" => "New option",
-            "bond" => "New bond",
+            "bond" => "New bond or CD",
             _ => "New coin",
         },
         |ui| {
@@ -383,19 +415,52 @@ fn new_security(ui: &mut Ui, f: &mut ObcForm) -> bool {
                     });
                 }
                 "bond" => {
+                    ui.form("Kind", |ui| {
+                        ui.radio(&mut f.n_cd, false, "Bond");
+                        ui.radio(&mut f.n_cd, true, "CD");
+                    });
                     field(ui, "Symbol or CUSIP", &mut f.n_symbol, "");
                     ui.form("Name", |ui| {
-                        ui.width(300).hint("Treasury 4.25% 2027");
+                        ui.width(300).hint(if f.n_cd {
+                            "Example Bank CD 4% 2028"
+                        } else {
+                            "Treasury 4.25% 2027"
+                        });
                         ui.field("Bond name", &mut f.n_name);
                     });
-                    field(ui, "Coupon rate %", &mut f.n_coupon, "4.25");
+                    field(
+                        ui,
+                        if f.n_cd { "Rate %" } else { "Coupon rate %" },
+                        &mut f.n_coupon,
+                        "4.25",
+                    );
                     ui.form("Maturity", |ui| {
                         super::register::date_field(ui, "Maturity field", &mut f.n_maturity)
                     });
-                    ui.form("Interest is", |ui| {
-                        super::form::choice(ui, "Interest is", &mut f.n_tax, &TAXES.map(|t| t.1));
-                    });
-                    ui.secondary("Each bond is 1,000 of face value; coupons twice a year.");
+                    if f.n_cd {
+                        let paid = super::investments::PAID;
+                        ui.form("Interest paid", |ui| {
+                            super::form::choice(
+                                ui,
+                                "Interest paid",
+                                &mut f.n_paid,
+                                &paid.map(|p| p.1),
+                            );
+                        });
+                        if paid.get(f.n_paid).is_some_and(|p| p.0 == "0") {
+                            ui.secondary(super::investments::OID_HINT);
+                        }
+                    } else {
+                        ui.form("Interest is", |ui| {
+                            super::form::choice(
+                                ui,
+                                "Interest is",
+                                &mut f.n_tax,
+                                &TAXES.map(|t| t.1),
+                            );
+                        });
+                        ui.secondary("Each bond is 1,000 of face value; coupons twice a year.");
+                    }
                 }
                 _ => {
                     field(ui, "Symbol", &mut f.n_symbol, "BTC");
@@ -423,6 +488,13 @@ fn create_security(app: &mut App, f: &mut ObcForm) {
         "option" => json!({"kind": "option", "underlying": f.n_underlying.trim(),
             "right": f.n_right, "strike": f.n_strike.trim().replace(',', ""),
             "expiration": fmt::date_arg_lenient(&f.n_expiration)}),
+        "bond" if f.n_cd => {
+            let mut a = json!({"kind": "cd", "symbol": f.n_symbol.trim(), "name": f.n_name.trim(),
+                "payments_per_year": super::investments::paid_value(f.n_paid)});
+            put(&mut a, "coupon_rate", &f.n_coupon);
+            put(&mut a, "maturity", &fmt::date_arg_lenient(&f.n_maturity));
+            a
+        }
         "bond" => json!({"kind": "bond", "symbol": f.n_symbol.trim(), "name": f.n_name.trim(),
             "coupon_rate": f.n_coupon.trim(), "maturity": fmt::date_arg_lenient(&f.n_maturity),
             "tax": TAXES.get(f.n_tax).map_or("taxable", |t| t.0)}),
@@ -583,7 +655,7 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             });
             let sec_label = match (f.group, cmd) {
                 ("option", _) => "Option",
-                ("bond", _) => "Bond",
+                ("bond", _) => "Bond or CD",
                 (_, "crypto_swap") => "Coin given",
                 _ => "Coin",
             };
@@ -610,7 +682,11 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                     field(ui, "Commission", &mut f.commission, "0.00");
                 }
                 "bond_buy" | "bond_sell" => {
-                    field(ui, "Bonds", &mut f.quantity, "number of bonds");
+                    if f.cd {
+                        field(ui, "Face amount", &mut f.quantity, "25,000");
+                    } else {
+                        field(ui, "Bonds", &mut f.quantity, "number of bonds");
+                    }
                     field(ui, "Price (% of face)", &mut f.price, "98.50");
                     field(
                         ui,
@@ -623,13 +699,22 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
                         "0.00",
                     );
                     field(ui, "Commission", &mut f.commission, "0.00");
-                    if cmd == "bond_buy" && f.editing.is_none() {
-                        ui.form("", |ui| ui.switch(&mut f.reminders, "Add coupon reminders"));
+                    if cmd == "bond_buy" && f.editing.is_none() && f.can_remind {
+                        let text = if f.cd {
+                            "Add interest reminders"
+                        } else {
+                            "Add coupon reminders"
+                        };
+                        ui.form("", |ui| ui.switch(&mut f.reminders, text));
+                        if f.cd {
+                            ui.secondary("An estimate. Check the amount against your statement.");
+                        }
                     }
                 }
                 "bond_interest" => field(ui, "Amount received", &mut f.amount, "0.00"),
                 "bond_redeem" => {
-                    field(ui, "Bonds", &mut f.quantity, "all");
+                    let label = if f.cd { "Face amount" } else { "Bonds" };
+                    field(ui, label, &mut f.quantity, "all");
                     field(ui, "Price (% of face)", &mut f.price, "100");
                 }
                 "buy" | "sell" => {
@@ -670,7 +755,15 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             }
         });
         match (&f.preview, &f.preview_error) {
-            (Some(p), _) => preview_card(ui, p),
+            (Some(p), _) => {
+                preview_card(ui, p);
+                let gain = p.at("disposal").str("gain");
+                if f.cd && cmd == "bond_redeem" && !gain.is_empty() && !fmt::is_zero(gain) {
+                    ui.secondary(
+                        "Your tax form may report this as interest. Compare it with your 1099.",
+                    );
+                }
+            }
             (None, Some(e)) => ui.secondary(e.clone()),
             (None, None) => {}
         }
@@ -749,17 +842,25 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             }
             Ok(_) => {
                 let mut text = format!("{} recorded.", title(f.group));
-                if cmd == "bond_buy" && f.reminders {
+                if cmd == "bond_buy" && f.reminders && f.can_remind {
+                    let (what, kind) = if f.cd {
+                        ("CD", "interest")
+                    } else {
+                        ("Bond", "coupon")
+                    };
                     match app.run(
                         "inv.bond_reminders",
                         json!({"account": f.account, "security": f.security.trim(),
                                "today": app.today()}),
                     ) {
                         Ok(r) => {
-                            text =
-                                format!("Bond recorded, with {} coupon reminders.", r.at("count"));
+                            let n = r.at("count").as_u64().unwrap_or(0);
+                            text = format!(
+                                "{what} recorded, with {n} {kind} reminder{}.",
+                                if n == 1 { "" } else { "s" }
+                            );
                         }
-                        Err(e) => text = format!("Bond recorded. {}", plain(&e.display())),
+                        Err(e) => text = format!("{what} recorded. {}", plain(&e.display())),
                     }
                 }
                 app.notify_with(text, MessageAction::Undo);
@@ -908,6 +1009,7 @@ pub(crate) fn open_edit(app: &mut App, txn: &str, account: &str) -> bool {
         "transfer_lots" => f.value = a.str("fee_value").to_owned(),
         _ => f.value = a.str("value").to_owned(),
     }
+    learn(app, &mut f);
     // A transaction the form cannot show as it is (changed by hand, or from choices
     // the form does not offer) opens as splits instead.
     let mut p = args(&f);
@@ -950,26 +1052,30 @@ pub(crate) fn show_splits(app: &mut App, txn: &str, account: Option<String>) {
 
 // ----- expired options and matured bonds ------------------------------------------------
 
+/// The quantity an account holds of a security today.
+fn held_quantity(app: &mut App, account: &str, security: &str) -> String {
+    let today = app.today();
+    app.read(
+        "inv.holdings",
+        json!({"accounts": [account], "as_of": today}),
+    )
+    .and_then(|h| h.at("accounts").as_array().and_then(|a| a.first().cloned()))
+    .and_then(|a| {
+        a.list("holdings")
+            .iter()
+            .find(|x| x.str("security") == security)
+            .map(|x| x.str("quantity").to_owned())
+    })
+    .unwrap_or_default()
+}
+
 /// Open the dialog of an option open after its expiration (Home → Attention).
 pub(crate) fn open_expiry(app: &mut App, account: &str, security: &str) {
     let Some(s) = app.read("security.get", json!({"security": security})) else {
         return;
     };
     let exp = s.at("option").str("expiration").to_owned();
-    let held = app
-        .read(
-            "inv.holdings",
-            json!({"accounts": [account], "as_of": app.today()}),
-        )
-        .and_then(|h| h.at("accounts").as_array().and_then(|a| a.first().cloned()))
-        .map(|a| {
-            a.list("holdings")
-                .iter()
-                .find(|x| x.str("security") == s.str("id"))
-                .map(|x| x.str("quantity").to_owned())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let held = held_quantity(app, account, s.str("id"));
     app.inv.expiry = Some(ExpiryForm {
         account: account.to_owned(),
         security: s.str("id").to_owned(),
@@ -986,11 +1092,19 @@ pub(crate) fn open_expiry(app: &mut App, account: &str, security: &str) {
 /// Open the Bond… form on the redemption of a matured bond.
 pub(crate) fn open_redeem(app: &mut App, account: &str, security: &str) {
     let s = app.read("security.get", json!({"security": security}));
+    // A CD's face amount is what is held of it.
+    let face = s
+        .as_ref()
+        .filter(|s| s.str("kind") == "cd")
+        .map(|s| held_quantity(app, account, s.str("id")))
+        .unwrap_or_default();
     open(app, "bond", account);
     if let (Some(f), Some(s)) = (app.inv.obc.as_mut(), s) {
         f.what = "redeem".into();
         f.security = s.str("symbol").to_owned();
-        f.date = fmt::date(s.at("bond").str("maturity"));
+        let terms = if s.str("kind") == "cd" { "cd" } else { "bond" };
+        f.date = fmt::date(s.at(terms).str("maturity"));
+        f.quantity = fmt::group(&face);
         f.price = "100".into();
     }
 }
@@ -1149,12 +1263,24 @@ pub(crate) fn holding_details(row: &Value) -> String {
             fmt::group(row.str("face")),
             fmt::date(row.str("maturity"))
         ),
+        "cd" if row.at("maturity").is_string() || row.at("coupon_rate").is_string() => {
+            let mut parts = Vec::new();
+            if row.at("coupon_rate").is_string() {
+                parts.push(format!("{}%", row.str("coupon_rate")));
+            }
+            parts.push(format!("face {}", fmt::group(row.str("face"))));
+            if row.at("maturity").is_string() {
+                parts.push(fmt::date(row.str("maturity")));
+            }
+            parts.join(" · ")
+        }
         _ => String::new(),
     }
 }
 
 /// Open a review state for screenshots: `form|<group>|<what>|<open>|<security>|…`,
-/// `expiry|<account>|<security>`, `edit|<txn>|<account>` or
+/// `expiry|<account>|<security>`, `redeem|<account>|<security>`,
+/// `security|<symbol>` (Edit security), `edit|<txn>|<account>` or
 /// `report|<name>|<from>|<to>`.
 impl App {
     pub fn open_obc_review(&mut self, spec: &str) {
@@ -1162,6 +1288,8 @@ impl App {
         let get = |i: usize| parts.get(i).copied().unwrap_or("").to_owned();
         match parts.first().copied() {
             Some("expiry") => open_expiry(self, &get(1), &get(2)),
+            Some("redeem") => open_redeem(self, &get(1), &get(2)),
+            Some("security") => super::investments::open_editor(self, &get(1)),
             // `edit|<txn>|<account>`: the transaction's form, from the Activity tab.
             Some("edit") => {
                 self.inv.tab = 1;

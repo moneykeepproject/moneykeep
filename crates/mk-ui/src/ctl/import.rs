@@ -923,7 +923,8 @@ fn feed_holdings(app: &mut App, ui: &mut Ui, b: &Value, s: &Value) -> bool {
                         ui.label("");
                     }
                 });
-                if differs {
+                // A bond or CD whose units can't be read has only its message.
+                if differs || p.at("unknown").as_bool() == Some(true) {
                     ui.table_row(&format!("{}-msg", p.str("security")), false, false, |ui| {
                         ui.secondary(p.str("message"));
                     });

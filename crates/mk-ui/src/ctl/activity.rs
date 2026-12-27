@@ -433,14 +433,23 @@ fn actions(app: &mut App, ui: &mut Ui, r: &Value, ignored: bool) {
         }
         return;
     }
-    let names: Vec<String> = std::iter::once("Cash")
+    // A bond or CD past its maturity: redeeming it comes first.
+    let redeem = r.str("suggested") == "bond_redeem";
+    let names: Vec<String> = redeem
+        .then_some("Matured: record the redemption")
+        .into_iter()
+        .chain(std::iter::once("Cash"))
         .chain(super::investments::ACTIONS.iter().map(|(_, l)| *l))
         .chain(super::inv_more::GROUPS.iter().map(|(_, l)| *l))
         .map(str::to_owned)
         .collect();
     ui.named(format!("Record {w} as…"));
     if let Some(i) = ui.menu("Record as…", &names).chosen {
-        open_record(app, r, i);
+        match (redeem, i.checked_sub(1)) {
+            (true, None) => open_redemption(app, r),
+            (true, Some(rest)) => open_record(app, r, rest),
+            (false, _) => open_record(app, r, i),
+        }
     }
     ui.named(format!("{w} is already entered…"));
     if ui.button("It's already entered…").clicked() {
@@ -490,6 +499,15 @@ pub(crate) fn record(
         "inv.record_row",
         json!({"row": row, "action": action, "args": args}),
     )
+}
+
+/// The redemption form of a matured bond or CD, for this activity.
+fn open_redemption(app: &mut App, r: &Value) {
+    super::inv_more::open_redeem(app, r.str("account"), r.str("symbol"));
+    if let Some(f) = &mut app.inv.obc {
+        f.record = Some(r.str("row").to_owned());
+        f.date = fmt::date(r.str("date"));
+    }
 }
 
 /// Open the form for entry `choice` of Record as…, filled in from the activity.

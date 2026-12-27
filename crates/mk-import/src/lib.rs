@@ -5,6 +5,7 @@
 //! Every parser implements [`Parser`], so further formats (OFX) plug in unchanged.
 
 mod amount;
+pub mod bonds;
 mod csv;
 mod decode;
 pub mod definition;

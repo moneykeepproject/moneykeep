@@ -7,6 +7,7 @@ use crate::connect::{Connector, Fetcher, HttpRequest, HttpResponse, MemorySecret
 use crate::ofx_conn::FakeOfx;
 use crate::snap_conn::FakeSnaptrade;
 
+mod cds;
 mod options;
 
 /// 2026-10-04 00:00 UTC.

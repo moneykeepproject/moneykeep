@@ -791,6 +791,7 @@ pub fn parse_with_profile(
                         price_date: None,
                         figi: None,
                         option: None,
+                        guess: false,
                     });
                 }
                 Some(key)
@@ -805,6 +806,7 @@ pub fn parse_with_profile(
         let mut row = InvRow {
             cleaned: Vec::new(),
             link: crate::RowLink::default(),
+            counted: None,
             external_id: Some(field(rec, "external_id")).filter(|x| !x.is_empty()),
             date,
             action: InvAction::Unsupported,
@@ -1033,6 +1035,7 @@ pub fn parse_with_profile(
                     price: parse_money(&f("price"), nf).ok().flatten(),
                     market_value: parse_money(&f("market_value"), nf).ok().flatten(),
                     as_of: p.date_format.parse(&f("date")),
+                    uncounted: false,
                 });
             }
         }

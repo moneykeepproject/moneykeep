@@ -947,6 +947,7 @@ pub(crate) fn apply(
                     price: h.price,
                     market_value: None,
                     as_of: Some(today),
+                    uncounted: true,
                 })
             })
             .collect();
@@ -980,7 +981,6 @@ pub(crate) fn apply(
         crate::connect::save_link_doc(ctx, l)?;
     }
     conn.partial = (!partial.is_empty()).then(|| partial.join(" "));
-    crate::inv_import::store_feed_prices(ctx, &statement, "SnapTrade")?;
     let any = statement.sections.iter().any(|s| {
         !s.inv_rows.is_empty()
             || !s.rows.is_empty()
@@ -1007,6 +1007,8 @@ pub(crate) fn apply(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    // After staging: the batch says how bonds and CDs are counted.
+    crate::inv_import::store_counted_prices(ctx, &batch, "SnapTrade")?;
     let holdings = crate::inv_import::feed_holdings(ctx, conn, &batch, "SnapTrade")?;
     // connectivity-brokerage.md revision 3: batches without rows do not pile up.
     let gone = crate::connect::discard_rowless(ctx, conn)?;

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::Chart;
+use crate::inv_kinds::{Detail, HoldAt, TermsUpdate};
 use crate::txns::{txn_json, validate_change};
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
@@ -303,6 +304,9 @@ pub(crate) struct Security {
     /// import rule: quantity is the face amount, price per 100 of face).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bond: Option<crate::inv_kinds::BondTerms>,
+    /// Kind `cd`: its details (investments-cds.md); a CD from before them has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cd: Option<crate::inv_kinds::CdTerms>,
 }
 
 /// A symbol the security had until a change date.
@@ -357,6 +361,37 @@ impl Security {
         scaled(q, price, m, d)
     }
 
+    /// What a CD is worth in the books; `None` for every other kind.
+    pub(crate) fn hold_at(&self) -> Option<HoldAt> {
+        (self.kind == SecurityKind::Cd)
+            .then(|| self.cd.as_ref().map_or(HoldAt::Market, |c| c.hold_at))
+    }
+
+    /// The maturity date of a bond or CD.
+    pub(crate) fn maturity(&self) -> Option<Date> {
+        self.bond
+            .as_ref()
+            .map(|b| b.maturity)
+            .or(self.cd.as_ref().and_then(|c| c.maturity))
+    }
+
+    /// The carried value of `q` units with remaining cost `basis` at the latest price
+    /// (investments-cds.md part B); `None` without a price, except for a CD.
+    pub(crate) fn carried(
+        &self,
+        q: Decimal,
+        basis: Decimal,
+        price: Option<Decimal>,
+    ) -> CommandResult<Option<Decimal>> {
+        let face = || self.worth(q, Decimal::ONE_HUNDRED).map(Some);
+        match (self.hold_at(), price) {
+            (Some(HoldAt::Cost), _) => Ok(Some(basis)),
+            (Some(HoldAt::Face), _) | (Some(HoldAt::Market), None) => face(),
+            (_, Some(p)) => self.worth(q, p).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// The method for a sale dated `date`.
     pub(crate) fn method_on(&self, date: Date) -> BasisMethod {
         let mut m = self.basis_method;
@@ -387,6 +422,11 @@ impl Security {
             "wash_group": self.wash_group,
             "option": self.option.as_ref().map(crate::inv_kinds::option_json),
             "bond": self.bond.as_ref().map(crate::inv_kinds::bond_json),
+            "cd": self.hold_at().map(|h| {
+                let blank = crate::inv_kinds::CdTerms::blank(h);
+                crate::inv_kinds::cd_json(self.cd.as_ref().unwrap_or(&blank))
+            }),
+            "hold_at": self.hold_at(),
         })
     }
 }
@@ -559,7 +599,8 @@ pub(crate) struct SecurityCreateArgs {
     #[serde(default)]
     #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
     pub coupon_rate: Option<Decimal>,
-    /// Bond: coupons per year: 1, 2 (default), 4 or 12.
+    /// Bond: coupons per year: 1, 2 (default), 4 or 12. CD: 1, 2, 4, 12, or 0 for all
+    /// interest at maturity (left out: not known).
     #[serde(default)]
     pub payments_per_year: Option<u32>,
     /// Bond: the maturity date (a bond given one gets face, coupon and maturity).
@@ -571,6 +612,12 @@ pub(crate) struct SecurityCreateArgs {
     /// Bond: `taxable` (default), `municipal` or `treasury`.
     #[serde(default)]
     pub tax: Option<crate::inv_kinds::BondTax>,
+    /// CD: the issue date.
+    #[serde(default)]
+    pub issued: Option<Date>,
+    /// CD: what it is worth in the books: `cost` (default), `face` or `market`.
+    #[serde(default)]
+    pub hold_at: Option<HoldAt>,
 }
 
 pub(crate) fn base_currency(ctx: &Ctx<'_>) -> CommandResult<String> {
@@ -618,6 +665,7 @@ pub(crate) fn create_security_with(
 fn security_create(ctx: &Ctx<'_>, mut a: SecurityCreateArgs) -> CommandResult<Value> {
     // Options and bonds: terms (the option's symbol and name are generated).
     let (option, bond) = crate::inv_kinds::terms_for_create(ctx, &mut a)?;
+    let cd = crate::inv_kinds::cd_for_create(&a)?;
     let symbol = check_symbol_for(ctx, &a.symbol, None, a.kind)?;
     let base = base_currency(ctx)?;
     if symbol == base {
@@ -649,6 +697,7 @@ fn security_create(ctx: &Ctx<'_>, mut a: SecurityCreateArgs) -> CommandResult<Va
         wash_group: None,
         option,
         bond,
+        cd,
     };
     save_security(ctx, &s)?;
     Ok(s.json())
@@ -672,6 +721,32 @@ struct SecurityUpdateArgs {
     method_from: Option<Date>,
     #[serde(default)]
     cusip: Option<String>,
+    /// Bonds and CDs: the yearly rate in percent; empty clears a CD's.
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    coupon_rate: Detail<Decimal>,
+    /// Bonds and CDs: the maturity date; empty clears a CD's.
+    #[serde(default)]
+    maturity: Detail<Date>,
+    /// Bonds: 1, 2, 4 or 12. CDs also 0 (all at maturity); empty: not known.
+    #[serde(default)]
+    payments_per_year: Detail<u32>,
+    /// Bonds and CDs: the first interest date; empty clears it.
+    #[serde(default)]
+    first_payment: Detail<Date>,
+    /// CDs: the issue date; empty clears it.
+    #[serde(default)]
+    issued: Detail<Date>,
+    /// CDs: what it is worth in the books: `cost`, `face` or `market`.
+    #[serde(default)]
+    hold_at: Option<HoldAt>,
+    /// Bonds: `taxable`, `municipal` or `treasury`.
+    #[serde(default)]
+    tax: Option<crate::inv_kinds::BondTax>,
+    /// Bonds: the face of one unit; it cannot change once the bond has been used.
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    face_per_unit: Option<Decimal>,
 }
 
 /// Whether anything refers to the security (an action or a security account).
@@ -701,7 +776,9 @@ fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value>
     if let Some(n) = a.name {
         s.name = check_name(&n)?;
     }
-    if let Some(k) = a.kind {
+    let kind = a.kind.unwrap_or(s.kind);
+    {
+        let k = kind;
         if (k == SecurityKind::OptionContract) != (s.kind == SecurityKind::OptionContract)
             || (k == SecurityKind::Crypto) != (s.kind == SecurityKind::Crypto)
         {
@@ -709,11 +786,23 @@ fn security_update(ctx: &Ctx<'_>, a: SecurityUpdateArgs) -> CommandResult<Value>
                 "a security cannot change to or from an option or crypto; create a new one",
             ));
         }
-        if k != SecurityKind::Bond {
-            s.bond = None;
-        }
-        s.kind = k;
     }
+    let used = security_used(ctx, &s)?;
+    crate::inv_kinds::update_terms(
+        &mut s,
+        kind,
+        used,
+        &TermsUpdate {
+            face_per_unit: a.face_per_unit,
+            coupon_rate: a.coupon_rate,
+            maturity: a.maturity,
+            payments_per_year: a.payments_per_year,
+            issued: a.issued,
+            first_payment: a.first_payment,
+            tax: a.tax,
+            hold_at: a.hold_at,
+        },
+    )?;
     if let Some(m) = a.basis_method
         && m != s.basis_method
     {
@@ -3113,10 +3202,10 @@ pub(crate) fn after_plain_change(
 
 // ----- valuation -------------------------------------------------------------------
 
-/// Market value of each security account as of a date: shares × latest price on or
-/// before it (rounded to cents), or the cost basis with `priced = false` when there is
-/// no price. A CD without a price is valued at face (price 100) with `at_face` set
-/// (import-investments.md revision 4).
+/// Value of each security account as of a date: shares × latest price on or before it
+/// (rounded to cents), or the cost basis when there is no price. A CD is carried at
+/// cost, face or market (investments-cds.md part B); at market without a price it is
+/// valued at face (price 100) with `at_face` set (import-investments.md revision 4).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Valued {
     pub quantity: Decimal,
@@ -3124,12 +3213,16 @@ pub(crate) struct Valued {
     pub price: Option<(Date, Decimal)>,
     pub value: Decimal,
     pub at_face: bool,
+    /// A CD held at cost or at face: which.
+    pub held: Option<HoldAt>,
+    /// Quantity × the latest price of a CD held at cost or at face (information only).
+    pub quoted: Option<Decimal>,
 }
 
 impl Valued {
-    /// Whether the value is a market value (priced, or a CD at face).
+    /// Whether the value is one to count (priced, or a CD at face or cost).
     pub(crate) fn valued(&self) -> bool {
-        self.price.is_some() || self.at_face
+        self.price.is_some() || self.at_face || self.held.is_some()
     }
 }
 
@@ -3151,8 +3244,6 @@ pub(crate) fn valuations(
     }
     let secs = securities(ctx)?;
     let mut prices: HashMap<String, BTreeMap<Date, Decimal>> = HashMap::new();
-    let kinds: HashMap<String, SecurityKind> =
-        secs.iter().map(|s| (s.symbol.clone(), s.kind)).collect();
     let by_symbol: HashMap<String, &Security> =
         secs.iter().map(|s| (s.symbol.clone(), s)).collect();
     let mut out = HashMap::new();
@@ -3170,16 +3261,19 @@ pub(crate) fn valuations(
             }
             None => None,
         };
-        let kind = kinds.get(&sym).copied().unwrap_or(SecurityKind::Stock);
-        let at_face = price.is_none() && kind == SecurityKind::Cd;
-        let worth = |p: Decimal| match by_symbol.get(&sym) {
-            Some(s) => s.worth(q, p),
-            None => value_of(kind, q, p),
-        };
-        let value = match price {
-            Some((_, p)) => worth(p)?,
-            None if at_face => worth(Decimal::ONE_HUNDRED)?,
+        let sec = by_symbol.get(&sym);
+        let held = sec
+            .and_then(|s| s.hold_at())
+            .filter(|h| *h != HoldAt::Market);
+        let at_face =
+            price.is_none() && held.is_none() && sec.is_some_and(|s| s.kind == SecurityKind::Cd);
+        let value = match sec {
+            Some(s) => s.carried(q, b, price.map(|(_, p)| p))?.unwrap_or(b),
             None => b,
+        };
+        let quoted = match (sec, held, price) {
+            (Some(s), Some(_), Some((_, p))) => Some(s.worth(q, p)?),
+            _ => None,
         };
         out.insert(
             id,
@@ -3189,6 +3283,8 @@ pub(crate) fn valuations(
                 price,
                 value,
                 at_face,
+                held,
+                quoted,
             },
         );
     }

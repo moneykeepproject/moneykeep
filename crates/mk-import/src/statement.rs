@@ -136,6 +136,9 @@ pub struct SourceSecurity {
     /// Kind `option`: the contract's terms, when the source gives them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option: Option<crate::options::OptionContract>,
+    /// The kind is a guess (a CUSIP with no kind given): ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guess: bool,
 }
 
 /// An investment action named by the file.
@@ -248,6 +251,10 @@ pub struct InvRow {
     pub cleaned: Vec<String>,
     #[serde(default, skip_serializing_if = "RowLink::is_empty")]
     pub link: RowLink,
+    /// The source does not say how it counts bonds: its figures as sent
+    /// (investments-cds.md C2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<crate::bonds::Counted>,
 }
 
 /// A holding reported by the file.
@@ -261,6 +268,9 @@ pub struct Position {
     pub market_value: Option<Decimal>,
     #[serde(default)]
     pub as_of: Option<Date>,
+    /// The source does not say how it counts and prices bonds (SnapTrade).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncounted: bool,
 }
 
 /// One account's part of a file.

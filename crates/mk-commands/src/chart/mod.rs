@@ -344,7 +344,7 @@ fn apply(
                     r.acc.tax_line.clone()
                 },
                 role: r.acc.role.clone(),
-                retirement: false,
+                retirement: r.acc.retirement,
                 opening_none: false,
             };
             ctx.save_account(None, &a)?;

@@ -732,6 +732,10 @@ fn is_ira(chart: &Chart, acc: Option<AccountId>) -> bool {
     let mut cur = acc;
     while let Some(id) = cur {
         let Some(a) = chart.get(id) else { break };
+        // retirement-accounts.md §5: marked accounts, or ones named IRA.
+        if crate::retirement::is_marked(a) {
+            return true;
+        }
         if a.name
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|w| w == "IRA")
@@ -831,6 +835,8 @@ pub(crate) fn wash_sales(ctx: &Ctx<'_>) -> CommandResult<HashMap<(TransactionId,
         .accounts
         .iter()
         .filter(|a| a.subtype == AccountSubtype::Security)
+        // A loss in a retirement account is never flagged.
+        .filter(|a| crate::retirement::owner(&chart, a.id).is_none())
     {
         let Some(sec) = secs.iter().find(|s| s.symbol == acc.commodity.as_str()) else {
             continue;
@@ -927,6 +933,9 @@ struct WashCheckArgs {
     #[serde(default)]
     #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
     quantity: Option<Decimal>,
+    /// The brokerage account sold from; the check does not apply to a retirement one.
+    #[serde(default)]
+    account: Option<String>,
 }
 
 fn wash_check(ctx: &Ctx<'_>, a: WashCheckArgs) -> CommandResult<Value> {
@@ -940,6 +949,15 @@ fn wash_check(ctx: &Ctx<'_>, a: WashCheckArgs) -> CommandResult<Value> {
         );
     }
     let chart = Chart::load(ctx)?;
+    if let Some(acc) = a.account.as_deref().filter(|s| !s.trim().is_empty())
+        && crate::retirement::is_marked(crate::investments::brokerage(&chart, Some(acc))?)
+    {
+        return Ok(
+            json!({"security": sec.id, "symbol": sec.symbol, "recent": [],
+            "applies": false,
+            "warning": "Wash-sale checks do not apply to sales in a retirement account."}),
+        );
+    }
     let secs = securities(ctx)?;
     let key = group_key(&sec);
     let lo = a.date.add_days(-30).unwrap_or(a.date);

@@ -126,8 +126,19 @@ pub(crate) struct BasisForm {
     of: String,
 }
 
+/// The form for a bond or CD whose units can't be read.
+#[derive(Debug, Default)]
+pub(crate) struct FaceForm {
+    row: String,
+    face: String,
+    price: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct InvState {
+    pub face_form: Option<FaceForm>,
+    /// Rate and maturity being typed for a new bond or CD, by source key.
+    pub terms: HashMap<String, (String, String)>,
     pub editor: Option<ProfileEditor>,
     pub edits: HashMap<String, (String, String)>,
     pub basis_form: Option<BasisForm>,
@@ -473,13 +484,27 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
                 }
                 let commit_text = (r1.blurred || r2.blurred || r1.submitted || r2.submitted)
                     && (sym != p.str("symbol") || name != p.str("name"));
-                if staged && (commit_text || kc || mc) {
-                    let args = json!({
+                // Another kind reads the description anew.
+                if kc {
+                    app.import.inv.terms.remove(&key);
+                }
+                let shown_kind = p.str("kind");
+                let mut terms = None;
+                if matches!(shown_kind, "bond" | "cd") {
+                    terms = new_terms(app, ui, x, p, &key).filter(|_| !kc);
+                }
+                if staged && (commit_text || kc || mc || terms.is_some()) {
+                    let mut args = json!({
                         "batch": b.str("id"), "section": si, "key": key,
                         "symbol": sym, "name": name,
                         "kind": SEC_KINDS.get(kind).map_or("stock", |k| k.0),
                         "basis_method": METHODS.get(method).map_or("fifo", |m| m.0),
                     });
+                    if let Some((rate, maturity, paid)) = terms {
+                        set(&mut args, "coupon_rate", json!(rate));
+                        set(&mut args, "maturity", json!(maturity));
+                        set(&mut args, "payments_per_year", paid);
+                    }
                     if let Err(e) = app.run("import.set_security", args) {
                         app.import.error = Some(e.display());
                     }
@@ -518,6 +543,55 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
             }
         });
     }
+}
+
+/// The rate, maturity and payments of a proposed bond or CD; what to save when one
+/// was changed.
+fn new_terms(
+    app: &mut App,
+    ui: &mut Ui,
+    x: &Value,
+    p: &Value,
+    key: &str,
+) -> Option<(String, String, Value)> {
+    let saved = (
+        p.str("coupon_rate").to_owned(),
+        fmt::date(p.str("maturity")),
+    );
+    let mut now = app
+        .import
+        .inv
+        .terms
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| saved.clone());
+    ui.caption("Rate %");
+    ui.width(80).mono();
+    let r1 = ui.field(&format!("Rate for {key}"), &mut now.0);
+    ui.caption("Matures");
+    let r2 = super::register::date_field(ui, &format!("Maturity for {key}"), &mut now.1);
+    ui.caption("Interest paid");
+    let mut paid = super::investments::paid_index(p.at("payments_per_year"));
+    let labels: Vec<String> = super::investments::PAID
+        .iter()
+        .map(|k| k.1.to_owned())
+        .collect();
+    let pc = ui
+        .combo(&format!("Interest paid for {key}"), &mut paid, &labels)
+        .changed();
+    if x.at("from_description").as_bool() == Some(true) {
+        ui.secondary("from the description");
+    }
+    app.import.inv.terms.insert(key.to_owned(), now.clone());
+    let done = r1.blurred || r2.blurred || r1.submitted || r2.submitted;
+    (pc || (done && now != saved)).then(|| {
+        app.import.inv.terms.remove(key);
+        (
+            now.0.trim().replace(',', ""),
+            fmt::date_arg_lenient(&now.1),
+            super::investments::paid_value(paid),
+        )
+    })
 }
 
 /// The book's options, or its other securities.
@@ -723,7 +797,11 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
             let replaces = r.str("class") == "new" && !r.at("plan").list("replaces").is_empty();
             let suspect = r.at("plan").at("suspect").clone();
             let suspect = r.str("class") == "new" && !suspect.is_null();
-            if staged && (needs_basis || proposal || replaces || suspect) {
+            // A bond or CD whose units can't be read, or were given here.
+            let unread = r.str("class") == "new"
+                && (r.at("row").at("counted").at("unknown").as_bool() == Some(true)
+                    || r.at("overrides").at("face").is_string());
+            if staged && (needs_basis || proposal || replaces || suspect || unread) {
                 ui.table_row(&format!("{label} actions"), false, false, |ui| {
                     ui.label("");
                     ui.row(|ui| {
@@ -732,6 +810,14 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
                         } else {
                             "Enter basis…"
                         };
+                        if unread && ui.link("Enter face amount…").clicked() {
+                            let o = r.at("overrides");
+                            app.import.inv.face_form = Some(FaceForm {
+                                row: r.str("id").to_owned(),
+                                face: fmt::group(o.str("face")),
+                                price: o.str("price").to_owned(),
+                            });
+                        }
                         if needs_basis && ui.link(ask).clicked() {
                             app.import.inv.basis_form = Some(BasisForm {
                                 row: r.str("id").to_owned(),
@@ -786,6 +872,43 @@ pub(crate) fn rows_table(app: &mut App, ui: &mut Ui, b: &Value, si: usize) {
         }
     });
     basis_dialog(app, ui, b);
+    face_dialog(app, ui, b);
+}
+
+/// Enter face amount…: a bond or CD the feed counts in a way MoneyKeep can't tell.
+fn face_dialog(app: &mut App, ui: &mut Ui, b: &Value) {
+    let Some(mut f) = app.import.inv.face_form.take() else {
+        return;
+    };
+    let mut save = false;
+    let mut cancel = ui.dialog_closed("inv-face");
+    ui.dialog("inv-face", "Enter face amount", 440, |ui| {
+        ui.secondary("What the bond or CD pays back when it matures, and the price for each 100 of it. The broker's statement shows both.");
+        ui.form("Face amount", |ui| {
+            ui.width(140).mono().hint("25,000");
+            ui.field("Row face amount", &mut f.face);
+        });
+        ui.form("Price (% of face)", |ui| {
+            ui.width(140).mono().hint("99.20");
+            ui.field("Row price", &mut f.price);
+        });
+        ui.actions(|ui| {
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+            ui.enabled(!f.face.trim().is_empty() && !f.price.trim().is_empty());
+            if ui.primary("Save").clicked() {
+                save = true;
+            }
+        });
+    });
+    if save {
+        let clean = |t: &str| json!(t.trim().replace(',', ""));
+        let args = json!({"face": clean(&f.face), "price": clean(&f.price)});
+        set_inv_row(app, b, &f.row, args);
+    } else if !cancel {
+        app.import.inv.face_form = Some(f);
+    }
 }
 
 /// The forms the rows' actions open.
@@ -917,6 +1040,11 @@ pub(crate) fn holdings_check(ui: &mut Ui, s: &Value) {
                     });
                 }
             });
+        }
+        for p in pc.list("positions") {
+            if p.at("unknown").as_bool() == Some(true) {
+                ui.secondary(format!("{}: {}", p.str("security"), p.str("message")));
+            }
         }
         let cash = pc.at("cash");
         if !cash.is_null() {

@@ -698,3 +698,158 @@ fn options_rev5_replace_and_already_entered() {
     assert_eq!(b["display"]["XYZ"], "100", "{b}");
     assert_eq!(b["value"], "4800.00", "{b}");
 }
+
+// ----- investments-cds.md part C in the window ---------------------------------------
+
+const HARBOR: &str = "HARBOR BANK 4.35%27CD FDIC INS DUE 04/15/27US";
+
+/// A purchase of the Test CD: units, price and amount as the feed sends them.
+fn cd_bought(units: &str, price: &str, amount: &str) -> Value {
+    serde_json::from_str(&format!(
+        r#"{{"id": "cd1", "type": "BUY", "trade_date": "2026-09-16T00:00:00.000Z",
+            "units": {units}, "price": {price}, "amount": {amount}, "fee": 0,
+            "currency": {{"code": "USD"}}, "description": "BUY {HARBOR}", "option_symbol": null,
+            "symbol": {{"id": "s-cd", "symbol": "12345AB13", "raw_symbol": "12345AB13",
+                "description": "{HARBOR}", "currency": {{"code": "USD"}}, "type": null}}}}"#
+    ))
+    .unwrap()
+}
+
+fn cd_position() -> Value {
+    serde_json::from_str(&format!(
+        r#"{{"instrument": {{"kind": "bond", "symbol": "12345AB13", "raw_symbol": "12345AB13",
+            "description": "{HARBOR}", "currency": "USD"}}, "units": 25000, "price": 98.50,
+            "cost_basis": 99.20, "currency": "USD", "cash_equivalent": false}}"#
+    ))
+    .unwrap()
+}
+
+fn cd_feed(act: Vec<Value>) -> (H, tempfile::TempDir) {
+    let fake = FakeSnaptrade::standard();
+    fake.with(|s| {
+        s.activities.insert("acct-1".into(), act);
+        s.positions.insert("acct-1".into(), vec![cd_position()]);
+        s.balances.insert("acct-1".into(), Vec::new());
+    });
+    let (mut h, d) = app_with(Arc::new(fake));
+    let c = cmd(
+        &mut h,
+        "connect.add",
+        json!({"provider": "snaptrade", "client_id": "TESTCLIENT", "consumer_key": "test-consumer-key", "label": "Brokerages"}),
+    );
+    cmd(
+        &mut h,
+        "connect.link_account",
+        json!({"connection": c["id"], "remote_account": "acct-1", "account": "Assets:Brokerage"}),
+    );
+    (h, d)
+}
+
+/// The review of a CD whose units can't be read: its rate and maturity come from the
+/// description, and the face amount and price are asked for.
+#[test]
+fn cds_review_asks_for_the_face_amount() {
+    let (mut h, _d) = cd_feed(vec![cd_bought("25000", "99.20", "-1.00")]);
+    let batch = sync_batch(&mut h);
+    review(&mut h, &batch);
+    let all = labels_containing(&h, "");
+    assert!(has(&h, "from the description"), "{all:?}");
+    let sec = cmd(&mut h, "import.get", json!({"batch": batch}));
+    let key = sec["sections"][0]["securities"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(value(&h, &format!("Rate for {key}")), "4.35");
+    assert_eq!(value(&h, &format!("Maturity for {key}")), "2027-04-15");
+    click(&mut h, "Enter face amount…");
+    type_into(&mut h, "Row face amount", "25,000");
+    type_into(&mut h, "Row price", "99.20");
+    click(&mut h, "Save");
+    h.run_steps(2);
+    assert!(!has(&h, "Enter face amount"), "the dialog closed");
+    cmd(&mut h, "import.commit", json!({"batch": batch}));
+    let s = cmd(&mut h, "security.get", json!({"security": "12345AB13"}));
+    assert_eq!(s["kind"], "cd", "{s}");
+    assert_eq!(s["cd"]["maturity"], "2027-04-15", "{s}");
+}
+
+/// A CD recorded as Stock: the line on Home opens Edit security filled in, with what to
+/// correct first.
+#[test]
+fn cds_recorded_as_stock_opens_edit_security() {
+    let (mut h, _d) = cd_feed(Vec::new());
+    cmd(
+        &mut h,
+        "security.create",
+        json!({"symbol": "12345AB13", "name": "Harbor CD", "kind": "stock"}),
+    );
+    cmd(
+        &mut h,
+        "inv.buy",
+        json!({"account": "Assets:Brokerage", "security": "12345AB13", "date": "2026-09-16",
+               "quantity": "25", "amount": "24800.00"}),
+    );
+    cmd(&mut h, "connect.sync", json!({"now": true}));
+    h.state_mut().open_view_spec("home");
+    h.run_steps(3);
+    let label = "Harbor CD looks like a CD but is recorded as Stock";
+    assert!(has_contains(&h, label), "{:?}", labels_containing(&h, ""));
+    click(&mut h, label);
+    h.run_steps(2);
+    assert_eq!(value(&h, "CD rate"), "4.35");
+    assert_eq!(value(&h, "CD maturity"), "2027-04-15");
+    assert!(has_contains(&h, "suggest a face amount of 25,000"));
+    click(&mut h, "Save security");
+    h.run_steps(2);
+    let s = cmd(&mut h, "security.get", json!({"security": "12345AB13"}));
+    assert_eq!(s["kind"], "cd", "{s}");
+}
+
+/// An activity of a type MoneyKeep doesn't know, on a CD's maturity date: recording the
+/// redemption is offered first and opens filled in (C5).
+#[test]
+fn cds_activity_at_maturity_offers_the_redemption() {
+    let mut a = cd_bought("-25000", "0", "25000.00");
+    a["type"] = json!("MATURITY");
+    let (mut h, _d) = cd_feed(vec![a]);
+    cmd(
+        &mut h,
+        "security.create",
+        json!({"symbol": "12345AB13", "name": "Harbor CD", "kind": "cd",
+               "coupon_rate": "4.35", "maturity": "2026-09-16"}),
+    );
+    cmd(
+        &mut h,
+        "inv.bond_buy",
+        json!({"account": "Assets:Brokerage", "security": "12345AB13", "date": "2026-03-16",
+               "units": "25000", "price": "99.20"}),
+    );
+    cmd(&mut h, "connect.sync", json!({"now": true}));
+    activity(&mut h);
+    click(&mut h, "Not recorded (1)");
+    let all = labels_containing(&h, "");
+    let record = all
+        .iter()
+        .find(|l| l.starts_with("Record ") && l.ends_with(" as…"))
+        .unwrap_or_else(|| panic!("{all:?}"))
+        .clone();
+    click(&mut h, &record);
+    click(&mut h, "Matured: record the redemption");
+    h.run_steps(2);
+    assert_eq!(value(&h, "Face amount field"), "25,000");
+    assert_eq!(value(&h, "Date field"), "2026-09-16");
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    h.run_steps(2);
+    let b = cmd(
+        &mut h,
+        "account.balance",
+        json!({"account": "Assets:Brokerage:12345AB13"}),
+    );
+    assert_eq!(b["value"], "0.00", "{b}");
+    let left = cmd(
+        &mut h,
+        "inv.unrecorded",
+        json!({"account": "Assets:Brokerage"}),
+    );
+    assert!(!left.to_string().contains("MATURITY"), "{left}");
+}

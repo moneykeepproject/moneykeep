@@ -1482,19 +1482,20 @@ pub(crate) struct HoldingArg {
     #[serde(default)]
     pub name: Option<String>,
     /// For a security not in the book yet: stock, etf, mutual_fund, money_market,
-    /// option (the symbol gives its terms, e.g. "AAPL 261218 C200"), bond, crypto or
-    /// other.
+    /// option (the symbol gives its terms, e.g. "AAPL 261218 C200"), bond, cd, crypto
+    /// or other.
     #[serde(default)]
     pub kind: Option<SecurityKind>,
     /// Shares today (on the balance's as-of date), as the broker shows them: options
-    /// in contracts (negative when written), bonds in units, crypto up to 8 decimals.
+    /// in contracts (negative when written), bonds in units, CDs in dollars of face,
+    /// crypto up to 8 decimals.
     #[schemars(schema_with = "mk_core::schema::decimal_string")]
     pub shares: Decimal,
-    /// A new bond: its maturity date (with it the bond gets face, coupon and
+    /// A new bond or CD: its maturity date (with it the bond gets face, coupon and
     /// maturity; units are of `face_per_unit`, prices in percent of face).
     #[serde(default)]
     pub maturity: Option<Date>,
-    /// A new bond: the coupon rate in percent.
+    /// A new bond or CD: the rate in percent.
     #[serde(default)]
     #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
     pub coupon_rate: Option<Decimal>,
@@ -1614,6 +1615,8 @@ fn lots_for(
     market: Option<Decimal>,
     retirement: bool,
     enter_basis: bool,
+    // A CD's average cost is per 100 of face.
+    cd: bool,
 ) -> Result<(Option<Vec<LotArg>>, Option<Level>), String> {
     let at_market = |needed: bool| -> Result<Vec<LotArg>, String> {
         let basis = market.ok_or_else(|| {
@@ -1645,6 +1648,13 @@ fn lots_for(
                 (None, Some(per)) => crate::investments::round2(
                     on_start
                         .checked_mul(per)
+                        .and_then(|x| {
+                            x.checked_div(if cd {
+                                Decimal::ONE_HUNDRED
+                            } else {
+                                Decimal::ONE
+                            })
+                        })
                         .ok_or_else(|| "arithmetic overflow".to_owned())?,
                 ),
                 (None, None) => {
@@ -1814,13 +1824,26 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
         }
         .or(price_start);
         let stale = price_as_of.is_some_and(|(pd, _)| pd.days_until(as_of) > STALE_DAYS);
-        let value = price_as_of.map(|(_, p)| worth(h.shares, p)).transpose()?;
+        let cd = kind == SecurityKind::Cd;
+        // The broker's total uses the quoted price, so the check does too; a CD without
+        // one counts at face.
+        let value = price_as_of
+            .map(|(_, p)| p)
+            .or(cd.then_some(Decimal::ONE_HUNDRED))
+            .map(|p| worth(h.shares, p))
+            .transpose()?;
         if let (Some(v), Some(t)) = (value, total) {
             total = Some(plus(t, v)?);
         } else {
             total = None;
         }
-        let market = price_start.map(|(_, p)| worth(on_start, p)).transpose()?;
+        // investments-cds.md: a CD without a known cost is recorded at face, so it
+        // matures without an artificial gain.
+        let market = if cd {
+            Some(worth(on_start, Decimal::ONE_HUNDRED)?)
+        } else {
+            price_start.map(|(_, p)| worth(on_start, p)).transpose()?
+        };
         let (lots, level, problem) = if on_start <= Decimal::ZERO {
             (
                 None,
@@ -1830,7 +1853,7 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
                 )),
             )
         } else {
-            match lots_for(h, on_start, d, market, retirement, a.enter_basis) {
+            match lots_for(h, on_start, d, market, retirement, a.enter_basis, cd) {
                 Ok((l, lv)) => (l, lv, None),
                 Err(e) => (None, None, Some(e)),
             }
@@ -2063,6 +2086,7 @@ fn inv_apply_cmd(ctx: &Ctx<'_>, a: InvArgs) -> CommandResult<Value> {
                     symbol.clone()
                 }
             });
+        let cd = kind == SecurityKind::Cd;
         let bond = kind == SecurityKind::Bond && h.maturity.is_some();
         crate::investments::create_security_with(
             ctx,
@@ -2070,8 +2094,8 @@ fn inv_apply_cmd(ctx: &Ctx<'_>, a: InvArgs) -> CommandResult<Value> {
                 symbol,
                 name,
                 kind,
-                maturity: if bond { h.maturity } else { None },
-                coupon_rate: if bond { h.coupon_rate } else { None },
+                maturity: if bond || cd { h.maturity } else { None },
+                coupon_rate: if bond || cd { h.coupon_rate } else { None },
                 face_per_unit: if bond { h.face_per_unit } else { None },
                 ..Default::default()
             },
@@ -2260,7 +2284,8 @@ fn set_basis(ctx: &Ctx<'_>, a: SetBasisArgs) -> CommandResult<Value> {
         coupon_rate: None,
         face_per_unit: None,
     };
-    let (lots, _) = lots_for(&h, q, t.date, None, false, true).map_err(invalid)?;
+    let cd = sec.kind == SecurityKind::Cd;
+    let (lots, _) = lots_for(&h, q, t.date, None, false, true, cd).map_err(invalid)?;
     let args = ActionArgs {
         account: Some(b.id.to_string()),
         security: Some(sec.id.clone()),

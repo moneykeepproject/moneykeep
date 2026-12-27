@@ -269,6 +269,8 @@ pub(crate) fn check_tax_line(s: &str) -> CommandResult<String> {
     Ok(t.to_owned())
 }
 
+const NOT_BROKERAGE: &str = "only a brokerage account can be a retirement account";
+
 pub(crate) const TAX_LINE_ON_HEADING: &str =
     "Remove the tax line first: totals can't be posted to a heading.";
 
@@ -301,6 +303,9 @@ struct CreateArgs {
     /// characters; not on a placeholder). Empty means none.
     #[serde(default)]
     tax_line: Option<String>,
+    /// A retirement account (IRA, 401(k), Roth and similar); brokerage accounts only.
+    #[serde(default)]
+    retirement: bool,
 }
 
 fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
@@ -351,6 +356,9 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
             "a placeholder (heading) account cannot have a tax line".into(),
         ));
     }
+    if a.retirement && subtype != AccountSubtype::Brokerage {
+        return Err(CommandError::Rejected(NOT_BROKERAGE.into()));
+    }
     let account = Account {
         id: AccountId::new(),
         name,
@@ -365,7 +373,7 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         created_at: now_rfc3339()?,
         tax_line,
         role: None,
-        retirement: false,
+        retirement: a.retirement,
         opening_none: false,
     };
     ctx.save_account(None, &account)?;
@@ -505,9 +513,7 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if let Some(r) = a.retirement {
         if r && new.subtype != AccountSubtype::Brokerage {
-            return Err(CommandError::Rejected(
-                "only a brokerage account can be a retirement account".into(),
-            ));
+            return Err(CommandError::Rejected(NOT_BROKERAGE.into()));
         }
         new.retirement = r;
     }

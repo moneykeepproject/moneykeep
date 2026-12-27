@@ -186,10 +186,8 @@ impl Ctx2<'_, '_> {
         let Some(s) = security.and_then(|id| self.secs.iter().find(|s| s.id == id)) else {
             return Ok(basis);
         };
-        match latest_price(self.ctx, &s.id, date)? {
-            Some((_, p)) => s.worth(quantity, p),
-            None => Ok(basis),
-        }
+        let price = latest_price(self.ctx, &s.id, date)?.map(|(_, p)| p);
+        Ok(s.carried(quantity, basis, price)?.unwrap_or(basis))
     }
 
     /// External flows (date, amount in) of a row within [from, to], plus income and

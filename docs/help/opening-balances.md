@@ -71,6 +71,14 @@ holdings on your start date and their cost basis.
 - A retirement account (IRA, 401(k), Roth and similar) does not need cost basis:
   holdings are recorded at market value. You can still enter it if you want, for
   example for after-tax contributions.
+- Marking an account as a retirement account also keeps its interest, dividends,
+  gains and fees out of your tax figures. The Tax summary lists what was left out,
+  and lists withdrawals separately because they may be taxable. You can change the
+  mark later in Edit account; it applies to past years too.
+- For a CD, enter its face amount (what it pays back when it matures) as the shares,
+  and choose **CD** as the kind. With its maturity date, MoneyKeep reminds you on Home
+  when it matures. A CD is worth what you paid until then; **Edit security** can
+  change that to its face value or the market price.
 
 ## The setup checklist
 

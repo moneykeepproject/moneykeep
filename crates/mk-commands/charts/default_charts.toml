@@ -3781,6 +3781,7 @@ code = "1420"
 name = "Retirement Account"
 type = "asset"
 subtype = "brokerage"
+retirement = true
 pack = "investments"
 
 [[account]]

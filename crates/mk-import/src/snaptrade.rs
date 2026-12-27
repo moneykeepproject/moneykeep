@@ -63,6 +63,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::bonds;
 use crate::options::{
     self, CHECK_CONTRACT, KIND_UNSUPPORTED, NO_QUANTITY, NOT_SAID, OptionContract, OptionRight,
     PART_CONTRACT,
@@ -343,9 +344,40 @@ pub struct Sym {
     pub name: Option<String>,
     pub figi: Option<String>,
     pub currency: Option<String>,
+    /// A position's instrument kind (`bond`, `stock`, …), lower case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// An activity's symbol type code (`bnd`, `et`, …), lower case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_code: Option<String>,
+}
+
+/// What SnapTrade says a security is (investments-cds.md C1, rules 2 to 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    Cd,
+    Bond,
+    /// A CUSIP with no kind given.
+    MaybeBond,
+    Other,
 }
 
 impl Sym {
+    pub fn said(&self) -> Said {
+        let kind = self.kind.as_deref();
+        if matches!(kind, None | Some("bond" | "other"))
+            && self.name.as_deref().is_some_and(bonds::looks_like_cd)
+        {
+            Said::Cd
+        } else if kind == Some("bond") || self.type_code.as_deref() == Some("bnd") {
+            Said::Bond
+        } else if kind.is_none() && self.ticker.as_deref().is_some_and(bonds::is_cusip) {
+            Said::MaybeBond
+        } else {
+            Said::Other
+        }
+    }
+
     /// The source security key: ticker, else FIGI, else name.
     pub fn key(&self) -> Option<String> {
         if let Some(t) = &self.ticker {
@@ -360,14 +392,22 @@ impl Sym {
     fn source(&self) -> Option<SourceSecurity> {
         Some(SourceSecurity {
             key: self.key()?,
-            cusip: None,
+            cusip: self.ticker.clone().filter(|t| bonds::is_cusip(t)),
             ticker: self.ticker.clone(),
             name: self.name.clone(),
-            kind: Some("stock".into()),
+            kind: Some(
+                match self.said() {
+                    Said::Cd => "cd",
+                    Said::Bond | Said::MaybeBond => "bond",
+                    Said::Other => "stock",
+                }
+                .into(),
+            ),
             price: None,
             price_date: None,
             figi: self.figi.clone(),
             option: None,
+            guess: self.said() == Said::MaybeBond,
         })
     }
 }
@@ -393,6 +433,11 @@ fn sym_of(v: Option<&Value>) -> Option<Sym> {
             .and_then(|c| opt(c, "code"))
             .or_else(|| opt(v, "currency"))
             .map(|c| c.to_ascii_uppercase()),
+        kind: opt(v, "kind").map(|k| k.to_ascii_lowercase()),
+        type_code: v
+            .get("type")
+            .and_then(|t| opt(t, "code"))
+            .map(|c| c.to_ascii_lowercase()),
     };
     (sym.ticker.is_some() || sym.figi.is_some() || sym.name.is_some()).then_some(sym)
 }
@@ -753,14 +798,24 @@ pub fn positions(body: &[u8], base: &str) -> ImportResult<Positions> {
         };
         let cash_eq =
             p.get("cash_equivalent").and_then(Value::as_bool) == Some(true) || kind == "cash";
+        let sym = sym_of(instrument.or_else(|| p.get("symbol")));
+        let said = sym.as_ref().map_or(Said::Other, Sym::said);
         if cash_eq {
             let currency = opt(p, "currency")
                 .or_else(|| instrument.and_then(|i| opt(i, "currency")))
                 .unwrap_or_else(|| base.to_owned());
             if currency.eq_ignore_ascii_case(base) {
-                let value = num("price")
-                    .and_then(|pr| pr.checked_mul(units))
-                    .unwrap_or(units);
+                let value = match (num("price"), said) {
+                    // A bond or CD: from its face amount, when the price tells it.
+                    (Some(pr), Said::Cd | Said::Bond) => {
+                        match bonds::by_price(units, pr).and_then(|w| w.expected(units, pr)) {
+                            Some(v) => v,
+                            None => continue,
+                        }
+                    }
+                    (Some(pr), _) => pr.checked_mul(units).unwrap_or(units),
+                    (None, _) => units,
+                };
                 let total = out.cash_equivalent.unwrap_or_default();
                 out.cash_equivalent = Some(cents(total.checked_add(value).unwrap_or(total)));
             }
@@ -780,11 +835,14 @@ pub fn positions(body: &[u8], base: &str) -> ImportResult<Positions> {
             });
             continue;
         }
-        if !kind.is_empty() && !SECURITY_KINDS.contains(&kind.as_str()) {
+        if !kind.is_empty()
+            && !SECURITY_KINDS.contains(&kind.as_str())
+            && !(kind == "other" && said == Said::Cd)
+        {
             *out.skipped.entry(kind).or_insert(0) += 1;
             continue;
         }
-        let Some(sym) = sym_of(instrument.or_else(|| p.get("symbol"))) else {
+        let Some(sym) = sym else {
             continue;
         };
         out.holdings.push(Holding {
@@ -856,7 +914,34 @@ fn inv_row(a: &Activity, date: Date, action: InvAction, line: usize) -> InvRow {
         raw: format!("{} {}", a.kind, a.description).trim().to_owned(),
         cleaned: Vec::new(),
         link: RowLink::default(),
+        counted: None,
     }
+}
+
+/// Keep a row's figures as sent: a bond's or CD's units and price are read once its
+/// kind is known (investments-cds.md C2).
+fn keep_sent(r: &mut InvRow, a: &Activity, held: Option<&Holding>) {
+    if r.security.is_none() {
+        return;
+    }
+    r.counted = Some(bonds::Counted {
+        units: a.units.map(|u| u.abs()),
+        price: a.price.map(|p| p.abs()),
+        amount: a.amount.map(|x| x.abs()),
+        quantity: r.quantity,
+        row_price: r.price,
+        row_amount: r.amount,
+        basis: r.basis,
+        moved: (a.kind != "STOCK_DIVIDEND"
+            && matches!(r.action, InvAction::SharesIn | InvAction::SharesOut))
+        .then(|| bonds::Moved {
+            units: held.map(|h| h.units),
+            price: held.and_then(|h| h.price).or(a.price),
+            cost: held.and_then(|h| h.average_price),
+        }),
+        way: None,
+        unknown: false,
+    });
 }
 
 /// An option activity's row (connectivity-brokerage.md revision 5, parts 1 to 3).
@@ -986,7 +1071,23 @@ pub fn map(
     let mut line = 0;
     for a in &acts {
         line += 1;
-        if let Some(src) = a.symbol.as_ref().and_then(Sym::source) {
+        // An activity carries no instrument kind: the same security's position says it.
+        let position = a.symbol.as_ref().and_then(|s| {
+            holdings.iter().find(|h| {
+                h.contract.is_none()
+                    && (h.symbol.key() == s.key() || s.figi.is_some() && h.symbol.figi == s.figi)
+            })
+        });
+        let named = a.symbol.clone().map(|mut s| {
+            if let Some(h) = position {
+                s.kind.clone_from(&h.symbol.kind);
+                if h.symbol.said() == Said::Cd || s.name.is_none() {
+                    s.name.clone_from(&h.symbol.name);
+                }
+            }
+            s
+        });
+        if let Some(src) = named.as_ref().and_then(Sym::source) {
             keys.entry(src.key.clone()).or_insert(src);
         }
         // Fees, interest and taxes keep their own mapping even on a contract.
@@ -1043,6 +1144,7 @@ pub fn map(
                     r.notes.push("The trade names no security".into());
                 }
                 r.link.reference.clone_from(&a.reference);
+                keep_sent(&mut r, a, position);
                 m.inv_rows.push(r);
             }
             "DIVIDEND" | "SUBSTITUTE_DIVIDEND" => {
@@ -1063,6 +1165,7 @@ pub fn map(
                     r.amount = a.amount.map(|x| x.abs());
                     r.kind = Some("ordinary".into());
                     r.notes.push(format!("Dividend {} reinvested", a.id));
+                    keep_sent(&mut r, b, position);
                     m.inv_rows.push(r);
                     continue;
                 }
@@ -1091,6 +1194,7 @@ pub fn map(
                 r.needs_review = true;
                 r.notes
                     .push("Reinvestment without a matching dividend".into());
+                keep_sent(&mut r, a, position);
                 m.inv_rows.push(r);
             }
             "INTEREST" => m.inv_rows.push(inv_row(a, date, InvAction::Interest, line)),
@@ -1138,6 +1242,7 @@ pub fn map(
                         }
                     }
                 }
+                keep_sent(&mut r, a, position);
                 m.inv_rows.push(r);
             }
             "STOCK_DIVIDEND" => {
@@ -1147,6 +1252,7 @@ pub fn map(
                 r.needs_review = true;
                 r.notes
                     .push("Check the basis rules for this stock dividend".into());
+                keep_sent(&mut r, a, position);
                 m.inv_rows.push(r);
             }
             "SPLIT" => {
@@ -1168,12 +1274,11 @@ pub fn map(
                 r.quantity = None;
                 m.inv_rows.push(r);
             }
-            other => m.inv_rows.push(unsupported(
-                a,
-                date,
-                format!("Unknown activity: {other}"),
-                line,
-            )),
+            other => {
+                let mut r = unsupported(a, date, format!("Unknown activity: {other}"), line);
+                keep_sent(&mut r, a, position);
+                m.inv_rows.push(r);
+            }
         }
     }
     for h in holdings {

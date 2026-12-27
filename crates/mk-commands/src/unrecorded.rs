@@ -33,6 +33,13 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add_in(
         m,
+        "inv.dismiss_kind_hint",
+        "Hide the Home line saying a security looks like a bond or CD",
+        true,
+        dismiss_hint,
+    );
+    r.add_in(
+        m,
         "inv.record_row",
         "Record an unrecorded activity as an investment action, or as cash",
         true,
@@ -61,6 +68,8 @@ struct Unrecorded {
     fingerprint: String,
     reason: String,
     symbol: Option<String>,
+    /// The security of the book it resolved to.
+    security: Option<String>,
 }
 
 fn ignored_id(account: AccountId, fingerprint: &str) -> String {
@@ -86,6 +95,11 @@ fn of_row(batch: &BatchDoc, row: InvRowDoc) -> Option<Unrecorded> {
     let reason = unsupported_reason(sec, &row)?;
     let fingerprint = row.fingerprint.clone()?;
     let key = row.row.security.as_deref();
+    let security = sec
+        .securities
+        .iter()
+        .find(|r| Some(r.source.key.as_str()) == key)
+        .and_then(|r| r.security.clone());
     let symbol = sec
         .securities
         .iter()
@@ -98,6 +112,7 @@ fn of_row(batch: &BatchDoc, row: InvRowDoc) -> Option<Unrecorded> {
         fingerprint,
         reason,
         symbol,
+        security,
     })
 }
 
@@ -272,7 +287,34 @@ struct ListArgs {
     ignored: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HintArgs {
+    /// The security (id or symbol).
+    security: String,
+}
+
+fn dismiss_hint(ctx: &Ctx<'_>, a: HintArgs) -> CommandResult<Value> {
+    let s = crate::investments::find_security(ctx, &a.security)?;
+    if !crate::bond_counts::dismiss(ctx, &s.id)? {
+        return Err(CommandError::Rejected(
+            "that notice is no longer shown".into(),
+        ));
+    }
+    Ok(json!({"security": s.id}))
+}
+
+/// The action offered first: redeeming a bond or CD past its maturity.
+fn suggestion(u: &Unrecorded, all: &[crate::investments::Security]) -> Option<&'static str> {
+    let s = u.security.as_ref()?;
+    let s = all.iter().find(|x| x.id == *s)?;
+    s.maturity()
+        .is_some_and(|m| m <= u.row.row.date)
+        .then_some("bond_redeem")
+}
+
 fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
+    let secs = crate::investments::securities(ctx)?;
     let only = match &a.account {
         Some(r) => Some(brokerage(&Chart::load(ctx)?, Some(r))?.id),
         None => None,
@@ -288,6 +330,7 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
                 "quantity": r.quantity.map(|q| format_amount(q, None)),
                 "price": r.price.map(|p| p.normalize().to_string()),
                 "amount": r.amount.map(|x| format_amount(x, Some(2))),
+                "suggested": suggestion(&u, &secs),
                 "reason": u.reason, "raw": r.raw, "fingerprint": u.fingerprint,
             })
         })

@@ -85,6 +85,45 @@ const TAXES: [(&str, &str); 3] = [
     ("treasury", "US Treasury"),
 ];
 
+/// How often a CD pays interest (times a year; 0 is all at maturity).
+pub(crate) const PAID: [(&str, &str); 6] = [
+    ("12", "Monthly"),
+    ("4", "Every 3 months"),
+    ("2", "Twice a year"),
+    ("1", "Once a year"),
+    ("0", "At maturity"),
+    ("", "Not sure"),
+];
+const NOT_SURE: usize = 5;
+const AT_MATURITY: usize = 4;
+/// Shown when a CD pays all its interest at maturity.
+pub(crate) const OID_HINT: &str = "Your bank may report interest each year on Form 1099-OID.";
+
+/// What a CD is worth in the books.
+const HOLD_AT: [(&str, &str); 3] = [
+    ("cost", "What I paid"),
+    ("face", "Face value"),
+    ("market", "Market price"),
+];
+
+/// The entry of [`PAID`] for a number of payments a year.
+pub(crate) fn paid_index(payments: &Value) -> usize {
+    match payments.as_u64() {
+        Some(n) => PAID
+            .iter()
+            .position(|p| p.0 == n.to_string())
+            .unwrap_or(NOT_SURE),
+        None => NOT_SURE,
+    }
+}
+
+/// The payments a year of an entry of [`PAID`]; null when not known.
+pub(crate) fn paid_value(index: usize) -> Value {
+    PAID.get(index)
+        .and_then(|p| p.0.parse::<u32>().ok())
+        .map_or(Value::Null, |n| json!(n))
+}
+
 const METHODS: [(&str, &str); 3] = [
     ("fifo", "First in, first out"),
     ("average", "Average cost"),
@@ -167,6 +206,75 @@ pub(crate) struct SecForm {
     pub face: String,
     pub per_year: String,
     pub tax: usize,
+    /// A bond that has its rate and maturity, and its face per unit as saved.
+    pub had_terms: bool,
+    pub face_was: String,
+    /// CDs: how often interest is paid ([`PAID`]), the issue date and [`HOLD_AT`].
+    pub paid: usize,
+    pub issued: String,
+    pub hold_at: usize,
+    /// What to check before saving (a CD recorded as Stock).
+    pub warning: String,
+}
+
+impl SecForm {
+    fn blank() -> Self {
+        SecForm {
+            paid: NOT_SURE,
+            ..SecForm::default()
+        }
+    }
+
+    /// The form of a security, as `security.list` gives it.
+    fn of(s: &Value) -> Self {
+        let (bond, cd) = (s.at("bond"), s.at("cd"));
+        let terms = if s.str("kind") == "cd" { cd } else { bond };
+        SecForm {
+            editing: Some(s.str("id").to_owned()),
+            symbol: s.str("symbol").to_owned(),
+            name: s.str("name").to_owned(),
+            kind: index_of(&SEC_KINDS, s.str("kind")),
+            method: index_of(&METHODS, s.str("basis_method")),
+            cusip: s.str("cusip").to_owned(),
+            coupon: terms.str("coupon_rate").to_owned(),
+            maturity: fmt::date(terms.str("maturity")),
+            face: bond.str("face_per_unit").to_owned(),
+            face_was: bond.str("face_per_unit").to_owned(),
+            per_year: bond.at("payments_per_year").to_string().replace("null", ""),
+            tax: index_of(&TAXES, bond.str("tax")),
+            had_terms: bond.is_object(),
+            paid: paid_index(cd.at("payments_per_year")),
+            issued: fmt::date(cd.str("issued")),
+            hold_at: index_of(&HOLD_AT, s.str("hold_at")),
+            ..SecForm::default()
+        }
+    }
+}
+
+/// Edit security for this security.
+pub(crate) fn open_editor(app: &mut App, security: &str) {
+    if let Some(s) = app.read("security.get", json!({"security": security})) {
+        app.navigate(crate::View::Securities);
+        app.inv.sec_form = Some(SecForm::of(&s));
+    }
+}
+
+/// Edit security with the kind and details a feed gave (Home → Attention: a CD or bond
+/// recorded as Stock), to check and save.
+pub(crate) fn open_suggested(app: &mut App, t: &Value) {
+    let id = t.str("security").to_owned();
+    let Some(s) = app.read("security.get", json!({"security": id})) else {
+        return;
+    };
+    app.navigate(crate::View::Securities);
+    app.inv.selected_security = Some(id);
+    app.inv.sec_form = Some(SecForm {
+        kind: index_of(&SEC_KINDS, t.str("kind")),
+        coupon: t.str("coupon_rate").to_owned(),
+        maturity: fmt::date(t.str("maturity")),
+        warning: t.str("warning").to_owned(),
+        ..SecForm::of(&s)
+    });
 }
 
 #[derive(Debug, Default)]
@@ -388,6 +496,14 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
                 row.str("market_value")
             );
             let priced = !row.at("price").is_null();
+            // A CD valued at cost or face: what the market says is apart.
+            let quoted = row.at("quoted_value").is_string().then(|| {
+                format!(
+                    "Market {} on {}",
+                    fmt::group(row.str("quoted_value")),
+                    fmt::date(row.str("quoted_date"))
+                )
+            });
             let r = ui.table_row(&summary, false, true, |ui| {
                 let sec = if row.str("kind") == "option" {
                     row.str("name").to_owned()
@@ -425,6 +541,9 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
                         fmt::date(row.str("price_date"))
                     };
                     ui.label(when);
+                    if let Some(m) = &quoted {
+                        ui.tip(m.clone());
+                    }
                     money(ui, row.str("market_value"));
                 } else {
                     ui.amount("no price");
@@ -445,6 +564,10 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
             });
             if r.clicked() {
                 open = Some(row.str("symbol").to_owned());
+            }
+            if let Some(m) = quoted {
+                let label = format!("Holding {} market", row.str("symbol"));
+                ui.table_row(&label, false, false, |ui| ui.secondary(m));
             }
         }
         for (title, value, basis) in [
@@ -776,7 +899,7 @@ fn refresh_preview(app: &mut App, f: &mut ActionForm) {
                         .invoke(
                             "inv.wash_check",
                             json!({"security": f.security.trim(), "date": fmt::date_arg_lenient(&f.date),
-                                   "quantity": f.quantity.trim()}),
+                                   "quantity": f.quantity.trim(), "account": f.account}),
                         )
                         .ok()
                 } else {
@@ -1387,31 +1510,14 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
     let list = super::util::array(app.read("security.list", json!({})));
     ui.toolbar(|ui| {
         if ui.button("New security…").clicked() {
-            app.inv.sec_form = Some(SecForm::default());
+            app.inv.sec_form = Some(SecForm::blank());
         }
         let sel = app.inv.selected_security.clone();
         ui.enabled(sel.is_some());
         if ui.button("Edit…").clicked()
             && let Some(s) = list.iter().find(|s| Some(s.str("id").to_owned()) == sel)
         {
-            app.inv.sec_form = Some(SecForm {
-                editing: Some(s.str("id").to_owned()),
-                symbol: s.str("symbol").to_owned(),
-                name: s.str("name").to_owned(),
-                kind: index_of(&SEC_KINDS, s.str("kind")),
-                method: index_of(&METHODS, s.str("basis_method")),
-                cusip: s.str("cusip").to_owned(),
-                coupon: s.at("bond").str("coupon_rate").to_owned(),
-                maturity: fmt::date(s.at("bond").str("maturity")),
-                face: s.at("bond").str("face_per_unit").to_owned(),
-                per_year: s
-                    .at("bond")
-                    .at("payments_per_year")
-                    .to_string()
-                    .replace("null", ""),
-                tax: index_of(&TAXES, s.at("bond").str("tax")),
-                ..SecForm::default()
-            });
+            app.inv.sec_form = Some(SecForm::of(s));
         }
         if ui.button("Update prices…").clicked() {
             let today = fmt::date(&app.today());
@@ -1563,7 +1669,31 @@ fn security_form(app: &mut App, ui: &mut Ui) {
                 });
                 ui.secondary("The symbol and name are made from these, e.g. AAPL 261218 C200.");
             }
-            if kind == "bond" && f.editing.is_none() {
+            if kind == "cd" {
+                ui.form("Rate %", |ui| {
+                    ui.width(120).mono().hint("4.25");
+                    ui.field("CD rate", &mut f.coupon);
+                });
+                ui.form("Maturity", |ui| {
+                    super::register::date_field(ui, "CD maturity", &mut f.maturity)
+                });
+                ui.form("Interest paid", |ui| {
+                    super::form::choice(ui, "CD interest paid", &mut f.paid, &PAID.map(|p| p.1));
+                });
+                if f.paid == AT_MATURITY {
+                    ui.secondary(OID_HINT);
+                }
+                ui.form("Issued", |ui| {
+                    super::register::date_field(ui, "CD issued", &mut f.issued)
+                });
+                ui.form("Value it at", |ui| {
+                    super::form::choice(ui, "Value it at", &mut f.hold_at, &HOLD_AT.map(|p| p.1));
+                });
+                ui.secondary(
+                    "Market price moves with interest rates. The other two stay steady until it matures.",
+                );
+            }
+            if kind == "bond" {
                 ui.form("Coupon rate %", |ui| {
                     ui.width(120).mono().hint("4.25");
                     ui.field("Bond coupon", &mut f.coupon);
@@ -1591,6 +1721,9 @@ fn security_form(app: &mut App, ui: &mut Ui) {
                 ui.field("Security CUSIP", &mut f.cusip);
             });
         });
+        if !f.warning.is_empty() {
+            ui.error_text(f.warning.clone());
+        }
         if let Some(e) = &f.error {
             ui.error_text(e.clone());
         }
@@ -1631,10 +1764,39 @@ fn security_form(app: &mut App, ui: &mut Ui) {
             );
             put_text(&mut args, "multiplier", &f.multiplier);
         }
-        if f.editing.is_none() && kind == "bond" && !f.maturity.trim().is_empty() {
-            put_text(&mut args, "coupon_rate", &f.coupon);
+        let rate = f.coupon.trim().replace(',', "");
+        if kind == "cd" {
+            set(&mut args, "payments_per_year", paid_value(f.paid));
+            set(
+                &mut args,
+                "hold_at",
+                json!(HOLD_AT.get(f.hold_at).map_or("cost", |h| h.0)),
+            );
+            let dates = [("maturity", &f.maturity), ("issued", &f.issued)];
+            if f.editing.is_some() {
+                // An emptied field clears its detail.
+                set(&mut args, "coupon_rate", json!(rate));
+                for (k, d) in dates {
+                    set(&mut args, k, json!(fmt::date_arg_lenient(d)));
+                }
+            } else {
+                put_text(&mut args, "coupon_rate", &rate);
+                for (k, d) in dates {
+                    put_text(&mut args, k, &fmt::date_arg_lenient(d));
+                }
+            }
+        }
+        let details = if f.editing.is_some() {
+            f.had_terms || !rate.is_empty() || !f.maturity.trim().is_empty()
+        } else {
+            !f.maturity.trim().is_empty()
+        };
+        if kind == "bond" && details {
+            put_text(&mut args, "coupon_rate", &rate);
             put_text(&mut args, "maturity", &fmt::date_arg_lenient(&f.maturity));
-            put_text(&mut args, "face_per_unit", &f.face);
+            if f.face.trim() != f.face_was {
+                put_text(&mut args, "face_per_unit", &f.face);
+            }
             if let Ok(n) = f.per_year.trim().parse::<u32>() {
                 set(&mut args, "payments_per_year", json!(n));
             }

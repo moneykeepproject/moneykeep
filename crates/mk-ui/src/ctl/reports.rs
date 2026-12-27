@@ -508,7 +508,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "statement_of_activities" => activities(ui, &d),
         "statement_of_financial_position" => financial_position(ui, &d),
         "functional_expenses" => functional(ui, &d),
-        "tax_summary" => tax_summary(ui, &d),
+        "tax_summary" => tax_summary(app, ui, &d),
         "fund_activity" => simple_table(
             ui,
             &d,
@@ -1387,6 +1387,48 @@ fn realized_gains(ui: &mut Ui, d: &Value) {
             fmt::group(t.str("disallowed"))
         ));
     }
+    let ret = d.at("retirement");
+    if !ret.is_null() {
+        let rows = ret
+            .list("rows")
+            .iter()
+            .map(|r| {
+                let mut cells: Vec<Cell> = ["symbol", "quantity", "acquired", "sold"]
+                    .iter()
+                    .map(|k| Cell::Text(r.str(k).to_owned()))
+                    .collect();
+                cells.extend(
+                    ["proceeds", "basis", "gain"]
+                        .iter()
+                        .map(|k| Cell::Num(r.str(k).to_owned())),
+                );
+                cells
+            })
+            .collect();
+        ui.scope("retirement", |ui| {
+            grid(
+                ui,
+                ret.str("title"),
+                &[
+                    "Security",
+                    "Shares",
+                    "Acquired",
+                    "Sold",
+                    "Proceeds",
+                    "Cost basis",
+                    "Gain",
+                ],
+                4,
+                rows,
+            );
+        });
+        ui.label(format!(
+            "Retirement accounts total: proceeds {}, cost basis {}, gain {}",
+            fmt::group(ret.str("proceeds")),
+            fmt::group(ret.str("basis")),
+            fmt::group(ret.str("gain"))
+        ));
+    }
     ui.secondary(d.str("note"));
 }
 
@@ -1994,7 +2036,134 @@ fn functional(ui: &mut Ui, d: &Value) {
 
 // ----- Tax summary (chart-presets.md) ----------------------------------------------
 
-fn tax_summary(ui: &mut Ui, d: &Value) {
+/// The Retirement accounts section (retirement-accounts.md §9).
+fn retirement(app: &mut App, ui: &mut Ui, r: &Value) {
+    if r.is_null() {
+        return;
+    }
+    ui.heading(r.str("title"));
+    for key in ["left_out", "still_counted"] {
+        let part = r.at(key);
+        if part.is_null() {
+            continue;
+        }
+        let rows = part
+            .list("rows")
+            .iter()
+            .map(|x| {
+                vec![
+                    Cell::Text(x.str("retirement_name").to_owned()),
+                    Cell::Text(x.str("full_name").to_owned()),
+                    Cell::Text(x.str("tax_line").to_owned()),
+                    Cell::Num(x.str("amount").to_owned()),
+                ]
+            })
+            .collect();
+        ui.scope(format!("retirement:{key}"), |ui| {
+            grid(
+                ui,
+                part.str("title"),
+                &["Retirement account", "Account", "Tax line", "Amount"],
+                3,
+                rows,
+            );
+        });
+        ui.secondary(part.str("note"));
+        if key == "left_out" {
+            withdrawals(ui, r.at("withdrawals"));
+        }
+    }
+    if r.at("left_out").is_null() {
+        withdrawals(ui, r.at("withdrawals"));
+    }
+    let check = r.at("check");
+    if !check.is_null() {
+        let mut open = None;
+        ui.table(check.str("title"), vec![col("Account")], |ui| {
+            for x in check.list("rows") {
+                let id = x.str("account");
+                ui.table_row(&format!("retirement-check#{id}"), false, false, |ui| {
+                    ui.tip(x.str("message"));
+                    if ui.link(x.str("full_name")).clicked() {
+                        open = Some(id.to_owned());
+                    }
+                });
+            }
+        });
+        for x in check.list("rows") {
+            ui.secondary(x.str("message"));
+        }
+        if let Some(id) = open {
+            super::accounts::edit_by_id(app, &id);
+        }
+    }
+}
+
+fn withdrawals(ui: &mut Ui, w: &Value) {
+    if w.is_null() {
+        return;
+    }
+    let mut rows: Vec<Vec<Cell>> = w
+        .list("rows")
+        .iter()
+        .map(|x| {
+            let mut to = if x.str("security").is_empty() {
+                x.str("to").to_owned()
+            } else {
+                format!(
+                    "{} {} to {}",
+                    x.str("quantity"),
+                    x.str("security"),
+                    x.str("to")
+                )
+            };
+            if !x.str("note").is_empty() {
+                to = format!("{to} ({})", x.str("note"));
+            }
+            vec![
+                Cell::Text(fmt::date(x.str("date"))),
+                Cell::Text(x.str("retirement_name").to_owned()),
+                Cell::Text(x.str("payee").to_owned()),
+                Cell::Text(to),
+                Cell::Num(x.str("amount").to_owned()),
+            ]
+        })
+        .collect();
+    let total = |name: String, amount: &str| {
+        vec![
+            Cell::Bold(name),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Num(amount.to_owned()),
+        ]
+    };
+    for x in w.list("subtotals") {
+        rows.push(total(
+            format!("Total {}", x.str("retirement_name")),
+            x.str("total"),
+        ));
+    }
+    rows.push(total("Total withdrawals".to_owned(), w.str("total")));
+    ui.scope("retirement:withdrawals", |ui| {
+        grid(
+            ui,
+            w.str("title"),
+            &[
+                "Date",
+                "Retirement account",
+                "Payee",
+                "Where it went",
+                "Amount",
+            ],
+            4,
+            rows,
+        );
+    });
+    ui.secondary(w.str("note"));
+}
+
+fn tax_summary(app: &mut App, ui: &mut Ui, d: &Value) {
     if let Some(y) = d.at("tax_year").as_i64() {
         ui.secondary(format!("Tax lines for {y}"));
     }
@@ -2155,6 +2324,7 @@ fn tax_summary(ui: &mut Ui, d: &Value) {
             });
         });
     }
+    retirement(app, ui, d.at("retirement"));
     // mileage.md: standard-rate mileage, for the preparer.
     let m = d.at("mileage");
     if !m.is_null() {

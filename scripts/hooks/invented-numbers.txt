@@ -1,3 +1,10 @@
 # Account-style numbers that are made up for tests or docs, one per line. The push check
 # (`cargo xtask push-check`) lets these through. Never add a real number here: this file
 # is public.
+# The sample CD in the CD tests.
+12345AB13
+# CUSIPs of large listed companies, public information, used to test the check digit; the
+# last one has a wrong check digit on purpose.
+037833100
+17275R102
+037833101

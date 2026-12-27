@@ -28,6 +28,16 @@ pub(crate) const KINDS: [(&str, &str, &str); 13] = [
     ("Cost of goods sold", "expense", "cost-of-goods"),
 ];
 
+/// Under the retirement switch (retirement-accounts.md §8).
+pub(crate) const RETIREMENT_NOTE: &str = "Interest, dividends and gains stay out of your tax figures. Withdrawals are listed in the Tax summary.";
+
+fn retirement_row(ui: &mut Ui, on: &mut bool) {
+    ui.form("", |ui| {
+        ui.switch(on, "Retirement account (IRA, 401(k), Roth and similar)");
+    });
+    ui.secondary(RETIREMENT_NOTE);
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct NewAccount {
     pub name: String,
@@ -37,6 +47,8 @@ pub(crate) struct NewAccount {
     pub tax_line: String,
     pub opening: String,
     pub opening_date: String,
+    /// Brokerage accounts: a retirement account (retirement-accounts.md §8).
+    pub retirement: bool,
     pub error: Option<String>,
 }
 
@@ -289,6 +301,14 @@ fn tax_line_row(ui: &mut Ui, text: &mut String) {
     });
 }
 
+/// Open the Edit account dialog of the account `id` (from another screen).
+pub(crate) fn edit_by_id(app: &mut App, id: &str) {
+    if let Some(a) = app.read("account.get", json!({"account": id})) {
+        app.navigate(View::Accounts);
+        open_edit(app, &a);
+    }
+}
+
 fn open_edit(app: &mut App, a: &Value) {
     let chart = array(app.read("account.list", json!({"include_archived": true})));
     let id = a.str("id");
@@ -335,9 +355,7 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
                 tax_line_row(ui, &mut d.tax_line);
             }
             if let Some(r) = d.retirement.as_mut() {
-                ui.form("", |ui| {
-                    ui.switch(r, "Retirement account (IRA, 401(k), Roth and similar)");
-                });
+                retirement_row(ui, r);
             }
             if !d.role_purpose.is_empty() {
                 ui.secondary(role_line(&d.role_purpose));
@@ -636,6 +654,9 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
             text_row(ui, "Parent account (optional)", &mut d.parent, "");
             text_row(ui, "Account number (optional)", &mut d.code, "e.g. 6010");
             tax_line_row(ui, &mut d.tax_line);
+            if KINDS.get(d.kind).is_some_and(|k| k.2 == "brokerage") {
+                retirement_row(ui, &mut d.retirement);
+            }
             ui.form("Opening balance (optional)", |ui| {
                 ui.width(160);
                 ui.field("Opening balance (optional)", &mut d.opening);
@@ -686,6 +707,9 @@ fn create(app: &mut App, d: &NewAccount) -> Result<String, String> {
     }
     if !d.tax_line.trim().is_empty() {
         set(&mut args, "tax_line", json!(d.tax_line.trim()));
+    }
+    if sub == "brokerage" && d.retirement {
+        set(&mut args, "retirement", json!(true));
     }
     let opening = crate::fmt::parse_entry(&d.opening)?;
     let date = crate::fmt::date_arg(&d.opening_date)?;

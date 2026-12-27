@@ -205,6 +205,307 @@ pub(crate) struct BondTerms {
     pub tax: BondTax,
 }
 
+/// What a CD is worth in the books (investments-cds.md part B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HoldAt {
+    /// The remaining cost basis.
+    Cost,
+    /// The face amount.
+    Face,
+    /// The latest price; without one, the face amount.
+    Market,
+}
+
+impl HoldAt {
+    /// The note next to a holding's price.
+    pub(crate) fn note(self) -> Option<&'static str> {
+        match self {
+            HoldAt::Cost => Some("at cost"),
+            HoldAt::Face => Some("at face value"),
+            HoldAt::Market => None,
+        }
+    }
+}
+
+/// A CD's details, all optional. A CD stored before there were any has none and is
+/// held at market.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CdTerms {
+    #[serde(default)]
+    pub coupon_rate: Option<Decimal>,
+    #[serde(default)]
+    pub maturity: Option<Date>,
+    /// 1, 2, 4, 12, or 0 for all interest at maturity; `None` is not known.
+    #[serde(default)]
+    pub payments_per_year: Option<u32>,
+    #[serde(default)]
+    pub issued: Option<Date>,
+    #[serde(default)]
+    pub first_payment: Option<Date>,
+    pub hold_at: HoldAt,
+}
+
+impl CdTerms {
+    pub(crate) fn blank(hold_at: HoldAt) -> Self {
+        CdTerms {
+            coupon_rate: None,
+            maturity: None,
+            payments_per_year: None,
+            issued: None,
+            first_payment: None,
+            hold_at,
+        }
+    }
+
+    fn check(&self) -> CommandResult<()> {
+        if let Some(r) = self.coupon_rate {
+            check_rate(r)?;
+        }
+        if self
+            .payments_per_year
+            .is_some_and(|p| !matches!(p, 0 | 1 | 2 | 4 | 12))
+        {
+            return Err(invalid(
+                "a CD pays 1, 2, 4 or 12 times a year, or 0 for all interest at maturity",
+            ));
+        }
+        if let Some(m) = self.maturity {
+            if self.issued.is_some_and(|d| d > m) {
+                return Err(invalid("the issue date is after the maturity date"));
+            }
+            if self.first_payment.is_some_and(|d| d > m) {
+                return Err(invalid("the first payment is after the maturity date"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_rate(r: Decimal) -> CommandResult<()> {
+    if r.is_sign_negative() && !r.is_zero() || mk_core::currency::decimal_places(r) > 4 {
+        return Err(invalid(
+            "the rate is a percent of zero or more with at most 4 decimals",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn cd_json(c: &CdTerms) -> Value {
+    json!({
+        "coupon_rate": c.coupon_rate.map(|r| format_amount(r.normalize(), None)),
+        "maturity": c.maturity,
+        "payments_per_year": c.payments_per_year,
+        "issued": c.issued,
+        "first_payment": c.first_payment,
+        "hold_at": c.hold_at,
+        "interest_account": BondTax::Taxable.account_name(),
+    })
+}
+
+/// A detail in `security.update`: left out, cleared (null or an empty text) or set.
+#[derive(Debug, JsonSchema)]
+#[schemars(transparent)]
+pub(crate) struct Detail<T>(pub Option<Option<T>>);
+
+impl<T> Default for Detail<T> {
+    fn default() -> Self {
+        Detail(None)
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Detail<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        let empty = v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+        if empty {
+            return Ok(Detail(Some(None)));
+        }
+        serde_json::from_value(v)
+            .map(|x| Detail(Some(Some(x))))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl<T: Clone> Detail<T> {
+    fn given(&self) -> bool {
+        self.0.is_some()
+    }
+    /// The value after the change.
+    pub(crate) fn over(&self, old: Option<T>) -> Option<T> {
+        self.0.clone().unwrap_or(old)
+    }
+}
+
+/// The details `security.update` may change.
+#[derive(Debug, Default)]
+pub(crate) struct TermsUpdate {
+    pub face_per_unit: Option<Decimal>,
+    pub coupon_rate: Detail<Decimal>,
+    pub maturity: Detail<Date>,
+    pub payments_per_year: Detail<u32>,
+    pub issued: Detail<Date>,
+    pub first_payment: Detail<Date>,
+    pub tax: Option<BondTax>,
+    pub hold_at: Option<HoldAt>,
+}
+
+/// Apply a change of kind and details to `s`, whose kind is still the old one.
+/// `used`: the security has been used, so its quantities already mean something.
+pub(crate) fn update_terms(
+    s: &mut Security,
+    kind: SecurityKind,
+    used: bool,
+    u: &TermsUpdate,
+) -> CommandResult<()> {
+    let old = s.kind;
+    s.kind = kind;
+    if kind == SecurityKind::Cd {
+        if old != SecurityKind::Cd {
+            let mut c = CdTerms::blank(HoldAt::Cost);
+            if let Some(b) = s.bond.take() {
+                if used && b.face_per_unit != Decimal::ONE {
+                    return Err(CommandError::Rejected(format!(
+                        "{} cannot become a CD: its quantity counts bonds, not dollars",
+                        s.symbol
+                    )));
+                }
+                c.coupon_rate = Some(b.coupon_rate);
+                c.maturity = Some(b.maturity);
+                c.payments_per_year = Some(b.payments_per_year);
+                c.first_payment = b.first_payment;
+            }
+            s.cd = Some(c);
+        }
+        if u.face_per_unit.is_some() || u.tax.is_some() {
+            return Err(invalid(CD_REFUSES));
+        }
+        let mut c = s.cd.clone().unwrap_or(CdTerms::blank(HoldAt::Market));
+        c.coupon_rate = u.coupon_rate.over(c.coupon_rate).map(|r| r.normalize());
+        c.maturity = u.maturity.over(c.maturity);
+        c.payments_per_year = u.payments_per_year.over(c.payments_per_year);
+        c.issued = u.issued.over(c.issued);
+        c.first_payment = u.first_payment.over(c.first_payment);
+        c.hold_at = u.hold_at.unwrap_or(c.hold_at);
+        c.check()?;
+        // A CD from before keeps no record until something is set.
+        if s.cd.is_some() || c != CdTerms::blank(HoldAt::Market) {
+            s.cd = Some(c);
+        }
+        return Ok(());
+    }
+    if u.hold_at.is_some() || u.issued.given() {
+        return Err(invalid(
+            "the issue date and what to value it at are only for CDs",
+        ));
+    }
+    let was_cd = s.cd.take();
+    let given = u.face_per_unit.is_some()
+        || u.coupon_rate.given()
+        || u.maturity.given()
+        || u.payments_per_year.given()
+        || u.first_payment.given()
+        || u.tax.is_some();
+    if kind != SecurityKind::Bond {
+        s.bond = None;
+        if given {
+            return Err(invalid("a rate and maturity are only for bonds and CDs"));
+        }
+        return Ok(());
+    }
+    if let Some(c) = &was_cd
+        && let Some(maturity) = c.maturity
+        && c.payments_per_year != Some(0)
+    {
+        s.bond = Some(BondTerms {
+            face_per_unit: Decimal::ONE,
+            coupon_rate: c.coupon_rate.unwrap_or_default(),
+            payments_per_year: c.payments_per_year.unwrap_or(2),
+            maturity,
+            first_payment: c.first_payment,
+            tax: BondTax::Taxable,
+        });
+    }
+    if !given {
+        return Ok(());
+    }
+    let had = s.bond.clone();
+    let maturity = u
+        .maturity
+        .over(had.as_ref().map(|b| b.maturity))
+        .ok_or_else(|| invalid("give the bond's maturity date"))?;
+    // A used bond without terms counts its quantity in dollars of face.
+    let face = match &had {
+        Some(b) => b.face_per_unit,
+        None if used => Decimal::ONE,
+        None => Decimal::ONE_THOUSAND,
+    };
+    let face_new = match u.face_per_unit {
+        Some(f) => positive(f, "the face per unit")?.normalize(),
+        None => face,
+    };
+    if used && face_new != face {
+        return Err(CommandError::Rejected(
+            "the face per unit cannot change after the bond has been used: its value would change"
+                .into(),
+        ));
+    }
+    let rate = u
+        .coupon_rate
+        .over(had.as_ref().map(|b| b.coupon_rate))
+        .unwrap_or_default();
+    check_rate(rate)?;
+    let ppy = u
+        .payments_per_year
+        .over(had.as_ref().map(|b| b.payments_per_year))
+        .unwrap_or(2);
+    if !matches!(ppy, 1 | 2 | 4 | 12) {
+        return Err(invalid("payments per year are 1, 2, 4 or 12"));
+    }
+    let first_payment = u
+        .first_payment
+        .over(had.as_ref().and_then(|b| b.first_payment));
+    if first_payment.is_some_and(|f| f > maturity) {
+        return Err(invalid("the first payment is after the maturity date"));
+    }
+    s.bond = Some(BondTerms {
+        face_per_unit: face_new,
+        coupon_rate: rate.normalize(),
+        payments_per_year: ppy,
+        maturity,
+        first_payment,
+        tax: u.tax.or(had.as_ref().map(|b| b.tax)).unwrap_or_default(),
+    });
+    Ok(())
+}
+
+const CD_REFUSES: &str = "a CD's quantity is its face amount and its interest is taxable: it takes no face per unit or tax kind";
+
+/// The details of a new CD.
+pub(crate) fn cd_for_create(a: &SecurityCreateArgs) -> CommandResult<Option<CdTerms>> {
+    if a.kind != SecurityKind::Cd {
+        if a.issued.is_some() || a.hold_at.is_some() {
+            return Err(invalid(
+                "the issue date and what to value it at are only for CDs",
+            ));
+        }
+        return Ok(None);
+    }
+    if a.face_per_unit.is_some() || a.tax.is_some() {
+        return Err(invalid(CD_REFUSES));
+    }
+    let c = CdTerms {
+        coupon_rate: a.coupon_rate.map(|r| r.normalize()),
+        maturity: a.maturity,
+        payments_per_year: a.payments_per_year,
+        issued: a.issued,
+        first_payment: a.first_payment,
+        hold_at: a.hold_at.unwrap_or(HoldAt::Cost),
+    };
+    c.check()?;
+    Ok(Some(c))
+}
+
 pub(crate) fn option_json(o: &OptionTerms) -> Value {
     json!({
         "underlying": o.underlying,
@@ -465,7 +766,8 @@ pub(crate) fn terms_for_create(
             if option_given {
                 return Err(invalid("option terms are only for options"));
             }
-            if bond_given {
+            // A CD's details are checked by `cd_for_create`.
+            if bond_given && a.kind != SecurityKind::Cd {
                 return Err(invalid("bond terms are only for bonds"));
             }
             Ok((None, None))
@@ -497,6 +799,17 @@ fn option_terms(s: &Security) -> CommandResult<&OptionTerms> {
         .ok_or_else(|| invalid(format!("{} is not an option", s.symbol)))
 }
 
+/// Bonds with terms and CDs take the bond actions; a CD's face amount has at most two
+/// decimals.
+fn bond_or_cd(s: &Security, q: Option<Decimal>) -> CommandResult<()> {
+    if s.kind != SecurityKind::Cd {
+        bond_terms(s)?;
+    } else if q.is_some_and(|q| mk_core::currency::decimal_places(q) > 2) {
+        return Err(invalid("a CD's face amount has at most 2 decimals"));
+    }
+    Ok(())
+}
+
 fn bond_terms(s: &Security) -> CommandResult<&BondTerms> {
     s.bond.as_ref().ok_or_else(|| {
         invalid(format!(
@@ -522,6 +835,13 @@ pub(crate) fn description(s: &Security, quantity: Decimal) -> String {
         (SecurityKind::Bond, Some(b)) => {
             let face = round2(quantity.checked_mul(b.face_per_unit).unwrap_or_default());
             format!("{} face {}", format_amount(face, Some(2)), s.name)
+        }
+        (SecurityKind::Cd, _) => {
+            format!(
+                "{} face {}",
+                format_amount(round2(quantity), Some(2)),
+                s.name
+            )
         }
         (SecurityKind::Crypto, _) => format!("{q} {}", s.symbol),
         _ => format!("{q} sh. {}", s.symbol),
@@ -549,11 +869,7 @@ fn dated(ctx: &Ctx<'_>, mut a: ActionArgs) -> CommandResult<ActionArgs> {
         && let Some(r) = &a.security
     {
         let s = find_security(ctx, r)?;
-        a.date = s
-            .option
-            .as_ref()
-            .map(|o| o.expiration)
-            .or(s.bond.as_ref().map(|b| b.maturity));
+        a.date = s.option.as_ref().map(|o| o.expiration).or(s.maturity());
     }
     Ok(a)
 }
@@ -581,6 +897,11 @@ fn bond_interest(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
 }
 fn bond_redeem(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
     let a = dated(ctx, a)?;
+    if a.date.is_none() {
+        return Err(invalid(
+            "give the date: the security has no maturity date to use",
+        ));
+    }
     crate::investments::post(ctx, Action::BondRedeem, a, None)
 }
 fn crypto_fee(ctx: &Ctx<'_>, a: ActionArgs) -> CommandResult<Value> {
@@ -719,7 +1040,7 @@ pub(crate) fn build(
             if action == Action::OptionSell {
                 option_terms(s)?;
             } else {
-                bond_terms(s)?;
+                bond_or_cd(s, a.units.or(a.quantity))?;
             }
             let acc = sec_acc?;
             let q = match (action, a.units.or(a.quantity)) {
@@ -865,7 +1186,7 @@ pub(crate) fn build(
             }
         }
         Action::BondBuy => {
-            bond_terms(s)?;
+            bond_or_cd(s, a.units.or(a.quantity))?;
             let q = quantity_arg(a.units.or(a.quantity))?;
             let cost = match a.amount {
                 Some(v) => money_amount(positive(v, "the amount")?, "the amount")?,
@@ -891,7 +1212,7 @@ pub(crate) fn build(
             price_in_memo = true;
         }
         Action::BondInterest => {
-            bond_terms(s)?;
+            bond_or_cd(s, None)?;
             let amt = money_amount(
                 positive(need(a.amount, "the amount")?, "the amount")?,
                 "the amount",
@@ -1511,10 +1832,16 @@ fn bond_reminders(ctx: &Ctx<'_>, a: RemindersArgs) -> CommandResult<Value> {
     let mut chart = Chart::load(ctx)?;
     let broker = brokerage(&chart, Some(&a.account))?.id;
     let s = find_security(ctx, &a.security)?;
-    let b = bond_terms(&s)?.clone();
+    let cd = s.kind == SecurityKind::Cd;
+    let b = if cd {
+        cd_schedule(&s)?
+    } else {
+        bond_terms(&s)?.clone()
+    };
     if b.coupon_rate.is_zero() {
         return Err(invalid(format!("{} pays no coupon", s.name)));
     }
+    let at_maturity = b.payments_per_year == 0;
     let units = match a.units {
         Some(u) => positive(u, "the units")?,
         None => {
@@ -1527,17 +1854,57 @@ fn bond_reminders(ctx: &Ctx<'_>, a: RemindersArgs) -> CommandResult<Value> {
             h
         }
     };
-    let dates = coupon_dates(&b, today);
+    let dates = if at_maturity {
+        (b.maturity >= today)
+            .then_some(b.maturity)
+            .into_iter()
+            .collect()
+    } else {
+        // No interest is paid before a CD is issued or, when that isn't known, by the
+        // day it was bought.
+        let start = match &s.cd {
+            Some(c) if c.issued.is_some() => c.issued,
+            Some(_) => earliest_lot(ctx, &chart, broker, &s, today)?,
+            None => None,
+        };
+        let after_issue = start.and_then(|d| d.add_days(1));
+        coupon_dates(&b, after_issue.map_or(today, |d| d.max(today)))
+    };
     let Some(start) = dates.first().copied() else {
         return Err(invalid(format!("{} has no payment dates left", s.name)));
     };
-    let ppy = Decimal::from(b.payments_per_year);
-    let amount = round2(
-        mul(mul(units, b.face_per_unit)?, b.coupon_rate)?
-            .checked_div(Decimal::ONE_HUNDRED)
-            .and_then(|x| x.checked_div(ppy))
-            .ok_or_else(|| invalid("bad coupon"))?,
-    );
+    let yearly = mul(mul(units, b.face_per_unit)?, b.coupon_rate)?;
+    let bad = || invalid("bad coupon");
+    let amount = if at_maturity {
+        let from = match s.cd.as_ref().and_then(|c| c.issued) {
+            Some(d) => d,
+            None => earliest_lot(ctx, &chart, broker, &s, today)?.ok_or_else(|| {
+                invalid(format!(
+                    "add the issue date of {}: its interest is counted from it",
+                    s.name
+                ))
+            })?,
+        };
+        let days = Decimal::from(from.days_until(b.maturity).max(0));
+        round2(
+            mul(yearly, days)?
+                .checked_div(Decimal::from(36_500))
+                .ok_or_else(bad)?,
+        )
+    } else {
+        round2(
+            yearly
+                .checked_div(Decimal::ONE_HUNDRED)
+                .and_then(|x| x.checked_div(Decimal::from(b.payments_per_year)))
+                .ok_or_else(bad)?,
+        )
+    };
+    if amount <= Decimal::ZERO {
+        return Err(invalid(format!(
+            "the interest of {} comes to nothing: check its rate and dates",
+            s.name
+        )));
+    }
     let ia = interest_account(ctx, &mut chart, &s, None)?;
     let last_day = b.maturity.day() == Date::days_in_month(b.maturity.year(), b.maturity.month());
     let day = if last_day {
@@ -1545,17 +1912,23 @@ fn bond_reminders(ctx: &Ctx<'_>, a: RemindersArgs) -> CommandResult<Value> {
     } else {
         json!(b.maturity.day())
     };
+    let word = if cd { "Interest" } else { "Coupon" };
+    let recurrence = if at_maturity {
+        json!({"frequency": "once"})
+    } else {
+        json!({"frequency": "monthly", "interval": 12 / b.payments_per_year, "day": day})
+    };
     let args = json!({
-        "name": format!("Coupon: {}", s.name),
+        "name": format!("{word}: {}", s.name),
         "template": {
             "payee": s.name,
-            "memo": format!("Coupon {}", s.name),
+            "memo": format!("{word} {}", s.name),
             "splits": [
                 {"account": broker.to_string(), "value": amount.to_string()},
                 {"account": ia.to_string(), "value": neg(amount).to_string()},
             ],
         },
-        "recurrence": {"frequency": "monthly", "interval": 12 / b.payments_per_year, "day": day},
+        "recurrence": recurrence,
         "start": start,
         "end": {"on": b.maturity},
         "auto_enter": false,
@@ -1570,7 +1943,53 @@ fn bond_reminders(ctx: &Ctx<'_>, a: RemindersArgs) -> CommandResult<Value> {
         "amount": format_amount(amount, Some(2)),
         "dates": dates,
         "count": dates.len(),
+        "note": cd.then_some("Check the amount against your statement"),
     }))
+}
+
+/// A CD's payments as a bond's (0 a year: all at maturity), or what to add first.
+fn cd_schedule(s: &Security) -> CommandResult<BondTerms> {
+    let c = s.cd.clone().unwrap_or(CdTerms::blank(HoldAt::Market));
+    match (c.coupon_rate, c.maturity, c.payments_per_year) {
+        (Some(rate), Some(maturity), Some(ppy)) => Ok(BondTerms {
+            face_per_unit: Decimal::ONE,
+            coupon_rate: rate,
+            payments_per_year: ppy,
+            maturity,
+            first_payment: c.first_payment,
+            tax: BondTax::Taxable,
+        }),
+        (rate, maturity, ppy) => {
+            let missing: Vec<&str> = [
+                (rate.is_none(), "its rate"),
+                (maturity.is_none(), "its maturity date"),
+                (ppy.is_none(), "how often it pays interest"),
+            ]
+            .into_iter()
+            .filter_map(|(m, t)| m.then_some(t))
+            .collect();
+            Err(invalid(format!(
+                "to add interest reminders for {}, first add {}",
+                s.name,
+                missing.join(" and ")
+            )))
+        }
+    }
+}
+
+/// The acquired date of the earliest open lot of a security in an account.
+fn earliest_lot(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    broker: AccountId,
+    s: &Security,
+    today: Date,
+) -> CommandResult<Option<Date>> {
+    let Some(acc) = sec_account_of(chart, broker, &s.symbol) else {
+        return Ok(None);
+    };
+    let r = crate::investments::replay(ctx, acc, Some(today))?;
+    Ok(r.state.open().iter().map(|l| l.acquired).min())
 }
 
 /// Enter a coupon reminder's occurrence as `inv.bond_interest`.
@@ -1646,15 +2065,28 @@ pub(crate) fn holding_fields(
                 o.insert("short".into(), json!(true));
             }
         }
-        SecurityKind::Bond => {
-            if let Some(b) = &s.bond {
-                let face = round2(quantity.checked_mul(b.face_per_unit).unwrap_or_default());
+        SecurityKind::Bond | SecurityKind::Cd => {
+            let cd = s.kind == SecurityKind::Cd;
+            if cd {
+                o.insert("hold_at".into(), json!(s.hold_at()));
+            }
+            if let Some(per) = s
+                .bond
+                .as_ref()
+                .map(|b| b.face_per_unit)
+                .or(cd.then_some(Decimal::ONE))
+            {
+                let face = round2(quantity.checked_mul(per).unwrap_or_default());
+                let rate = match &s.bond {
+                    Some(b) => Some(b.coupon_rate),
+                    None => s.cd.as_ref().and_then(|c| c.coupon_rate),
+                };
                 o.insert("face".into(), json!(format_amount(face, Some(2))));
                 o.insert(
                     "coupon_rate".into(),
-                    json!(format_amount(b.coupon_rate, None)),
+                    json!(rate.map(|r| format_amount(r, None))),
                 );
-                o.insert("maturity".into(), json!(b.maturity));
+                o.insert("maturity".into(), json!(s.maturity()));
                 o.insert(
                     "price_percent".into(),
                     json!(price.map(|p| format_amount(p, None))),
@@ -1723,8 +2155,8 @@ pub(crate) fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Vec<(String
                 json!({"screen": "option_expiry", "account": broker, "security": s.id}),
             ));
         }
-        if let Some(b) = &s.bond
-            && today >= b.maturity
+        if let Some(maturity) = s.maturity()
+            && today >= maturity
             && q > Decimal::ZERO
         {
             out.push((

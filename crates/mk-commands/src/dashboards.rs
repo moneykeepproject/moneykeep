@@ -2106,6 +2106,14 @@ fn attention(ctx: &Ctx<'_>, today: Date) -> CommandResult<Value> {
         for (label, target) in crate::inv_kinds::attention(ctx, today)? {
             items.push(item(label, target));
         }
+        // investments-cds.md C4: bonds and CDs recorded as Stock.
+        for (label, target, dismiss) in crate::bond_counts::attention(ctx)? {
+            let mut v = item(label, target);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("dismiss".into(), dismiss);
+            }
+            items.push(v);
+        }
     }
     // Scheduled transactions: overdue, and due in the next 7 days.
     let up = call(

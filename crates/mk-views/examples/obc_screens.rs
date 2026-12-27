@@ -1,10 +1,12 @@
 //! Renders the options, bonds and crypto screens of
 //! investments-options-bonds-crypto.md for review, light, into `obc-*.png`: the
 //! Option… form writing a put (with its preview), the expired-option dialog, the
-//! Bond… form buying with accrued interest, the Crypto… swap form and the holdings of
+//! Bond or CD… form buying with accrued interest, the Crypto… swap form and the holdings of
 //! a brokerage account with a held and a written option, a bond and a coin; and
 //! (revision 2, `obc2-*.png`) the Edit form of a written put opened from the Activity
 //! tab and the investment income report with crypto rewards and interest by kind.
+//! For investments-cds.md, `cds-*.png`: a CD in Holdings, Edit security and the
+//! redemption form.
 //! Run under a display (or Xvfb) with
 //! `SLINT_BACKEND=winit-software cargo run -p mk-views --example obc_screens -- <dir> [prefix]`
 //! (only the shots whose file starts with `prefix`).
@@ -55,7 +57,7 @@ impl Backend for Local {
 }
 
 /// (file, review spec or "" for the holdings, window height).
-const SHOTS: [(&str, &str, f32); 7] = [
+const SHOTS: [(&str, &str, f32); 10] = [
     (
         "obc-option-write-put",
         "form|option|Assets:Brokerage|sell|open|XYZ 261218 P50|1|2.00|0.65|||||",
@@ -83,6 +85,9 @@ const SHOTS: [(&str, &str, f32); 7] = [
         "report|investment_income|2026-01-01|2026-12-31",
         800.0,
     ),
+    ("cds-holdings", "cds", 800.0),
+    ("cds-edit-security", "security|CD1", 1000.0),
+    ("cds-redeem", "redeem|Assets:Brokerage|CD1", 1000.0),
 ];
 
 fn app(dir: &std::path::Path, i: usize, spec: &str) -> App {
@@ -258,13 +263,47 @@ fn app(dir: &std::path::Path, i: usize, spec: &str) -> App {
             s.invoke(c, a).unwrap();
         }
     }
+    let cds = spec == "cds" || spec.starts_with("security") || spec.starts_with("redeem");
+    if cds {
+        for (c, a) in [
+            (
+                "txn.create",
+                json!({"date": "2026-01-02", "payee": "Deposit", "splits": [
+                    {"account": "Assets:Brokerage", "value": "30000.00"},
+                    {"account": "Assets:Checking", "value": "-30000.00"}]}),
+            ),
+            (
+                "security.create",
+                json!({"symbol": "CD1", "name": "Example Bank CD 4.35% 2027", "kind": "cd",
+                       "coupon_rate": "4.35", "maturity": "2027-04-15", "payments_per_year": 2}),
+            ),
+            (
+                "inv.bond_buy",
+                json!({"account": "Assets:Brokerage", "security": "CD1", "date": "2026-10-15",
+                       "units": "25000", "price": "99.20"}),
+            ),
+            (
+                "price.set",
+                json!({"security": "CD1", "date": "2026-11-05", "price": "98.50"}),
+            ),
+        ] {
+            s.invoke(c, a).unwrap();
+        }
+    }
+    if spec == "cds" {
+        spec.clear();
+    }
     let spec = spec.as_str();
     let cfg = UserConfig {
         theme: mk_ui::Theme::Light,
         ..UserConfig::default()
     };
     let mut a = App::new(Box::new(Local { session: s }), cfg);
-    a.set_today("2026-11-06");
+    a.set_today(if spec.starts_with("redeem") {
+        "2027-04-15"
+    } else {
+        "2026-11-06"
+    });
     if spec.starts_with("expiry") {
         a.navigate(mk_ui::View::Home);
     } else {

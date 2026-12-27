@@ -124,6 +124,7 @@ fn securities(ofx: &Node) -> Vec<SourceSecurity> {
                         .filter(|d| d.year() > 1990),
                     figi: None,
                     option: (agg == "OPTINFO").then(|| option_terms(info)).flatten(),
+                    guess: false,
                 });
             }
         }
@@ -214,6 +215,7 @@ fn inv_row(
             total.map(|v| v.to_string()).unwrap_or_default()
         ),
         link: RowLink::default(),
+        counted: None,
     };
     let unsupported = |row: &mut InvRow, why: &str| {
         row.action = InvAction::Unsupported;
@@ -602,6 +604,7 @@ pub(crate) fn extract_investments(
                     price: date.and(amount(pos, "UNITPRICE")),
                     market_value: amount(pos, "MKTVAL"),
                     as_of: date,
+                    uncounted: false,
                 });
             }
         }

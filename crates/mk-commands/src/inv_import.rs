@@ -22,8 +22,8 @@ use crate::import::{BatchDoc, SectionDoc, hex, match_window};
 use crate::inv_options::{self as opts, Day, Held, MoveOf, Open, Plan};
 use crate::investments::{
     Action, ActionArgs, BasisMethod, LotArg, Security, SecurityCreateArgs, SecurityKind, all_metas,
-    create_security, create_security_with, find_security, is_enabled, post, prices_of,
-    sec_account_of, securities, store_price, valuations,
+    create_security_with, find_security, is_enabled, post, prices_of, sec_account_of, securities,
+    store_price, valuations,
 };
 use crate::txns::validate_change;
 use crate::{CommandError, CommandResult, Ctx, Registry};
@@ -108,6 +108,29 @@ pub(crate) struct NewSec {
     /// `stock`, `etf`, `mutual_fund`, `bond`, `cd`, `money_market`, `other`.
     pub kind: String,
     pub basis_method: String,
+    /// Bonds and CDs: the rate in percent and the maturity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    pub coupon_rate: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maturity: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payments_per_year: Option<u32>,
+}
+
+impl NewSec {
+    /// Why its details can't be saved.
+    fn problem(&self) -> Option<String> {
+        if self.kind == "bond" && self.coupon_rate.is_some() != self.maturity.is_some() {
+            return Some("give a bond both its rate and its maturity, or neither".into());
+        }
+        if !matches!(self.kind.as_str(), "bond" | "cd")
+            && (self.coupon_rate.is_some() || self.maturity.is_some())
+        {
+            return Some("a rate and maturity are only for bonds and CDs".into());
+        }
+        None
+    }
 }
 
 /// The user's choice for a source security.
@@ -163,6 +186,11 @@ pub(crate) struct InvOverrides {
     /// The transaction entered by hand this row is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered: Option<TransactionId>,
+    /// Bonds and CDs: the face amount and the price per 100 of face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Decimal>,
 }
 
 /// A Move shares (or contracts) in first proposal.
@@ -422,7 +450,7 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             Some(SecChoice::New(n)) => {
                 r.how = "new".into();
                 r.proposed = Some(n.clone());
-                r.problem = symbol_problem(&all, &n.symbol);
+                r.problem = symbol_problem(&all, &n.symbol).or_else(|| n.problem());
                 continue;
             }
             None => {}
@@ -487,12 +515,16 @@ fn resolve_securities(ctx: &Ctx<'_>, sec: &mut SectionDoc) -> CommandResult<()> 
             Some(k @ ("stock" | "mutual_fund" | "bond" | "cd" | "other" | "etf")) => k.to_owned(),
             _ => "stock".to_owned(),
         };
-        let n = NewSec {
+        let mut n = NewSec {
             symbol: symbol.clone(),
             name: name.chars().take(100).collect(),
             kind,
             basis_method: "fifo".into(),
+            coupon_rate: None,
+            maturity: None,
+            payments_per_year: None,
         };
+        crate::bond_counts::describe(&mut n, &name);
         r.problem = symbol_problem(&all, &n.symbol);
         r.proposed = Some(n);
         r.flagged = flagged;
@@ -522,7 +554,7 @@ fn res_of<'a>(sec: &'a SectionDoc, key: Option<&str>) -> Option<&'a SecRes> {
     sec.securities.iter().find(|r| r.source.key == k)
 }
 
-fn kind_of_res(r: &SecRes, all: &[Security]) -> SecurityKind {
+pub(crate) fn kind_of_res(r: &SecRes, all: &[Security]) -> SecurityKind {
     if let Some(id) = &r.security
         && let Some(s) = all.iter().find(|s| s.id == *id)
     {
@@ -686,6 +718,8 @@ pub(crate) fn classified(
     let mut used: HashSet<TransactionId> = HashSet::new();
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by_key(|i| rows.get(*i).map(|r| (r.section, r.row.date, r.index)));
+    // How a feed counts each bond or CD, as far as the rows have told.
+    let mut ways: HashMap<(usize, String), mk_import::bonds::Way> = HashMap::new();
     // Rows that may be new or match, and why some of them start skipped.
     let mut live: HashSet<usize> = HashSet::new();
     let mut earlier: HashMap<usize, &'static str> = HashMap::new();
@@ -700,6 +734,7 @@ pub(crate) fn classified(
         r.proposal = None;
         r.plan = None;
         r.seq = None;
+        crate::bond_counts::reset(r);
         let Some(target) = sec.account else {
             r.class = "pending".into();
             r.action = "skip".into();
@@ -720,8 +755,41 @@ pub(crate) fn classified(
         *n += 1;
         let fp = fingerprint(target, &r.row, *n);
         r.fingerprint = Some(fp.clone());
+        let duplicate = seen.contains(&fp) || fingerprint_txn(ctx, &chart, target, &fp)?.is_some();
+        // The face amount and price of a bond or CD (investments-cds.md C2).
+        if r.row.counted.is_some()
+            && let Some(key) = r.row.security.clone()
+            && let Some(res) = res_of(sec, Some(&key))
+        {
+            let at = (r.section, key);
+            let known = match ways.get(&at) {
+                Some(w) => Some(*w),
+                None => crate::bond_counts::remembered(
+                    ctx,
+                    batch.feed.as_deref(),
+                    res.security.as_deref(),
+                )?,
+            };
+            let before = (r.notes.clone(), r.needs_review);
+            crate::bond_counts::convert(r, crate::bond_counts::kept(res, &all), known);
+            if duplicate {
+                (r.notes, r.needs_review) = before;
+            } else if res.source.guess && res.how == "new" && res.choice.is_none() {
+                r.needs_review = true;
+                r.notes.push(
+                    "The source gives no kind for this security: check that it is a bond".into(),
+                );
+            }
+            let way = r.row.counted.as_ref().and_then(|c| c.way);
+            // A row already in the book says how it was counted then, not now.
+            if let Some(w) = way.filter(|_| {
+                r.row.action != InvAction::Unsupported && (!duplicate || known.is_none())
+            }) {
+                ways.insert(at, w);
+            }
+        }
         // 1. Duplicate.
-        if seen.contains(&fp) || fingerprint_txn(ctx, &chart, target, &fp)?.is_some() {
+        if duplicate {
             r.class = "duplicate".into();
             r.action = "skip".into();
             continue;
@@ -992,6 +1060,14 @@ struct SetSecurityArgs {
     kind: Option<String>,
     #[serde(default)]
     basis_method: Option<String>,
+    /// Bonds and CDs: the rate in percent and the maturity (empty clears them).
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    coupon_rate: crate::inv_kinds::Detail<Decimal>,
+    #[serde(default)]
+    maturity: crate::inv_kinds::Detail<Date>,
+    #[serde(default)]
+    payments_per_year: crate::inv_kinds::Detail<u32>,
     /// Forget the choice (back to the automatic resolution).
     #[serde(default)]
     reset: bool,
@@ -1022,20 +1098,39 @@ fn set_security(ctx: &Ctx<'_>, a: SetSecurityArgs) -> CommandResult<Value> {
         }
         r.choice = Some(SecChoice::Existing { security: s.id });
     } else {
+        let was = r
+            .proposed
+            .as_ref()
+            .map(|p| p.kind.clone())
+            .unwrap_or_default();
         let base = r.proposed.clone().unwrap_or(NewSec {
             symbol: String::new(),
             name: String::new(),
             kind: "stock".into(),
             basis_method: "fifo".into(),
+            coupon_rate: None,
+            maturity: None,
+            payments_per_year: None,
         });
-        let n = NewSec {
+        let mut n = NewSec {
             symbol: a
                 .symbol
                 .map_or(base.symbol, |s| s.trim().to_ascii_uppercase()),
             name: a.name.map_or(base.name, |s| s.trim().to_owned()),
             kind: a.kind.unwrap_or(base.kind),
             basis_method: a.basis_method.unwrap_or(base.basis_method),
+            coupon_rate: base.coupon_rate,
+            maturity: base.maturity,
+            payments_per_year: base.payments_per_year,
         };
+        if n.kind != was {
+            // Another kind reads the description anew.
+            (n.coupon_rate, n.maturity, n.payments_per_year) = (None, None, None);
+            crate::bond_counts::describe(&mut n, r.source.name.as_deref().unwrap_or_default());
+        }
+        n.coupon_rate = a.coupon_rate.over(n.coupon_rate);
+        n.maturity = a.maturity.over(n.maturity);
+        n.payments_per_year = a.payments_per_year.over(n.payments_per_year);
         parse_kind(&n.kind)?;
         parse_method(&n.basis_method)?;
         r.choice = Some(SecChoice::New(n));
@@ -1083,6 +1178,14 @@ struct SetInvRowArgs {
     /// This row is already entered as this transaction (attach it instead of adding).
     #[serde(default)]
     entered: Option<TransactionId>,
+    /// Bond or CD: the face amount (with `price`), when the feed's units can't be read.
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    face: Option<Decimal>,
+    /// Bond or CD: the price per 100 of face.
+    #[serde(default)]
+    #[schemars(schema_with = "mk_core::schema::optional_decimal_string")]
+    price: Option<Decimal>,
 }
 
 fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
@@ -1095,6 +1198,22 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     let mut r: InvRowDoc = serde_json::from_value(d.json).map_err(bad_doc)?;
     if let Some(id) = a.entered {
         check_entered(ctx, &batch, &r, id)?;
+    }
+    if a.face.is_some() || a.price.is_some() {
+        if r.row.counted.is_none() {
+            return Err(CommandError::Rejected(
+                "a face amount can only be given for a bond or CD from a feed".into(),
+            ));
+        }
+        if [a.face, a.price]
+            .into_iter()
+            .flatten()
+            .any(|x| x <= Decimal::ZERO)
+        {
+            return Err(invalid(
+                "the face amount and the price must be more than zero",
+            ));
+        }
     }
     if a.skip.is_some() {
         // Rows recorded with this one are skipped with it.
@@ -1139,6 +1258,12 @@ fn set_inv_row(ctx: &Ctx<'_>, a: SetInvRowArgs) -> CommandResult<Value> {
     }
     if a.terms.is_some() {
         o.terms = a.terms;
+    }
+    if a.face.is_some() {
+        o.face = a.face;
+    }
+    if a.price.is_some() {
+        o.price = a.price;
     }
     save_row(ctx, &r)?;
     classify(ctx, &mut batch)?;
@@ -1347,6 +1472,7 @@ fn add_holding_row(ctx: &Ctx<'_>, a: HoldingRowArgs) -> CommandResult<Value> {
                 raw: "holdings difference".into(),
                 cleaned: Vec::new(),
                 link: mk_import::RowLink::default(),
+                counted: None,
             },
             fingerprint: None,
             class: "pending".into(),
@@ -1440,6 +1566,8 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
     let mut rows = load_rows(ctx, &batch.id)?;
     let store_prices = setting_bool(ctx, STORE_PRICES_KEY, true)?;
     let mut confirmed = confirmed_texts(ctx)?;
+    let feed = batch.feed.clone();
+    let ways = crate::bond_counts::ways_of(&rows);
     // Securities: create the proposed ones that rows or positions need; remember every
     // resolution.
     let mut ids: HashMap<(usize, String), String> = HashMap::new();
@@ -1499,13 +1627,22 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                                 ..SecurityCreateArgs::default()
                             },
                         )?,
-                        None => create_security(
+                        None => create_security_with(
                             ctx,
-                            &p.symbol,
-                            &p.name,
-                            parse_kind(&p.kind)?,
-                            Some(parse_method(&p.basis_method)?),
-                            r.source.cusip.clone(),
+                            SecurityCreateArgs {
+                                symbol: p.symbol.clone(),
+                                name: p.name.clone(),
+                                kind: parse_kind(&p.kind)?,
+                                basis_method: Some(parse_method(&p.basis_method)?),
+                                cusip: r.source.cusip.clone(),
+                                coupon_rate: p.coupon_rate,
+                                maturity: p.maturity,
+                                payments_per_year: p.payments_per_year,
+                                // Files and feeds count bonds in dollars of face.
+                                face_per_unit: (p.kind == "bond" && p.maturity.is_some())
+                                    .then_some(Decimal::ONE),
+                                ..SecurityCreateArgs::default()
+                            },
                         )?,
                     };
                     if r.source.figi.is_some() {
@@ -1540,8 +1677,17 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
                     if let (Some(p), Some(d)) = (r.source.price, r.source.price_date) {
                         prices.push((d, p));
                     }
+                    let kept = crate::bond_counts::kept(r, std::slice::from_ref(&s));
+                    let known = match ways.get(&(sec.index, key.clone())) {
+                        Some(w) => Some(*w),
+                        None => crate::bond_counts::remembered(ctx, feed.as_deref(), Some(&s.id))?,
+                    };
                     for pos in sec.positions.iter().filter(|p| p.security == key) {
-                        if let (Some(p), Some(d)) = (pos.price, pos.as_of) {
+                        if pos.uncounted && crate::bond_counts::misfiled(r, s.kind) {
+                            continue;
+                        }
+                        let read = crate::bond_counts::position(pos, kept, known, Decimal::ZERO);
+                        if let (Some(p), Some(d)) = (read.and_then(|x| x.1), pos.as_of) {
                             prices.push((d, p));
                         }
                     }
@@ -1573,6 +1719,12 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
         };
         if r.class == "paired" {
             continue;
+        }
+        if r.action == "create" && r.row.counted.as_ref().is_some_and(|c| c.unknown) {
+            return Err(row_error(
+                invalid("enter the face amount and the price per 100 of this bond or CD"),
+                r,
+            ));
         }
         if fingerprint_txn(ctx, &chart, target, &fp)?.is_some() {
             out.skipped += 1;
@@ -1827,6 +1979,14 @@ pub(crate) fn commit(ctx: &Ctx<'_>, batch: &mut BatchDoc) -> CommandResult<Commi
     for r in &rows {
         save_row(ctx, r)?;
     }
+    // How the feed counts each bond or CD is known from here on.
+    if let Some(feed) = &feed {
+        for (at, way) in &ways {
+            if let Some(id) = ids.get(at) {
+                crate::bond_counts::remember(ctx, feed, id, *way)?;
+            }
+        }
+    }
     if confirmed != confirmed_texts(ctx)? {
         ctx.save_setting("core", CONFIRMED_KEY, Some(&json!(confirmed)))?;
     }
@@ -2035,6 +2195,130 @@ pub(crate) fn store_feed_prices(ctx: &Ctx<'_>, st: &Statement, source: &str) -> 
     Ok(())
 }
 
+/// Whether a batch holds a bond or CD whose way of counting may be remembered.
+pub(crate) fn counts_bonds(ctx: &Ctx<'_>, batch: &BatchDoc) -> CommandResult<bool> {
+    let all = securities(ctx)?;
+    Ok(batch.sections.iter().any(|s| {
+        s.positions.iter().any(|p| p.uncounted)
+            && s.securities
+                .iter()
+                .any(|r| crate::bond_counts::is_debt(kind_of_res(r, &all)))
+    }) || load_rows(ctx, &batch.id)?.iter().any(|r| {
+        r.row
+            .counted
+            .as_ref()
+            .is_some_and(|c| c.way.is_some() || c.unknown)
+    }))
+}
+
+/// What a staged feed batch says of its positions: how each bond or CD is counted.
+struct Positions<'a> {
+    all: &'a [Security],
+    feed: Option<&'a str>,
+    ways: HashMap<(usize, String), mk_import::bonds::Way>,
+}
+
+impl Positions<'_> {
+    /// A position in the book's quantities (`None`: its counting is unknown).
+    fn read(
+        &self,
+        ctx: &Ctx<'_>,
+        sec: &SectionDoc,
+        p: &mk_import::Position,
+        book: Decimal,
+    ) -> CommandResult<Option<(Decimal, Option<Decimal>)>> {
+        let Some(res) = res_of(sec, Some(&p.security)) else {
+            return Ok(Some((p.quantity, p.price)));
+        };
+        let known = match self.ways.get(&(sec.index, p.security.clone())) {
+            Some(w) => Some(*w),
+            None => crate::bond_counts::remembered(ctx, self.feed, res.security.as_deref())?,
+        };
+        let kept = crate::bond_counts::kept(res, self.all);
+        Ok(crate::bond_counts::position(p, kept, known, book))
+    }
+}
+
+/// Store the prices of a feed that does not say how it counts bonds and CDs, from its
+/// staged batch, and note the ones the book has as stock.
+pub(crate) fn store_counted_prices(
+    ctx: &Ctx<'_>,
+    batch_id: &str,
+    source: &str,
+) -> CommandResult<()> {
+    if !is_enabled(ctx)? {
+        return Ok(());
+    }
+    let batch = crate::import::load_batch(ctx, batch_id)?;
+    let rows = load_rows(ctx, batch_id)?;
+    let all = securities(ctx)?;
+    let chart = Chart::load(ctx)?;
+    let reader = Positions {
+        all: &all,
+        feed: batch.feed.as_deref(),
+        ways: crate::bond_counts::ways_of(&rows),
+    };
+    crate::bond_counts::note_misfiled(ctx, &batch, &rows)?;
+    for sec in batch
+        .sections
+        .iter()
+        .filter(|s| s.kind == SectionKind::Investment)
+    {
+        let sources: Vec<SourceSecurity> =
+            sec.securities.iter().map(|r| r.source.clone()).collect();
+        for p in &sec.positions {
+            let Some(date) = p.as_of.filter(|d| d.year() > 1990) else {
+                continue;
+            };
+            let src = sources.iter().find(|s| s.key == p.security);
+            let Some(s) = existing_security(ctx, &all, &p.security, src, &sources)? else {
+                continue;
+            };
+            if res_of(sec, Some(&p.security))
+                .is_some_and(|r| crate::bond_counts::misfiled(r, s.kind))
+            {
+                continue;
+            }
+            let book = match sec.account {
+                Some(a) => book_quantity(ctx, &chart, a, &s, date)?,
+                None => Decimal::ZERO,
+            };
+            let price = reader.read(ctx, sec, p, book)?.and_then(|x| x.1);
+            if let Some(price) = price.filter(|p| *p > Decimal::ZERO)
+                && !prices_of(ctx, &s.id)?.contains_key(&date)
+            {
+                crate::investments::store_price_from(
+                    ctx,
+                    &s,
+                    date,
+                    price.normalize(),
+                    Some(source),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The book's quantity of a security in a brokerage account at the end of a date.
+fn book_quantity(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    account: AccountId,
+    s: &Security,
+    date: Date,
+) -> CommandResult<Decimal> {
+    let Some(acc) = sec_account_of(chart, account, &s.symbol) else {
+        return Ok(Decimal::ZERO);
+    };
+    Ok(ctx
+        .tx
+        .posted_splits(Some(date))?
+        .iter()
+        .filter(|r| r.account == acc)
+        .fold(Decimal::ZERO, |a, r| plus(a, r.quantity)))
+}
+
 /// The book's quantity of a security in a brokerage account before a date.
 pub(crate) fn book_quantity_before(
     ctx: &Ctx<'_>,
@@ -2087,6 +2371,11 @@ pub(crate) fn feed_holdings(
     let chart = Chart::load(ctx)?;
     let all = securities(ctx)?;
     let tolerance: Decimal = HOLDING_TOLERANCE.parse().unwrap_or_default();
+    let reader = Positions {
+        all: &all,
+        feed: batch.feed.as_deref(),
+        ways: crate::bond_counts::ways_of(&rows),
+    };
     let mut out = Vec::new();
     for sec in batch
         .sections
@@ -2155,11 +2444,22 @@ pub(crate) fn feed_holdings(
                     q = plus(q, n);
                 }
             }
-            let provider_q = sec
-                .positions
-                .iter()
-                .find(|p| p.security == *key)
-                .map_or(Decimal::ZERO, |p| p.quantity);
+            let provider_q = match sec.positions.iter().find(|p| p.security == *key) {
+                Some(p) => match reader.read(ctx, sec, p, q)? {
+                    Some((n, _)) => n,
+                    None => {
+                        lines.push(json!({
+                            "security": symbol, "key": key,
+                            "provider": format_amount(p.quantity.normalize(), None),
+                            "book_after": format_amount(q.normalize(), None),
+                            "difference": null, "differs": false, "unknown": true,
+                            "message": crate::bond_counts::cannot_compare(p),
+                        }));
+                        continue;
+                    }
+                },
+                None => Decimal::ZERO,
+            };
             let diff = plus(provider_q, -q);
             let differs = diff.abs() > tolerance;
             let shown = |d: Decimal| format_amount(d.normalize(), None);
@@ -2228,7 +2528,7 @@ pub(crate) fn feed_holdings(
 
 /// The positions check of a section: the statement's holdings and cash against the
 /// book's as of the statement date.
-fn positions_check(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Value> {
+fn positions_check(ctx: &Ctx<'_>, batch: &BatchDoc, sec: &SectionDoc) -> CommandResult<Value> {
     let (Some(account), true) = (
         sec.account,
         !sec.positions.is_empty() || sec.cash_balance.is_some(),
@@ -2246,6 +2546,15 @@ fn positions_check(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Value> {
     let chart = Chart::load(ctx)?;
     let vals = valuations(ctx, &chart, as_of)?;
     let all = securities(ctx)?;
+    let reader = Positions {
+        all: &all,
+        feed: batch.feed.as_deref(),
+        ways: if sec.positions.iter().any(|p| p.uncounted) {
+            crate::bond_counts::ways_of(&load_rows(ctx, &batch.id)?)
+        } else {
+            HashMap::new()
+        },
+    };
     let mut diffs = Vec::new();
     let mut agree = true;
     let mut lines = Vec::new();
@@ -2267,12 +2576,23 @@ fn positions_check(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Value> {
             .and_then(|s| sec_account_of(&chart, account, s))
             .and_then(|acc| vals.get(&acc))
             .map_or(Decimal::ZERO, |v| v.quantity);
-        let same = book.normalize() == p.quantity.normalize();
+        let Some((held, _)) = reader.read(ctx, sec, p, book)? else {
+            lines.push(json!({
+                "security": shown,
+                "book": format_amount(book, None),
+                "statement": format_amount(p.quantity, None),
+                "agree": true,
+                "unknown": true,
+                "message": crate::bond_counts::cannot_compare(p),
+            }));
+            continue;
+        };
+        let same = book.normalize() == held.normalize();
         agree &= same;
         let line = json!({
             "security": shown,
             "book": format_amount(book, None),
-            "statement": format_amount(p.quantity, None),
+            "statement": format_amount(held, None),
             "agree": same,
         });
         if !same {
@@ -2305,7 +2625,11 @@ fn positions_check(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Value> {
 }
 
 /// Investment fields of a section in `import.get`.
-pub(crate) fn section_extra(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Value> {
+pub(crate) fn section_extra(
+    ctx: &Ctx<'_>,
+    batch: &BatchDoc,
+    sec: &SectionDoc,
+) -> CommandResult<Value> {
     if sec.kind != SectionKind::Investment {
         return Ok(Value::Null);
     }
@@ -2330,12 +2654,16 @@ pub(crate) fn section_extra(ctx: &Ctx<'_>, sec: &SectionDoc) -> CommandResult<Va
                 "proposed": r.proposed,
                 "flagged": r.flagged,
                 "problem": r.problem,
+                "from_description": r.choice.is_none()
+                    && r.proposed.as_ref().is_some_and(|p| {
+                        p.coupon_rate.is_some() || p.maturity.is_some()
+                    }),
             })
         })
         .collect();
     Ok(json!({
         "securities": secs,
-        "positions_check": positions_check(ctx, sec)?,
+        "positions_check": positions_check(ctx, batch, sec)?,
     }))
 }
 

@@ -74,6 +74,9 @@ pub(crate) struct SeedAccount {
     pub tax_line: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// A retirement account (retirement-accounts.md); brokerage accounts only.
+    #[serde(default)]
+    pub retirement: bool,
 }
 
 /// One account of a resolved chart (a preset plus module packs), with the preset's
@@ -90,6 +93,7 @@ pub(crate) struct ChartAccount {
     pub role: Option<String>,
     pub tax_line: Option<String>,
     pub note: Option<String>,
+    pub retirement: bool,
 }
 
 impl Seed {
@@ -154,6 +158,7 @@ impl Seed {
                     role: a.role.clone(),
                     tax_line,
                     note: a.note.clone(),
+                    retirement: a.retirement,
                 }
             })
             .collect();
@@ -281,6 +286,11 @@ pub(crate) fn validate(seed: &Seed) -> Result<(), String> {
         }
         if s == AccountSubtype::CostOfGoods && !(5000..=5999).contains(&n) {
             return Err(format!("{at}: cost-of-goods is only for codes 5000-5999"));
+        }
+        if a.retirement && (s != AccountSubtype::Brokerage || a.header) {
+            return Err(format!(
+                "{at}: only a brokerage account can be a retirement account"
+            ));
         }
         if a.header && (a.parent.is_some() || a.tax_line.is_some()) {
             return Err(format!("{at}: a header has no parent and no tax line"));

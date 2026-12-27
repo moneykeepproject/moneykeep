@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounts::Chart;
-use crate::inv_kinds::BondTax;
+use crate::inv_kinds::{BondTax, HoldAt};
 use crate::investments::{
     Action, DividendKind, INVESTMENTS, all_metas, find_security, price_text, replay,
     sec_account_of, securities, valuations,
@@ -177,12 +177,23 @@ pub(crate) fn holdings_data(
                 unpriced = true;
                 (None, None, None)
             };
+            // A CD held at cost or face shows that as its price; the quoted one is apart.
+            let price = match v.held {
+                Some(HoldAt::Cost) => v
+                    .basis
+                    .checked_mul(Decimal::ONE_HUNDRED)
+                    .and_then(|x| x.checked_div(v.quantity))
+                    .map(|x| lots::round(x, 4).normalize()),
+                Some(_) => Some(Decimal::ONE_HUNDRED),
+                None if v.at_face => Some(Decimal::ONE_HUNDRED),
+                None => v.price.map(|(_, p)| p),
+            };
             let extra = sec.map(|s| {
                 crate::inv_kinds::holding_fields(
                     s,
                     v.quantity,
                     v.basis,
-                    v.price.map(|(_, p)| p),
+                    if v.at_face { None } else { price },
                     as_of,
                 )
             });
@@ -193,13 +204,12 @@ pub(crate) fn holdings_data(
                 "name": sec.map(|s| s.name.clone()),
                 "quantity": qty(v.quantity),
                 "basis": money(v.basis),
-                "price": match v.price {
-                    Some((_, p)) => Some(price_text(p)),
-                    None if v.at_face => Some(price_text(Decimal::ONE_HUNDRED)),
-                    None => None,
+                "price": price.map(price_text),
+                "price_date": v.price.filter(|_| v.held.is_none()).map(|(d, _)| d),
+                "price_note": match v.held {
+                    Some(h) => h.note(),
+                    None => v.at_face.then_some("at face value"),
                 },
-                "price_date": v.price.map(|(d, _)| d),
-                "price_note": v.at_face.then_some("at face value"),
                 "market_value": mv.map_or(json!("unknown"), |m| json!(money(m))),
                 "gain": gain.map(money),
                 "gain_percent": gain_pct,
@@ -208,6 +218,10 @@ pub(crate) fn holdings_data(
             });
             if let (Some(o), Some(Value::Object(e))) = (row.as_object_mut(), extra) {
                 o.extend(e);
+            }
+            if let (Some(o), Some(q)) = (row.as_object_mut(), v.quoted) {
+                o.insert("quoted_value".into(), json!(money(q)));
+                o.insert("quoted_date".into(), json!(v.price.map(|(d, _)| d)));
             }
             priced_rows.push((row, mv));
         }
@@ -316,12 +330,11 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
         .iter()
         .map(|l| {
             let per = l.basis.checked_div(l.remaining).map(|x| lots::round(x, 6));
-            let unreal = price.map(|(_, p)| {
-                s.worth(l.remaining, p)
-                    .unwrap_or_default()
-                    .checked_sub(l.basis)
-                    .unwrap_or_default()
-            });
+            let unreal = s
+                .carried(l.remaining, l.basis, price.map(|(_, p)| p))
+                .ok()
+                .flatten()
+                .map(|x| x.checked_sub(l.basis).unwrap_or_default());
             json!({
                 "lot": l.id,
                 "acquired": l.acquired,
@@ -345,6 +358,7 @@ fn lots_cmd(ctx: &Ctx<'_>, a: LotsArgs) -> CommandResult<Value> {
         "security": s.id,
         "symbol": s.symbol,
         "as_of": as_of,
+        "hold_at": s.hold_at(),
         "price": price.map(|(d, p)| json!({"date": d, "price": price_text(p)})),
         "lots": rows,
     }))
@@ -377,6 +391,29 @@ fn realizes(f: &crate::investments::Found) -> bool {
     }
 }
 
+/// (date, symbol, row, long-term, proceeds, basis, gain)
+type GainRow = (Date, String, Value, bool, Decimal, Decimal, Decimal);
+
+/// The sales in retirement accounts, apart from the totals; null without any.
+fn retired_gains(rows: &[GainRow]) -> Value {
+    if rows.is_empty() {
+        return Value::Null;
+    }
+    let mut t = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+    for r in rows {
+        add(&mut t.0, r.4);
+        add(&mut t.1, r.5);
+        add(&mut t.2, r.6);
+    }
+    json!({
+        "title": "Retirement accounts (not in the totals above)",
+        "rows": rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>(),
+        "proceeds": money(t.0),
+        "basis": money(t.1),
+        "gain": money(t.2),
+    })
+}
+
 fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
     let (from, to) = resolve(ctx, &a.dates)?;
     let chart = Chart::load(ctx)?;
@@ -384,8 +421,11 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
     let wash = crate::corporate::wash_sales(ctx)?;
     let flags = crate::opening::lot_flags(ctx)?;
     let mut disallowed = Decimal::ZERO;
-    let mut rows: Vec<(Date, String, Value, bool, Decimal, Decimal, Decimal)> = Vec::new();
+    let mut rows: Vec<GainRow> = Vec::new();
+    // retirement-accounts.md §4: sales in retirement accounts stay out of the totals.
+    let mut retired: Vec<GainRow> = Vec::new();
     for b in brokerages(&chart, a.accounts.as_ref())? {
+        let marked = chart.get(b).is_some_and(crate::retirement::is_marked);
         for k in chart
             .children(b)
             .filter(|k| k.subtype == AccountSubtype::Security)
@@ -426,43 +466,43 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
                         || format!("{} {}", qty(p.quantity), k.commodity),
                         |s| crate::inv_kinds::description(s, p.quantity),
                     );
-                    rows.push((
-                        f.date,
-                        symbol.clone(),
-                        json!({
-                            "account": b,
-                            "symbol": symbol,
-                            "wash_sale": w.is_some(),
-                            "adjustment_code": w.map(|_| "W"),
-                            "adjustment": w.map(|w| money(w.disallowed)),
-                            "replacements": w.map(|w| w.replacements.clone()),
-                            "note": note,
-                            "action": f.action,
-                            "description": description,
-                            "name": sec.map(|s| s.name.clone()),
-                            "quantity": qty(p.quantity),
-                            "acquired": if f.disposal.average { json!("Various") } else { json!(p.acquired) },
-                            "sold": f.date,
-                            "proceeds": money(p.proceeds),
-                            "basis": money(p.basis),
-                            "gain": money(g),
-                            "term": if p.long_term { "long" } else { "short" },
-                            "txn": f.txn,
-                            "basis_note": flags
-                                .get(&p.lot)
-                                .is_some_and(|f| f.0)
-                                .then_some("basis not entered"),
-                        }),
-                        p.long_term,
-                        p.proceeds,
-                        p.basis,
-                        g,
-                    ));
+                    let mut row = json!({
+                        "account": b,
+                        "symbol": symbol,
+                        "wash_sale": w.is_some(),
+                        "adjustment_code": w.map(|_| "W"),
+                        "adjustment": w.map(|w| money(w.disallowed)),
+                        "replacements": w.map(|w| w.replacements.clone()),
+                        "note": note,
+                        "action": f.action,
+                        "description": description,
+                        "name": sec.map(|s| s.name.clone()),
+                        "quantity": qty(p.quantity),
+                        "acquired": if f.disposal.average { json!("Various") } else { json!(p.acquired) },
+                        "sold": f.date,
+                        "proceeds": money(p.proceeds),
+                        "basis": money(p.basis),
+                        "gain": money(g),
+                        "term": if p.long_term { "long" } else { "short" },
+                        "txn": f.txn,
+                        "basis_note": flags
+                            .get(&p.lot)
+                            .is_some_and(|f| f.0)
+                            .then_some("basis not entered"),
+                    });
+                    if marked && let Some(o) = row.as_object_mut() {
+                        for k in ["wash_sale", "adjustment_code", "adjustment", "replacements"] {
+                            o.remove(k);
+                        }
+                    }
+                    let to = if marked { &mut retired } else { &mut rows };
+                    to.push((f.date, symbol, row, p.long_term, p.proceeds, p.basis, g));
                 }
             }
         }
     }
     rows.sort_by(|x, y| (x.0, &x.1).cmp(&(y.0, &y.1)));
+    retired.sort_by(|x, y| (x.0, &x.1).cmp(&(y.0, &y.1)));
     let mut sections = Vec::new();
     let mut total = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
     for (key, title, long) in [("short", "Short-term", false), ("long", "Long-term", true)] {
@@ -496,6 +536,7 @@ fn realized_gains(ctx: &Ctx<'_>, a: GainsArgs) -> CommandResult<Value> {
         "sections": sections,
         "total": {"proceeds": money(total.0), "basis": money(total.1), "gain": money(total.2),
                   "disallowed": money(disallowed)},
+        "retirement": retired_gains(&retired),
         "note": NOTE,
     }))
 }
@@ -512,7 +553,7 @@ struct IncomeArgs {
     interval: Interval,
 }
 
-const INCOME_ROWS: [(&str, &str); 13] = [
+const INCOME_ROWS: [(&str, &str); 14] = [
     ("dividends_ordinary", "Ordinary dividends"),
     ("dividends_qualified", "Qualified dividends"),
     ("dividends_tax_exempt", "Tax-exempt dividends"),
@@ -534,10 +575,17 @@ const INCOME_ROWS: [(&str, &str); 13] = [
     ("realized_long", "Realised gains, long-term"),
     ("fees", "Fees"),
     ("total", "Total"),
+    // retirement-accounts.md §6: a part of Total, not added to it.
+    ("retirement_total", "Of this, in retirement accounts"),
 ];
 
 /// Rows of [`INCOME_ROWS`] left out of the report when they are zero in every period.
-const INCOME_OPTIONAL: [&str; 3] = ["crypto_rewards", "interest_tax_exempt", "interest_treasury"];
+const INCOME_OPTIONAL: [&str; 4] = [
+    "crypto_rewards",
+    "interest_tax_exempt",
+    "interest_treasury",
+    "retirement_total",
+];
 
 /// The income row of a bond's interest (by its `tax`).
 fn interest_row(
@@ -560,6 +608,8 @@ struct IncomeEntry {
     amount: Decimal,
     to_total: Decimal,
     source: Option<AccountId>,
+    /// The brokerage account it belongs to.
+    broker: AccountId,
 }
 
 /// Every posted amount of the investment income report for the `wanted` brokerages.
@@ -569,8 +619,14 @@ fn income_entries(
     wanted: &[AccountId],
 ) -> CommandResult<Vec<IncomeEntry>> {
     let mut out = Vec::new();
-    let mut put = |key: &'static str, date: Date, amount: Decimal, to_total: Decimal, source| {
+    let mut put = |broker: AccountId,
+                   key: &'static str,
+                   date: Date,
+                   amount: Decimal,
+                   to_total: Decimal,
+                   source| {
         out.push(IncomeEntry {
+            broker,
             key,
             date,
             amount,
@@ -584,9 +640,9 @@ fn income_entries(
         .filter_map(|s| s.bond.as_ref().map(|b| (s.id.clone(), b.tax)))
         .collect();
     for m in metas.values() {
-        if !m.account.is_some_and(|b| wanted.contains(&b)) {
+        let Some(b) = m.account.filter(|b| wanted.contains(b)) else {
             continue;
-        }
+        };
         let Some(t) = ctx.tx.transaction(m.txn)? else {
             continue;
         };
@@ -605,11 +661,11 @@ fn income_entries(
                     DividendKind::CapitalGainLong => "cap_gain_dist_long",
                     DividendKind::CapitalGainShort => "cap_gain_dist_short",
                 };
-                put(key, t.date, amt, amt, other);
+                put(b, key, t.date, amt, amt, other);
             }
-            Action::Interest => put("interest", t.date, amt, amt, other),
-            Action::BondInterest => put(interest_row(&bond_tax, m), t.date, amt, amt, other),
-            Action::CryptoReward => put("crypto_rewards", t.date, amt, amt, other),
+            Action::Interest => put(b, "interest", t.date, amt, amt, other),
+            Action::BondInterest => put(b, interest_row(&bond_tax, m), t.date, amt, amt, other),
+            Action::CryptoReward => put(b, "crypto_rewards", t.date, amt, amt, other),
             // Accrued interest paid offsets the year's interest; received adds to it.
             Action::BondBuy | Action::BondSell => {
                 let acc = m.extra.as_ref().and_then(|e| e.accrued).unwrap_or_default();
@@ -618,15 +674,15 @@ fn income_entries(
                 } else {
                     acc
                 };
-                put(interest_row(&bond_tax, m), t.date, v, v, None);
+                put(b, interest_row(&bond_tax, m), t.date, v, v, None);
             }
-            Action::Fee => put("fees", t.date, amt, -amt, other),
+            Action::Fee => put(b, "fees", t.date, amt, -amt, other),
             // Revision 3: fees paid in coin post Investment Fees at their value (a swap's
             // cash fee is added to the received coin's basis, so it posts no fee).
-            Action::CryptoFee => put("fees", t.date, amt, -amt, fee_account),
+            Action::CryptoFee => put(b, "fees", t.date, amt, -amt, fee_account),
             Action::TransferLots => {
                 if let Some(fv) = m.extra.as_ref().and_then(|e| e.fee_value) {
-                    put("fees", t.date, fv, -fv, fee_account);
+                    put(b, "fees", t.date, fv, -fv, fee_account);
                 }
             }
             _ => {}
@@ -648,7 +704,7 @@ fn income_entries(
                     } else {
                         "realized_short"
                     };
-                    put(key, f.date, p.gain(), p.gain(), None);
+                    put(*b, key, f.date, p.gain(), p.gain(), None);
                 }
             }
         }
@@ -677,6 +733,12 @@ fn investment_income(ctx: &Ctx<'_>, a: IncomeArgs) -> CommandResult<Value> {
     for e in income_entries(ctx, &chart, &wanted)? {
         put(e.key, e.date, e.amount);
         put("total", e.date, e.to_total);
+        if chart
+            .get(e.broker)
+            .is_some_and(crate::retirement::is_marked)
+        {
+            put("retirement_total", e.date, e.to_total);
+        }
     }
     let rows: Vec<Value> = INCOME_ROWS
         .iter()
@@ -724,6 +786,26 @@ fn s(v: &Value) -> String {
 
 fn list(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
+}
+
+/// One Realized gains row of the CSV.
+fn gain_csv_row(c: &mut Csv, r: &Value) {
+    let cells = [
+        "symbol",
+        "name",
+        "quantity",
+        "acquired",
+        "sold",
+        "proceeds",
+        "basis",
+        "gain",
+        "term",
+        "adjustment_code",
+        "adjustment",
+        "description",
+    ]
+    .map(|k| s(at(r, k)));
+    c.row(&cells);
 }
 
 /// Run an investment report for `report.export`: (data, CSV content).
@@ -821,20 +903,7 @@ pub(crate) fn export(
             for sec in list(at(&data, "sections")) {
                 c.heading(&s(at(&sec, "title")));
                 for r in list(at(&sec, "rows")) {
-                    c.row(&[
-                        s(at(&r, "symbol")),
-                        s(at(&r, "name")),
-                        s(at(&r, "quantity")),
-                        s(at(&r, "acquired")),
-                        s(at(&r, "sold")),
-                        s(at(&r, "proceeds")),
-                        s(at(&r, "basis")),
-                        s(at(&r, "gain")),
-                        s(at(&r, "term")),
-                        s(at(&r, "adjustment_code")),
-                        s(at(&r, "adjustment")),
-                        s(at(&r, "description")),
-                    ]);
+                    gain_csv_row(&mut c, &r);
                 }
                 c.row(&[
                     format!("Total {}", s(at(&sec, "title")).to_lowercase()),
@@ -871,6 +940,23 @@ pub(crate) fn export(
                 String::new(),
                 s(at(t, "disallowed")),
             ]);
+            let ret = at(&data, "retirement");
+            if !ret.is_null() {
+                c.heading(&s(at(ret, "title")));
+                for r in list(at(ret, "rows")) {
+                    gain_csv_row(&mut c, &r);
+                }
+                c.row(&[
+                    "Total retirement accounts".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    s(at(ret, "proceeds")),
+                    s(at(ret, "basis")),
+                    s(at(ret, "gain")),
+                ]);
+            }
             (data.clone(), c.out)
         }
         _ => {
@@ -911,7 +997,9 @@ pub(crate) fn tax_section(ctx: &Ctx<'_>, from: Date, to: Date) -> CommandResult<
     }
     let chart = Chart::load(ctx)?;
     let base = crate::investments::base_currency(ctx)?;
-    let wanted = brokerages(&chart, None)?;
+    // retirement-accounts.md §2: taxable investment accounts only.
+    let mut wanted = brokerages(&chart, None)?;
+    wanted.retain(|b| !chart.get(*b).is_some_and(crate::retirement::is_marked));
     let keys = [
         "crypto_rewards",
         "interest",

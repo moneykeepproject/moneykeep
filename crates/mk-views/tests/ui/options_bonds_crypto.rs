@@ -131,8 +131,8 @@ fn bond_form_buys_with_accrued_interest() {
     );
     open_register(&mut h, "Assets:Brokerage");
     click(&mut h, "More…");
-    click(&mut h, "Bond…");
-    click(&mut h, "Bond field");
+    click(&mut h, "Bond or CD…");
+    click(&mut h, "Bond or CD field");
     click(&mut h, "Treasury 4.25% 2027");
     type_into(&mut h, "Bonds field", "5");
     type_into(&mut h, "Price (% of face) field", "98.50");
@@ -318,7 +318,7 @@ fn bd5_bond_buy_opens_from_activity() {
     click(&mut h, "Activity");
     h.get_by_label_contains("Buy bond T27").click();
     h.run_steps(2);
-    assert!(has(&h, "Edit — Bond"));
+    assert!(has(&h, "Edit — Bond or CD"));
     assert_eq!(value(&h, "Bonds field"), "5");
     assert_eq!(value(&h, "Accrued interest paid field"), "42.10");
     replace(&mut h, "Accrued interest paid field", "40.00");

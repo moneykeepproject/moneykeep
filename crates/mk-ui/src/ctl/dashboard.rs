@@ -355,6 +355,8 @@ fn go(app: &mut App, t: &Value) {
         (_, "bond_redeem") => {
             super::inv_more::open_redeem(app, t.str("account"), t.str("security"))
         }
+        // investments-cds.md C4: a CD or bond recorded as Stock.
+        (_, "edit_security") => super::investments::open_suggested(app, t),
         (_, "accounts") => {
             if t.str("tab") == "fund" {
                 app.accounts.tab = "fund".into();

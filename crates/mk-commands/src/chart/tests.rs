@@ -293,6 +293,11 @@ fn validation_rules_each_refuse() {
         |s| account_mut(s, "4700", "core").tax_line = Some("x".repeat(41)),
         "tax line",
     );
+    // retirement-accounts.md RA14: the mark is for brokerage accounts.
+    refused(
+        |s| account_mut(s, "1000", "core").retirement = true,
+        "only a brokerage account",
+    );
     // Rule 8: core roles.
     refused(
         |s| account_mut(s, "8999", "core").role = None,

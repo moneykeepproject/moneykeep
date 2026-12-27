@@ -97,7 +97,7 @@ pub(crate) fn tag_cmp(a: &str, b: &str) -> Ordering {
         .then_with(|| natural_cmp(a, b))
 }
 
-fn is_balance_tag(tag: &str) -> bool {
+pub(crate) fn is_balance_tag(tag: &str) -> bool {
     tag.to_lowercase().starts_with("sch l")
 }
 
@@ -130,6 +130,8 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
     let mut within: HashMap<AccountId, Decimal> = HashMap::new();
     let mut active: HashMap<AccountId, bool> = HashMap::new();
     let mut excluded: Vec<AccountId> = Vec::new();
+    // retirement-accounts.md: income and expenses inside retirement accounts.
+    let retirement = crate::retirement::Retirement::load(ctx, &chart, &base, from, to)?;
     for row in ctx.tx.posted_splits(Some(to))? {
         let Some(acc) = chart.get(row.account) else {
             continue;
@@ -141,7 +143,7 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
         if row.date < from {
             let e = before.entry(acc.id).or_default();
             *e = plus(*e, row.quantity);
-        } else {
+        } else if !retirement.leaves_out(row.txn_id, acc.id) {
             let e = within.entry(acc.id).or_default();
             *e = plus(*e, row.quantity);
             active.insert(acc.id, true);
@@ -274,6 +276,7 @@ fn build(ctx: &Ctx<'_>, a: Args) -> CommandResult<Value> {
         // investments-options-bonds-crypto.md revision 2: crypto rewards and interest
         // by kind, named as in the investment income report.
         "investment_income": crate::inv_reports::tax_section(ctx, from, to)?,
+        "retirement": retirement.section(&chart, dp),
     }))
 }
 
@@ -386,6 +389,7 @@ pub(crate) fn csv(data: &Value) -> String {
             st(at(inc, "total")),
         ]);
     }
+    retirement_csv(&mut c, at(data, "retirement"));
     let m = at(data, "mileage");
     if !m.is_null() {
         let title = st(at(m, "title"));
@@ -407,6 +411,55 @@ pub(crate) fn csv(data: &Value) -> String {
         }
     }
     c.out
+}
+
+/// The Retirement accounts section (retirement-accounts.md §9), columns unchanged.
+fn retirement_csv(c: &mut Csv, r: &Value) {
+    for (key, section) in [
+        ("left_out", "Retirement accounts: left out"),
+        ("withdrawals", "Retirement accounts: withdrawals"),
+        ("still_counted", "Retirement accounts: still counted"),
+        ("check", "Retirement accounts: check"),
+    ] {
+        let part = at(r, key);
+        for x in list(at(part, "rows")) {
+            let name = st(at(&x, "retirement_name"));
+            let account = match key {
+                "withdrawals" => format!(
+                    "{} {name} — {}",
+                    st(at(&x, "date")),
+                    crate::retirement::where_it_went(&x)
+                ),
+                "check" => st(at(&x, "full_name")),
+                _ => format!("{name} — {}", st(at(&x, "full_name"))),
+            };
+            c.row(&[
+                section.into(),
+                st(at(&x, "tax_line")),
+                account,
+                st(at(&x, "code")),
+                st(at(&x, "amount")),
+            ]);
+        }
+        for x in list(at(part, "subtotals")) {
+            c.row(&[
+                section.into(),
+                String::new(),
+                format!("Total {}", st(at(&x, "retirement_name"))),
+                String::new(),
+                st(at(&x, "total")),
+            ]);
+        }
+        if !at(part, "total").is_null() {
+            c.row(&[
+                section.into(),
+                String::new(),
+                "Total".into(),
+                String::new(),
+                st(at(part, "total")),
+            ]);
+        }
+    }
 }
 
 // ----- PDF -------------------------------------------------------------------------
@@ -657,6 +710,73 @@ pub(crate) fn export_pdf(ctx: &Ctx<'_>, args: Value) -> CommandResult<Value> {
             true,
         );
         d.y -= 12;
+    }
+    let retired = at(&data, "retirement");
+    if !retired.is_null() {
+        section(&mut d, &mut wr, &st(at(retired, "title")), &["Amount"]);
+        let small = |d: &mut Doc, wr: &mut Writer, text: &str| {
+            for line in wrap(&wr.encode(text), Font::Regular, 8, RIGHT - MARGIN) {
+                d.need(11);
+                let y = d.y;
+                d.cur.text(MARGIN, y, Font::Regular, 8, &line);
+                d.y -= 11;
+            }
+        };
+        for key in ["left_out", "withdrawals", "still_counted", "check"] {
+            let part = at(retired, key);
+            if part.is_null() {
+                continue;
+            }
+            heading(&mut d, &mut wr, &st(at(part, "title")));
+            small(&mut d, &mut wr, &st(at(part, "note")));
+            d.y -= 2;
+            for r in list(at(part, "rows")) {
+                if key == "check" {
+                    small(&mut d, &mut wr, &st(at(&r, "message")));
+                    continue;
+                }
+                let name = st(at(&r, "retirement_name"));
+                let text = if key == "withdrawals" {
+                    format!(
+                        "{} {name} — {}",
+                        st(at(&r, "date")),
+                        crate::retirement::where_it_went(&r)
+                    )
+                } else {
+                    format!("{name} — {}", st(at(&r, "full_name")))
+                };
+                row(
+                    &mut d,
+                    &mut wr,
+                    &st(at(&r, "code")),
+                    &text,
+                    &[money(st(at(&r, "amount")))],
+                    false,
+                );
+            }
+            for r in list(at(part, "subtotals")) {
+                row(
+                    &mut d,
+                    &mut wr,
+                    "",
+                    &format!("Total {}", st(at(&r, "retirement_name"))),
+                    &[money(st(at(&r, "total")))],
+                    true,
+                );
+            }
+            if !at(part, "total").is_null() {
+                row(
+                    &mut d,
+                    &mut wr,
+                    "",
+                    "Total",
+                    &[money(st(at(part, "total")))],
+                    true,
+                );
+            }
+            d.y -= 6;
+        }
+        d.y -= 6;
     }
     let m = at(&data, "mileage");
     if !m.is_null() {

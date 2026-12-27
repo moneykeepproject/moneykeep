@@ -23,6 +23,8 @@
 //! - `workflows`    static check of the workflows: the Windows CI job,
 //!   `.github/workflows/windows.yml` (upgrade-resilience-1 UR-8), and the Mac runner
 //!   rules (macos-release.md W9)
+//! - `push-check`   the pre-push hook: refuses a push that carries personal data or
+//!   private history (`push_check.rs`)
 
 #![allow(clippy::print_stdout)]
 
@@ -30,6 +32,7 @@ mod layering;
 mod licences;
 mod names;
 mod phone_page;
+mod push_check;
 mod release;
 mod standalone;
 mod wasm_check;
@@ -52,9 +55,10 @@ fn main() -> ExitCode {
         "installer" => release::installer(&rest),
         "phone-app" => phone_app_task(&rest),
         "workflows" => step("workflows", workflows::check),
+        "push-check" => push_check::run(&rest),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|layering|names|standalone|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt] (macOS: packaging/macos/package.sh's options)|phone-app --out DIR [--no-wasm-opt]|workflows>"
+                "usage: cargo xtask <ci|layering|names|standalone|dist-capture [--no-wasm-opt]|capture-icons|release [--dry-run] [--out DIR] [--no-wasm-opt]|installer [--skip-release] [--no-wasm-opt] (macOS: packaging/macos/package.sh's options)|phone-app --out DIR [--no-wasm-opt]|workflows|push-check REMOTE URL>"
             );
             return ExitCode::FAILURE;
         }

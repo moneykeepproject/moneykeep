@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks a push that carries personal data or private history (AGENTS.md section 3).
+# Turn it on in a clone with: git config core.hooksPath scripts/hooks
+exec cargo xtask push-check "$@"

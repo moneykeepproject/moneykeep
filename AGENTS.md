@@ -61,6 +61,20 @@ cargo xtask ci                          # names, fmt, clippy, tests, layering, s
 
 Run `cargo xtask ci` before every commit. It must pass.
 
+**Never commit personal data.** Values from the owner's files, books or screenshots
+(names, banks, account digits, amounts, dates, security ids, paths) never go into code,
+tests, docs, commit messages or pull requests: make up every sample. **Never push the
+private development history** to the public repository. `cargo xtask push-check` blocks
+both. Turn it on in every clone that pushes:
+
+```sh
+git config core.hooksPath scripts/hooks
+git config moneykeep.privateList <file outside every repository, one value per line>
+```
+
+The list's values never go into a repository, a log or a message. Do not skip the hook
+(`--no-verify`). A number made up for a test goes in `scripts/hooks/invented-numbers.txt`.
+
 ## 4. Where things are
 
 | Path | What |
@@ -80,6 +94,7 @@ Run `cargo xtask ci` before every commit. It must pass.
 | `crates/mk-commands` | Command registry and built-in commands |
 | `crates/mk-capture-tests` | Phone capture end-to-end tests (desktop commands against the real capture server); tests only, outside the copy set |
 | `xtask` | CI tasks and the layering check; `cargo xtask workflows` also enforces the Mac runner rules (only `release.yml` and `mac-runner-check.yml` may use the self-hosted Mac) |
+| `scripts/hooks` | The pre-push hook (`cargo xtask push-check`) and the invented numbers it lets through |
 | `packaging/macos` | The macOS app bundle and disk image (`package.sh`, run by `cargo xtask installer` on a Mac; `--dry-run` anywhere), `docs/specs/macos-release.md` |
 | `.github/workflows/release.yml` | Releases: a pushed `v<version>` tag or a hand run; the Mac job runs on the owner's Mac after approval (`docs/deploy/mac-runner.md`) |
 | `docs/clean-room.md` | The protocol, role roster, contamination log |

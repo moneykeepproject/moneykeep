@@ -1,0 +1,3 @@
+# Account-style numbers that are made up for tests or docs, one per line. The push check
+# (`cargo xtask push-check`) lets these through. Never add a real number here: this file
+# is public.

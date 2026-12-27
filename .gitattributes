@@ -18,6 +18,7 @@
 *.mjs    text eol=lf
 *.html   text eol=lf
 *.svg    text eol=lf
+scripts/hooks/* text eol=lf
 
 # Bank-file fixtures keep their bytes exactly as committed (some have CRLF, as banks send).
 *.ofx -text

@@ -1,7 +1,7 @@
 # Known limits
 
-What MoneyKeep 0.1.7 doesn't do yet, or doesn't do on purpose. This list is updated
-with each release. For what it does do, see the [release notes](release-notes/0.1.7.md).
+What MoneyKeep 0.1.8 doesn't do yet, or doesn't do on purpose. This list is updated
+with each release. For what it does do, see the [release notes](release-notes/0.1.8.md).
 
 ## Early software
 
@@ -55,6 +55,11 @@ with each release. For what it does do, see the [release notes](release-notes/0.
   tracking.
 - **Wash sales** are flagged, with the amounts for your tax forms, but the cost basis
   of the replacement shares is not adjusted automatically.
+- **Retirement accounts:** only brokerage accounts can be marked as retirement accounts,
+  so interest in an IRA held as a bank account still counts in the tax figures. Health
+  savings and education accounts have their own rules, which MoneyKeep doesn't know.
+- **CDs that pay all their interest at the end** and run for more than a year may be
+  taxed each year. MoneyKeep records the interest when it is paid.
 - **Short sales** of stock and the details of margin interest are not handled.
 - **Exporting to `.iif`** leaves out memos, numbers, document details, investment
   details and attachments; the app lists these before saving.

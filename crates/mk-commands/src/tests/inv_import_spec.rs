@@ -668,9 +668,8 @@ impl FileReader for OneFile {
 fn inv_import_at21_path_gives_the_file_name_to_the_parser() {
     let mut b = book();
     let reader = OneFile(fixture("broker/schwab-like.json"));
-    let batch = b
-        .r
-        .invoke_with(
+    let batch =
+        b.r.invoke_with(
             &mut b.s,
             &b.a,
             "import.stage",

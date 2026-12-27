@@ -257,7 +257,7 @@ profile; MoneyKeep is not affiliated with it.)
 - **CD prices are quoted per 100 of face value**: Quantity 25,000 (face), Price
   `$100.00`, Amount `-$25,000.00`.
 - The file total `TotalTransactionsAmount` equals the sum of the `Amount` values
-  (checked).
+  (checked). The names and figures quoted in this spec are made up.
 
 ### Changes
 

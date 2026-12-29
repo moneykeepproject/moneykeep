@@ -286,7 +286,7 @@ fn learn(app: &mut App, f: &mut ObcForm) {
     if f.group != "bond" || f.security.trim().is_empty() {
         return;
     }
-    let list = super::util::array(app.read("security.list", json!({})));
+    let list = super::util::array(app.read_kept("security.list", json!({})));
     let sym = f.security.trim();
     let Some(s) = list
         .iter()
@@ -359,7 +359,7 @@ fn choices(app: &mut App, group: &str) -> Vec<(String, String)> {
         "bond" => "bond",
         _ => "crypto",
     };
-    super::util::array(app.read("security.list", json!({})))
+    super::util::array(app.read_kept("security.list", json!({})))
         .iter()
         .filter(|s| s.str("kind") == kind || (kind == "bond" && s.str("kind") == "cd"))
         .map(|s| {

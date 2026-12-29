@@ -462,7 +462,7 @@ fn bills_tab(app: &mut App, ui: &mut Ui) {
 }
 
 fn payments_tab(app: &mut App, ui: &mut Ui) {
-    let rows = array(app.read("bill_payment.list", json!({})));
+    let rows = array(app.read_kept("bill_payment.list", json!({})));
     if rows.is_empty() {
         ui.card("", |ui| ui.label("No bill payments yet."));
         return;

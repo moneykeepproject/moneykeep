@@ -413,7 +413,7 @@ fn holdings_tab(app: &mut App, ui: &mut Ui, account: &str) {
         super::register::date_field(ui, "As of", &mut app.inv.as_of);
     });
     let as_of = fmt::date_arg_lenient(&app.inv.as_of);
-    let Some(h) = app.read(
+    let Some(h) = app.read_kept(
         "inv.holdings",
         json!({"accounts": [account], "as_of": as_of}),
     ) else {
@@ -1000,7 +1000,7 @@ pub(crate) fn form_dialog(app: &mut App, ui: &mut Ui) {
             .map(|(sym, q)| (sym.clone(), format!("{sym} — {q} held")))
             .collect()
     } else {
-        super::util::array(app.read("security.list", json!({})))
+        super::util::array(app.read_kept("security.list", json!({})))
             .iter()
             .map(|s| {
                 (
@@ -1507,7 +1507,7 @@ pub(crate) fn securities_view(app: &mut App, ui: &mut Ui) {
         return;
     }
     ui.title("Securities");
-    let list = super::util::array(app.read("security.list", json!({})));
+    let list = super::util::array(app.read_kept("security.list", json!({})));
     ui.toolbar(|ui| {
         if ui.button("New security…").clicked() {
             app.inv.sec_form = Some(SecForm::blank());

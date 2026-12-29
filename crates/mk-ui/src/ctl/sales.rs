@@ -564,7 +564,7 @@ fn payments_tab(app: &mut App, ui: &mut Ui) {
             });
         }
     });
-    let rows = array(app.read("payment.list", json!({})));
+    let rows = array(app.read_kept("payment.list", json!({})));
     if rows.is_empty() {
         ui.card("", |ui| ui.label("No payments yet."));
         return;
@@ -1929,11 +1929,7 @@ fn deposit_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut f) = app.sales.deposit.take() else {
         return;
     };
-    let waiting = array(
-        app.backend
-            .invoke("payment.list", json!({"undeposited": true}))
-            .ok(),
-    );
+    let waiting = array(app.read_kept("payment.list", json!({"undeposited": true})));
     let key = format!("{}|{:?}", app.generation, f.chosen);
     if key != f.total_key {
         f.total_key = key;

@@ -737,3 +737,34 @@ fn bill_lifecycle_and_undo_everything() {
             .is_err()
     );
 }
+
+/// The list reads the book once for all payments: each row is what `bill_payment.get`
+/// gives.
+#[test]
+fn payment_list_agrees_with_payment_get() {
+    let mut b = book();
+    at1_bill(&mut b);
+    pay(
+        &mut b,
+        "Office Supply Co",
+        "2026-09-20",
+        "100.50",
+        json!({"check_number": 1001}),
+    );
+    pay(
+        &mut b,
+        "Office Supply Co",
+        "2026-09-25",
+        "200.00",
+        json!({}),
+    );
+    let list = b.run("bill_payment.list", json!({}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["vendor_name"], "Office Supply Co");
+        assert_eq!(
+            &b.run("bill_payment.get", json!({"payment": row["id"]})),
+            row
+        );
+    }
+}

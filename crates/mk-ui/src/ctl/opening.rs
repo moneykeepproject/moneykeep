@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::App;
 use super::form::{date_row, set, text_row};
+use super::kept::Kept;
 use super::ui::{Tone, Ui};
 use super::util::{Json, array};
 use crate::{View, fmt};
@@ -47,8 +48,9 @@ pub(crate) struct OpeningState {
     pub inv: Option<InvWizard>,
     pub basis: Option<BasisDialog>,
     pub help_open: bool,
-    /// The last command answer: (generation, command and arguments, answer).
-    cache: Option<(u64, String, Result<Value, String>)>,
+    /// Command answers (errors too), until the book changes: a wizard asks more than
+    /// one question each time it is drawn.
+    cache: Kept<Result<Value, String>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -203,14 +205,14 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
 /// A reading command, answered once per book change.
 fn cached(app: &mut App, command: &str, args: Value) -> Result<Value, String> {
     let key = format!("{command} {args}");
-    if let Some((g, k, v)) = &app.opening.cache
-        && *g == app.generation
-        && *k == key
-    {
-        return v.clone();
+    let today = app.today();
+    if let Some(v) = app.opening.cache.get(app.generation, &today, &key) {
+        return v;
     }
     let v = app.read_or_error(command, args);
-    app.opening.cache = Some((app.generation, key, v.clone()));
+    app.opening
+        .cache
+        .put(app.generation, &today, key, v.clone());
     v
 }
 

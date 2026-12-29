@@ -8,7 +8,7 @@
 //! the payment or credit and change only balances. Purchase orders never post: what was
 //! received is read from the bills linked to them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mk_core::{
     AccountId, AccountSubtype, AccountType, Date, Decimal, SplitTags, TransactionId, TxnStatus,
@@ -1478,23 +1478,48 @@ fn used_checks(ctx: &Ctx<'_>, bank: AccountId) -> CommandResult<Vec<i64>> {
 }
 
 fn payment_json(ctx: &Ctx<'_>, p: &BillPayment) -> CommandResult<Value> {
-    let chart = Chart::load(ctx)?;
-    let b = Book::load(ctx)?;
-    let bills = bill_docs(ctx, "bill")?;
-    let v = find_party(ctx, &p.vendor).ok();
-    Ok(json!({
-        "id": p.id, "vendor": p.vendor, "vendor_name": v.map(|v| v.name),
-        "date": p.date, "amount": money(p.amount), "method": p.method,
-        "from_account": p.from_account, "from_account_name": chart.full_name(p.from_account),
-        "check_number": p.check_number, "reference": p.reference, "txn": p.txn,
-        "applied": p.applied.iter().map(|a| json!({
-            "bill": a.bill,
-            "number": bills.iter().find(|d| d.id == a.bill).and_then(|d| d.number.clone()),
-            "amount": money(a.amount), "date": a.date,
-        })).collect::<Vec<_>>(),
-        "unapplied": money(b.unapplied_payment(p, None)),
-        "void": p.void, "memo": p.memo,
-    }))
+    Ok(PaymentsView::load(ctx)?.json(p))
+}
+
+/// What showing bill payments needs from the book, read once for a whole list.
+struct PaymentsView {
+    chart: Chart,
+    book: Book,
+    /// Bill numbers by id.
+    numbers: HashMap<String, Option<String>>,
+    /// Vendor names by id.
+    vendors: HashMap<String, String>,
+}
+
+impl PaymentsView {
+    fn load(ctx: &Ctx<'_>) -> CommandResult<Self> {
+        Ok(Self {
+            chart: Chart::load(ctx)?,
+            book: Book::load(ctx)?,
+            numbers: bill_docs(ctx, "bill")?
+                .into_iter()
+                .map(|d| (d.id, d.number))
+                .collect(),
+            vendors: parties(ctx)?.into_iter().map(|v| (v.id, v.name)).collect(),
+        })
+    }
+
+    fn json(&self, p: &BillPayment) -> Value {
+        json!({
+            "id": p.id, "vendor": p.vendor, "vendor_name": self.vendors.get(&p.vendor),
+            "date": p.date, "amount": money(p.amount), "method": p.method,
+            "from_account": p.from_account,
+            "from_account_name": self.chart.full_name(p.from_account),
+            "check_number": p.check_number, "reference": p.reference, "txn": p.txn,
+            "applied": p.applied.iter().map(|a| json!({
+                "bill": a.bill,
+                "number": self.numbers.get(&a.bill),
+                "amount": money(a.amount), "date": a.date,
+            })).collect::<Vec<_>>(),
+            "unapplied": money(self.book.unapplied_payment(p, None)),
+            "void": p.void, "memo": p.memo,
+        })
+    }
 }
 
 struct PayInput {
@@ -1869,12 +1894,13 @@ fn payment_list(ctx: &Ctx<'_>, a: PaymentListArgs) -> CommandResult<Value> {
         .as_deref()
         .map(|r| find_party(ctx, r))
         .transpose()?;
+    let view = PaymentsView::load(ctx)?;
     let mut out = Vec::new();
     for p in bill_payments(ctx)?.iter().rev() {
         if v.as_ref().is_some_and(|v| v.id != p.vendor) {
             continue;
         }
-        out.push(payment_json(ctx, p)?);
+        out.push(view.json(p));
     }
     Ok(Value::Array(out))
 }
@@ -2123,12 +2149,13 @@ fn vendor_summary(ctx: &Ctx<'_>, a: PartyRef) -> CommandResult<Value> {
         .credits_of(&v.id, None)
         .iter()
         .try_fold(Decimal::ZERO, |s, x| add(s, x.2))?;
+    let view = PaymentsView::load(ctx)?;
     let pays = b
         .payments
         .iter()
         .filter(|p| p.vendor == v.id)
-        .map(|p| payment_json(ctx, p))
-        .collect::<CommandResult<Vec<_>>>()?;
+        .map(|p| view.json(p))
+        .collect::<Vec<_>>();
     let tax: Vec<crate::sales::TaxPayment> = load(ctx, DocTable::Payment, Some("tax_payment"))?;
     let tax_payments: Vec<Value> = tax
         .iter()

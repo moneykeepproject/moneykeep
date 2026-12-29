@@ -34,6 +34,7 @@ mod import;
 mod inv_import;
 mod inv_more;
 mod investments;
+mod kept;
 mod lists;
 mod mileage;
 mod opening;
@@ -235,6 +236,8 @@ pub struct App {
     modules: (u64, HashMap<String, bool>),
     pub(crate) iif: iif::IifState,
     pub(crate) lists: lists::Lists,
+    /// Reading commands' answers, until the book changes.
+    pub(crate) kept: kept::Kept<Value>,
     /// The built-in starter charts (chart-presets.md), read once.
     pub(crate) chart_presets: Option<Vec<Value>>,
     /// The Add accounts from a chart dialog.
@@ -340,6 +343,7 @@ impl App {
             modules: (u64::MAX, HashMap::new()),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
+            kept: kept::Kept::default(),
             chart_presets: None,
             add_chart: None,
         };

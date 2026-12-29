@@ -424,7 +424,7 @@ pub(crate) fn securities_panel(app: &mut App, ui: &mut Ui, b: &Value, si: usize,
     if !shown.iter().any(|x| x.str("how") == "new") && app.import.inv.changing.is_empty() {
         return;
     }
-    let existing = array(app.read("security.list", json!({})));
+    let existing = array(app.read_kept("security.list", json!({})));
     let staged = b.str("status") == "staged";
     ui.heading("Securities in this file");
     for x in shown {

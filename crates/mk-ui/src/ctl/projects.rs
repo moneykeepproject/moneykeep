@@ -7,6 +7,8 @@
 //! Projects, the Projects dashboard block and the invoice editor's "unbilled costs"
 //! bar with its Add dialog. Everything goes through the `project.*` commands.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use super::form::set;
@@ -1357,21 +1359,19 @@ fn search(app: &mut App, f: &mut SetForm) {
     f.searched = true;
 }
 
+/// Account types and project names by id, for the rows of a search.
+struct CellLists<'a> {
+    kinds: HashMap<&'a str, &'a str>,
+    projects: HashMap<&'a str, &'a str>,
+}
+
 /// The category side of a transaction, its amount and its current project names.
-fn txn_cells(app: &mut App, t: &Value) -> (String, String, String) {
-    let accounts = app.lists().accounts.clone();
-    let projects = app.lists().projects.clone();
-    let kind = |id: &str| {
-        accounts
-            .iter()
-            .find(|a| a.str("id") == id)
-            .map(|a| a.str("type").to_owned())
-            .unwrap_or_default()
-    };
+fn txn_cells(lists: &CellLists<'_>, t: &Value) -> (String, String, String) {
+    let kind = |id: &str| lists.kinds.get(id).copied().unwrap_or_default();
     let cats: Vec<&Value> = t
         .list("splits")
         .iter()
-        .filter(|s| matches!(kind(s.str("account")).as_str(), "income" | "expense"))
+        .filter(|s| matches!(kind(s.str("account")), "income" | "expense"))
         .collect();
     let category = match cats.as_slice() {
         [] => "Transfer".to_owned(),
@@ -1382,7 +1382,7 @@ fn txn_cells(app: &mut App, t: &Value) -> (String, String, String) {
     let amount = t
         .list("splits")
         .iter()
-        .filter(|s| matches!(kind(s.str("account")).as_str(), "asset" | "liability"))
+        .filter(|s| matches!(kind(s.str("account")), "asset" | "liability"))
         .fold(mk_core::Decimal::ZERO, |a, s| {
             a.checked_add(s.str("value").parse().unwrap_or_default())
                 .unwrap_or(a)
@@ -1391,12 +1391,7 @@ fn txn_cells(app: &mut App, t: &Value) -> (String, String, String) {
         .list("splits")
         .iter()
         .filter_map(|s| s.at("tags").at("project").as_str())
-        .filter_map(|id| {
-            projects
-                .iter()
-                .find(|p| p.str("id") == id)
-                .map(|p| p.str("name").to_owned())
-        })
+        .filter_map(|id| lists.projects.get(id).map(|n| (*n).to_owned()))
         .collect();
     names.dedup();
     (category, super::sales::fmt_money(amount), names.join(", "))
@@ -1414,12 +1409,17 @@ fn set_dialog(app: &mut App, ui: &mut Ui) {
     let mut do_search = false;
     let mut apply = false;
     let mut replace = false;
-    let cells: Vec<(String, String, String)> = f
-        .results
-        .clone()
-        .iter()
-        .map(|t| txn_cells(app, t))
-        .collect();
+    let lists = app.lists();
+    let by_id = CellLists {
+        kinds: (lists.accounts.iter())
+            .map(|a| (a.str("id"), a.str("type")))
+            .collect(),
+        projects: (lists.projects.iter())
+            .map(|p| (p.str("id"), p.str("name")))
+            .collect(),
+    };
+    let cells: Vec<(String, String, String)> =
+        f.results.iter().map(|t| txn_cells(&by_id, t)).collect();
     ui.dialog("set-project", "Set project on transactions", 880, |ui| {
         ui.form("Project", |ui| {
             super::form::pick(ui, "Project", &mut f.project, &projects, Some("No project (clear)"));

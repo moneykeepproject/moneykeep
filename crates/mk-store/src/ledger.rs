@@ -468,11 +468,17 @@ impl WriteTx<'_> {
                 serde_json::to_string(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())
             })
             .transpose()?;
+        // Chosen accounts: start from their splits (the account index), not from every
+        // transaction in the book.
+        let of_accounts = if accounts_json.is_some() {
+            "t.id IN (SELECT s.txn_id FROM split s
+                      WHERE s.account_id IN (SELECT value FROM json_each(?1)))"
+        } else {
+            "?1 IS NULL"
+        };
         let mut stmt = self.tx.prepare(&format!(
             "SELECT {TXN_COLS} FROM txn t
-             WHERE (?1 IS NULL OR EXISTS (
-                      SELECT 1 FROM split s WHERE s.txn_id = t.id
-                      AND s.account_id IN (SELECT value FROM json_each(?1))))
+             WHERE {of_accounts}
                AND (?2 IS NULL OR t.date >= ?2)
                AND (?3 IS NULL OR t.date <= ?3)
                AND (?4 OR t.status = 'posted')

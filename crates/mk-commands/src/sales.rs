@@ -6,7 +6,7 @@
 //! an ordinary transaction whose id the record keeps; applications of payments and
 //! credits to invoices live on the payment or credit memo and change only balances.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mk_core::{
     AccountId, AccountSubtype, AccountType, CommodityCode, Date, Decimal, Reconcile,
@@ -3134,25 +3134,57 @@ fn applications(
 }
 
 fn payment_json(ctx: &Ctx<'_>, p: &Payment) -> CommandResult<Value> {
-    let chart = Chart::load(ctx)?;
-    let l = Ledgerish::load(ctx)?;
-    let invs = docs(ctx, "invoice")?;
-    let c = find_party(ctx, &p.customer).ok();
-    Ok(json!({
-        "id": p.id, "customer": p.customer, "customer_name": c.map(|c| c.name),
-        "date": p.date, "amount": money(p.amount), "method": p.method,
-        "reference": p.reference, "deposit_to": p.deposit_to,
-        "deposit_to_name": chart.full_name(p.deposit_to), "txn": p.txn,
-        "applied": p.applied.iter().map(|a| json!({
-            "invoice": a.invoice,
-            "number": invs.iter().find(|d| d.id == a.invoice).map(|d| d.number.clone()),
-            "amount": money(a.amount), "date": a.date,
-        })).collect::<Vec<_>>(),
-        "unapplied": money(l.unapplied_payment(p, None)),
-        "deposit": p.deposit,
-        "deposited": p.deposit.is_some() || chart.get(p.deposit_to).is_some_and(|a| a.subtype != AccountSubtype::Clearing),
-        "memo": p.memo,
-    }))
+    Ok(PaymentsView::load(ctx)?.json(p))
+}
+
+/// What showing payments needs from the book, read once for a whole list.
+struct PaymentsView {
+    chart: Chart,
+    ledger: Ledgerish,
+    /// Invoice numbers by id.
+    numbers: HashMap<String, String>,
+    /// Customer names by id.
+    customers: HashMap<String, String>,
+}
+
+impl PaymentsView {
+    fn load(ctx: &Ctx<'_>) -> CommandResult<Self> {
+        Ok(Self {
+            chart: Chart::load(ctx)?,
+            ledger: Ledgerish::load(ctx)?,
+            numbers: docs(ctx, "invoice")?
+                .into_iter()
+                .map(|d| (d.id, d.number))
+                .collect(),
+            customers: parties(ctx)?.into_iter().map(|c| (c.id, c.name)).collect(),
+        })
+    }
+
+    /// Whether the payment sits in an account of payments waiting to be deposited.
+    fn in_clearing(&self, p: &Payment) -> bool {
+        self.chart
+            .get(p.deposit_to)
+            .is_some_and(|a| a.subtype == AccountSubtype::Clearing)
+    }
+
+    fn json(&self, p: &Payment) -> Value {
+        json!({
+            "id": p.id, "customer": p.customer, "customer_name": self.customers.get(&p.customer),
+            "date": p.date, "amount": money(p.amount), "method": p.method,
+            "reference": p.reference, "deposit_to": p.deposit_to,
+            "deposit_to_name": self.chart.full_name(p.deposit_to), "txn": p.txn,
+            "applied": p.applied.iter().map(|a| json!({
+                "invoice": a.invoice,
+                "number": self.numbers.get(&a.invoice),
+                "amount": money(a.amount), "date": a.date,
+            })).collect::<Vec<_>>(),
+            "unapplied": money(self.ledger.unapplied_payment(p, None)),
+            "deposit": p.deposit,
+            "deposited": p.deposit.is_some()
+                || self.chart.get(p.deposit_to).is_some_and(|a| a.subtype != AccountSubtype::Clearing),
+            "memo": p.memo,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3428,20 +3460,16 @@ fn payment_list(ctx: &Ctx<'_>, a: PaymentListArgs) -> CommandResult<Value> {
         .as_deref()
         .map(|r| find_party(ctx, r))
         .transpose()?;
-    let chart = Chart::load(ctx)?;
+    let view = PaymentsView::load(ctx)?;
     let mut out = Vec::new();
     for p in payments(ctx)?.iter().rev() {
         if c.as_ref().is_some_and(|c| c.id != p.customer) {
             continue;
         }
-        let waiting = p.deposit.is_none()
-            && chart
-                .get(p.deposit_to)
-                .is_some_and(|x| x.subtype == AccountSubtype::Clearing);
-        if a.undeposited && !waiting {
+        if a.undeposited && (p.deposit.is_some() || !view.in_clearing(p)) {
             continue;
         }
-        out.push(payment_json(ctx, p)?);
+        out.push(view.json(p));
     }
     Ok(Value::Array(out))
 }
@@ -3765,12 +3793,13 @@ fn customer_summary(ctx: &Ctx<'_>, a: PartyRef) -> CommandResult<Value> {
     }
     let credits = credits_of(ctx, &c.id, None)?;
     let credit = credits.iter().try_fold(Decimal::ZERO, |s, x| add(s, x.2))?;
+    let view = PaymentsView::load(ctx)?;
     let pays: Vec<Value> = l
         .payments
         .iter()
         .filter(|p| p.customer == c.id)
-        .map(|p| payment_json(ctx, p))
-        .collect::<CommandResult<_>>()?;
+        .map(|p| view.json(p))
+        .collect();
     Ok(json!({
         "customer": party_json(ctx, &c)?,
         "open_invoices": open,

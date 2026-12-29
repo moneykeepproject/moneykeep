@@ -1571,6 +1571,7 @@ const STALE_DAYS: i64 = 7;
 /// Shares on `d` from shares today: back out buys, sales and splits after `d`.
 fn shares_on(
     ctx: &Ctx<'_>,
+    metas: &HashMap<TransactionId, InvMeta>,
     sec_account: Option<AccountId>,
     today_q: Decimal,
     d: Date,
@@ -1579,7 +1580,6 @@ fn shares_on(
     let Some(sa) = sec_account else {
         return Ok(today_q);
     };
-    let metas = all_metas(ctx)?;
     let mut events: Vec<(Transaction, Option<InvMeta>)> = txns_of(ctx, sa)?
         .into_iter()
         .filter(|t| t.status == TxnStatus::Posted && t.date > d && t.date <= as_of && !t.opening)
@@ -1781,6 +1781,7 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
     let as_of = cash.trusted.map_or(today, |(_, x)| x);
     let secs = securities(ctx)?;
     let existing = opening_holdings(ctx, &chart, b.id)?;
+    let metas = all_metas(ctx)?;
     let mut rows = Vec::new();
     let mut total = cash.after;
     let mut seen = Vec::new();
@@ -1796,7 +1797,7 @@ fn inv_compute(ctx: &Ctx<'_>, a: &InvArgs) -> CommandResult<InvPlan> {
         let sa = sec.and_then(|s| sec_account_of(&chart, b.id, &s.symbol));
         seen.extend(sa);
         // investments-options-bonds-crypto.md: written options are negative.
-        let signed = shares_on(ctx, sa, h.shares, d, as_of)?;
+        let signed = shares_on(ctx, &metas, sa, h.shares, d, as_of)?;
         let short = kind == SecurityKind::OptionContract && signed < Decimal::ZERO;
         let on_start = if short { signed.abs() } else { signed };
         let worth = |q: Decimal, p: Decimal| -> CommandResult<Decimal> {

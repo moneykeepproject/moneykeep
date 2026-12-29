@@ -886,3 +886,26 @@ fn edit_and_lifecycle() {
     assert_eq!(s["items"][1]["item"], "Consulting");
     assert_eq!(s["items"][1]["quantity"], "3");
 }
+
+/// The list reads the book once for all payments: each row is what `payment.get` gives.
+#[test]
+fn payment_list_agrees_with_payment_get() {
+    let mut b = book();
+    invoice(&mut b);
+    let p = pay(&mut b, "Acme LLC", "2026-09-20", "1000.00");
+    pay(&mut b, "Acme LLC", "2026-10-10", "400.00");
+    b.run(
+        "deposit.create",
+        json!({"bank_account": "Assets:Checking", "date": "2026-10-11", "payments": [p["id"]]}),
+    );
+    let list = b.run("payment.list", json!({}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["unapplied"], "85.68");
+    assert_eq!(list[1]["applied"][0]["number"], "INV-1001");
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["customer_name"], "Acme LLC");
+        assert_eq!(&b.run("payment.get", json!({"payment": row["id"]})), row);
+    }
+    let waiting = b.run("payment.list", json!({"undeposited": true}));
+    assert_eq!(waiting, json!([list[0]]));
+}

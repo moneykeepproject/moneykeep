@@ -232,6 +232,9 @@ fn column(c: &Column) -> sl::ColumnVm {
         id: s(&c.id),
         weight: c.weight.max(1),
         over: s(&c.over),
+        name: s(&c.name),
+        tab_stop: c.tab_stop,
+        focus: c.focus,
     }
 }
 
@@ -508,6 +511,16 @@ pub(crate) struct Sections {
     model: Rc<VecModel<sl::SectionVm>>,
     prev: Vec<Section>,
     kids: Vec<Kid>,
+    /// Each section's columns: kept, so a heading keeps the keyboard's focus when the
+    /// sort arrow moves.
+    columns: Vec<Columns>,
+}
+
+/// A table's columns.
+#[derive(Default)]
+struct Columns {
+    model: Rc<VecModel<sl::ColumnVm>>,
+    prev: Vec<Column>,
 }
 
 impl Sections {
@@ -552,15 +565,23 @@ impl Sections {
                 first_row: 0,
                 ..sec.clone()
             };
+            if self.columns.len() <= i {
+                self.columns.push(Columns::default());
+            }
+            let columns = match self.columns.get_mut(i) {
+                Some(c) => {
+                    sync_flat(&c.model, &mut c.prev, &sec.columns, column);
+                    ModelRc::from(c.model.clone())
+                }
+                None => ModelRc::default(),
+            };
             let conv = |m: &Section| sl::SectionVm {
                 kind: m.kind as i32,
                 id: s(&m.id),
                 title: s(&m.title),
                 subtitle: s(&m.subtitle),
                 open: m.open,
-                columns: ModelRc::new(VecModel::from(
-                    m.columns.iter().map(column).collect::<Vec<_>>(),
-                )),
+                columns: columns.clone(),
                 rows: rows.clone(),
                 visible_rows: m.visible_rows,
                 tone: m.tone as i32,
@@ -594,6 +615,7 @@ impl Sections {
         }
         self.prev.truncate(new.len());
         self.kids.truncate(new.len());
+        self.columns.truncate(new.len());
         ModelRc::from(self.model.clone())
     }
 }
@@ -729,6 +751,7 @@ impl Board {
 /// A page (title, toolbar, side list, sections, board).
 #[derive(Default)]
 pub(crate) struct PageCache {
+    title_items: Items,
     toolbar: Items,
     side: Sections,
     main: Sections,
@@ -754,6 +777,7 @@ impl PageCache {
                 ..PageCache::default()
             };
         }
+        let title_items = self.title_items.sync(&page.title_items, images);
         let toolbar = self.toolbar.sync(&page.toolbar, images);
         let side = self.side.sync(&page.side, images);
         let sections = self.main.sync(&page.sections, images);
@@ -774,6 +798,7 @@ impl PageCache {
         self.prev = Some(meta);
         Some(sl::PageVm {
             title: s(&page.title),
+            title_items,
             toolbar,
             side,
             side_width: px(page.side_width),

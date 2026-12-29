@@ -47,6 +47,19 @@ impl<T: Clone> Kept<T> {
 }
 
 impl App {
+    /// The answer of a reading command, asked only when the book changed since the last
+    /// time; `None` (and nothing kept) on an error, which is not shown.
+    pub(crate) fn ask_kept(&mut self, command: &str, args: Value) -> Option<Value> {
+        let key = format!("{command} {args}");
+        let today = self.today();
+        if let Some(v) = self.kept.get(self.generation, &today, &key) {
+            return Some(v);
+        }
+        let v = self.backend.invoke(command, args).ok()?;
+        self.kept.put(self.generation, &today, key, v.clone());
+        Some(v)
+    }
+
     /// [`App::read`], asking the book only when it changed since the last time. An
     /// error is shown and not kept.
     pub(crate) fn read_kept(&mut self, command: &str, args: Value) -> Option<Value> {

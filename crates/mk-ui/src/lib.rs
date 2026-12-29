@@ -21,9 +21,9 @@ pub use app_icon::{
     APP_ICON_SIZE, ICNS_ENTRIES, ICO_SIZES, app_icon_icns, app_icon_ico, app_icon_on, app_icon_rgba,
 };
 pub use base::{
-    AccountsPaneConfig, AppEvent, BackupMemo, BackupPrefs, CalculatorConfig, DateOrder,
-    FileRequest, MAX_RECEIPT_BYTES, MESSAGE_SECONDS, MessagePrefs, PickedFile, ReceiptTarget,
-    RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
+    AccountsPaneConfig, AccountsSortConfig, AppEvent, BackupMemo, BackupPrefs, CalculatorConfig,
+    DateOrder, FileRequest, MAX_RECEIPT_BYTES, MESSAGE_SECONDS, MessagePrefs, PickedFile,
+    ReceiptTarget, RecentBook, Screen, TOO_BIG, TileCache, TileIcon, UserConfig, View,
 };
 pub use ctl::App;
 pub use layout::{PanelWidths, Placement, ScreenRect, WindowState, place_window, to_pixels};

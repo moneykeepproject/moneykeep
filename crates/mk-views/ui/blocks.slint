@@ -251,6 +251,62 @@ component WindowTable inherits Rectangle {
     init => { if section.scroll-serial > 0 { scroll(); } }
 }
 
+// A heading's text, with the arrow of the column the table is sorted by.
+component HeadingText inherits HorizontalLayout {
+    in property <ColumnVm> c;
+    spacing: Theme.s1;
+    alignment: c.align == 2 ? end : start;
+    Text {
+        text: c.title;
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        font-weight: 600;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if c.sort != 0: Text {
+        text: c.sort == 1 ? "▲" : "▼";
+        color: Theme.accent;
+        font-size: 9px;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A heading that sorts its table: a button (app-desktop.md revision 45).
+component SortHeading inherits Rectangle {
+    in property <ColumnVm> c;
+    property <int> focus-request: c.focus;
+    accessible-role: button;
+    accessible-label: c.name;
+    accessible-id: "header|" + c.id;
+    accessible-action-default => { Act.act(c.id, E.click, ""); }
+    changed focus-request => { if focus-request > 0 { fs.focus(); } }
+    HeadingText { c: c; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Act.act(c.id, E.click, ""); }
+    }
+    fs := FocusScope {
+        // Keys only (a click is the touch area's); one choice covers the page, so
+        // only the first table's headings are Tab stops.
+        focus-on-click: false;
+        enabled: c.tab-stop;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { Act.act(c.id, E.click, ""); return accept; }
+            reject
+        }
+        changed has-focus => { Act.act(c.id, self.has-focus ? E.focus : E.blur, ""); }
+    }
+    if fs.has-focus: Rectangle {
+        x: -4px;
+        width: parent.width + 8px;
+        border-radius: Theme.radius-small;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
 component TableHeader inherits Rectangle {
     in property <[ColumnVm]> columns;
     // Room kept for the scroll bar of the rows below (windowed tables).
@@ -266,34 +322,12 @@ component TableHeader inherits Rectangle {
             preferred-width: c.width > 0 ? c.width : 80px * c.weight;
             min-width: c.width > 0 ? c.width : Theme.narrow ? 32px : 40px;
             max-width: c.width > 0 ? c.width : 100000px;
-            accessible-role: text;
-            accessible-label: c.title;
-            accessible-id: c.id != "" ? "header|" + c.id : "";
-            accessible-action-default => { if c.id != "" { Act.act(c.id, E.click, ""); } }
-            HorizontalLayout {
-                spacing: Theme.s1;
-                alignment: c.align == 2 ? end : start;
-                Text {
-                    text: c.title;
-                    color: Theme.text-secondary;
-                    font-size: Theme.caption-size;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-                if c.sort != 0: Text {
-                    text: c.sort == 1 ? "▲" : "▼";
-                    color: Theme.accent;
-                    font-size: 9px;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
+            if c.id == "": Rectangle {
+                accessible-role: text;
+                accessible-label: c.title;
+                HeadingText { c: c; }
             }
-            TouchArea {
-                enabled: c.id != "";
-                mouse-cursor: c.id != "" ? pointer : default;
-                clicked => { Act.act(c.id, E.click, ""); }
-            }
+            if c.id != "": SortHeading { c: c; }
         }
     }
     Rectangle {
@@ -850,13 +884,14 @@ export component PageView inherits Rectangle {
                 accessible-label: page.title;
                 accessible-id: "heading|page-title";
             }
+            for it in page.title-items: ItemView { item: it; }
             Rectangle { horizontal-stretch: 1; }
             for it in page.toolbar: ItemView { item: it; }
         }
         // A narrow window: the toolbar goes under the title, its fields shrink.
         if (page.title != "" || page.toolbar.length > 0) && Theme.narrow: VerticalLayout {
             spacing: Theme.s2;
-            if page.title != "": Text {
+            if page.title != "" && page.title-items.length == 0: Text {
                 text: page.title;
                 font-size: Theme.title-size;
                 font-weight: 600;
@@ -865,6 +900,21 @@ export component PageView inherits Rectangle {
                 accessible-role: text;
                 accessible-label: page.title;
                 accessible-id: "heading|page-title";
+            }
+            if page.title-items.length > 0: HorizontalLayout {
+                spacing: Theme.s2;
+                Text {
+                    text: page.title;
+                    font-size: Theme.title-size;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: page.title;
+                    accessible-id: "heading|page-title";
+                }
+                for it in page.title-items: ItemView { item: it; }
+                Rectangle { horizontal-stretch: 1; }
             }
             if page.toolbar.length > 0: HorizontalLayout {
                 spacing: Theme.s2;

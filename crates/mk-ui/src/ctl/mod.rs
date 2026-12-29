@@ -10,6 +10,7 @@
 pub mod ui;
 
 mod about;
+mod account_order;
 mod accounts;
 mod activity;
 pub mod ai;
@@ -188,6 +189,8 @@ pub struct App {
     pub(crate) picture: Option<picture::Editor>,
     /// The item with keyboard focus (as the views report it).
     pub(crate) focused: Option<String>,
+    /// A dialog was open when the page was last drawn (it has the keyboard first).
+    pub(crate) dialog_open: bool,
     focus_want: Option<(String, i32)>,
     select_want: Option<(String, i32)>,
     serial: i32,
@@ -303,6 +306,7 @@ impl App {
             tile_pictures: HashMap::new(),
             picture: None,
             focused: None,
+            dialog_open: false,
             focus_want: None,
             select_want: None,
             serial: 0,
@@ -858,6 +862,7 @@ impl App {
             keep_mcp: self.ai.keep_mcp.take(),
             ..ai::AiState::default()
         };
+        self.accounts.search = None;
         self.security.book_path = None;
         self.profile_name = None;
         self.settings.profile = settings::ProfileState::default();
@@ -959,6 +964,7 @@ impl App {
 
     fn after_open(&mut self) {
         capture::reset(self);
+        self.accounts.search = None;
         self.conn.last_check = None;
         self.refresh_tile();
         self.view = View::Home;
@@ -1266,6 +1272,7 @@ impl App {
             about::dialog(app, ui);
         });
         used |= u;
+        self.dialog_open = !page.dialogs.is_empty();
         vm.page = page;
         if main {
             // A message that appears while a dialog is open shows above its scrim

@@ -128,8 +128,13 @@ component Field inherits VerticalLayout {
 // Revision 18: the outline is always visible — 1.5 px in the field border colour
 // (3:1 or more against the card, WCAG 1.4.11), 2 px in the accent with focus — and
 // the field is at least 44 px tall (52 px: Theme.field-height on the phone).
+//
+// An item with an icon is a field with a × at its end while it holds text (the
+// icon; `text` is the button's accessible name), on any screen: the × of Fluent's
+// own field has no accessible name (app-desktop.md revision 45).
 component TouchField inherits VerticalLayout {
     in property <ItemVm> item;
+    property <bool> clearable: item.icon != "" && ti.text != "" && item.enabled;
     property <string> model-text: item.value;
     property <int> model-focus: item.focus;
     property <int> model-select: item.select;
@@ -152,7 +157,7 @@ component TouchField inherits VerticalLayout {
         }
         view := Rectangle {
             x: pad;
-            width: max(1px, parent.width - 2 * pad);
+            width: max(1px, parent.width - 2 * pad - (clearable ? 20px : 0px));
             height: parent.height;
             clip: true;
             Text {
@@ -201,6 +206,19 @@ component TouchField inherits VerticalLayout {
                     }
                     reject
                 }
+            }
+        }
+        if clearable: IconButton {
+            x: parent.width - self.width - 4px;
+            y: (parent.height - self.height) / 2;
+            size: 24px;
+            icon: item.icon;
+            name: item.text;
+            aid: "iconbutton|" + item.id + "/clear";
+            clicked => {
+                ti.focus();
+                ti.text = "";
+                Act.act(item.id, E.edit, "");
             }
         }
     }
@@ -1481,8 +1499,8 @@ export component ItemView inherits VerticalLayout {
     }
     // The phone draws its own fields (mobile-capture.md revision 8); the desktop
     // keeps Fluent's.
-    if (item.kind == K.field || item.kind == K.password) && !Theme.touch: Field { item: item; }
-    if (item.kind == K.field || item.kind == K.password) && Theme.touch: TouchField { item: item; }
+    if (item.kind == K.field || item.kind == K.password) && !Theme.touch && item.icon == "": Field { item: item; }
+    if (item.kind == K.field || item.kind == K.password) && (Theme.touch || item.icon != ""): TouchField { item: item; }
     if item.kind == K.suggest: SuggestField { item: item; }
     if item.kind == K.multiline && !Theme.touch: MultiField { item: item; }
     if item.kind == K.multiline && Theme.touch: TouchMultiField { item: item; }

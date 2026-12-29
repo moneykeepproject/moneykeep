@@ -248,3 +248,49 @@ fn payments_are_read_only_when_the_book_changes() {
     app.vm();
     assert_eq!(log.count("bill_payment.list"), 0);
 }
+
+/// app-desktop.md test 263.
+#[test]
+fn searching_and_sorting_accounts_runs_no_command() {
+    let (mut app, log, _dir) = open(|s| {
+        run(s, "module.enable", json!({"module": "bank-feeds"}));
+        for (name, code) in [("Rent", "5000"), ("Water", "6020")] {
+            run(
+                s,
+                "account.create",
+                json!({"name": name, "type": "expense", "code": code}),
+            );
+        }
+    });
+    app.open_view_spec("accounts");
+    app.vm();
+    log.clear();
+    let icon = app.vm().page.title_items[0].id.clone();
+    app.act(&icon, Ev::Click, "");
+    let field = app.vm().page.title_items[1].id.clone();
+    for text in ["w", "wa", "wat", "wate", "water"] {
+        app.act(&field, Ev::Edit, text);
+        app.vm();
+    }
+    assert!(!items(&mut app).iter().any(|i| i.text == "Rent"));
+    app.act(&field, Ev::Edit, "");
+    let headings: Vec<String> = (app.vm().page.sections.iter())
+        .flat_map(|s| &s.columns)
+        .map(|c| c.id.clone())
+        .filter(|id| !id.is_empty())
+        .collect();
+    // Expenses, and Equity with the book's opening balances account.
+    assert_eq!(headings.len(), 6);
+    for id in &headings {
+        app.act(id, Ev::Click, "");
+        app.vm();
+    }
+    let asked: Vec<String> = log.0.borrow().clone();
+    assert!(
+        !asked
+            .iter()
+            .any(|c| c.starts_with("account.") || c.starts_with("connect.")),
+        "{asked:?}"
+    );
+    assert_eq!(asked, [""; 0]);
+}

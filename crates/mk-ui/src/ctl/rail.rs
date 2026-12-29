@@ -253,7 +253,7 @@ pub(crate) fn group_total(data: &SidebarData, gi: usize) -> Option<String> {
 
 /// Dashboard names for the Dashboards tab's tooltip.
 fn dashboard_names(app: &mut App) -> Vec<(String, String)> {
-    array(app.backend.invoke("dashboard.list", json!({})).ok())
+    array(app.ask_kept("dashboard.list", json!({})))
         .iter()
         .map(|d| (d.str("id").to_owned(), d.str("name").to_owned()))
         .collect()

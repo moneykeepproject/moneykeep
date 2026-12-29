@@ -317,6 +317,9 @@ pub struct UserConfig {
     /// `name`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub start_sort: String,
+    /// The Accounts page's order, for all books (revision 45).
+    #[serde(default)]
+    pub accounts_sort: AccountsSortConfig,
     /// The Picture editor's tips panel is open (revision 40: open the first time,
     /// then as the user left it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +418,7 @@ impl Default for UserConfig {
             scroll_bar_width: theme::SCROLL_WIDTH_DEFAULT,
             ui: MessagePrefs::default(),
             start_sort: String::new(),
+            accounts_sort: AccountsSortConfig::default(),
             picture_tips_open: None,
             backup: BackupPrefs::default(),
             backup_memo: BackupMemo::default(),
@@ -786,6 +790,29 @@ pub struct AccountsPaneConfig {
     /// Whether the pinned pane was open (an unpinned pane always starts closed).
     #[serde(default)]
     pub open: bool,
+}
+
+/// How the Accounts page is sorted (app config; app-desktop.md revision 45).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccountsSortConfig {
+    /// `number`, `name` or `balance`; anything else means the default order.
+    #[serde(default = "by_number")]
+    pub column: String,
+    #[serde(default)]
+    pub descending: bool,
+}
+
+fn by_number() -> String {
+    "number".to_owned()
+}
+
+impl Default for AccountsSortConfig {
+    fn default() -> Self {
+        Self {
+            column: by_number(),
+            descending: false,
+        }
+    }
 }
 
 /// Per-user settings of the calculator (app config).

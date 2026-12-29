@@ -5,12 +5,13 @@
 use serde_json::{Value, json};
 
 use super::App;
+use super::account_order::{self, Entry, Sort, SortBy};
 use super::form::{date_row, pick_row, put, set, text_row};
 use super::lists::names;
 use super::ui::{Align, Column, Tone, Ui};
 use super::util::{Json, array};
 use crate::View;
-use crate::base::accounts::{at_scale, group_of, members_where};
+use crate::base::accounts::{group_of, members_where};
 
 pub(crate) const KINDS: [(&str, &str, &str); 13] = [
     ("Bank account", "asset", "bank"),
@@ -142,6 +143,19 @@ pub(crate) struct AccountsState {
     pub error: Option<String>,
     pub tab: String,
     pub dims: DimState,
+    /// The search field's text while it is open (revision 45). Never stored.
+    pub search: Option<String>,
+    /// The search just closed: its icon takes the keyboard's focus.
+    pub search_closed: bool,
+}
+
+impl AccountsState {
+    /// Empty an open search, so accounts just added show.
+    pub(crate) fn clear_search(&mut self) {
+        if let Some(text) = &mut self.search {
+            text.clear();
+        }
+    }
 }
 
 /// A linked account: (account id, connection id, connection label, last sync).
@@ -160,7 +174,8 @@ pub(crate) fn linked_accounts(app: &mut App) -> Vec<Linked> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for c in array(app.backend.invoke("connect.list", json!({})).ok()) {
+    // Kept until the book changes, a sync ends or a connection is changed.
+    for c in array(app.ask_kept("connect.list", json!({}))) {
         for a in c.list("accounts") {
             if a.at("active").as_bool() == Some(true) && !a.str("account").is_empty() {
                 out.push((
@@ -253,6 +268,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         dim_dialogs(app, ui);
         return;
     }
+    search_box(app, ui);
     let investments = app.module_on("investments");
     ui.toolbar(|ui| {
         if ui.primary("New account…").clicked() {
@@ -341,7 +357,7 @@ fn edit_account_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut d) = app.accounts.edit.clone() else {
         return;
     };
-    let mut close = ui.dialog_closed("edit-account");
+    let mut close = ui.dialog_closed("edit-account") || ui.key("escape");
     ui.dialog("edit-account", "Edit account", 520, |ui| {
         ui.group(|ui| {
             text_row(ui, "Account name", &mut d.name, "");
@@ -470,6 +486,106 @@ fn account_type_rows(ui: &mut Ui, d: &mut EditAccount) {
     }
 }
 
+/// Item ids of the search's icon and field.
+const SEARCH_ICON: &str = "accounts-search";
+const SEARCH_FIELD: &str = "accounts-find";
+
+/// The search beside the page's title: the icon, then the field.
+fn search_box(app: &mut App, ui: &mut Ui) {
+    ui.beside_title(|ui| {
+        let tip = if cfg!(target_os = "macos") {
+            "Search accounts (Cmd+F)"
+        } else {
+            "Search accounts (Ctrl+F)"
+        };
+        let was_open = app.accounts.search.is_some();
+        if std::mem::take(&mut app.accounts.search_closed) {
+            ui.focus();
+        }
+        ui.id(SEARCH_ICON).tip(tip);
+        let mut enter = false;
+        if ui
+            .icon_toggle("search", "Search accounts", was_open)
+            .clicked()
+        {
+            app.accounts.search = (!was_open).then(String::new);
+            // Closing takes the field away: the icon keeps the keyboard's focus.
+            app.accounts.search_closed = was_open;
+            enter = !was_open;
+        }
+        // A dialog that is open has the keyboard first.
+        if !app.dialog_open {
+            if ui.key("ctrl+f") {
+                app.accounts.search.get_or_insert_default();
+                enter = true;
+            }
+            if let Some(text) = &mut app.accounts.search
+                && ui.key_in(SEARCH_FIELD, "escape")
+            {
+                if text.is_empty() {
+                    app.accounts.search = None;
+                    app.accounts.search_closed = true;
+                } else {
+                    text.clear();
+                }
+            }
+        }
+        let Some(mut text) = app.accounts.search.take() else {
+            return;
+        };
+        if enter {
+            ui.focus().select_all();
+        }
+        ui.id(SEARCH_FIELD).width(220).hint("Name or number");
+        ui.clearable_field("Find an account", "Clear search", &mut text);
+        app.accounts.search = Some(text);
+    });
+}
+
+/// The columns of an account table; `heading` adds a sortable one.
+fn tree_columns(numbered: bool, mut heading: impl FnMut(SortBy, Column) -> Column) -> Vec<Column> {
+    let mut cols = Vec::new();
+    if numbered {
+        cols.push(heading(
+            SortBy::Number,
+            Column {
+                title: "Number".into(),
+                width: 88,
+                ..Column::default()
+            },
+        ));
+    }
+    cols.push(heading(
+        SortBy::Name,
+        Column {
+            title: "Name".into(),
+            weight: 3,
+            ..Column::default()
+        },
+    ));
+    cols.push(Column {
+        title: "Kind".into(),
+        width: 180,
+        ..Column::default()
+    });
+    cols.push(heading(
+        SortBy::Balance,
+        Column {
+            title: "Balance".into(),
+            width: 140,
+            align: Align::Right,
+            ..Column::default()
+        },
+    ));
+    cols.push(Column {
+        title: "Actions".into(),
+        width: 72,
+        align: Align::Center,
+        ..Column::default()
+    });
+    cols
+}
+
 fn account_tree(app: &mut App, ui: &mut Ui) {
     let archived = app.pane.show_archived;
     app.pane.show_archived = true;
@@ -477,68 +593,78 @@ fn account_tree(app: &mut App, ui: &mut Ui) {
     app.pane.show_archived = archived;
     let list = data.list.clone();
     let feeds = linked_accounts(app);
-    for (gi, group) in TREE_GROUPS.iter().enumerate() {
-        let members: Vec<Value> = members_where(&list, |a| tree_group(a) == gi)
-            .into_iter()
-            .cloned()
-            .collect();
-        if members.is_empty() {
+    let groups: Vec<(usize, Vec<Entry>)> = (0..TREE_GROUPS.len())
+        .map(|gi| {
+            let members = members_where(&list, |a| tree_group(a) == gi);
+            (gi, account_order::entries(&list, &members, &data.balances))
+        })
+        .collect();
+    let numbered = groups
+        .iter()
+        .any(|(_, g)| g.iter().any(|e| !e.number.is_empty()));
+    let sort = Sort::from_config(&app.config.accounts_sort).shown(numbered);
+    let find = app.accounts.search.clone().unwrap_or_default();
+    let mut clicked = None;
+    let mut first = true;
+    for (gi, entries) in &groups {
+        let rows = account_order::arrange(entries, sort, &find);
+        if rows.is_empty() {
             continue;
         }
-        let cols = vec![
+        let cols = tree_columns(numbered, |by, column| {
+            let id = format!("sort:{gi}:{}", by.key());
+            if ui.sorted_column(&id) {
+                clicked = Some(by);
+            }
+            let name = format!("Sort by {}", by.key());
             Column {
-                title: "Account".into(),
-                weight: 3,
-                ..Column::default()
-            },
-            Column {
-                title: "Kind".into(),
-                width: 180,
-                ..Column::default()
-            },
-            Column {
-                title: "Balance".into(),
-                width: 140,
-                align: Align::Right,
-                ..Column::default()
-            },
-            Column {
-                title: "Actions".into(),
-                width: 72,
-                align: Align::Center,
-                ..Column::default()
-            },
-        ];
-        ui.table(group, cols, |ui| {
-            for a in &members {
-                let bal = data
-                    .balances
-                    .iter()
-                    .find(|(id, _)| id == a.str("id"))
-                    .map_or_else(|| "0".to_owned(), |(_, b)| b.clone());
-                let feed = feeds.iter().find(|f| f.0 == a.str("id")).cloned();
-                tree_row(
-                    app,
-                    ui,
-                    a,
-                    &at_scale(&bal, a.str("commodity")),
-                    feed.as_ref(),
-                );
+                tab_stop: first,
+                ..ui.sortable(
+                    &id,
+                    &name,
+                    (sort.by == by).then_some(sort.descending),
+                    column,
+                )
+            }
+        });
+        first = false;
+        let title = TREE_GROUPS.get(*gi).copied().unwrap_or_default();
+        ui.table(title, cols, |ui| {
+            for e in rows {
+                let feed = feeds.iter().find(|f| f.0 == e.id);
+                tree_row(app, ui, e, numbered, feed);
             }
         });
     }
+    if first && !find.trim().is_empty() {
+        ui.secondary(format!("No accounts match “{}”.", find.trim()));
+    }
+    if let Some(by) = clicked {
+        app.config.accounts_sort = sort.clicked(by).to_config();
+        app.emit(crate::AppEvent::ConfigChanged);
+    }
 }
 
-fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&Linked>) {
+fn tree_row(app: &mut App, ui: &mut Ui, e: &Entry, numbered: bool, feed: Option<&Linked>) {
+    let (a, balance) = (e.account, e.shown.as_str());
     let depth = i32::try_from(a.at("depth").as_u64().unwrap_or(0)).unwrap_or(0);
     let full = a.str("full_name").to_owned();
     let id = a.str("id").to_owned();
     let mut menu_pick = None;
     ui.table_row(&format!("account-row:{id}"), false, false, |ui| {
+        if numbered {
+            let code = a.str("code");
+            if !code.is_empty() {
+                ui.named(format!("Account number of {full}: {code}"))
+                    .tip(code);
+            }
+            ui.tone(Tone::Secondary).mono();
+            ui.label(code);
+        }
         ui.row(|ui| {
             if depth > 0 {
                 ui.width(depth * 16);
-                ui.spacer();
+                ui.label("");
             }
             let archived = a.at("archived").as_bool() == Some(true);
             ui.tip(full.clone()).tone(if archived {
@@ -546,12 +672,6 @@ fn tree_row(app: &mut App, ui: &mut Ui, a: &Value, balance: &str, feed: Option<&
             } else {
                 Tone::Normal
             });
-            let code = a.str("code");
-            if !code.is_empty() {
-                ui.named(format!("Account number of {full}: {code}"));
-                ui.tone(Tone::Secondary).mono().width(44);
-                ui.label(code);
-            }
             if a.at("placeholder").as_bool() == Some(true) {
                 ui.bold();
             }
@@ -642,7 +762,7 @@ fn new_account_dialog(app: &mut App, ui: &mut Ui) {
     let Some(mut d) = app.accounts.new.clone() else {
         return;
     };
-    let mut close = ui.dialog_closed("new-account");
+    let mut close = ui.dialog_closed("new-account") || ui.key("escape");
     let mut help = false;
     ui.dialog("new-account", "New account", 560, |ui| {
         ui.group(|ui| {
@@ -717,6 +837,7 @@ fn create(app: &mut App, d: &NewAccount) -> Result<String, String> {
         return Err("Give the opening balance a date.".into());
     }
     let created = app.run("account.create", args).map_err(|e| e.display())?;
+    app.accounts.clear_search();
     if let Some(amount) = opening.filter(|a| !a.is_zero()) {
         // Quick entry: the opening entry itself (opening-balances.md), marked as the
         // account's opening balance. Other kinds keep the plain transaction.
@@ -750,7 +871,7 @@ fn create(app: &mut App, d: &NewAccount) -> Result<String, String> {
 
 fn small_dialogs(app: &mut App, ui: &mut Ui) {
     if let Some((id, mut name)) = app.accounts.renaming.clone() {
-        let mut close = ui.dialog_closed("rename");
+        let mut close = ui.dialog_closed("rename") || ui.key("escape");
         ui.dialog("rename", "Rename account", 440, |ui| {
             text_row(ui, "New name", &mut name, "");
             ui.actions(|ui| {
@@ -768,7 +889,7 @@ fn small_dialogs(app: &mut App, ui: &mut Ui) {
         app.accounts.renaming = if close { None } else { Some((id, name)) };
     }
     if let Some((id, mut parent)) = app.accounts.moving.clone() {
-        let mut close = ui.dialog_closed("move");
+        let mut close = ui.dialog_closed("move") || ui.key("escape");
         ui.dialog("move", "Move account", 440, |ui| {
             text_row(ui, "New parent (empty for top level)", &mut parent, "");
             ui.actions(|ui| {

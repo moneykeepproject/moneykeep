@@ -1150,7 +1150,7 @@ fn app_desktop_at29_accounts_view_kinds_and_balances() {
         assert!(h.query_all_by_label(group).count() > 0, "group {group}");
     }
     let header = h
-        .query_all_by_label("Balance")
+        .query_all_by_label("Sort by balance")
         .map(|n| n.rect())
         .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
         .unwrap();

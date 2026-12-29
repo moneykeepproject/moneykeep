@@ -444,6 +444,12 @@ pub struct Column {
     pub sort: i32,
     /// Action id for a header click (sorting); empty when not sortable.
     pub id: String,
+    /// Accessible name of a sortable heading ("Sort by name, sorted ascending").
+    pub name: String,
+    /// The Tab key reaches this sortable heading.
+    pub tab_stop: bool,
+    /// Focus asked for by the controller (a serial).
+    pub focus: i32,
     /// Share of the spare width for a column without a width (0 counts as 1).
     pub weight: i32,
     /// A second, smaller line above the title (period tables: the year).
@@ -508,7 +514,9 @@ pub struct Dialog {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
     pub title: String,
-    /// Items after the title (toolbar).
+    /// Items directly right of the title (a search icon and its field).
+    pub title_items: Vec<Item>,
+    /// Items at the far end of the title's row (toolbar).
     pub toolbar: Vec<Item>,
     /// A list beside the content (Settings sections, report list).
     pub side: Vec<Section>,
@@ -690,6 +698,8 @@ pub struct Ui {
     select_want: Option<(String, i32)>,
     /// Items go to the page's toolbar (inside `toolbar`).
     in_toolbar: bool,
+    /// Items go directly right of the page title (inside `beside_title`).
+    in_title: bool,
     /// Items go to the page's tab bar (inside `tab_bar`).
     in_tabs: bool,
     /// The serial a focus or select request made while building gets.
@@ -752,6 +762,7 @@ impl Ui {
             select_want: None,
             focus_serial: 1,
             in_toolbar: false,
+            in_title: false,
             in_tabs: false,
             report_focus: false,
         }
@@ -855,6 +866,15 @@ impl Ui {
         self.in_toolbar = true;
         let r = f(self);
         self.in_toolbar = saved;
+        r
+    }
+
+    /// Items added in `f` go directly right of the page title.
+    pub fn beside_title<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let saved = self.in_title;
+        self.in_title = true;
+        let r = f(self);
+        self.in_title = saved;
         r
     }
 
@@ -1131,6 +1151,12 @@ impl Ui {
         }
     }
 
+    /// The key `name` when the item `id` had the keyboard's focus.
+    pub fn key_in(&mut self, id: &str, name: &str) -> bool {
+        let id = self.full_id(id);
+        self.action.as_ref().is_some_and(|a| a.id == id) && self.key(name)
+    }
+
     /// Rows shown before the current table scrolls.
     pub fn visible_rows(&mut self, n: i32) {
         if let Some(s) = self.section_mut() {
@@ -1138,7 +1164,29 @@ impl Ui {
         }
     }
 
-    /// A header click on a sortable column of the current table.
+    /// A sortable column: its heading is a button named `name` that acts on `id`;
+    /// `sorted` is the direction shown (true: descending). Ask [`Ui::sorted_column`]
+    /// for its clicks.
+    pub fn sortable(&self, id: &str, name: &str, sorted: Option<bool>, column: Column) -> Column {
+        let id = self.full_id(id);
+        let (sort, state) = match sorted {
+            None => (0, ""),
+            Some(false) => (1, ", sorted ascending"),
+            Some(true) => (2, ", sorted descending"),
+        };
+        Column {
+            sort,
+            name: format!("{name}{state}"),
+            focus: match &self.focus_want {
+                Some((want, serial)) if *want == id => *serial,
+                _ => 0,
+            },
+            id,
+            ..column
+        }
+    }
+
+    /// A click on the heading of the sortable column `id`.
     pub fn sorted_column(&mut self, id: &str) -> bool {
         let id = self.full_id(id);
         self.hit(&id, Ev::Click)
@@ -1636,6 +1684,10 @@ impl Ui {
             self.page.tabs.push(item);
             return resp;
         }
+        if self.in_title {
+            self.page.title_items.push(item);
+            return resp;
+        }
         if self.in_toolbar {
             self.toolbar_items().push(item);
             return resp;
@@ -1856,6 +1908,18 @@ impl Ui {
     pub fn field(&mut self, label: &str, text: &mut String) -> Resp {
         self.field_kind(Kind::Field, label, text)
     }
+    /// A field with a × named `clear` at its end while it holds text.
+    pub fn clearable_field(&mut self, label: &str, clear: &str, text: &mut String) -> Resp {
+        let item = Item {
+            kind: Kind::Field,
+            label: label.to_owned(),
+            icon: "close".to_owned(),
+            text: clear.to_owned(),
+            value: text.clone(),
+            ..Item::default()
+        };
+        self.push_field(item, text)
+    }
     pub fn password(&mut self, label: &str, text: &mut String) -> Resp {
         self.field_kind(Kind::Password, label, text)
     }
@@ -1870,6 +1934,10 @@ impl Ui {
             value: text.clone(),
             ..Item::default()
         };
+        self.push_field(item, text)
+    }
+
+    fn push_field(&mut self, item: Item, text: &mut String) -> Resp {
         let resp = self.push(item, true);
         if resp.changed {
             *text = self.action_value();

@@ -2674,3 +2674,167 @@ Tests:
   and the fee shows under Income and fees.
 - 250. Screenshots light and dark: `import-review-next`, `reconcile-hints`,
   `activity-not-recorded`.
+
+## Revision 45 — Accounts: search and sorting (2026-12-29, owner request)
+
+Owner request: a search icon to the right of the word **Accounts** that finds an account
+by name or number, and a way to sort the accounts within each type, because account
+numbers are neither sorted nor sortable. Owner decision: sort with clickable column
+headings.
+
+Sources: the owner's request; MoneyKeep's own specs and code; WCAG 2.2 SC 2.1.1, 2.4.3
+and 4.1.2. No target product observed.
+
+Scope: the **Chart of accounts** tab of the Accounts page. The rail, account pickers,
+reports, `account.list` and the Classes, Locations and Funds tabs keep their order and
+contents. Sorting and searching only change what the page shows: no command, nothing
+written to the book, no undo step.
+
+Terms: a *table* is one account type's table (Cash & bank, Credit cards, …). A row's
+*parent in the table* is its nearest ancestor that has a row in the same table; rows with
+the same parent in the table, or with none, are *siblings*.
+
+### Columns
+
+- The columns are **Number**, **Name** (called Account until now), **Kind**, **Balance**
+  and **Actions**. The account number moves from the Name cell to its own column, in the
+  same secondary number style and with the same accessible name ("Account number of
+  <full name>: <number>").
+- Numbers line up at the left of their column: only the Name cell is indented for
+  sub-accounts. A number too long for the column is cut with "…" and shown whole in its
+  tooltip.
+- When no account on the page has a number, the Number column is left out of every
+  table. This looks at the whole page, not at search results, so searching never adds or
+  removes a column.
+
+### Sorting
+
+- The headings **Number**, **Name** and **Balance** sort; Kind and Actions do not.
+  Clicking a heading sorts by it, ascending. Clicking the heading already sorted by
+  reverses the order. The sorted heading shows ▲ (ascending) or ▼ (descending).
+- **One choice for the whole page:** clicking a heading in any table sorts every table,
+  and every table shows the arrow. The tables themselves stay in their usual order.
+- **Only siblings are sorted.** Each row is followed directly by the rows below it in
+  the tree, as today, so a sub-account never leaves its parent. Headings (placeholder
+  accounts) sort among their siblings like any other row.
+- **Default:** Number, ascending. A book without account numbers therefore opens in name
+  order, exactly as before.
+- **Number order.** A number is compared piece by piece from the left, a piece being
+  either a run of the digits 0–9 or one other character:
+  - two runs of digits compare as whole numbers, whatever their length (up to 20
+    digits): 900 before 1010, 1010 before 1010.5, 1010.5 before 1010.10;
+  - digits come before any other character;
+  - other characters compare ignoring upper and lower case;
+  - when one number is the beginning of the other, the shorter comes first;
+  - when all pieces are equal (7 and 007), the one with fewer characters comes first.
+- **Accounts without a number** come after the siblings that have one, in both
+  directions, in name order.
+- **Name order** ignores upper and lower case, as the page's order does today. It uses
+  the account's own name, not its full name.
+- **Balance order** compares the signed amounts the page shows, so −250.00 comes before
+  0.00, and a heading sorts by its total. Amounts in different currencies compare as
+  plain figures, without conversion.
+- **Ties** (equal numbers or balances, and accounts without a number) are in name order,
+  A to Z, in both directions.
+- **Number column left out:** a stored choice of Number acts as Name, ascending, and the
+  arrow shows on Name; clicking Name then gives Name, descending. The stored choice
+  changes only when a heading is clicked.
+- **Remembered** per user on this computer, for all books, with the app's other settings,
+  like the start screen's sort (revision 40): `accounts_sort` holds `column` (`number`,
+  `name` or `balance`) and `descending` (true or false). Missing or unknown values mean
+  the default. **Reset MoneyKeep settings** (revision 41) clears it.
+- **Keyboard and screen readers.** Sortable headings are buttons named "Sort by number",
+  "Sort by name" and "Sort by balance"; the sorted one adds ", sorted ascending" or
+  ", sorted descending". Enter and Space press them, with a visible focus ring, and focus
+  stays on the heading afterwards. Because one choice covers the page, only the headings
+  of the first table shown are Tab stops; those of the other tables work with the pointer
+  and with assistive technology.
+- Sorting does not move the page's scroll position.
+
+### Search
+
+- A **search icon button** (a magnifying glass, drawn for MoneyKeep) sits directly to the
+  right of the word **Accounts** in the page title, not at the far end of the row.
+  Accessible name "Search accounts"; tooltip "Search accounts (Ctrl+F)", or "(Cmd+F)" on
+  a Mac. It shows only on the Chart of accounts tab.
+- Pressing it opens a search field beside it with keyboard focus in it: accessible name
+  "Find an account", hint "Name or number", about 220 px wide. While the field is open
+  the icon shows as pressed.
+- **Ctrl+F** (Cmd+F) on this tab does the same when no dialog is open. With the field
+  already open it moves focus there and selects the text.
+- The page filters as the user types, with no Enter needed. Enter does nothing.
+- **What matches.** The text is split at spaces, and an account matches when every word
+  is found somewhere in its own name or its number, ignoring upper and lower case.
+  "util", "60" and "6010 elec" all find 6010 Electricity. Kind, tax line, description,
+  notes and parents' names are not searched. Empty text or only spaces shows everything.
+- **What shows,** in each table:
+  - every matching account;
+  - the accounts above it in that table, so it is clear where it belongs;
+  - everything below a matching account in that table, so finding a heading shows what
+    is in it.
+  Only accounts the page lists without a search can be found; that includes archived
+  ones, shown as today. A table with no rows left is not shown.
+- Sorting works on the results as usual. Balances do not change: a heading still shows
+  its whole total, not the total of the rows found.
+- **No matches:** "No accounts match “<text>”." in place of the tables, with the text
+  trimmed.
+- **Clearing.** While the field holds text, a small **×** at its end (accessible name
+  "Clear search") empties it and keeps focus in the field. **Escape** in the field
+  empties it; Escape in an empty field closes it and returns focus to the icon. Pressing
+  the icon while the field is open empties and closes it. A dialog or menu that is open
+  takes Escape first.
+- **How long it lasts.** The text and the open field stay while the book is open,
+  including after opening a register and coming back, after editing an account, and after
+  a visit to another tab. Closing the book or opening another one clears them. The text
+  is never stored.
+- Creating an account with **New account…**, or adding accounts from a chart, clears the
+  search, so the new accounts are not hidden by it.
+
+### Speed
+
+- Typing in the search field and clicking a heading call no command: they work on the
+  accounts, balances and feed links already read for the page. Those are read again only
+  after the book changes, and feed links also after a sync or a change to a connection.
+
+### Tests
+
+All names and numbers are invented.
+
+- 251. Expenses accounts numbered 1010.10, 900, 1010, A20, 1010.5 and one without a
+  number, all siblings: a fresh config shows 900, 1010, 1010.5, 1010.10, A20, then the
+  one without a number. Clicking Number shows A20, 1010.10, 1010.5, 1010, 900, then
+  still the one without a number.
+- 252. Clicking Name sorts every table A to Z, ignoring case; clicking it in a different
+  table reverses every table. All tables show the same arrow, and their order on the page
+  does not change.
+- 253. A heading 6000 Utilities with 6020 Water and 6010 Electricity below it, and a
+  sibling 5000 Rent: by Number ascending the rows are 5000, 6000, 6010, 6020; descending
+  they are 6000, 6020, 6010, 5000.
+- 254. Balance ascending shows −250.00, 0.00, 900.00, 1,010.00. Two accounts with equal
+  balances stay A to Z in both directions. A heading sorts by its total.
+- 255. In a book without account numbers there is no Number column, the rows are in name
+  order and the arrow is on Name. Clicking Name reverses them. Giving one account a
+  number brings the column back.
+- 256. The chosen column and direction are there after a restart and in another book. An
+  unknown stored column gives the default. Reset MoneyKeep settings restores the default.
+  The rail's order is the same whatever is chosen.
+- 257. The search icon is directly right of the title. Pressing it, and Ctrl+F, put focus
+  in the field. It is not shown on the Classes tab.
+- 258. "elec" and "6010" each show Electricity with its heading Utilities, and not Water;
+  "utilities" shows the heading with both sub-accounts; "6010 elec" finds Electricity and
+  "6010 water" finds nothing. Utilities shows the same total throughout.
+- 259. A search that matches in one type shows only that type's table. An archived
+  account is found. "zzz" shows "No accounts match “zzz”." and no table.
+- 260. × empties the field and keeps focus. Escape empties it, and a second Escape closes
+  it with focus on the icon. With the Edit account dialog open, Escape closes the dialog
+  and leaves the search as it was.
+- 261. After opening a register from the results and going Back, the search is still
+  there. Creating an account that does not match clears it. Closing and reopening the
+  book clears it.
+- 262. Tab reaches the first table's Number, Name and Balance headings and no other
+  table's; Enter and Space sort, focus stays on the heading, and its accessible name says
+  the direction.
+- 263. After the page has been drawn once, typing five characters in the search and
+  clicking each heading call no command.
+- 264. Screenshots light and dark: `accounts-sorted-number`, `accounts-search`,
+  `accounts-search-none`.

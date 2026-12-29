@@ -131,7 +131,7 @@ export struct RowVm {
     wrap-total: length,
 }
 
-export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int, over: string }
+export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int, over: string, name: string, tab-stop: bool, focus: int }
 
 export struct SectionVm {
     kind: int,
@@ -176,6 +176,8 @@ export struct BlockVm {
 
 export struct PageVm {
     title: string,
+    // Directly right of the title.
+    title-items: [ItemVm],
     toolbar: [ItemVm],
     side: [SectionVm],
     side-width: length,

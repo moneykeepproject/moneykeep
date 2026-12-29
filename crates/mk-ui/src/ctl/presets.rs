@@ -202,7 +202,7 @@ pub(crate) fn add_dialog(app: &mut App, ui: &mut Ui) {
         return;
     };
     let list = presets(app);
-    let mut close = ui.dialog_closed("add-chart");
+    let mut close = ui.dialog_closed("add-chart") || ui.key("escape");
     ui.dialog("add-chart", "Add accounts from a chart", 760, |ui| {
         if picker(ui, &list, &mut d.picker) {
             d.unticked.clear();
@@ -234,7 +234,10 @@ pub(crate) fn add_dialog(app: &mut App, ui: &mut Ui) {
                 ui.enabled(adds > unticked);
                 if ui.primary("Add accounts").clicked() {
                     match app.run("chart.add", json!({"preset": want, "exclude": d.unticked})) {
-                        Ok(_) => close = true,
+                        Ok(_) => {
+                            app.accounts.clear_search();
+                            close = true;
+                        }
                         Err(e) => d.error = Some(e.display()),
                     }
                 }

@@ -1,6 +1,6 @@
 //! Balance commands (spec: ledger-balances.md).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use mk_core::currency::{format_amount, minor_units};
 use mk_core::{AccountId, AccountType, Basis, CommodityCode, Date, Decimal};
@@ -36,10 +36,9 @@ pub(crate) fn raw_balances(
     basis: Basis,
 ) -> CommandResult<Balances> {
     let chart = Chart::load(ctx)?;
-    let set: HashSet<AccountId> = accounts.iter().copied().collect();
     let mut totals = Balances::new();
-    for row in ctx.tx.posted_splits(as_of)? {
-        if !set.contains(&row.account) || !basis.includes(row.reconcile) {
+    for row in ctx.tx.posted_splits_of(accounts, as_of)? {
+        if !basis.includes(row.reconcile) {
             continue;
         }
         let commodity = chart
@@ -98,8 +97,8 @@ fn balance(ctx: &Ctx<'_>, a: BalanceArgs) -> CommandResult<Value> {
     // cost basis (investments-core.md).
     let value = if acc.subtype == mk_core::AccountSubtype::Security && !a.include_children {
         let mut v = Decimal::ZERO;
-        for row in ctx.tx.posted_splits(a.as_of)? {
-            if row.account == acc.id && a.basis.includes(row.reconcile) {
+        for row in ctx.tx.posted_splits_of(&[acc.id], a.as_of)? {
+            if a.basis.includes(row.reconcile) {
                 v = v.checked_add(row.value).unwrap_or(v);
             }
         }

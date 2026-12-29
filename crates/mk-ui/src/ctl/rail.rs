@@ -67,8 +67,10 @@ pub(crate) struct PaneState {
     pub show_archived: bool,
     /// Folded groups: (group, one group shown) → open.
     pub groups_open: std::collections::HashMap<(usize, bool), bool>,
-    /// Accounts and balances, by generation.
-    cache: Option<(u64, bool, SidebarData)>,
+    /// Accounts and balances with the generation they were read at, one entry
+    /// without archived accounts (the rail) and one with them (the Accounts view):
+    /// both are shown at once, so one entry must not replace the other.
+    cache: std::collections::HashMap<bool, (u64, SidebarData)>,
 }
 
 impl PaneState {
@@ -134,9 +136,8 @@ impl App {
     /// Accounts with display balances (cached per generation).
     pub(crate) fn sidebar_data(&mut self) -> SidebarData {
         let archived = self.pane.show_archived;
-        if let Some((g, a, d)) = &self.pane.cache
+        if let Some((g, d)) = self.pane.cache.get(&archived)
             && *g == self.generation
-            && *a == archived
         {
             return d.clone();
         }
@@ -177,7 +178,9 @@ impl App {
                 data.unpriced |= acc.at("unpriced").as_bool() == Some(true);
             }
         }
-        self.pane.cache = Some((self.generation, archived, data.clone()));
+        self.pane
+            .cache
+            .insert(archived, (self.generation, data.clone()));
         data
     }
 }

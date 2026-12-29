@@ -182,3 +182,38 @@ fn security_quantities_keep_their_digits() {
         .unwrap();
     assert_eq!(vti["quantity"], "4.125");
 }
+
+/// `account.balance` reads only its accounts' splits: every account agrees with the
+/// trial balance (which reads them all), and a parent with its children's sum.
+#[test]
+fn balances_agree_with_the_trial_balance() {
+    let mut b = Book::new();
+    let voided = opened(&mut b);
+    b.transfer(
+        "2026-07-12",
+        "Expenses:Groceries",
+        "Assets:Checking",
+        "20.00",
+    );
+    b.run("txn.void", json!({"id": voided}));
+    for as_of in ["2026-07-05", "2026-07-31"] {
+        let tb = b.run("report.trial_balance", json!({"as_of": as_of}));
+        let active = tb["accounts"].as_array().unwrap().clone();
+        for a in b.run("account.list", json!({})).as_array().unwrap() {
+            let bal = b.run(
+                "account.balance",
+                json!({"account": a["id"], "as_of": as_of}),
+            );
+            let want = active
+                .iter()
+                .find(|t| t["account"] == a["id"])
+                .map_or(json!({}), |t| t["raw"].clone());
+            assert_eq!(bal["raw"], want, "{} at {as_of}", a["full_name"]);
+        }
+    }
+    let assets = b.run(
+        "account.balance",
+        json!({"account": "Assets", "include_children": true}),
+    );
+    assert_eq!(assets["display"]["USD"], "980.00");
+}

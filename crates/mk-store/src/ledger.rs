@@ -506,15 +506,40 @@ impl WriteTx<'_> {
 
     /// Splits of posted transactions dated on or before `as_of` (all dates if `None`).
     pub fn posted_splits(&self, as_of: Option<Date>) -> StoreResult<Vec<SplitRow>> {
-        let mut stmt = self.tx.prepare(
+        self.posted_splits_where("?2 IS NULL", as_of, None)
+    }
+
+    /// [`Self::posted_splits`] of `accounts` only, found through the account index
+    /// instead of reading every split in the book.
+    pub fn posted_splits_of(
+        &self,
+        accounts: &[AccountId],
+        as_of: Option<Date>,
+    ) -> StoreResult<Vec<SplitRow>> {
+        let ids: Vec<String> = accounts.iter().map(ToString::to_string).collect();
+        self.posted_splits_where(
+            "s.account_id IN (SELECT value FROM json_each(?2))",
+            as_of,
+            Some(serde_json::Value::from(ids).to_string()),
+        )
+    }
+
+    /// The posted splits matching `filter` (fixed SQL over `?2`, which is `ids`).
+    fn posted_splits_where(
+        &self,
+        filter: &'static str,
+        as_of: Option<Date>,
+        ids: Option<String>,
+    ) -> StoreResult<Vec<SplitRow>> {
+        let mut stmt = self.tx.prepare(&format!(
             "SELECT s.txn_id, s.account_id, t.date, t.status, t.currency, s.value, s.quantity,
                     s.reconcile, s.class_id, s.location_id, s.fund_id, s.project_id, s.billable
              FROM split s JOIN txn t ON t.id = s.txn_id
-             WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1)
+             WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1) AND {filter}
              ORDER BY t.date, t.entered_at, t.id, s.idx",
-        )?;
+        ))?;
         let raws = stmt
-            .query_map(params![as_of.map(|d| d.to_string())], |r| {
+            .query_map(params![as_of.map(|d| d.to_string()), ids], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,

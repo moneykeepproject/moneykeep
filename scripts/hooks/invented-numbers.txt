@@ -8,3 +8,10 @@
 037833100
 17275R102
 037833101
+# Sample account and tax numbers in the History page tests.
+1234-567890
+****7890
+009988776655
+****6655
+900-12-3456
+5550001234

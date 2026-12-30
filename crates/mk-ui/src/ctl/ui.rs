@@ -410,6 +410,8 @@ pub struct Row {
     pub tone: Tone,
     /// The keyboard reaches this clickable row: Tab stops at it, Enter and Space open.
     pub tab_stop: bool,
+    /// A keyboard row that opens and closes what is below it: read as a button.
+    pub button: bool,
     /// Focus asked for by the controller (a serial).
     pub focus: i32,
 }
@@ -477,6 +479,10 @@ pub struct Section {
     pub tone: Tone,
     /// Width hint in pixels (0: full width).
     pub width: i32,
+    /// Windowed tables: the width the columns need. In a narrower window the table
+    /// scrolls sideways, and `scroll_row` goes to the top instead of the middle.
+    /// 0: the table always fits its columns to the window.
+    pub min_width: i32,
     /// Tile grids: centred in the width.
     pub center: bool,
     /// Windowed tables (registers): all rows, the first row in `rows`, and a
@@ -1074,6 +1080,15 @@ impl Ui {
         }
     }
 
+    /// [`Self::keyboard_row`] for a row that opens and closes the rows below it; `name`
+    /// says which it is now.
+    pub fn disclosure_row(&mut self, name: String) {
+        self.keyboard_row(name);
+        if let Some(r) = self.section_mut().and_then(|s| s.rows.last_mut()) {
+            r.button = true;
+        }
+    }
+
     /// Let the keyboard open the last table row, a clickable one, and call it `name`.
     pub fn keyboard_row(&mut self, name: String) {
         let want = self.focus_want.clone();
@@ -1142,6 +1157,14 @@ impl Ui {
             s.scroll_row = scroll.0;
             s.scroll_serial = scroll.1;
             s.row_height = row_height;
+        }
+    }
+
+    /// The windowed table needs `px` for its columns: a narrower window scrolls it
+    /// sideways. Its `scroll` row goes to the top.
+    pub fn sideways(&mut self, px: i32) {
+        if let Some(s) = self.section_mut() {
+            s.min_width = px;
         }
     }
 

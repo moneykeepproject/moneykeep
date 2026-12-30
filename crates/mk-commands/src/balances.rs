@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::accounts::Chart;
-use crate::{CommandError, CommandResult, Ctx, Registry};
+use crate::reports::Csv;
+use crate::sales_reports::{at, h, list, s, today_or};
+use crate::{CommandError, CommandResult, Ctx, Registry, year_end};
 
 pub(crate) fn register(r: &mut Registry) {
     r.add(
@@ -125,9 +127,14 @@ fn balance(ctx: &Ctx<'_>, a: BalanceArgs) -> CommandResult<Value> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TrialArgs {
-    /// Count transactions dated on or before this date (default: all).
+    /// Count transactions dated on or before this date (default: all, or today with
+    /// `by_fiscal_year`).
     #[serde(default)]
     as_of: Option<Date>,
+    /// Also return `fiscal`: debit and credit columns, with income and expenses
+    /// counted from the start of the fiscal year. Default false.
+    #[serde(default)]
+    by_fiscal_year: bool,
 }
 
 /// The trial balance as data, used by the command and by tests.
@@ -163,7 +170,87 @@ pub(crate) fn compute_trial(ctx: &Ctx<'_>, as_of: Option<Date>) -> CommandResult
     })
 }
 
-fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
+/// The trial balance by fiscal year (general-ledger.md Part A).
+fn fiscal(ctx: &Ctx<'_>, chart: &Chart, as_of: Date) -> CommandResult<Value> {
+    let year_start = year_end::fiscal_year_start(ctx, as_of)?;
+    let (splits, left_out) = year_end::base_splits(ctx, as_of)?;
+    let position = year_end::position(chart, &splits, year_start)?;
+    let dp = Some(minor_units(&ctx.tx.info()?.base_currency));
+    let fmt = |v: Decimal| format_amount(v, dp);
+    let mut rows = Vec::new();
+    let (mut debits, mut credits) = (Decimal::ZERO, Decimal::ZERO);
+    for acc in year_end::listed(chart) {
+        let raw = match acc {
+            Some(a) => position.balances.get(&a.id).copied().unwrap_or_default(),
+            None => position.retained_line,
+        };
+        if raw.is_zero() {
+            continue;
+        }
+        let (debit, credit) = if raw > Decimal::ZERO {
+            year_end::add(&mut debits, raw)?;
+            (json!(fmt(raw)), Value::Null)
+        } else {
+            year_end::add(&mut credits, raw.abs())?;
+            (Value::Null, json!(fmt(raw.abs())))
+        };
+        rows.push(json!({
+            "account": acc.map(|a| a.id),
+            "code": acc.and_then(|a| a.code.clone()),
+            "full_name": acc.map_or_else(
+                || year_end::RETAINED_LINE.to_owned(),
+                |a| chart.full_name(a.id),
+            ),
+            "type": acc.map_or(AccountType::Equity, |a| a.account_type),
+            "debit": debit,
+            "credit": credit,
+            "computed": acc.is_none(),
+        }));
+    }
+    if debits != credits {
+        return Err(CommandError::Integrity(format!(
+            "the books do not balance: debits {} and credits {} differ (this is a defect)",
+            fmt(debits),
+            fmt(credits)
+        )));
+    }
+    Ok(json!({
+        "fiscal_year_start": year_start,
+        "rows": rows,
+        "total_debit": fmt(debits),
+        "total_credit": fmt(credits),
+        "foreign_currency_splits_excluded": left_out,
+    }))
+}
+
+/// CSV of the trial balance by fiscal year, for `report.export`: the data and content.
+pub(crate) fn export_trial(ctx: &Ctx<'_>, args: Value) -> CommandResult<(Value, String)> {
+    let mut a: TrialArgs = crate::parse_args(args)?;
+    a.by_fiscal_year = true;
+    let d = trial_balance(ctx, a)?;
+    let f = at(&d, "fiscal");
+    let mut c = Csv::new(&h(&["Account number", "Account", "Debit", "Credit"]));
+    for r in list(at(f, "rows")) {
+        c.row(&[
+            s(at(&r, "code")),
+            s(at(&r, "full_name")),
+            s(at(&r, "debit")),
+            s(at(&r, "credit")),
+        ]);
+    }
+    c.row(&[
+        "Total".into(),
+        String::new(),
+        s(at(f, "total_debit")),
+        s(at(f, "total_credit")),
+    ]);
+    Ok((d, c.out))
+}
+
+fn trial_balance(ctx: &Ctx<'_>, mut a: TrialArgs) -> CommandResult<Value> {
+    if a.by_fiscal_year {
+        a.as_of = Some(today_or(a.as_of)?);
+    }
     let chart = Chart::load(ctx)?;
     let trial = compute_trial(ctx, a.as_of)?;
     let unbalanced: Vec<String> = trial
@@ -220,7 +307,7 @@ fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
         .and_then(|v| v.checked_sub(get(AccountType::Expense)))
         .ok_or_else(overflow)?;
     let fmt = |v: Decimal| format_amount(v, Some(minor_units(base.as_str())));
-    Ok(json!({
+    let mut out = json!({
         "as_of": a.as_of,
         "accounts": rows,
         "value_totals": totals,
@@ -234,5 +321,9 @@ fn trial_balance(ctx: &Ctx<'_>, a: TrialArgs) -> CommandResult<Value> {
             "expenses": fmt(get(AccountType::Expense)),
             "holds": assets == rhs,
         },
-    }))
+    });
+    if let (true, Some(as_of), Value::Object(o)) = (a.by_fiscal_year, a.as_of, &mut out) {
+        o.insert("fiscal".into(), fiscal(ctx, &chart, as_of)?);
+    }
+    Ok(out)
 }

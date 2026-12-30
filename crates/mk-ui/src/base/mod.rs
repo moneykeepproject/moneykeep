@@ -50,6 +50,11 @@ pub enum View {
     Scheduled,
     Budget,
     Reports,
+    /// A report opened from a figure on another one (general-ledger.md Part D): the
+    /// `depth`-th such step, so Back returns to the report it was opened from.
+    ReportFrom {
+        depth: usize,
+    },
     /// Securities and prices (investments module).
     Securities,
     /// Invoices, payments, estimates, customers, items and sales tax (invoicing module).

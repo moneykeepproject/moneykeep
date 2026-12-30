@@ -12,7 +12,7 @@ use crate::reports::{Csv, Dates};
 use crate::sales::{
     self, INVOICING, Ledgerish, SALES_TAX, docs, invoice_state, module_on, money, parties,
 };
-use crate::{CommandError, CommandResult, Ctx, Registry};
+use crate::{CommandError, CommandResult, Ctx, Registry, year_end};
 
 pub(crate) fn register(r: &mut Registry) {
     r.add_in(
@@ -478,18 +478,6 @@ struct BalanceSheetArgs {
     columns: Option<String>,
 }
 
-/// The first day of the fiscal year containing `as_of`.
-pub(crate) fn fiscal_year_start(ctx: &Ctx<'_>, as_of: Date) -> CommandResult<Date> {
-    let s = crate::module_settings::get_str(ctx, "book.fiscal_year_start")?;
-    let (m, d) = crate::module_settings::month_day(&s).unwrap_or((1, 1));
-    let this = Date::from_ymd(as_of.year(), m, d)?;
-    Ok(if this <= as_of {
-        this
-    } else {
-        Date::from_ymd(as_of.year().saturating_sub(1), m, d)?
-    })
-}
-
 fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
     let as_of = today_or(a.as_of)?;
     match a.columns.as_deref() {
@@ -505,48 +493,25 @@ fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
         }
         Some(_) => return Err(CommandError::InvalidArgs("columns is total or fund".into())),
     }
-    let fy = fiscal_year_start(ctx, as_of)?;
+    let fy = year_end::fiscal_year_start(ctx, as_of)?;
     let chart = Chart::load(ctx)?;
-    let base: mk_core::CommodityCode = ctx.tx.info()?.base_currency.parse()?;
+    let (rows, skipped) = year_end::base_splits(ctx, as_of)?;
+    // An account holding the retained_earnings role shows the computed retained
+    // earnings as its own balance instead of a separate line (chart-presets.md).
+    let position = year_end::position(&chart, &rows, fy)?;
+    let retained = minus(Decimal::ZERO, position.retained);
+    let retained_line = minus(Decimal::ZERO, position.retained_line);
     let mut own: HashMap<AccountId, Decimal> = HashMap::new();
-    let mut retained = Decimal::ZERO;
     let mut net = Decimal::ZERO;
-    let mut skipped = 0_usize;
-    for row in ctx.tx.posted_splits(Some(as_of))? {
-        if row.currency != base {
-            skipped += 1;
-            continue;
+    for (id, v) in position.balances {
+        if chart
+            .get(id)
+            .is_some_and(|a| year_end::restarts(a.account_type))
+        {
+            net = minus(net, v);
+        } else {
+            own.insert(id, v);
         }
-        let Some(acc) = chart.get(row.account) else {
-            continue;
-        };
-        match acc.account_type {
-            AccountType::Income | AccountType::Expense => {
-                if row.date < fy {
-                    retained = minus(retained, row.value);
-                } else {
-                    net = minus(net, row.value);
-                }
-            }
-            _ => {
-                let e = own.entry(row.account).or_default();
-                *e = plus(*e, row.value);
-            }
-        }
-    }
-    // chart-presets.md: an account holding the retained_earnings role shows the
-    // computed retained earnings as its own balance instead of a separate line.
-    let retained_holder =
-        crate::chart::roles::holder(&chart, crate::chart::roles::RETAINED_EARNINGS)
-            .filter(|h| h.account_type == AccountType::Equity && !h.placeholder)
-            .map(|h| h.id);
-    let mut retained_line = retained;
-    if let Some(h) = retained_holder
-        && !retained.is_zero()
-    {
-        let e = own.entry(h).or_default();
-        *e = minus(*e, retained);
-        retained_line = Decimal::ZERO;
     }
     // Totals including descendants, shown with the section's natural sign.
     let section = |ty: AccountType| -> (Vec<Value>, Decimal) {
@@ -598,7 +563,7 @@ fn balance_sheet(ctx: &Ctx<'_>, a: BalanceSheetArgs) -> CommandResult<Value> {
     let (liabilities, tl) = section(AccountType::Liability);
     let (mut equity, te_accounts) = section(AccountType::Equity);
     if !retained_line.is_zero() {
-        equity.push(json!({"account": null, "name": "Retained earnings", "full_name": "Retained earnings", "level": 0, "balance": money(retained_line), "computed": true}));
+        equity.push(json!({"account": null, "name": year_end::RETAINED_LINE, "full_name": year_end::RETAINED_LINE, "level": 0, "balance": money(retained_line), "computed": true}));
     }
     if !net.is_zero() {
         equity.push(json!({"account": null, "name": "Net income", "full_name": "Net income", "level": 0, "balance": money(net), "computed": true}));

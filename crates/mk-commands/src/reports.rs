@@ -962,7 +962,7 @@ struct ExportArgs {
     /// The report's own arguments.
     #[serde(default)]
     args: Option<Value>,
-    /// csv (every report) or pdf (tax_summary).
+    /// csv (every report) or pdf (tax_summary, project, general_ledger).
     #[serde(default = "csv_format")]
     format: String,
 }
@@ -1056,12 +1056,19 @@ fn export(ctx: &Ctx<'_>, a: ExportArgs) -> CommandResult<Value> {
         }
         return crate::projects::export_pdf(ctx, a.args.unwrap_or_else(|| json!({})));
     }
+    if name == "general_ledger" && a.format == "pdf" {
+        return crate::general_ledger::export_pdf(ctx, a.args.unwrap_or_else(|| json!({})));
+    }
     if a.format != "csv" {
         return Err(invalid(format!("unknown format {:?}; use csv", a.format)));
     }
     let args = a.args.unwrap_or_else(|| json!({}));
     let other = match crate::inv_reports::export(ctx, &name, args.clone())? {
         Some(x) => Some(x),
+        None if name == "general_ledger" => {
+            Some(crate::general_ledger::export_csv(ctx, args.clone())?)
+        }
+        None if name == "trial_balance" => Some(crate::balances::export_trial(ctx, args.clone())?),
         None => match crate::sales_reports::export(ctx, &name, args.clone())? {
             Some(x) => Some(x),
             None => match crate::purchase_reports::export(ctx, &name, args.clone())? {

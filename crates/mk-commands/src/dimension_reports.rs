@@ -266,7 +266,10 @@ fn profit_loss(ctx: &Ctx<'_>, a: PlArgs) -> CommandResult<Value> {
     let net_total = minus(minus(t(0), t(1)), t(2));
     Ok(json!({
         "from": from, "to": to, "columns_mode": mode,
-        "columns": cols.iter().map(|(k, l)| json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        "columns": cols.iter().enumerate().map(|(i, (k, l))| match periods.get(i) {
+            Some(p) => json!({"key": k, "label": l, "from": p.from, "to": p.to}),
+            None => json!({"key": k, "label": l}),
+        }).collect::<Vec<_>>(),
         "sections": sections,
         "net_income": {"amounts": net.iter().map(|v| money(*v)).collect::<Vec<_>>(), "total": money(net_total)},
         "gross_profit": money(minus(t(0), t(1))),

@@ -31,6 +31,23 @@ fn cell(ui: &mut Ui, amount: &str, strong: bool) {
     ui.label(fmt::group(amount));
 }
 
+/// What was clicked: a row, and in a [`Kind::Amounts`] row the amount (a column, or
+/// `None` for the total).
+pub(crate) type Hit = (usize, Option<usize>);
+
+/// An amount that opens its entries; a zero opens nothing.
+fn open_cell(ui: &mut Ui, row: &Row, column: &str, amount: &str) -> bool {
+    if is_zero(amount) {
+        cell(ui, amount, false);
+        return false;
+    }
+    let shown = fmt::group(amount);
+    ui.named(format!("Show entries for {}, {column}: {shown}", row.name))
+        .mono()
+        .align(Align::Right);
+    ui.link(shown).clicked()
+}
+
 /// Draw the table; returns the index of a clicked account row.
 pub(crate) fn show(
     ui: &mut Ui,
@@ -40,7 +57,7 @@ pub(crate) fn show(
     rows: &[Row],
     total_title: Option<&str>,
 ) -> Option<usize> {
-    show_with_year(ui, id, first_title, labels, rows, total_title, None)
+    show_with_year(ui, id, first_title, labels, rows, total_title, None).map(|h| h.0)
 }
 
 /// [`show`] with a year shown above the fixed right column's title (net worth's
@@ -54,7 +71,7 @@ pub(crate) fn show_with_year(
     rows: &[Row],
     total_title: Option<&str>,
     total_year: Option<&str>,
-) -> Option<usize> {
+) -> Option<Hit> {
     let heads = headers(labels);
     // The name column: wide enough for the longest name on one line (body text,
     // about 7.5 px a character, with the indent), at most 280 px.
@@ -110,14 +127,14 @@ pub(crate) fn show_with_year(
                             ui.named(format!("Show transactions for {}", row.name))
                                 .tip(row.name.clone());
                             if ui.link(row.name.clone()).clicked() {
-                                clicked = Some(i);
+                                clicked = Some((i, None));
                             }
                         }
                         Kind::Heading | Kind::Total => {
                             ui.bold().tip(row.name.clone());
                             ui.label(row.name.clone());
                         }
-                        Kind::Plain => {
+                        Kind::Plain | Kind::Amounts => {
                             ui.tip(row.name.clone());
                             ui.label(row.name.clone());
                         }
@@ -125,12 +142,23 @@ pub(crate) fn show_with_year(
                     let strong = row.kind == Kind::Total;
                     for k in 0..labels.len() {
                         match row.cells.get(k) {
+                            Some(c) if row.kind == Kind::Amounts => {
+                                let title = labels.get(k).map_or("", String::as_str);
+                                if open_cell(ui, row, title, c) {
+                                    clicked = Some((i, Some(k)));
+                                }
+                            }
                             Some(c) => cell(ui, c, strong),
                             None => ui.label(""),
                         }
                     }
                     if total_title.is_some() {
                         match &row.total {
+                            Some(t) if row.kind == Kind::Amounts => {
+                                if open_cell(ui, row, "Total", t) {
+                                    clicked = Some((i, None));
+                                }
+                            }
                             Some(t) => cell(ui, t, strong),
                             None => ui.label(""),
                         }

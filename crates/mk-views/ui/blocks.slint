@@ -204,13 +204,19 @@ export component KeyRowView inherits TableRowView {
     }
 }
 
+// A keyboard row that opens and closes the rows below it (the general ledger).
+export component ButtonRowView inherits KeyRowView {
+    accessible-role: button;
+}
+
 // A row of either kind.
 export component AnyRow inherits VerticalLayout {
     in property <RowVm> line;
     in property <[ColumnVm]> columns;
     if line.kind == 4: ListRowView { line: line; columns: columns; }
     if line.kind == 3 && line.id != "" && !line.tab-stop: TableRowView { line: line; columns: columns; }
-    if line.kind == 3 && line.id != "" && line.tab-stop: KeyRowView { line: line; columns: columns; }
+    if line.kind == 3 && line.id != "" && line.tab-stop && !line.button: KeyRowView { line: line; columns: columns; }
+    if line.kind == 3 && line.id != "" && line.tab-stop && line.button: ButtonRowView { line: line; columns: columns; }
     if line.kind != 4 && !(line.kind == 3 && line.id != ""): RowView { line: line; columns: columns; }
 }
 
@@ -218,6 +224,9 @@ export component AnyRow inherits VerticalLayout {
 // first row in view so the controller sends the rows around it.
 component WindowTable inherits Rectangle {
     in property <SectionVm> section;
+    // Where the scroll bar goes: at the edge of the part in view when the table
+    // scrolls sideways.
+    in property <length> edge: self.width;
     property <int> serial: section.scroll-serial;
     property <length> rh: section.row-height > 0 ? section.row-height : 36px;
     min-height: rh * 5;
@@ -237,7 +246,7 @@ component WindowTable inherits Rectangle {
         }
     }
     rbar := VBar {
-        x: parent.width - self.width;
+        x: edge - self.width;
         height: parent.height;
         offset <=> lv.content-y;
         total: section.total-rows * rh;
@@ -249,7 +258,7 @@ component WindowTable inherits Rectangle {
     property <length> set-y: 1px;
     property <bool> follow;
     function scroll() {
-        let target = section.scroll-row * rh - root.height / 2 + rh / 2;
+        let target = section.min-w > 0 ? section.scroll-row * rh : section.scroll-row * rh - root.height / 2 + rh / 2;
         let most = Math.max(0px, section.total-rows * rh - root.height);
         set-y = -Math.max(0px, Math.min(most, target));
         follow = true;
@@ -367,6 +376,34 @@ component TableHeader inherits Rectangle {
     }
 }
 
+
+// A windowed table with its header, scrolled sideways together when the columns need
+// more than the window has (the general ledger).
+component SideWindowTable inherits VerticalLayout {
+    in property <SectionVm> section;
+    property <length> content: max(fl.width, section.min-w);
+    fl := Flickable {
+        interactive: false;
+        vertical-stretch: 1;
+        min-width: 96px;
+        min-height: 32px + 5 * 36px;
+        content-width: content;
+        content-height: self.height;
+        VerticalLayout {
+            width: content;
+            height: fl.height;
+            TableHeader { height: 32px; columns: section.columns; gutter: Theme.scroll-width; }
+            WindowTable { section: section; vertical-stretch: 1; edge: fl.width - fl.content-x; }
+        }
+    }
+    HBar {
+        offset <=> fl.content-x;
+        total: content;
+        view: fl.width;
+        aid: section.id + "/wide";
+        name: "Table scrolls sideways";
+    }
+}
 
 // One cell of a period table.
 component PeriodCell inherits Rectangle {
@@ -580,8 +617,9 @@ export component SectionView inherits VerticalLayout {
                 wrap: word-wrap;
             }
             if section.kind == 2 && section.frozen > 0: PeriodTable { section: section; }
-            if section.kind == 2 && section.frozen == 0 && section.header: TableHeader { columns: section.columns; gutter: section.total-rows > 0 ? Theme.scroll-width : 0px; }
-            if section.kind == 2 && section.total-rows > 0: WindowTable { section: section; vertical-stretch: 1; }
+            if section.kind == 2 && section.frozen == 0 && section.header && section.min-w == 0: TableHeader { columns: section.columns; gutter: section.total-rows > 0 ? Theme.scroll-width : 0px; }
+            if section.kind == 2 && section.total-rows > 0 && section.min-w == 0: WindowTable { section: section; vertical-stretch: 1; }
+            if section.kind == 2 && section.total-rows > 0 && section.min-w > 0: SideWindowTable { section: section; vertical-stretch: 1; }
             if section.kind == 2 && section.total-rows == 0 && section.visible-rows > 0 && section.rows.length > section.visible-rows: ListView {
                 height: section.visible-rows * 36px;
                 for r in section.rows: AnyRow { line: r; columns: section.columns; }

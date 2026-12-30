@@ -244,7 +244,7 @@ pub(crate) fn module_of(dim: &str) -> &'static str {
     }
 }
 
-fn find(ctx: &Ctx<'_>, dim: &str, r: &str) -> CommandResult<DimRecord> {
+pub(crate) fn find(ctx: &Ctx<'_>, dim: &str, r: &str) -> CommandResult<DimRecord> {
     let r = r.trim();
     records(ctx, dim)?
         .into_iter()

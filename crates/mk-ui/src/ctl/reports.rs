@@ -49,6 +49,8 @@ pub(crate) struct ReportsState {
     /// A report to show when the view next draws (from a dashboard block or
     /// shortcut): command name, preset and custom From / To (ISO).
     pub pending: Option<(String, String, String, String)>,
+    /// The General ledger's choices and what is open (general-ledger.md).
+    pub ledger: super::ledger::LedgerState,
     /// The report shown last (a newly chosen Tax summary starts on Last year).
     pub shown: String,
 }
@@ -94,7 +96,69 @@ pub(crate) fn open(app: &mut App, name: &str, preset: &str, from: &str, to: &str
         from.to_owned(),
         to.to_owned(),
     ));
-    app.navigate(View::Reports);
+    // From a report opened on top of another, it opens in the same place.
+    if !matches!(app.view, View::ReportFrom { .. }) {
+        app.navigate(View::Reports);
+    }
+}
+
+/// The Reports view as opened from a figure on another report.
+pub(crate) fn view_from(app: &mut App, ui: &mut Ui, depth: usize) {
+    // The report's own state stands in for the Reports view's while it draws.
+    let swap = |app: &mut App| {
+        if let Some(place) = depth
+            .checked_sub(1)
+            .and_then(|i| app.report_places.get_mut(i))
+        {
+            std::mem::swap(place, &mut app.reports);
+        }
+    };
+    swap(app);
+    view(app, ui);
+    swap(app);
+}
+
+/// Open report `name` for a period, on top of the one shown now: Back returns to that
+/// one as it was.
+fn open_from(
+    app: &mut App,
+    on: On,
+    name: &str,
+    (from, to): (&str, &str),
+    ledger: super::ledger::LedgerState,
+) {
+    let index = |list: &[(&str, &str)], k: &str| list.iter().position(|x| x.0 == k);
+    let Some(report) = index(&listed(on), name) else {
+        return;
+    };
+    let depth = match app.view {
+        View::ReportFrom { depth } => depth,
+        _ => 0,
+    };
+    app.report_places.truncate(depth);
+    app.report_places.push(ReportsState {
+        report,
+        preset: index(&PRESETS, "custom").unwrap_or(0),
+        from: fmt::date(from),
+        to: fmt::date(to),
+        shown: name.to_owned(),
+        ledger,
+        ..ReportsState::default()
+    });
+    app.navigate(View::ReportFrom { depth: depth + 1 });
+}
+
+/// Open the General ledger on the accounts behind a figure.
+fn open_ledger(
+    app: &mut App,
+    on: On,
+    dates: (&str, &str),
+    accounts: Vec<(String, String)>,
+    alone: bool,
+    tag: Option<(&'static str, String)>,
+) {
+    let ledger = super::ledger::LedgerState::behind(accounts, alone, tag);
+    open_from(app, on, "general_ledger", dates, ledger);
 }
 
 /// Profit and loss column choices: (argument, title).
@@ -131,6 +195,7 @@ fn as_of_report(name: &str) -> bool {
             | "customer_balances"
             | "open_invoices"
             | "balance_sheet"
+            | "trial_balance"
             | "ap_aging"
             | "vendor_balances"
             | "unpaid_bills"
@@ -231,6 +296,9 @@ fn args(app: &mut App, on: On) -> Value {
             set(&mut b, "basis", json!(basis));
             set(&mut b, "detail", json!(app.reports.aging_detail));
         }
+        if report == "trial_balance" {
+            set(&mut b, "by_fiscal_year", json!(true));
+        }
         if report == "balance_sheet" {
             set(
                 &mut b,
@@ -257,6 +325,10 @@ fn args(app: &mut App, on: On) -> Value {
             return a;
         }
         "holdings" => return json!({"as_of": to_or_today(app)}),
+        "general_ledger" => {
+            app.reports.ledger.add_to(&mut a);
+            return a;
+        }
         "profit_loss" => {
             let cols = pl_columns(on);
             let c = cols.get(app.reports.pl_columns).map_or("total", |x| x.0);
@@ -303,7 +375,10 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     if app.reports.pl_columns >= pl_columns(on).len() {
         app.reports.pl_columns = 0;
     }
-    if let Some((name, preset, from, to)) = app.reports.pending.take() {
+    let asked = app.reports.pending.take();
+    // A period asked for is kept, whatever the report would start on.
+    let period_asked = asked.is_some();
+    if let Some((name, preset, from, to)) = asked {
         if let Some(i) = listed(on).iter().position(|r| r.0 == name) {
             app.reports.report = i;
         }
@@ -323,6 +398,13 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         // chart-presets.md: the Tax summary defaults to Last year.
         if now == "tax_summary"
             && let Some(p) = PRESETS.iter().position(|p| p.0 == "last_year")
+        {
+            app.reports.preset = p;
+        }
+        // general-ledger.md: the General ledger starts on Year to date.
+        if now == "general_ledger"
+            && !period_asked
+            && let Some(p) = PRESETS.iter().position(|p| p.0 == "year_to_date")
         {
             app.reports.preset = p;
         }
@@ -364,7 +446,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         "realized_gains" => realized_gains(ui, &d),
         "investment_income" => investment_income(ui, &d),
         "performance" => performance(app, ui, width, &d),
-        "balance_sheet" => balance_sheet(ui, &d),
+        "balance_sheet" => balance_sheet(app, ui, on, &d),
+        "trial_balance" => trial_balance(app, ui, on, &d),
+        "general_ledger" => {
+            let a = args(app, on);
+            super::ledger::view(app, ui, &d, a);
+        }
         "ar_aging" => aging(ui, &d, "Customer", "customers", "customer_name", true),
         "ap_aging" => aging(ui, &d, "Vendor", "vendors", "vendor_name", false),
         "customer_balances" => simple_table(
@@ -503,7 +590,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
                 ("Balance", "balance"),
             ],
         ),
-        "profit_loss" => profit_loss(ui, &d),
+        "profit_loss" => profit_loss(app, ui, on, &d),
         "balance_sheet_by_fund" => balance_by_fund(ui, &d),
         "statement_of_activities" => activities(ui, &d),
         "statement_of_financial_position" => financial_position(ui, &d),
@@ -539,9 +626,13 @@ fn names(items: &[(&str, &str)]) -> Vec<String> {
 fn controls(app: &mut App, ui: &mut Ui, on: On) {
     let report = name(app, on);
     ui.wrap(|ui| {
-        ui.width(170);
-        ui.combo("Period", &mut app.reports.preset, &names(&PRESETS));
-        if PRESETS.get(app.reports.preset).map(|p| p.0) == Some("custom") {
+        // The trial balance is only as of a date (general-ledger.md Part A).
+        let period = report != "trial_balance";
+        if period {
+            ui.width(170);
+            ui.combo("Period", &mut app.reports.preset, &names(&PRESETS));
+        }
+        if period && PRESETS.get(app.reports.preset).map(|p| p.0) == Some("custom") {
             super::register::date_field(ui, "From date", &mut app.reports.from);
             super::register::date_field(ui, "To date", &mut app.reports.to);
         }
@@ -616,6 +707,9 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
                 };
             }
         }
+        if report == "general_ledger" {
+            super::ledger::controls(app, ui);
+        }
         if ui.button("Export CSV…").clicked() {
             let a = json!({"report": report, "args": args(app, on), "format": "csv"});
             if let Some(e) = app.read("report.export", a) {
@@ -625,7 +719,8 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
                 });
             }
         }
-        if report == "tax_summary" && ui.button("Export PDF…").clicked() {
+        if matches!(report, "tax_summary" | "general_ledger") && ui.button("Export PDF…").clicked()
+        {
             let a = json!({"report": report, "args": args(app, on), "format": "pdf"});
             if let Some(e) = app.read("report.export", a) {
                 use base64::Engine;
@@ -639,7 +734,13 @@ fn controls(app: &mut App, ui: &mut Ui, on: On) {
                 }
             }
         }
+        if report == "general_ledger" {
+            super::ledger::clear_button(app, ui);
+        }
     });
+    if report == "general_ledger" {
+        super::ledger::picker(app, ui);
+    }
 }
 
 // ----- tables ----------------------------------------------------------------------
@@ -1763,8 +1864,36 @@ fn statement(ui: &mut Ui, lines: &[(String, String, i32, bool)]) {
     });
 }
 
-fn balance_sheet(ui: &mut Ui, d: &Value) {
+/// What pressing a balance sheet line opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Behind {
+    Nothing,
+    /// An account (id, full name) with its sub-accounts.
+    Account(String, String),
+    /// The computed retained earnings.
+    Retained,
+    /// The computed net income: Profit and loss.
+    NetIncome,
+}
+
+/// A line of the balance sheet.
+struct Line {
+    name: String,
+    amount: String,
+    indent: i32,
+    strong: bool,
+    behind: Behind,
+}
+
+fn balance_sheet(app: &mut App, ui: &mut Ui, on: On, d: &Value) {
     let mut lines = Vec::new();
+    let plain = |name: &str, amount: &str| Line {
+        name: name.to_owned(),
+        amount: amount.to_owned(),
+        indent: 0,
+        strong: true,
+        behind: Behind::Nothing,
+    };
     for (title, key, total, total_label) in [
         ("Assets", "assets", "total_assets", "Total assets"),
         (
@@ -1775,30 +1904,171 @@ fn balance_sheet(ui: &mut Ui, d: &Value) {
         ),
         ("Equity", "equity", "total_equity", "Total equity"),
     ] {
-        lines.push((title.to_owned(), String::new(), 0, true));
+        lines.push(plain(title, ""));
         for r in d.list(key) {
-            let level = i32::try_from(r.at("level").as_u64().unwrap_or(0)).unwrap_or(0) + 1;
-            lines.push((
-                r.str("name").to_owned(),
-                r.str("balance").to_owned(),
-                level,
-                false,
-            ));
+            let behind = match r.at("account").as_str() {
+                Some(id) => Behind::Account(id.to_owned(), r.str("full_name").to_owned()),
+                None if r.str("name") == "Net income" => Behind::NetIncome,
+                None => Behind::Retained,
+            };
+            lines.push(Line {
+                name: r.str("name").to_owned(),
+                amount: r.str("balance").to_owned(),
+                indent: i32::try_from(r.at("level").as_u64().unwrap_or(0)).unwrap_or(0) + 1,
+                strong: false,
+                behind,
+            });
         }
-        lines.push((total_label.to_owned(), d.str(total).to_owned(), 0, true));
+        lines.push(plain(total_label, d.str(total)));
     }
-    lines.push((
-        "Total liabilities and equity".to_owned(),
-        d.str("total_liabilities_and_equity").to_owned(),
-        0,
-        true,
+    lines.push(plain(
+        "Total liabilities and equity",
+        d.str("total_liabilities_and_equity"),
     ));
-    statement(ui, &lines);
+    let cols = vec![
+        Column {
+            weight: 3,
+            ..col("")
+        },
+        Column {
+            width: 150,
+            ..col_num("")
+        },
+    ];
+    let mut pressed = Behind::Nothing;
+    ui.table("", cols, |ui| {
+        for (n, l) in lines.iter().enumerate() {
+            let opens = l.behind != Behind::Nothing;
+            let row = ui.table_row(&format!("line:{n}"), false, opens, |ui| {
+                if l.strong {
+                    ui.bold();
+                }
+                ui.tip(l.name.clone());
+                ui.label(l.name.clone());
+                if l.amount.is_empty() {
+                    ui.label("");
+                } else {
+                    num(ui, &l.amount, l.strong);
+                }
+            });
+            ui.indent_last(l.indent);
+            if opens {
+                ui.keyboard_row(match l.behind {
+                    Behind::NetIncome => "Show Profit and loss for Net income".to_owned(),
+                    _ => entries_for(&l.name),
+                });
+            }
+            if row.clicked() {
+                pressed = l.behind.clone();
+            }
+        }
+    });
     if d.at("balanced").as_bool() == Some(false) {
         ui.error_text(format!(
             "Assets differ from liabilities and equity by {}.",
             fmt::group(d.str("difference"))
         ));
+    }
+    let dates = (d.str("fiscal_year_start"), d.str("as_of"));
+    match pressed {
+        Behind::Nothing => {}
+        Behind::Account(id, name) => open_ledger(app, on, dates, vec![(id, name)], false, None),
+        Behind::Retained => open_ledger(app, on, dates, Vec::new(), false, None),
+        Behind::NetIncome => open_from(
+            app,
+            on,
+            "profit_loss",
+            dates,
+            super::ledger::LedgerState::default(),
+        ),
+    }
+}
+
+/// The width a column needs for its title and `texts`, so amounts are never cut and
+/// the table fits a narrow window.
+pub(crate) fn fitted<'a>(title: &str, texts: impl IntoIterator<Item = &'a str>) -> i32 {
+    texts
+        .into_iter()
+        .map(|t| period_table::text_width(&fmt::group(t)))
+        .fold(period_table::text_width(title), i32::max)
+}
+
+/// The trial balance by fiscal year (general-ledger.md Part A).
+fn trial_balance(app: &mut App, ui: &mut Ui, on: On, d: &Value) {
+    let f = d.at("fiscal");
+    let rows = f.list("rows");
+    let numbered = rows.iter().any(|r| !r.str("code").is_empty());
+    let mut cols = Vec::new();
+    if numbered {
+        cols.push(Column {
+            width: fitted("Number", rows.iter().map(|r| r.str("code"))),
+            ..col("Number")
+        });
+    }
+    cols.push(Column {
+        weight: 3,
+        ..col("Account")
+    });
+    // The totals are the widest amounts of their columns.
+    for (title, total) in [("Debit", "total_debit"), ("Credit", "total_credit")] {
+        cols.push(Column {
+            width: fitted(title, [f.str(total)]),
+            ..col_num(title)
+        });
+    }
+    let mut pressed = None;
+    ui.table("", cols, |ui| {
+        for (n, r) in rows.iter().enumerate() {
+            let name = r.str("full_name");
+            let row = ui.table_row(&format!("trial:{n}"), false, true, |ui| {
+                if numbered {
+                    ui.label(r.str("code"));
+                }
+                ui.tip(name);
+                ui.label(name);
+                for side in ["debit", "credit"] {
+                    if r.at(side).is_null() {
+                        ui.label("");
+                    } else {
+                        num(ui, r.str(side), false);
+                    }
+                }
+            });
+            ui.keyboard_row(entries_for(name));
+            if row.clicked() {
+                pressed = Some((r.at("account").as_str().map(str::to_owned), name.to_owned()));
+            }
+        }
+        ui.table_row("trial:total", false, false, |ui| {
+            ui.bold();
+            ui.label("Total");
+            if numbered {
+                ui.label("");
+            }
+            num(ui, f.str("total_debit"), true);
+            num(ui, f.str("total_credit"), true);
+        });
+    });
+    left_out(ui, f);
+    if let Some((account, name)) = pressed {
+        let dates = (f.str("fiscal_year_start"), d.str("as_of"));
+        // The computed retained earnings line has no account of its own.
+        let accounts = account.map(|id| (id, name)).into_iter().collect();
+        open_ledger(app, on, dates, accounts, true, None);
+    }
+}
+
+/// The accessible name of a row that opens its entries.
+fn entries_for(name: &str) -> String {
+    format!("Show entries for {name}")
+}
+
+/// The line about entries in other currencies, when any were left out.
+pub(crate) fn left_out(ui: &mut Ui, d: &Value) {
+    match d.at("foreign_currency_splits_excluded").as_u64() {
+        None | Some(0) => {}
+        Some(1) => ui.secondary("1 entry in another currency is not included."),
+        Some(n) => ui.secondary(format!("{n} entries in other currencies are not included.")),
     }
 }
 
@@ -1831,19 +2101,23 @@ fn heading(name: &str) -> Row {
     plain_row(name, Vec::new(), None, Kind::Heading)
 }
 
-fn profit_loss(ui: &mut Ui, d: &Value) {
+fn profit_loss(app: &mut App, ui: &mut Ui, on: On, d: &Value) {
     let labels = labels_of(d.at("columns"));
     let mut rows = Vec::new();
+    // Each row's section and account.
+    let mut behind: Vec<Option<(String, String)>> = Vec::new();
     for sec in d.list("sections") {
         let title = sec.str("name");
         rows.push(heading(title));
+        behind.push(None);
         for r in sec.list("rows") {
             rows.push(plain_row(
                 r.str("name"),
                 strs(r.at("amounts")),
                 Some(r.str("total").to_owned()),
-                Kind::Plain,
+                Kind::Amounts,
             ));
+            behind.push(Some((title.to_owned(), r.str("account").to_owned())));
         }
         rows.push(plain_row(
             &format!("Total {}", title.to_lowercase()),
@@ -1851,6 +2125,7 @@ fn profit_loss(ui: &mut Ui, d: &Value) {
             Some(sec.str("total").to_owned()),
             Kind::Total,
         ));
+        behind.push(None);
     }
     let net = d.at("net_income");
     rows.push(plain_row(
@@ -1859,7 +2134,74 @@ fn profit_loss(ui: &mut Ui, d: &Value) {
         Some(net.str("total").to_owned()),
         Kind::Total,
     ));
-    period_table::show(ui, "profit-loss", "Account", &labels, &rows, Some("Total"));
+    let hit = period_table::show_with_year(
+        ui,
+        "profit-loss",
+        "Account",
+        &labels,
+        &rows,
+        Some("Total"),
+        None,
+    );
+    let Some((row, column)) = hit else { return };
+    let Some(Some((section, account))) = behind.get(row) else {
+        return;
+    };
+    let column = column.and_then(|k| d.list("columns").get(k));
+    let dates = match column.filter(|c| c.at("from").is_string()) {
+        Some(c) => (c.str("from"), c.str("to")),
+        None => (d.str("from"), d.str("to")),
+    };
+    let tag = match (d.str("columns_mode"), column) {
+        (mode, Some(c)) => ["class", "location", "fund", "project"]
+            .into_iter()
+            .find(|k| *k == mode)
+            .map(|k| {
+                let id = c.str("key");
+                (k, if id.is_empty() { "unset" } else { id }.to_owned())
+            }),
+        _ => None,
+    };
+    let accounts = accounts_behind(app, section, account);
+    open_ledger(app, on, dates, accounts, true, tag);
+}
+
+/// The accounts a Profit and loss row stands for: the account alone, or with
+/// "Top-level only" those under it that belong to the same section.
+fn accounts_behind(app: &mut App, section: &str, account: &str) -> Vec<(String, String)> {
+    let all = super::util::array(app.read("account.list", json!({"include_archived": true})));
+    let section_of = |a: &Value| match (a.str("type"), a.str("subtype")) {
+        ("income", _) => "Income",
+        ("expense", "cost-of-goods") => "Cost of goods sold",
+        ("expense", _) => "Expenses",
+        _ => "",
+    };
+    let top = app.reports.top_level;
+    let parent_of = |id: &str| {
+        all.iter()
+            .find(|a| a.str("id") == id)
+            .map_or("", |a| a.str("parent"))
+    };
+    let under = |a: &Value| {
+        let mut id = a.str("id");
+        for _ in 0..all.len() {
+            if id == account {
+                return true;
+            }
+            id = parent_of(id);
+        }
+        false
+    };
+    all.iter()
+        .filter(|a| {
+            if top {
+                section_of(a) == section && under(a)
+            } else {
+                a.str("id") == account
+            }
+        })
+        .map(|a| (a.str("id").to_owned(), a.str("full_name").to_owned()))
+        .collect()
 }
 
 fn three(name: &str, v: &Value, kind: Kind) -> Row {

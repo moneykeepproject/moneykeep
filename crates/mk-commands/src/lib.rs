@@ -21,6 +21,7 @@ mod dimension_reports;
 mod dimensions;
 mod expense_pdf;
 mod expenses;
+mod general_ledger;
 mod history;
 mod history_page;
 mod iif;
@@ -65,6 +66,7 @@ mod templates;
 mod txns;
 mod unrecorded;
 mod waiting;
+mod year_end;
 
 pub use mk_store::{
     BackupSource, BookKind, KdfParams, Secret, create_old_book_for_tests, latest_schema_version,
@@ -417,6 +419,7 @@ impl Registry {
         purchases::register(&mut r);
         dimensions::register(&mut r);
         dimension_reports::register(&mut r);
+        general_ledger::register(&mut r);
         iif::register(&mut r);
         templates::register(&mut r);
         statements::register(&mut r);

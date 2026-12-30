@@ -328,7 +328,7 @@ pub(crate) struct Rows {
     model: Rc<VecModel<sl::RowVm>>,
     prev: Vec<Row>,
     kids: Vec<Items>,
-    fills: Vec<bool>,
+    fills: Vec<(bool, f32, f32)>,
 }
 
 impl Rows {
@@ -366,13 +366,17 @@ impl Rows {
                 )),
                 tone: m.tone as i32,
                 tab_stop: m.tab_stop,
+                button: m.button,
                 focus: m.focus,
             };
-            let same_fill = self.fills.get(i) == Some(&filler);
+            // Items added to a wrapping row change its estimate, though the row's own
+            // properties stay the same.
+            let fill = (filler, wrap_cell, wrap_total);
+            let same_fill = self.fills.get(i) == Some(&fill);
             if self.fills.len() <= i {
-                self.fills.push(filler);
+                self.fills.push(fill);
             } else if let Some(f) = self.fills.get_mut(i) {
-                *f = filler;
+                *f = fill;
             }
             match self.prev.get(i) {
                 Some(p) if *p == meta && same_fill => {}
@@ -434,7 +438,10 @@ impl Model for WindowRows {
 }
 
 impl WindowRows {
-    fn update(&self, total: usize, first: usize, rows: &[Row], images: &mut Images) {
+    /// `keep`: when the number of rows changes, rows are added or removed at the end
+    /// and the ones in the window updated, so the row that was pressed keeps the
+    /// keyboard's focus and the table its place (the general ledger's accounts).
+    fn update(&self, total: usize, first: usize, rows: &[Row], keep: bool, images: &mut Images) {
         let old_total = self.total.get();
         let old_first = self.first.get();
         let old_len = self.rows.borrow().len();
@@ -453,18 +460,27 @@ impl WindowRows {
                 )),
                 tone: r.tone as i32,
                 tab_stop: r.tab_stop,
+                button: r.button,
                 focus: r.focus,
                 filler: false,
                 ..sl::RowVm::default()
             }
         };
-        if old_total != total {
+        if old_total != total && (!keep || old_total == 0) {
             *self.rows.borrow_mut() = rows.iter().map(|r| conv(r, images)).collect();
             *self.prev.borrow_mut() = rows.to_vec();
             self.first.set(first);
             self.total.set(total);
             self.notify.reset();
             return;
+        }
+        if old_total != total {
+            self.total.set(total);
+            if total > old_total {
+                self.notify.row_added(old_total, total - old_total);
+            } else {
+                self.notify.row_removed(total, old_total - total);
+            }
         }
         // Indices whose data may change: the old and the new window.
         let mut changed: Vec<usize> = Vec::new();
@@ -558,6 +574,7 @@ impl Sections {
                         usize::try_from(sec.total_rows).unwrap_or(0),
                         usize::try_from(sec.first_row).unwrap_or(0),
                         &sec.rows,
+                        sec.min_width > 0,
                         images,
                     );
                     ModelRc::from(w.clone() as Rc<dyn Model<Data = sl::RowVm>>)
@@ -590,6 +607,7 @@ impl Sections {
                 visible_rows: m.visible_rows,
                 tone: m.tone as i32,
                 width: px(m.width),
+                min_w: px(m.min_width),
                 center: m.center,
                 total_rows: m.total_rows,
                 first_row: m.first_row,

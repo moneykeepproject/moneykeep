@@ -36,6 +36,7 @@ mod inv_import;
 mod inv_more;
 mod investments;
 mod kept;
+mod ledger;
 mod lists;
 mod mileage;
 mod opening;
@@ -212,6 +213,8 @@ pub struct App {
     pub(crate) accounts: accounts::AccountsState,
     pub(crate) scheduled: scheduled::ScheduledState,
     pub(crate) reports: reports::ReportsState,
+    /// The reports opened from a figure on another one ([`View::ReportFrom`]).
+    pub(crate) report_places: Vec<reports::ReportsState>,
     pub(crate) dash: dashboard::DashState,
     pub(crate) budget: budget::BudgetState,
     pub(crate) sales: sales::SalesState,
@@ -235,6 +238,8 @@ pub struct App {
     /// Window size in logical pixels (chart geometry, the calculator's place).
     pub(crate) window_width: i32,
     pub(crate) window_height: i32,
+    /// Counts moves between views, so a view can tell that it was come back to.
+    pub(crate) visits: u64,
     /// Feature modules on, per generation.
     modules: (u64, HashMap<String, bool>),
     pub(crate) iif: iif::IifState,
@@ -328,6 +333,7 @@ impl App {
             accounts: accounts::AccountsState::default(),
             scheduled: scheduled::ScheduledState::default(),
             reports: reports::ReportsState::default(),
+            report_places: Vec::new(),
             dash: dashboard::DashState::default(),
             budget: budget::BudgetState::default(),
             sales: sales::SalesState::default(),
@@ -348,6 +354,7 @@ impl App {
             expenses_new: false,
             window_width: 1400,
             window_height: 900,
+            visits: 0,
             modules: (u64::MAX, HashMap::new()),
             iif: iif::IifState::default(),
             lists: lists::Lists::default(),
@@ -700,18 +707,21 @@ impl App {
         if view != self.view {
             self.back.push(std::mem::replace(&mut self.view, view));
             self.forward.clear();
+            self.visits += 1;
         }
     }
 
     pub(crate) fn go_back(&mut self) {
         if let Some(v) = self.back.pop() {
             self.forward.push(std::mem::replace(&mut self.view, v));
+            self.visits += 1;
         }
     }
 
     pub(crate) fn go_forward(&mut self) {
         if let Some(v) = self.forward.pop() {
             self.back.push(std::mem::replace(&mut self.view, v));
+            self.visits += 1;
         }
     }
 
@@ -978,6 +988,8 @@ impl App {
         capture::reset(self);
         self.accounts.search = None;
         self.history = history::HistoryState::default();
+        self.reports.ledger = ledger::LedgerState::default();
+        self.report_places.clear();
         self.conn.last_check = None;
         self.refresh_tile();
         self.view = View::Home;

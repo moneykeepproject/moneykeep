@@ -12,6 +12,8 @@ pub(crate) enum Kind {
     Account,
     /// An account row that opens nothing.
     Plain,
+    /// An account row whose amounts each open their entries.
+    Amounts,
     /// A totals row (bold).
     Total,
 }

@@ -98,7 +98,14 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
             &[("Home", View::Home), ("Scheduled", View::Scheduled)],
         );
         features_menu(app, ui, &current);
-        let mut items: Vec<(&str, View)> = vec![("Reports", View::Reports)];
+        let mut items: Vec<(&str, View)> = vec![(
+            "Reports",
+            match &current {
+                // A report opened from another one is still Reports.
+                View::ReportFrom { .. } => current.clone(),
+                _ => View::Reports,
+            },
+        )];
         match &current {
             View::Register { .. } => items.push(("Register", current.clone())),
             View::Reconcile { .. } => items.push(("Reconcile", current.clone())),
@@ -382,6 +389,7 @@ pub(crate) fn main_view(app: &mut App, ui: &mut Ui) {
         View::Accounts => super::accounts::view(app, ui),
         View::History => super::history::view(app, ui),
         View::Reports => super::reports::view(app, ui),
+        View::ReportFrom { depth } => super::reports::view_from(app, ui, depth),
         View::Home => {
             super::backups::home_note(app, ui);
             super::dashboard::view(app, ui, None);

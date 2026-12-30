@@ -1,7 +1,7 @@
 # Known limits
 
-What MoneyKeep 0.1.10 doesn't do yet, or doesn't do on purpose. This list is updated
-with each release. For what it does do, see the [release notes](release-notes/0.1.10.md).
+What MoneyKeep 0.1.11 doesn't do yet, or doesn't do on purpose. This list is updated
+with each release. For what it does do, see the [release notes](release-notes/0.1.11.md).
 
 ## Early software
 
@@ -48,6 +48,10 @@ with each release. For what it does do, see the [release notes](release-notes/0.
 
 ## Not yet
 
+- **General ledger:** a ledger of more than 10,000 rows can't be saved as a PDF (CSV has
+  no limit), entries in other currencies are left out and counted, and a set of choices
+  can't be saved under a name yet. Amounts on the fund and nonprofit statements don't
+  open their entries.
 - **Other currencies:** accounts and transactions in a currency other than the book's
   need the multi-currency feature, and exchange rates are not in yet.
 - **Not in yet:** memorised transactions, loans and amortisation schedules, sales

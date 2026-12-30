@@ -23,6 +23,7 @@ mod dashboards_spec;
 mod definitions_spec;
 mod dimensions_spec;
 mod expenses_spec;
+mod general_ledger_spec;
 mod history_page_spec;
 mod import_cleared;
 mod import_props;

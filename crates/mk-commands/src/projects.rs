@@ -254,7 +254,7 @@ fn save(ctx: &Ctx<'_>, p: &Project) -> CommandResult<()> {
 }
 
 /// The ids of `p` and its sub-projects.
-fn family(projects: &[Project], p: &Project) -> BTreeSet<String> {
+pub(crate) fn family(projects: &[Project], p: &Project) -> BTreeSet<String> {
     let prefix = format!("{}:", p.name.to_lowercase());
     projects
         .iter()

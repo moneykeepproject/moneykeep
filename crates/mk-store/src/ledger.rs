@@ -36,6 +36,8 @@ pub struct SplitRow {
     pub quantity: Decimal,
     pub reconcile: Reconcile,
     pub tags: SplitTags,
+    /// The split's place in its transaction.
+    pub index: usize,
 }
 
 fn corrupt(what: &str, e: impl std::fmt::Display) -> StoreError {
@@ -539,7 +541,8 @@ impl WriteTx<'_> {
     ) -> StoreResult<Vec<SplitRow>> {
         let mut stmt = self.tx.prepare(&format!(
             "SELECT s.txn_id, s.account_id, t.date, t.status, t.currency, s.value, s.quantity,
-                    s.reconcile, s.class_id, s.location_id, s.fund_id, s.project_id, s.billable
+                    s.reconcile, s.class_id, s.location_id, s.fund_id, s.project_id, s.billable,
+                    s.idx
              FROM split s JOIN txn t ON t.id = s.txn_id
              WHERE t.status = 'posted' AND (?1 IS NULL OR t.date <= ?1) AND {filter}
              ORDER BY t.date, t.entered_at, t.id, s.idx",
@@ -562,23 +565,43 @@ impl WriteTx<'_> {
                         project: r.get::<_, Option<String>>(11)?,
                         billable: r.get::<_, bool>(12)?,
                     },
+                    r.get::<_, i64>(13)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         raws.into_iter()
-            .map(|(txn, acct, date, status, cur, value, qty, rec, tags)| {
-                Ok(SplitRow {
-                    txn_id: parse("transaction id", &txn)?,
-                    account: parse("account id", &acct)?,
-                    date: parse("date", &date)?,
-                    status: parse("status", &status)?,
-                    currency: parse("currency", &cur)?,
-                    value: parse("value", &value)?,
-                    quantity: parse("quantity", &qty)?,
-                    reconcile: parse("reconcile", &rec)?,
-                    tags,
-                })
-            })
+            .map(
+                |(txn, acct, date, status, cur, value, qty, rec, tags, idx)| {
+                    Ok(SplitRow {
+                        txn_id: parse("transaction id", &txn)?,
+                        account: parse("account id", &acct)?,
+                        date: parse("date", &date)?,
+                        status: parse("status", &status)?,
+                        currency: parse("currency", &cur)?,
+                        value: parse("value", &value)?,
+                        quantity: parse("quantity", &qty)?,
+                        reconcile: parse("reconcile", &rec)?,
+                        tags,
+                        index: usize::try_from(idx).map_err(|e| corrupt("split index", e))?,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// The payee of every posted transaction that has one, dated on or before `to`.
+    pub fn posted_payees(&self, to: Date) -> StoreResult<Vec<(TransactionId, String)>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT id, payee FROM txn
+             WHERE status = 'posted' AND payee IS NOT NULL AND date <= ?1",
+        )?;
+        let raws = stmt
+            .query_map(params![to.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(|(id, payee)| Ok((parse("transaction id", &id)?, payee)))
             .collect()
     }
 

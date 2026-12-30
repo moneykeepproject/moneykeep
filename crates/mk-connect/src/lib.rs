@@ -334,6 +334,15 @@ pub fn local_offset_secs() -> i32 {
     time::UtcOffset::current_local_offset().map_or(0, time::UtcOffset::whole_seconds)
 }
 
+/// The user's UTC offset at a Unix time, by the computer's time zone rules for that
+/// moment; `None` when the system cannot tell safely.
+pub fn local_offset_at(unix: i64) -> Option<i32> {
+    let at = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
+    time::UtcOffset::local_offset_at(at)
+        .ok()
+        .map(time::UtcOffset::whole_seconds)
+}
+
 /// The production connector: HTTPS with the OS trust store and the OS credential
 /// store.
 pub fn connector() -> Connector {

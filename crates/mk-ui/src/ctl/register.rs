@@ -295,9 +295,9 @@ fn row(app: &mut App, i: usize) -> Option<Value> {
 
 fn select_txn(app: &mut App, txn: &str) {
     let n = total(&app.register);
-    let mut look: Vec<usize> = (0..n.min(PAGE)).collect();
-    look.extend(n.saturating_sub(PAGE).max(n.min(PAGE))..n);
-    for i in look {
+    // The ends of the register first: most transactions looked for are recent.
+    let (head, tail) = (n.min(PAGE), n.saturating_sub(PAGE).max(n.min(PAGE)));
+    for i in (0..head).chain(tail..n).chain(head..tail) {
         if row(app, i).is_some_and(|r| r.str("txn") == txn) {
             app.register.selected = Some(i);
             let shown = shown_index(app, i);

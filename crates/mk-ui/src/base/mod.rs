@@ -445,6 +445,8 @@ fn is_mutating(command: &str) -> bool {
             | "txn.list"
             | "report.trial_balance"
             | "history.list"
+            | "history.page"
+            | "history.detail"
             | "audit.list"
             | "import.list"
             | "import.get"
@@ -575,9 +577,10 @@ fn is_mutating(command: &str) -> bool {
     ) && !command.starts_with("report.")
 }
 
-/// Plain words for a command in undo tooltips and history.
-pub(crate) fn describe_command(command: &str) -> String {
-    match command {
+/// Plain words for a command in undo tooltips and messages; `None` for a command that
+/// history's title names instead (history-page.md).
+pub(crate) fn describe_command(command: &str) -> Option<&'static str> {
+    Some(match command {
         "txn.create" => "new transaction",
         "txn.update" => "transaction edit",
         "txn.delete" => "transaction delete",
@@ -749,9 +752,8 @@ pub(crate) fn describe_command(command: &str) -> String {
         "dashboard.update_block" => "block settings",
         "dashboard.move_blocks" => "layout change",
         "dashboard.remove_block" => "block removal",
-        other => return other.to_owned(),
-    }
-    .to_owned()
+        _ => return None,
+    })
 }
 
 /// Where files chosen in a dialog or dropped go.

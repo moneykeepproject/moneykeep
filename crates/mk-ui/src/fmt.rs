@@ -80,26 +80,7 @@ pub(crate) fn shift_date(text: &str, days: i32) -> Option<String> {
 
 /// Insert thousands separators: `-1234.50` → `-1,234.50`.
 pub fn group(amount: &str) -> String {
-    let (sign, body) = match amount.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", amount),
-    };
-    let (int, frac) = match body.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (body, None),
-    };
-    let digits: Vec<char> = int.chars().collect();
-    let mut out = String::new();
-    for (i, c) in digits.iter().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(*c);
-    }
-    match frac {
-        Some(f) => format!("{sign}{out}.{f}"),
-        None => format!("{sign}{out}"),
-    }
+    mk_core::currency::grouped(amount)
 }
 
 /// Read an amount the user typed: digits, optional `.` decimals, optional `,`

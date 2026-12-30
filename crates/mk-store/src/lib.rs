@@ -4,6 +4,7 @@
 //! one SQLite transaction, so a command and its audit-log entry commit together or
 //! not at all.
 
+mod audit_read;
 pub mod backup;
 pub mod crypt;
 mod encrypted;
@@ -13,6 +14,7 @@ pub mod newfile;
 
 use std::path::{Path, PathBuf};
 
+pub use audit_read::{AuditBody, AuditHead};
 pub use backup::{
     BackupKey, BackupSource, CheckedBackup, Unlock, backup_source_of_file, check_backup,
 };

@@ -1346,7 +1346,7 @@ export component ItemView inherits VerticalLayout {
 
     // Texts.
     if item.kind == K.text || item.kind == K.title || item.kind == K.subtitle || item.kind == K.caption || item.kind == K.amount: Rectangle {
-        min-width: item.kind == K.amount ? max(t.min-width, item.width) : item.width > 0 ? item.width : t.min-width;
+        min-width: item.value == "selectable" ? 80px : item.kind == K.amount ? max(t.min-width, item.width) : item.width > 0 ? item.width : t.min-width;
         property <bool> is-status: item.icon == "status:n" || item.icon == "status:c" || item.icon == "status:r";
         preferred-width: max(t.preferred-width + (item.icon != "" && !is-status ? 22px : 0px), item.width);
         min-height: t.min-height;
@@ -1386,14 +1386,30 @@ export component ItemView inherits VerticalLayout {
         t := Text {
             width: parent.width - (item.icon != "" && !is-status ? 22px : 0px);
             text: item.text;
-            visible: !is-status;
+            visible: !is-status && item.value != "selectable";
+            overflow: item.value == "one-line" ? elide : clip;
             color: item.kind == K.caption && item.tone == 0 ? Theme.text-secondary : Theme.tone(item.tone);
             font-size: item.kind == K.title ? Theme.title-size : item.kind == K.subtitle ? Theme.subtitle-size : item.kind == K.caption ? Theme.caption-size : Theme.body-size;
             font-weight: item.kind == K.title || item.kind == K.subtitle || item.bold ? 600 : 400;
             font-family: item.kind == K.amount || item.mono ? Theme.number-font : "";
             horizontal-alignment: item.align == 2 ? right : item.align == 1 ? center : left;
             vertical-alignment: center;
-            wrap: item.kind == K.amount || item.mono ? no-wrap : word-wrap;
+            wrap: item.kind == K.amount || item.mono || item.value == "one-line" ? no-wrap : item.value == "selectable" ? char-wrap : word-wrap;
+            accessible-role: none;
+        }
+        if item.value == "selectable": TextInput {
+            width: parent.width;
+            height: parent.height;
+            text: item.text;
+            read-only: true;
+            single-line: false;
+            wrap: char-wrap;
+            color: Theme.tone(item.tone);
+            font-size: Theme.body-size;
+            font-family: item.mono ? Theme.number-font : "";
+            vertical-alignment: center;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
             accessible-role: none;
         }
         if item.strike: Rectangle {

@@ -245,6 +245,10 @@ pub struct App {
     pub(crate) chart_presets: Option<Vec<Value>>,
     /// The Add accounts from a chart dialog.
     pub(crate) add_chart: Option<presets::AddChart>,
+    /// The History page and its details window.
+    pub(crate) history: history::HistoryState,
+    /// The computer's UTC offset in seconds at a Unix time, when it can be told.
+    local_offset: fn(i64) -> Option<i32>,
 }
 
 impl std::fmt::Debug for App {
@@ -350,6 +354,8 @@ impl App {
             kept: kept::Kept::default(),
             chart_presets: None,
             add_chart: None,
+            history: history::HistoryState::default(),
+            local_offset: |_| None,
         };
         app.config.text_size = crate::base::display::clamp_size(app.config.text_size);
         app.config.scroll_bar_width = crate::theme::clamp_scroll_width(app.config.scroll_bar_width);
@@ -384,6 +390,12 @@ impl App {
         self.today_override = Some(date.to_owned());
         self.generation += 1;
         self.sync_dates();
+    }
+
+    /// How to tell the computer's UTC offset (in seconds) at a Unix time; without it
+    /// times show as UTC.
+    pub fn set_local_offset(&mut self, offset: fn(i64) -> Option<i32>) {
+        self.local_offset = offset;
     }
 
     /// Today's date, YYYY-MM-DD.
@@ -965,6 +977,7 @@ impl App {
     fn after_open(&mut self) {
         capture::reset(self);
         self.accounts.search = None;
+        self.history = history::HistoryState::default();
         self.conn.last_check = None;
         self.refresh_tile();
         self.view = View::Home;
@@ -1017,42 +1030,58 @@ impl App {
         else {
             return;
         };
-        let rows = list.as_array().cloned().unwrap_or_default();
-        let cmd = |e: &Value| crate::base::describe_command(e.str("command"));
         // Undo passes over a staged batch classified again.
-        let rows: Vec<Value> = rows
+        let rows: Vec<&Value> = list
+            .as_array()
             .into_iter()
+            .flatten()
             .filter(|e| e.str("command") != "import.refresh")
             .collect();
-        self.undo_hint = rows
+        let undo = rows
             .iter()
-            .find(|e| e.at("undoes").is_null() && e.at("undone_by").is_null())
-            .map(cmd);
-        self.redo_hint = rows
+            .find(|e| e.at("undoes").is_null() && e.at("undone_by").is_null());
+        let redo = rows
             .iter()
             .find(|e| e.at("redoes").is_null())
-            .filter(|e| !e.at("undoes").is_null())
             .and_then(|e| e.at("undoes").as_i64())
-            .and_then(|seq| rows.iter().find(|x| x.at("seq").as_i64() == Some(seq)))
-            .map(cmd);
+            .and_then(|seq| rows.iter().find(|x| x.at("seq").as_i64() == Some(seq)));
+        self.undo_hint = undo.map(|e| self.name_change(e.at("seq"), e.str("command")));
+        self.redo_hint = redo.map(|e| self.name_change(e.at("seq"), e.str("command")));
+    }
+
+    /// A change in the words of the undo and redo buttons: "transaction edit", or
+    /// "last change (Bought investment)" for a command without words of its own.
+    fn name_change(&mut self, seq: &Value, command: &str) -> String {
+        if let Some(words) = crate::base::describe_command(command) {
+            return words.to_owned();
+        }
+        let title = seq
+            .as_i64()
+            .and_then(|seq| {
+                let args = json!({"before": seq + 1, "limit": 1, "small_steps": true});
+                self.backend.invoke("history.page", args).ok()
+            })
+            .and_then(|p| p.list("entries").first().map(|e| e.str("title").to_owned()))
+            .filter(|t| !t.is_empty());
+        title.map_or_else(|| "last change".into(), |t| format!("last change ({t})"))
     }
 
     pub(crate) fn undo(&mut self) {
         match self.run("history.undo", json!({})) {
-            Ok(v) => self.notify(format!(
-                "Undid {}",
-                crate::base::describe_command(v.str("command"))
-            )),
+            Ok(v) => {
+                let what = self.name_change(v.at("undone"), v.str("command"));
+                self.notify(format!("Undid {what}"));
+            }
             Err(e) => self.notify_error(&e),
         }
     }
 
     pub(crate) fn redo(&mut self) {
         match self.run("history.redo", json!({})) {
-            Ok(v) => self.notify(format!(
-                "Redid {}",
-                crate::base::describe_command(v.str("command"))
-            )),
+            Ok(v) => {
+                let what = self.name_change(v.at("redone"), v.str("command"));
+                self.notify(format!("Redid {what}"));
+            }
             Err(e) => self.notify_error(&e),
         }
     }

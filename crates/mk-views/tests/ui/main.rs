@@ -55,6 +55,7 @@ mod capture_wifi_r10;
 mod capture_wifi_r12;
 mod common;
 mod dashboards_charts;
+mod history_page;
 mod investments_cds;
 mod opening_balances;
 mod options_bonds_crypto;

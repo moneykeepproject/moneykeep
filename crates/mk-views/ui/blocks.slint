@@ -175,12 +175,33 @@ export component TableRowView inherits RowView {
     accessible-role: list-item;
 }
 
+// A clickable table row that the keyboard reaches too (history-page.md).
+export component KeyRowView inherits TableRowView {
+    property <int> focus-request: root.line.focus;
+    changed focus-request => { if focus-request > 0 { fs.focus(); } }
+    fs := FocusScope {
+        // Keys only (a click is the touch areas').
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { Act.act(root.line.id, E.click, ""); return accept; }
+            reject
+        }
+        changed has-focus => { Act.act(root.line.id, self.has-focus ? E.focus : E.blur, ""); }
+    }
+    if fs.has-focus: Rectangle {
+        border-radius: Theme.radius-small;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
 // A row of either kind.
 export component AnyRow inherits VerticalLayout {
     in property <RowVm> line;
     in property <[ColumnVm]> columns;
     if line.kind == 4: ListRowView { line: line; columns: columns; }
-    if line.kind == 3 && line.id != "": TableRowView { line: line; columns: columns; }
+    if line.kind == 3 && line.id != "" && !line.tab-stop: TableRowView { line: line; columns: columns; }
+    if line.kind == 3 && line.id != "" && line.tab-stop: KeyRowView { line: line; columns: columns; }
     if line.kind != 4 && !(line.kind == 3 && line.id != ""): RowView { line: line; columns: columns; }
 }
 

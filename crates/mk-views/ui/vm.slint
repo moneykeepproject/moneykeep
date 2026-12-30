@@ -129,6 +129,9 @@ export struct RowVm {
     // A wrapping row: the estimated widest item and the whole row's width.
     wrap-cell: length,
     wrap-total: length,
+    // A clickable table row the keyboard reaches, and focus asked for (a serial).
+    tab-stop: bool,
+    focus: int,
 }
 
 export struct ColumnVm { title: string, align: int, width: length, sort: int, id: string, weight: int, over: string, name: string, tab-stop: bool, focus: int }

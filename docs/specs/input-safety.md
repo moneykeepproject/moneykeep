@@ -144,7 +144,8 @@ combination cannot cross R1–R4 because:
 ### R7 — Recoverability
 
 Every import commit and definition install is one audited, undoable command. The
-History view shows the source file name and SHA-256 for each.
+History view shows the source file name and SHA-256 for each (the SHA-256 in the
+entry's details window, `history-page.md`).
 
 ## Ledger effect
 

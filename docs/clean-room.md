@@ -149,6 +149,7 @@ only to `docs/specs/`.
 | Retirement accounts in the tax figures (`retirement-accounts`) | Claude session 2026-12-26 (spec-writer; sources: IRS Publications 590-B and 550, MoneyKeep's own code and specs, owner decision; no target product observed) | A separate Claude implementer session (inputs: docs/specs only) |
 | CDs, and bonds and CDs from SnapTrade (`investments-cds`) | Claude session 2026-12-26 (spec-writer; sources: SnapTrade public documentation, IRS Publication 550, MoneyKeep's own code and specs, owner decisions; no target product observed) | A separate Claude implementer session (inputs: docs/specs + vendor documentation) |
 | Accounts page: search and sorting (`app-desktop` rev 45) | Claude session 2026-12-29 (spec-writer; sources: owner request and decision, MoneyKeep's own code and specs, WCAG 2.2; no target product observed) | A separate Claude implementer session (inputs: docs/specs only) |
+| History that says what happened (`history-page`) | Claude session 2026-12-29 (spec-writer; sources: owner request, MoneyKeep's own code and specs, WCAG 2.2; no target product observed) | A separate Claude implementer session (inputs: docs/specs only) |
 
 Record of the Phase 0 implementer session: it read only prior-art licence files and
 the structural template project's repository layouts and READMEs (not a target

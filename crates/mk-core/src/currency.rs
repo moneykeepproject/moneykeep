@@ -61,6 +61,31 @@ pub fn format_amount(d: Decimal, scale: Option<u32>) -> String {
     n.to_string()
 }
 
+/// Put commas between the thousands of a plain decimal: "-1234.50" → "-1,234.50".
+pub fn grouped(amount: &str) -> String {
+    let (sign, body) = match amount.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", amount),
+    };
+    let (int, frac) = match body.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (body, None),
+    };
+    let digits = int.chars().count();
+    let mut out = String::from(sign);
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (digits - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if let Some(f) = frac {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
+}
+
 /// Significant decimal places of `d` (trailing zeros do not count).
 pub fn decimal_places(d: Decimal) -> u32 {
     d.normalize().scale()

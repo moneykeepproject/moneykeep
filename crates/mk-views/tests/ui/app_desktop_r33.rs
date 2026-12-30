@@ -292,14 +292,19 @@ fn at28_approval_dialog_indicator_disconnect_and_ai_history() {
     h.state_mut().navigate(View::History);
     h.run();
     let rows = |h: &H, who: &str| h.query_all_by_label(who).count();
-    assert!(rows(&h, "mcp:bot") == 1 && rows(&h, "app") > 0);
+    assert!(rows(&h, "AI assistant: bot") == 1 && rows(&h, "MoneyKeep app") > 0);
     click(&mut h, "Changes by AI assistants");
-    assert_eq!(rows(&h, "mcp:bot"), 1);
-    assert_eq!(rows(&h, "app"), 0, "{:?}", labels_containing(&h, "app"));
+    assert_eq!(rows(&h, "AI assistant: bot"), 1);
+    assert_eq!(
+        rows(&h, "MoneyKeep app"),
+        0,
+        "{:?}",
+        labels_containing(&h, "MoneyKeep app")
+    );
     // Session records appear in History (without the filter).
     click(&mut h, "Changes by AI assistants");
-    assert!(has_contains(&h, "AI assistant access change"));
-    assert!(has_contains(&h, "AI assistant allowed"));
+    assert!(!labels_containing(&h, "Changed AI assistant access").is_empty());
+    assert!(!labels_containing(&h, "Allowed AI assistant").is_empty());
     // "Open AI history" from the indicator's pop-up turns the filter on.
     h.state_mut().ai_connections(vec![AiClient {
         name: "Other".into(),
@@ -310,6 +315,6 @@ fn at28_approval_dialog_indicator_disconnect_and_ai_history() {
     click(&mut h, "AI assistant connected");
     click(&mut h, "Open AI history");
     assert!(matches!(h.state().view(), View::History));
-    assert!(rows(&h, "mcp:bot") == 1 && rows(&h, "app") == 0);
+    assert!(rows(&h, "AI assistant: bot") == 1 && rows(&h, "MoneyKeep app") == 0);
     drop(server);
 }

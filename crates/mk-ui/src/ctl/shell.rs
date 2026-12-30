@@ -62,18 +62,12 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut Ui) {
             .unwrap_or_default();
         ui.heading(name);
         ui.separator();
-        let tip = app
-            .undo_hint
-            .as_ref()
-            .map_or_else(|| "Nothing to undo".to_owned(), |h| format!("Undo {h}"));
+        let tip = super::history::undo_tip(app);
         ui.enabled(app.undo_hint.is_some()).tip(tip);
         if ui.icon_button("undo", "Undo", false).clicked() {
             app.undo();
         }
-        let tip = app
-            .redo_hint
-            .as_ref()
-            .map_or_else(|| "Nothing to redo".to_owned(), |h| format!("Redo {h}"));
+        let tip = super::history::redo_tip(app);
         ui.enabled(app.redo_hint.is_some()).tip(tip);
         if ui.icon_button("redo", "Redo", false).clicked() {
             app.redo();

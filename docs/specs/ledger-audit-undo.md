@@ -75,6 +75,7 @@ Undo changes the ledger exactly as the inverse operation would.
 | `history.undo` | yes |
 | `history.redo` | yes |
 | `history.list` | no (replaces Phase 0 `audit.list`, which remains as an alias) |
+| `history.page`, `history.detail` | no (`history-page.md`) |
 
 ## Edge cases
 

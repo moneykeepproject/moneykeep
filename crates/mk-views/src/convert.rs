@@ -365,6 +365,8 @@ impl Rows {
                     m.menu.iter().map(|x| s(x)).collect::<Vec<_>>(),
                 )),
                 tone: m.tone as i32,
+                tab_stop: m.tab_stop,
+                focus: m.focus,
             };
             let same_fill = self.fills.get(i) == Some(&filler);
             if self.fills.len() <= i {
@@ -450,6 +452,8 @@ impl WindowRows {
                     r.menu.iter().map(|x| s(x)).collect::<Vec<_>>(),
                 )),
                 tone: r.tone as i32,
+                tab_stop: r.tab_stop,
+                focus: r.focus,
                 filler: false,
                 ..sl::RowVm::default()
             }

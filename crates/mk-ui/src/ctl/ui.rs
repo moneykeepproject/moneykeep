@@ -408,6 +408,10 @@ pub struct Row {
     /// Context menu entries (right-click).
     pub menu: Vec<String>,
     pub tone: Tone,
+    /// The keyboard reaches this clickable row: Tab stops at it, Enter and Space open.
+    pub tab_stop: bool,
+    /// Focus asked for by the controller (a serial).
+    pub focus: i32,
 }
 
 /// What a section is.
@@ -1070,6 +1074,21 @@ impl Ui {
         }
     }
 
+    /// Let the keyboard open the last table row, a clickable one, and call it `name`.
+    pub fn keyboard_row(&mut self, name: String) {
+        let want = self.focus_want.clone();
+        if let Some(i) = self.section
+            && let Some(s) = self.sections().get_mut(i)
+            && let Some(r) = s.rows.last_mut()
+        {
+            r.focus = want
+                .filter(|(id, _)| *id == r.id)
+                .map_or(0, |(_, serial)| serial);
+            r.label = name;
+            r.tab_stop = true;
+        }
+    }
+
     /// A table: `columns`, then rows added with [`Ui::table_row`].
     pub fn table<R>(
         &mut self,
@@ -1723,6 +1742,22 @@ impl Ui {
     pub fn secondary(&mut self, text: impl Into<String>) {
         self.tone(Tone::Secondary);
         self.text_item(Kind::Text, text);
+    }
+    /// Text on one line, cut with "…" where the room ends; the tooltip has it whole.
+    pub fn one_line(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.tip(text.clone());
+        self.text_item(Kind::Text, text);
+        if let Some(it) = self.last() {
+            it.value = "one-line".into();
+        }
+    }
+    /// Text that can be selected and copied.
+    pub fn selectable(&mut self, text: impl Into<String>) {
+        self.text_item(Kind::Text, text);
+        if let Some(it) = self.last() {
+            it.value = "selectable".into();
+        }
     }
     /// An error text.
     pub fn error_text(&mut self, text: impl Into<String>) {

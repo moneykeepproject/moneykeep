@@ -22,6 +22,7 @@ mod dimensions;
 mod expense_pdf;
 mod expenses;
 mod history;
+mod history_page;
 mod iif;
 mod import;
 mod inv_import;
@@ -395,6 +396,7 @@ impl Registry {
         txns::register(&mut r);
         balances::register(&mut r);
         history::register(&mut r);
+        history_page::register(&mut r);
         import::register(&mut r);
         rules::register(&mut r);
         profiles::register(&mut r);

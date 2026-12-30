@@ -672,7 +672,7 @@ pub(crate) fn has_settings(module: &str) -> bool {
     SCHEMA.iter().any(|d| module_of(d.key) == module)
 }
 
-fn default_of(d: &Def) -> Value {
+pub(crate) fn default_of(d: &Def) -> Value {
     serde_json::from_str(d.default).unwrap_or(Value::Null)
 }
 

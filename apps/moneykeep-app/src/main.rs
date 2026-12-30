@@ -61,6 +61,7 @@ impl DesktopApp {
         let watch_handle = worker.watch_handle();
         let control_host = Arc::new(worker.control_host());
         let mut app = mk_ui::ctl::App::new(Box::new(worker), config);
+        app.set_local_offset(mk_connect::local_offset_at);
         app.set_font_provider(Box::new(fonts::SystemFonts::discover()));
         if let Some(dir) = config::folder() {
             app.set_settings_folder(dir.display().to_string());

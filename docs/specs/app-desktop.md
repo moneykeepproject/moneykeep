@@ -190,6 +190,7 @@ Errors from commands are shown in the dialog.
 ### History
 
 `history.list` as a readable list (time, who, what), with Undo and Redo buttons.
+(Replaced by `history-page.md`, 2026-12-29.)
 
 ## Accessibility and keyboard
 

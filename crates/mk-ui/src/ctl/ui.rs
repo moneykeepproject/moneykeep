@@ -1743,10 +1743,8 @@ impl Ui {
         self.tone(Tone::Secondary);
         self.text_item(Kind::Text, text);
     }
-    /// Text on one line, cut with "…" where the room ends; the tooltip has it whole.
+    /// Text on one line, cut with "…" where the room ends.
     pub fn one_line(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.tip(text.clone());
         self.text_item(Kind::Text, text);
         if let Some(it) = self.last() {
             it.value = "one-line".into();

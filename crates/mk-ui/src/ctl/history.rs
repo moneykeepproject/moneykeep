@@ -163,6 +163,8 @@ fn table(app: &App, ui: &mut Ui) -> Option<(Value, String)> {
             ..Column::default()
         },
         fixed("Who", 140),
+        // The words that say a row opens (the whole row does).
+        fixed("", 56),
     ];
     let mut clicked = None;
     ui.table("History", cols, |ui| {
@@ -191,6 +193,8 @@ fn table(app: &App, ui: &mut Ui) -> Option<(Value, String)> {
                 }
                 ui.one_line(details);
                 ui.one_line(who);
+                ui.quiet().tone(Tone::Accent);
+                ui.label("Details");
             });
             ui.keyboard_row(name);
             if r.clicked() {

@@ -124,9 +124,9 @@ fn the_window_shows_before_and_after() {
     }
 }
 
-/// The Details line is cut to one line, and its tooltip has all of it.
+/// The Details line is cut to one line; the window has all of it.
 #[test]
-fn a_long_line_is_cut_and_whole_in_its_tooltip() {
+fn a_long_line_is_cut_and_whole_in_the_window() {
     let (mut h, _b) = harness_with_chart();
     let payee = "Lakeside Community Garden Supply & Sons";
     cmd(&mut h, "txn.create", txn("2026-12-14", payee, "1.00"));
@@ -135,19 +135,12 @@ fn a_long_line_is_cut_and_whole_in_its_tooltip() {
     let long = row(&h, payee).rect();
     let short = row(&h, "Added account, Salary").rect();
     assert!((long.height() - short.height()).abs() < 1.0);
-    let cell = h
-        .query_all_by_label_contains(payee)
-        .find(|n| n.tag() != "row")
-        .unwrap()
-        .rect();
-    h.hover_at(cell.center());
-    h.run_steps(8);
-    assert_eq!(
-        h.tooltip().as_deref(),
-        Some(
-            "Lakeside Community Garden Supply & Sons · 1.00 · from Checking to Groceries · 2026-12-14"
-        )
-    );
+    row(&h, payee).click();
+    h.run_steps(2);
+    let whole =
+        "Lakeside Community Garden Supply & Sons · 1.00 · from Checking to Groceries · 2026-12-14";
+    // In the row, and in the window.
+    assert_eq!(h.query_all_by_label(whole).count(), 2);
 }
 
 /// 18: the window closes and the register opens with the row selected. (mk-ui's

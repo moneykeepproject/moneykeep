@@ -17,11 +17,16 @@ export component RowView inherits Rectangle {
     in property <RowVm> line;
     in property <[ColumnVm]> columns;
     property <bool> clickable: line.id != "";
+    // The cell under the pointer: its own touch area takes the pointer from the row's,
+    // and the row stays highlighted.
+    property <int> over: -1;
+    // A row the keyboard opens says that it opens in words ("Details").
+    property <bool> plain-pointer: line.tab-stop;
     min-height: lay.min-height;
     preferred-height: lay.preferred-height;
     min-width: lay.min-width;
     border-radius: line.kind == 4 ? Theme.radius-small : 0px;
-    background: line.selected ? Theme.accent-soft : clickable && ta.has-hover ? Theme.hover : transparent;
+    background: line.selected ? Theme.accent-soft : clickable && (ta.has-hover || over >= 0) ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
     accessible-role: none;
     accessible-label: line.kind == 4 || (line.kind == 3 && clickable) ? line.label : "";
@@ -31,7 +36,7 @@ export component RowView inherits Rectangle {
     accessible-action-default => { if clickable { Act.act(line.id, E.click, ""); } }
     ta := TouchArea {
         enabled: clickable || line.menu.length > 0;
-        mouse-cursor: clickable ? pointer : default;
+        mouse-cursor: clickable && !plain-pointer ? pointer : default;
         clicked => { if clickable { Act.act(line.id, E.click, ""); } }
         double-clicked => { if clickable { Act.act(line.id, E.enter, ""); } }
         pointer-event(e) => {
@@ -70,7 +75,10 @@ export component RowView inherits Rectangle {
                 min-height: cell.min-height;
                 // A click on a cell opens the row at that column.
                 if clickable && !plain: TouchArea {
-                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if self.has-hover { over = i; } else if over == i { over = -1; }
+                    }
+                    mouse-cursor: plain-pointer ? default : pointer;
                     clicked => { Act.act(line.id, E.click, i); }
                     double-clicked => { Act.act(line.id, E.enter, i); }
                     pointer-event(e) => {
@@ -100,6 +108,7 @@ export component RowView inherits Rectangle {
                 // tooltip would take the click); it shows the tooltip itself.
                 if clickable && plain: TouchArea {
                     changed has-hover => {
+                        if self.has-hover { over = i; } else if over == i { over = -1; }
                         if it.desc == "" { return; }
                         if self.has-hover {
                             Act.tip = it.desc;
@@ -109,7 +118,7 @@ export component RowView inherits Rectangle {
                             Act.tip = "";
                         }
                     }
-                    mouse-cursor: pointer;
+                    mouse-cursor: plain-pointer && it.tone != 5 ? default : pointer;
                     clicked => { Act.act(line.id, E.click, i); }
                     double-clicked => { Act.act(line.id, E.enter, i); }
                     pointer-event(e) => {

@@ -53,8 +53,18 @@ Columns:
 - **Who:** `app` is "MoneyKeep app", `cli` "Command line", `watch` "Watched folder",
   `schedule` "Schedule", and `mcp:<name>` "AI assistant: <name>". Any other actor is shown
   as it is. The app also syncs feeds by itself, so its entries never say "You".
-- **Details** takes the remaining width and is cut with "…"; its tooltip has the whole
-  line. It is plain text from the book: never markup, never a link.
+- **Details** takes the remaining width and is cut with "…"; the whole line is in the
+  details window. It is plain text from the book: never markup, never a link.
+- **Pointing at a row** (owner report, 2026-12-29: a tooltip covered the rows below and
+  the highlight went out, so the pointer seemed to be on the wrong record):
+  - No cell in the list has a tooltip.
+  - The whole row under the pointer is highlighted, wherever in the row the pointer is,
+    over text or between texts, and no other row is.
+  - A last column, without a heading, has the word "Details" in the link colour in every
+    row. It is part of the row: the same click, no Tab stop of its own, and not in the
+    row's accessible name.
+  - The mouse pointer is an arrow over the row and a hand over that word.
+  - A click anywhere in the row opens that row's details window.
 - **Undone** entries have an "Undone" badge after the title, and their Details are
   dimmed. The badge carries the meaning, not the dimming.
 - Newest first, 100 at a time. **Show older** under the table adds the next 100, and is
@@ -475,6 +485,11 @@ Non-posting. Nothing is written to the book, and no undo step is made.
 19. The existing undo and redo tests pass unchanged.
 20. Screenshots light and dark: `history`, `history-detail-changed`,
     `history-detail-import`.
+21. With the pointer at the top, middle and bottom of a row, over a text and between two
+    texts, for rows at the top, middle and bottom of the page, and again after scrolling:
+    that row alone is highlighted, no tooltip shows even after the pointer rests there,
+    and a click opens that row's details. The mouse pointer is a hand only over the word
+    "Details" at the row's end.
 
 ## Clean-room check
 

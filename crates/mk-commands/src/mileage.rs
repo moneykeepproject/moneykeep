@@ -48,7 +48,7 @@ pub(crate) const NO_RATE: &str =
 pub(crate) const ODOMETER_ORDER: &str = "Odometer readings out of order for this vehicle";
 pub(crate) const DUPLICATE: &str = "A trip with these details already exists. Save anyway?";
 pub(crate) const TAX_NOTE: &str = "Information for your tax preparer; not entered in the books.";
-pub(crate) const RATES_NOTE: &str = "Standard mileage rates are announced by the IRS (irs.gov). MoneyKeep does not download them: when new rates are announced, add a row for each kind with the date they start.";
+pub(crate) const RATES_NOTE: &str = "Standard mileage rates are announced by the IRS (irs.gov). MoneyKeep includes the rates known when this version was made and does not download new ones. If a newer rate is announced, add it with the date it starts.";
 pub(crate) const CHOOSE_VEHICLE: &str = "Choose a vehicle";
 const EXPENSE_PARENT: &str = "Auto";
 const EXPENSE_NAME: &str = "Mileage reimbursement";
@@ -180,6 +180,13 @@ pub(crate) fn register(r: &mut Registry) {
         "Apply the rate table again to the trips of a period (preview shows the count and difference)",
         true,
         reapply_rates,
+    );
+    r.add_in(
+        MODULE,
+        "mileage.rate_check",
+        "Count the trips saved with a different standard rate than the rate table's, from the first built-in rate on; changes nothing",
+        false,
+        rate_check,
     );
     r.add_in(
         MODULE,
@@ -404,8 +411,33 @@ fn save_vehicle(ctx: &Ctx<'_>, v: &VehicleDoc) -> CommandResult<()> {
     crate::sales::save(ctx, DocTable::Vehicle, &v.id, None, 0, v)
 }
 
-pub(crate) fn all_rates(ctx: &Ctx<'_>) -> CommandResult<Vec<RateDoc>> {
+/// The rate rows stored in the book. A rate for a trip comes from [`rate_table`].
+fn stored_rates(ctx: &Ctx<'_>) -> CommandResult<Vec<RateDoc>> {
     crate::sales::load(ctx, DocTable::MileageRate, None)
+}
+
+/// Built-in rates have ids of this form; stored rows never do.
+const BUILT_IN: &str = "built-in:";
+
+fn built_in_rates() -> impl Iterator<Item = RateDoc> {
+    crate::published::mileage_rates().map(|r| RateDoc {
+        id: format!("{BUILT_IN}{}:{}", r.kind, r.from),
+        kind: r.kind.to_owned(),
+        from: r.from,
+        cents: r.cents,
+    })
+}
+
+/// The rate table everything uses (release-0.1.12.md Part B): the stored rows, and every
+/// built-in rate whose kind and start date no stored row has.
+pub(crate) fn rate_table(ctx: &Ctx<'_>) -> CommandResult<Vec<RateDoc>> {
+    let mut rows = stored_rates(ctx)?;
+    for b in built_in_rates() {
+        if !rows.iter().any(|r| r.kind == b.kind && r.from == b.from) {
+            rows.push(b);
+        }
+    }
+    Ok(rows)
 }
 
 fn save_rate(ctx: &Ctx<'_>, r: &RateDoc) -> CommandResult<()> {
@@ -518,6 +550,14 @@ pub(crate) fn rate_for(rates: &[RateDoc], kind: &str, date: Date) -> Option<Deci
         .filter(|r| r.kind == kind && r.from <= date)
         .max_by_key(|r| r.from)
         .map(|r| r.cents)
+}
+
+/// The rate the table gives a trip: 0 for a personal one or when there is none.
+fn table_rate(rates: &[RateDoc], t: &TripDoc) -> Decimal {
+    if t.purpose_kind == "personal" {
+        return Decimal::ZERO;
+    }
+    rate_for(rates, &t.purpose_kind, t.date).unwrap_or(Decimal::ZERO)
 }
 
 /// Text of a decimal without trailing zeros ("72.5", "76").
@@ -763,7 +803,7 @@ fn vehicle_set_odometer(ctx: &Ctx<'_>, a: OdometerArgs) -> CommandResult<Value> 
 // ----- rates ------------------------------------------------------------------------
 
 fn rate_json(r: &RateDoc) -> Value {
-    json!({"id": r.id, "kind": r.kind, "kind_label": kind_label(&r.kind), "from": r.from, "cents": r.cents.to_string()})
+    json!({"id": r.id, "kind": r.kind, "kind_label": kind_label(&r.kind), "from": r.from, "cents": r.cents.to_string(), "built_in": r.id.starts_with(BUILT_IN)})
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -775,7 +815,7 @@ struct RateListArgs {
 
 fn rate_list(ctx: &Ctx<'_>, a: RateListArgs) -> CommandResult<Value> {
     let kind = a.kind.as_deref().map(check_kind).transpose()?;
-    let mut rows = all_rates(ctx)?;
+    let mut rows = rate_table(ctx)?;
     rows.retain(|r| kind.as_ref().is_none_or(|k| &r.kind == k));
     rows.sort_by(|x, y| {
         x.from
@@ -815,8 +855,18 @@ fn rate_set(ctx: &Ctx<'_>, a: RateSetArgs) -> CommandResult<Value> {
             .as_str()
             .map_or_else(|| a.cents.to_string(), str::to_owned),
     )?;
-    let rows = all_rates(ctx)?;
+    let rows = stored_rates(ctx)?;
     let id = match a.rate.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // A built-in rate is changed by storing a row that takes its place.
+        Some(r) if r.starts_with(BUILT_IN) => {
+            let b = built_in_rates()
+                .find(|b| b.id == r)
+                .ok_or_else(|| not_found("rate", r))?;
+            if b.kind != kind || b.from != a.from {
+                return Err(rejected("To use another date, add a rate."));
+            }
+            new_id()
+        }
         Some(r) => {
             if !rows.iter().any(|x| x.id == r) {
                 return Err(not_found("rate", r));
@@ -848,6 +898,11 @@ struct RateRef {
 }
 
 fn rate_delete(ctx: &Ctx<'_>, a: RateRef) -> CommandResult<Value> {
+    if built_in_rates().any(|b| b.id == a.rate.trim()) {
+        return Err(rejected(
+            "This rate comes with MoneyKeep. Change its amount instead.",
+        ));
+    }
     let r: RateDoc = get(ctx, DocTable::MileageRate, &a.rate, "rate")?;
     ctx.save_doc(DocTable::MileageRate, &r.id, None)?;
     Ok(json!({"deleted": r.id}))
@@ -1060,7 +1115,7 @@ impl<'c> View<'c> {
         Ok(Self {
             chart: Chart::load(ctx)?,
             vehicles: vehicle_names(ctx)?,
-            rates: all_rates(ctx)?,
+            rates: rate_table(ctx)?,
             trips: all_trips(ctx)?,
             ctx,
         })
@@ -1424,12 +1479,8 @@ fn apply(ctx: &Ctx<'_>, t: &mut TripDoc, a: TripArgs, old: Option<&TripDoc>) -> 
 
 /// Rate, value and reimbursement amount from the book's rate table.
 fn compute(ctx: &Ctx<'_>, t: &mut TripDoc) -> CommandResult<()> {
-    let rates = all_rates(ctx)?;
-    t.rate_cents = if t.purpose_kind == "personal" {
-        Decimal::ZERO
-    } else {
-        rate_for(&rates, &t.purpose_kind, t.date).unwrap_or(Decimal::ZERO)
-    };
+    let rates = rate_table(ctx)?;
+    t.rate_cents = table_rate(&rates, t);
     t.amount = value_of(t.miles, t.rate_cents);
     t.reimburse_amount = if t.reimbursable {
         value_of(t.miles, t.reimburse_rate())
@@ -1886,18 +1937,14 @@ fn reapply_rates(ctx: &Ctx<'_>, a: ReapplyArgs) -> CommandResult<Value> {
         return Err(invalid("the period ends before it starts"));
     }
     ctx.quiet_noop.set(true);
-    let rates = all_rates(ctx)?;
+    let rates = rate_table(ctx)?;
     let mut changes = Vec::new();
     let mut difference = Decimal::ZERO;
     for t in all_trips(ctx)?
         .into_iter()
         .filter(|t| t.date >= a.from && t.date <= a.to)
     {
-        let rate = if t.purpose_kind == "personal" {
-            Decimal::ZERO
-        } else {
-            rate_for(&rates, &t.purpose_kind, t.date).unwrap_or(Decimal::ZERO)
-        };
+        let rate = table_rate(&rates, &t);
         if rate == t.rate_cents {
             continue;
         }
@@ -1924,6 +1971,31 @@ fn reapply_rates(ctx: &Ctx<'_>, a: ReapplyArgs) -> CommandResult<Value> {
         "trips": changes.len(),
         "difference": money(difference),
         "changes": changes,
+    }))
+}
+
+/// Trips saved before their rate was built in (release-0.1.12.md Part B). Trips from
+/// before the first built-in rate never count: their rates are the user's own.
+fn rate_check(ctx: &Ctx<'_>, _: crate::builtin::NoArgs) -> CommandResult<Value> {
+    let start = built_in_rates().map(|r| r.from).min();
+    let rates = rate_table(ctx)?;
+    let mut dates = Vec::new();
+    let mut difference = Decimal::ZERO;
+    for t in all_trips(ctx)? {
+        if t.purpose_kind == "personal" || start.is_none_or(|s| t.date < s) {
+            continue;
+        }
+        let rate = table_rate(&rates, &t);
+        if rate != t.rate_cents {
+            dates.push(t.date);
+            difference += value_of(t.miles, rate) - t.amount;
+        }
+    }
+    Ok(json!({
+        "trips": dates.len(),
+        "from": dates.iter().min(),
+        "to": dates.iter().max(),
+        "difference": money(difference),
     }))
 }
 
@@ -2515,7 +2587,7 @@ pub(crate) fn phone_lists(ctx: &Ctx<'_>) -> CommandResult<Value> {
         .filter(|(k, _)| *k != "moving" || show_moving)
         .map(|(k, l)| json!({"kind": k, "label": l}))
         .collect();
-    let mut rates = all_rates(ctx)?;
+    let mut rates = rate_table(ctx)?;
     rates.sort_by_key(|r| (r.from, kind_rank(&r.kind)));
     Ok(json!({
         "mileage_enabled": true,

@@ -46,13 +46,10 @@ fn enable_module_is_audited() {
 #[test]
 fn enabling_a_module_enables_its_requirements() {
     let mut b = Book::new();
-    let out = b.run("module.enable", json!({"module": "progress-invoicing"}));
+    let out = b.run("module.enable", json!({"module": "statements"}));
+    assert_eq!(out["enabled"], json!(["invoicing", "statements"]));
     assert_eq!(
-        out["enabled"],
-        json!(["invoicing", "estimates", "progress-invoicing"])
-    );
-    assert_eq!(
-        b.s.get_setting("estimates", ENABLED_KEY).unwrap(),
+        b.s.get_setting("invoicing", ENABLED_KEY).unwrap(),
         Some(json!(true))
     );
 }
@@ -60,8 +57,8 @@ fn enabling_a_module_enables_its_requirements() {
 #[test]
 fn cannot_disable_a_module_another_enabled_module_requires() {
     let mut b = Book::new();
-    b.run("module.enable", json!({"module": "progress-invoicing"}));
-    let err = b.err("module.disable", json!({"module": "estimates"}));
+    b.run("module.enable", json!({"module": "statements"}));
+    let err = b.err("module.disable", json!({"module": "invoicing"}));
     assert_eq!(err.code(), "rejected");
     assert_eq!(b.audit_len(), 1);
 }

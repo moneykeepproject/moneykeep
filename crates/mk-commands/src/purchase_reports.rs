@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::Chart;
 use crate::module_settings as ms;
+use crate::published;
 use crate::purchases::{
     BILLS, BillDoc, Book, POS, bill_docs, bill_state, links, payable_id, po_received, po_status,
 };
@@ -490,8 +491,9 @@ fn mapped(ctx: &Ctx<'_>, chart: &Chart) -> CommandResult<BTreeSet<AccountId>> {
     })
 }
 
-/// (form label, box number, threshold key) of a vendor.
-fn form_of(p: &Party) -> (&'static str, &'static str, String) {
+/// (form label, box number, threshold key) of a vendor. The form's December 2026
+/// revision, for payments from 2026, calls nonemployee compensation box 1a.
+fn form_of(p: &Party, year: i32) -> (&'static str, &'static str, String) {
     if p.form_1099 == "misc" {
         let b = p.misc_box.clone().unwrap_or_else(|| "other_income".into());
         let n = match b.as_str() {
@@ -503,7 +505,8 @@ fn form_of(p: &Party) -> (&'static str, &'static str, String) {
         };
         ("1099-MISC", n, b)
     } else {
-        ("1099-NEC", "1", "nec".into())
+        let n = if year >= 2026 { "1a" } else { "1" };
+        ("1099-NEC", n, "nec".into())
     }
 }
 
@@ -586,7 +589,7 @@ fn report_1099(ctx: &Ctx<'_>, a: Ten99Args) -> CommandResult<Value> {
     let mut rows = Vec::new();
     for p in parties(ctx)?.iter().filter(|p| p.tracks_1099) {
         let (total, card) = by.get(&p.id).copied().unwrap_or_default();
-        let (form, box_no, key) = form_of(p);
+        let (form, box_no, key) = form_of(p, a.year);
         let threshold = ms::threshold(ctx, a.year, &key)?;
         let file = total >= threshold && total > Decimal::ZERO;
         if !file && !a.include_below_threshold {
@@ -610,18 +613,27 @@ fn report_1099(ctx: &Ctx<'_>, a: Ten99Args) -> CommandResult<Value> {
             "flags": flags,
         }));
     }
-    let thresholds: serde_json::Map<String, Value> = ms::THRESHOLD_KEYS
-        .iter()
-        .map(|k| {
-            Ok((
-                (*k).to_owned(),
-                json!(money(ms::threshold(ctx, a.year, k)?)),
-            ))
-        })
-        .collect::<CommandResult<_>>()?;
+    let amounts = |f: &dyn Fn(&str) -> CommandResult<Decimal>| {
+        ms::THRESHOLD_KEYS
+            .iter()
+            .map(|k| Ok(((*k).to_owned(), json!(money(f(k)?)))))
+            .collect::<CommandResult<serde_json::Map<String, Value>>>()
+    };
+    let published_year = published::threshold_year(a.year);
+    let mut note = "MoneyKeep keeps records only; it does not file 1099 forms.".to_owned();
+    if a.year > published_year {
+        note.push_str(&format!(
+            " The IRS amounts for {} are not in this version; {published_year}'s are used. Check them before you file.",
+            a.year
+        ));
+    }
     Ok(json!({
-        "year": a.year, "vendors": rows, "thresholds": thresholds,
-        "note": "MoneyKeep keeps records only; it does not file 1099 forms. Check the thresholds each year: from 2027 they are indexed for inflation.",
+        "year": a.year, "vendors": rows,
+        "thresholds": amounts(&|k| ms::threshold(ctx, a.year, k))?,
+        "inherited_thresholds": amounts(&|k| ms::inherited_threshold(ctx, a.year, k))?,
+        "published_thresholds": amounts(&|k| Ok(published::threshold(a.year, k)))?,
+        "published_year": published_year,
+        "note": note,
     }))
 }
 

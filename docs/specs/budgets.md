@@ -3,7 +3,7 @@
 - **Area / module:** `budgets` (optional module, already in the catalog)
 - **Spec writer:** Claude session 2026-10-19 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-19
-- **Status:** draft
+- **Status:** implemented
 
 ## Sources
 

@@ -157,6 +157,8 @@ struct Lists {
     show_moving: bool,
     default_kind: String,
     expenses_on: bool,
+    /// `mileage.rate_check`.
+    rate_check: Value,
 }
 
 fn lists(app: &mut App) -> Lists {
@@ -196,6 +198,10 @@ fn lists(app: &mut App) -> Lists {
             .unwrap_or("business")
             .to_owned(),
         expenses_on: app.module_on("expenses"),
+        rate_check: app
+            .backend
+            .invoke("mileage.rate_check", json!({}))
+            .unwrap_or(Value::Null),
     };
     app.mileage.lists = Some((app.generation, l.clone()));
     l
@@ -328,6 +334,7 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    rate_notice(app, ui);
     match app.mileage.tab {
         Tab::Trips => ui.scope("trips", |ui| trips_tab(app, ui)),
         Tab::Vehicles => ui.scope("vehicles", |ui| vehicles_tab(app, ui)),
@@ -335,6 +342,34 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     trip_dialog(app, ui);
     vehicle_dialog(app, ui);
     report_dialog(app, ui);
+    reapply_dialog(app, ui);
+}
+
+/// Trips saved before their standard rate came with MoneyKeep (release-0.1.12.md
+/// Part B): says how many and offers Re-apply rates. Changes nothing by itself.
+fn rate_notice(app: &mut App, ui: &mut Ui) {
+    let check = lists(app).rate_check;
+    let text = match check.at("trips").as_u64() {
+        None | Some(0) => return,
+        Some(1) => {
+            "1 trip was saved with a different standard rate than the one for its date.".to_owned()
+        }
+        Some(n) => format!(
+            "{n} trips were saved with a different standard rate than the one for their date."
+        ),
+    };
+    ui.banner(Tone::Warning, |ui| {
+        ui.label(text);
+        ui.row(|ui| {
+            if ui.button("Re-apply rates…").clicked() {
+                app.mileage.reapply = Some(Reapply {
+                    from: fmt::date(check.str("from")),
+                    to: fmt::date(check.str("to")),
+                    ..Reapply::default()
+                });
+            }
+        });
+    });
 }
 
 fn status_text(t: &Value) -> String {
@@ -1468,19 +1503,19 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
         ui.secondary("Standard rates in cents per mile by purpose kind. A trip uses the row of its kind with the latest start date on or before the trip, and keeps that rate when saved.");
         let cols = vec![
             Column {
-                width: 120,
+                width: 96,
                 ..col("From")
             },
             Column {
-                weight: 2,
+                weight: 1,
                 ..col("Purpose kind")
             },
             Column {
-                width: 140,
+                width: 104,
                 ..col_num("Cents per mile")
             },
             Column {
-                width: 160,
+                width: 130,
                 ..col("")
             },
         ];
@@ -1497,9 +1532,13 @@ pub(crate) fn settings_section(app: &mut App, ui: &mut Ui) {
                         if ui.button("Edit").clicked() {
                             edit = Some(r.clone());
                         }
-                        ui.named(format!("Delete rate {what}"));
-                        if ui.button("Delete").clicked() {
-                            delete = Some(id.clone());
+                        if r.at("built_in").as_bool() == Some(true) {
+                            ui.secondary("IRS rate");
+                        } else {
+                            ui.named(format!("Delete rate {what}"));
+                            if ui.button("Delete").clicked() {
+                                delete = Some(id.clone());
+                            }
                         }
                     });
                 });

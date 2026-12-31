@@ -55,22 +55,24 @@ At least one vehicle is needed before a trip can be saved; the first trip offers
   no rate, never reimbursed by default).
 - A **rate table** holds rows {`kind`, `from` date, cents per mile with up to 1
   decimal}. The rate for a trip is the row of its kind with the latest `from` on or
-  before the trip date. Shipped rows (from Sources 1–2, plus 2025 for older trips):
+  before the trip date. Rows stored in each book (from Sources 1–2, plus 2025 for older
+  trips), and from 2027 rates built into the program (revision 3):
 
 | From | Business | Medical | Moving | Charity |
 |---|---|---|---|---|
 | 2025-01-01 | 70.0 | 21.0 | 21.0 | 14.0 |
 | 2026-01-01 | 72.5 | 20.5 | 20.5 | 14.0 |
 | 2026-07-01 | 76.0 | 23.5 | 23.5 | 14.0 |
+| 2027-01-01 (built in) | 76.5 | 22.5 | 22.5 | 14.0 |
 
 - Settings → Mileage → **Rates** lists the table; the user can add, edit and delete
-  rows (audited, undoable). A trip stores the rate it used when saved
+  rows (audited, undoable). A built-in rate can be changed, not deleted. A trip stores the rate it used when saved
   (`rate_cents`); changing the table later does not change saved trips unless the user
   runs **Re-apply rates…** for a date range (shows how many trips change and the
   total difference, then applies; one undo step).
 - MoneyKeep does not fetch rates from the internet; the notes under the table say
-  where rates are published and that the user should add new rows when the IRS
-  announces them.
+  where rates are published, that MoneyKeep includes the rates known when the version
+  was made, and that the user should add a newer rate with the date it starts.
 
 ### Trips
 
@@ -268,3 +270,12 @@ only when its module is on and it has entries), as the phone's Expense form does
 Purpose. The lists come with the mileage lists (`GET /lists?mileage=1`); the trip carries
 the chosen tags to the book. Test: with projects on, a trip sent with project "Roof
 repair" arrives as a draft trip tagged with that project.
+
+## Revision 3 (2026-12-31) — 2027 rates, built into the program
+
+See `release-0.1.12.md` Part B. The rates from 2027-01-01 (IRS Notice 2027-2) are held in
+the program, not stored in books, so no migration is needed. The rate table is the stored
+rows plus every built-in rate whose kind and start date no stored row has; the user's row
+wins. `mileage_rate.list` gains `built_in`, `mileage_rate.delete` refuses a built-in row, and
+the new read-only `mileage.rate_check` counts trips saved from 2027 on at another rate, for
+which the Mileage screen offers **Re-apply rates…**.

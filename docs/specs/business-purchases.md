@@ -3,7 +3,7 @@
 - **Area / module:** `bills` (vendors, bills, payments, credits), `purchase-orders`, `1099`
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
-- **Status:** draft
+- **Status:** implemented
 
 ## Sources
 
@@ -115,10 +115,11 @@ cash received against unapplied credit or prepayment.
   count (default: all expense accounts). Payments for goods (e.g. an account marked
   `inventory`/materials) can be excluded by leaving them out.
 - **Thresholds** (setting `1099.thresholds`, a table by year and form/box, editable):
-  default for years ≤ 2025: 600.00 for NEC and MISC boxes 1, 3, 6, 10; for 2026 and
-  later: 2,000.00 for those; royalties (MISC box 2): 10.00 every year. Later years
-  copy the latest year until the user updates them (the law indexes the threshold for
-  inflation after 2026; MoneyKeep shows a note asking the user to check each year).
+  the published amounts are 600.00 for years ≤ 2025, 2,000.00 for 2026 and 2,100.00 for
+  2027 for NEC and MISC boxes 1, 3 and 6; 600.00 every year for MISC box 10; 10.00 every
+  year for royalties (MISC box 2). A year after the last published one uses the last
+  published amounts, and the report's note says so. The user's amount for a year carries
+  into later years until a newly published amount for that box (revision 2).
 - `report.1099` {year, `include_below_threshold` (default false)}: per vendor: name,
   form and box, total paid in the year (qualifying), excluded card payments (shown for
   information), whether `tin_on_file`, address completeness, and a flag when at or
@@ -212,3 +213,12 @@ card), Office Supplies, Contract Labor, Rent (expenses).
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project
 - [x] No copied UI wording, layouts or screenshots
 - [x] Every claim traceable to a source above
+
+## Revision 2 (2026-12-31) — 1099 thresholds and box corrected
+
+See `release-0.1.12.md` Part A. The threshold for MISC box 10 (gross proceeds to an
+attorney) is 600.00 for 2026 and later, not 2,000.00; the 2027 amount for NEC and MISC
+boxes 1, 3 and 6 is 2,100.00; NEC is box `1a` from 2026. "Later years copy the latest year"
+no longer holds: the user's amount for a year stops at the next year for which that box's
+published amount changed. `report.1099` gains `published_thresholds` and `published_year`,
+and the threshold editor shows the IRS amount beside an amount that differs.

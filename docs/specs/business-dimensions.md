@@ -3,7 +3,7 @@
 - **Area / module:** `classes`, `locations`, `funds`, `statements`, `invoicing` (templates), core (IIF)
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
-- **Status:** draft
+- **Status:** implemented
 
 ## Sources
 

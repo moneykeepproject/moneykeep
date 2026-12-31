@@ -3,7 +3,7 @@
 - **Area / module:** front end (`core`)
 - **Spec writer:** Claude session 2026-10-18 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-18
-- **Status:** draft
+- **Status:** implemented
 
 ## Sources
 

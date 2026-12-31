@@ -489,26 +489,27 @@ fn app_desktop_at13_settings_features() {
         )["value"],
         false
     );
-    click(&mut h, "Progress invoicing");
+    click(&mut h, "Invoicing");
+    click(&mut h, "Statements");
     assert_eq!(
         cmd(
             &mut h,
             "setting.get",
-            json!({"module": "estimates", "key": "enabled"})
+            json!({"module": "invoicing", "key": "enabled"})
         )["value"],
         true,
         "requirement enabled too"
     );
-    click(&mut h, "Estimates");
+    click(&mut h, "Invoicing");
     assert!(has_contains(
         &h,
-        "estimates is required by enabled module(s): progress-invoicing"
+        "invoicing is required by enabled module(s): statements"
     ));
     assert_eq!(
         cmd(
             &mut h,
             "setting.get",
-            json!({"module": "estimates", "key": "enabled"})
+            json!({"module": "invoicing", "key": "enabled"})
         )["value"],
         true
     );

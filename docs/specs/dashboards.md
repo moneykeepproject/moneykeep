@@ -184,8 +184,9 @@ None.
   versions open the book and ignore them.
 - Home's standard layout also has a "Coming up" scheduled-transactions block (as the
   old Home did).
-- Follow-ups (not yet built): fields for a dashboard's icon and shortcut-button icons;
-  bills/invoices rows opening the specific document; resizing in the narrow layout.
+- Follow-ups (not yet built): bills/invoices rows opening the specific document;
+  resizing in the narrow layout. (Icons for dashboards and shortcut buttons were built in
+  revision 3; checked 2026-12-31.)
 
 ## Revision 3 (2026-10-28) — tidier header, button icons and sizes (owner request)
 

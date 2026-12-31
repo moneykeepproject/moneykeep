@@ -64,6 +64,7 @@ fn module_list(ctx: &Ctx<'_>, _: NoArgs) -> CommandResult<Value> {
             "requires": m.requires,
             "has_settings": crate::module_settings::has_settings(m.name),
             "enabled": is_module_enabled(ctx.tx, m.name)?,
+            "available": m.available,
         }));
     }
     Ok(Value::Array(out))
@@ -105,6 +106,16 @@ pub(crate) fn enable_module(
     // Requirements first (depth-first), then the module itself.
     let mut order: Vec<&'static str> = Vec::new();
     collect_requirements(target, &mut order)?;
+    // A planned feature can't be turned on; nothing is written.
+    for name in &order {
+        if !modules::find(name).is_some_and(|m| m.available) && !is_module_enabled(ctx.tx, name)? {
+            let title = crate::history_page::fields::feature(name);
+            let verb = if title.ends_with('s') { "are" } else { "is" };
+            return Err(CommandError::Rejected(format!(
+                "{title} {verb} planned and not available yet."
+            )));
+        }
+    }
     let mut newly_enabled = Vec::new();
     for name in &order {
         if !is_module_enabled(ctx.tx, name)? {

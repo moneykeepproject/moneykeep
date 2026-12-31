@@ -58,6 +58,10 @@ fn mileage_shipped_rate_table() {
         ("2026-07-01", "medical", "23.5"),
         ("2026-07-01", "moving", "23.5"),
         ("2026-07-01", "charity", "14.0"),
+        ("2027-01-01", "business", "76.5"),
+        ("2027-01-01", "medical", "22.5"),
+        ("2027-01-01", "moving", "22.5"),
+        ("2027-01-01", "charity", "14.0"),
     ];
     assert_eq!(got.len(), want.len());
     for (g, w) in got.iter().zip(want) {

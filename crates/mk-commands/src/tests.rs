@@ -42,6 +42,7 @@ mod props;
 mod purchases_spec;
 mod reconcile_spec;
 mod register_spec;
+mod release_0_1_12_spec;
 mod release_prep_spec;
 mod reports_spec;
 mod retirement_spec;

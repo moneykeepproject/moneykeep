@@ -201,15 +201,15 @@ fn redo_blocked_by_new_change() {
 fn undo_module_and_setting_commands() {
     let mut b = Book::new();
     let s0 = b.state();
-    b.run("module.enable", json!({"module": "progress-invoicing"}));
+    b.run("module.enable", json!({"module": "estimates"}));
     b.run(
         "setting.set",
         json!({"module": "estimates", "key": "valid_days", "value": 30}),
     );
-    b.run("module.disable", json!({"module": "progress-invoicing"}));
+    b.run("module.disable", json!({"module": "estimates"}));
     b.run("history.undo", json!({}));
     assert_eq!(
-        b.s.get_setting("progress-invoicing", "enabled").unwrap(),
+        b.s.get_setting("estimates", "enabled").unwrap(),
         Some(json!(true))
     );
     b.run("history.undo", json!({}));

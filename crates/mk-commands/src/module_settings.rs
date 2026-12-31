@@ -1020,42 +1020,34 @@ pub(crate) const THRESHOLD_KEYS: [&str; 6] = [
     "attorney_gross_proceeds",
 ];
 
-/// The built-in 1099 threshold: 600.00 up to 2025 and 2,000.00 from 2026 for NEC and
-/// MISC boxes 1, 3, 6 and 10; royalties 10.00 every year.
-pub(crate) fn default_threshold(year: i32, form: &str) -> Decimal {
-    match form {
-        "royalties" => Decimal::TEN,
-        _ if year >= 2026 => Decimal::from(2000),
-        _ => Decimal::from(600),
-    }
-}
-
-/// The 1099 threshold of a year and form/box: the user's row for that year, else the
-/// user's latest earlier row when it is not older than the law change that applies to
-/// the year, else the built-in default.
+/// The 1099 threshold of a year and form/box (release-0.1.12.md Part A): the user's
+/// amount for that year, else the user's latest earlier one that is not older than the
+/// year the published amount last changed, else the published amount.
 pub(crate) fn threshold(ctx: &Ctx<'_>, year: i32, form: &str) -> CommandResult<Decimal> {
     let table = get(ctx, "1099.thresholds")?;
-    let mut best: Option<(i32, Decimal)> = None;
-    if let Some(o) = table.as_object() {
-        for (y, row) in o {
-            let Ok(y) = y.parse::<i32>() else { continue };
-            if y > year || best.is_some_and(|b| b.0 >= y) {
-                continue;
-            }
-            if let Some(n) = row
-                .get(form)
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse().ok())
-            {
-                best = Some((y, n));
-            }
-        }
-    }
-    let law_year = if year >= 2026 { 2026 } else { i32::MIN };
-    Ok(match best {
-        Some((y, n)) if y >= law_year => n,
-        _ => default_threshold(year, form),
-    })
+    Ok(threshold_in(&table, year, year, form))
+}
+
+/// What would apply to the year without the user's own amounts for it.
+pub(crate) fn inherited_threshold(ctx: &Ctx<'_>, year: i32, form: &str) -> CommandResult<Decimal> {
+    let table = get(ctx, "1099.thresholds")?;
+    Ok(threshold_in(&table, year, year.saturating_sub(1), form))
+}
+
+/// The amount for `year`, using the user's amounts up to `last`.
+fn threshold_in(table: &Value, year: i32, last: i32, form: &str) -> Decimal {
+    let first = crate::published::threshold_changed(year, form).unwrap_or(i32::MIN);
+    table
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(y, row)| {
+            let y: i32 = y.parse().ok()?;
+            let n: Decimal = row.get(form)?.as_str()?.parse().ok()?;
+            (first..=last).contains(&y).then_some((y, n))
+        })
+        .max_by_key(|(y, _)| *y)
+        .map_or_else(|| crate::published::threshold(year, form), |(_, n)| n)
 }
 
 /// The display form of a stored value (account full names, tax rate names).

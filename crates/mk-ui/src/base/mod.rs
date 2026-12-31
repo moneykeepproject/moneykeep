@@ -559,6 +559,7 @@ fn is_mutating(command: &str) -> bool {
             | "trip.list"
             | "saved_trip.list"
             | "mileage_rate.list"
+            | "mileage.rate_check"
             | "mileage.report"
             | "mileage.summary"
             | "subscription.list"

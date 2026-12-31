@@ -3,7 +3,7 @@
 - **Area / module:** `payment-processing` (already in the catalog); providers in `mk-connect`
 - **Spec writer:** Claude session 2026-10-21 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-21
-- **Status:** draft — revision 2 (vendor details verified against the fetched references, 2026-10-21)
+- **Status:** implemented — revision 2 (vendor details verified against the fetched references, 2026-10-21)
 
 ## Sources
 

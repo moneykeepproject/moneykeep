@@ -15,6 +15,9 @@ pub struct ModuleSpec {
     pub description: &'static str,
     /// Modules that must be enabled for this one to be enabled.
     pub requires: &'static [&'static str],
+    /// Whether the feature is built. An unavailable one is listed as planned and can't
+    /// be turned on (release-0.1.12.md Part C); building it changes `planned` to `m`.
+    pub available: bool,
 }
 
 /// Phase 0 catalog. Each module gains commands and a settings schema in later phases.
@@ -29,12 +32,12 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Quotes to customers that can convert to invoices",
         &["invoicing"],
     ),
-    m(
+    planned(
         "progress-invoicing",
         "Invoice an estimate in several parts",
         &["invoicing", "estimates"],
     ),
-    m(
+    planned(
         "sales-orders",
         "Customer orders before invoicing",
         &["invoicing"],
@@ -49,13 +52,13 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Vendors, bills, bill payments and vendor credits (accounts payable)",
         &[],
     ),
-    m(
+    planned(
         "recurring-invoices",
         "Invoices generated on a schedule",
         &["invoicing"],
     ),
     m("items", "Products and services lists", &[]),
-    m("inventory", "Quantity on hand and average cost", &["items"]),
+    planned("inventory", "Quantity on hand and average cost", &["items"]),
     m("sales-tax", "Tax codes, rates and liability tracking", &[]),
     m("classes", "Tag transactions by class for reporting", &[]),
     m(
@@ -73,7 +76,7 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Projects: gather what a piece of work cost and brought in across accounts and documents, against its budget, with the miles driven for it",
         &[],
     ),
-    m("time", "Time tracking", &[]),
+    planned("time", "Time tracking", &[]),
     m(
         "mileage",
         "Mileage: log trips by vehicle and purpose, apply standard mileage rates, and include reimbursable trips in expense reports",
@@ -87,7 +90,7 @@ pub const CATALOG: &[ModuleSpec] = &[
     m("1099", "Vendor 1099 tracking", &["bills"]),
     m(
         "multi-currency",
-        "Foreign-currency accounts and exchange rates",
+        "Accounts and transactions in other currencies; exchange rates are not available yet",
         &[],
     ),
     m("budgets", "Budgets by account and period", &[]),
@@ -119,6 +122,21 @@ const fn m(
         name,
         description,
         requires,
+        available: true,
+    }
+}
+
+/// A feature that isn't built yet.
+const fn planned(
+    name: &'static str,
+    description: &'static str,
+    requires: &'static [&'static str],
+) -> ModuleSpec {
+    ModuleSpec {
+        name,
+        description,
+        requires,
+        available: false,
     }
 }
 
@@ -150,6 +168,19 @@ mod tests {
             for r in m.requires {
                 assert!(find(r).is_some(), "{} requires unknown {r}", m.name);
                 assert_ne!(*r, CORE);
+            }
+        }
+    }
+
+    #[test]
+    fn tf17_no_available_module_requires_a_planned_one() {
+        for m in CATALOG.iter().filter(|m| m.available) {
+            for r in m.requires {
+                assert!(
+                    find(r).is_some_and(|x| x.available),
+                    "{} requires {r}, which is planned",
+                    m.name
+                );
             }
         }
     }

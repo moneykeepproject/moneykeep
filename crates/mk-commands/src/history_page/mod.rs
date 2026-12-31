@@ -3,7 +3,7 @@
 
 mod details;
 mod entry;
-mod fields;
+pub(crate) mod fields;
 mod names;
 mod titles;
 mod values;

@@ -158,6 +158,9 @@ pub(crate) struct PurchasesState {
     pub include_below: bool,
     pub thresholds: Vec<(String, String)>,
     pub thresholds_year: String,
+    /// The report's `thresholds` the fields were filled from; they are filled again
+    /// when it changes (after an undo, for example).
+    pub thresholds_from: Value,
     pub thresholds_error: Option<String>,
 }
 
@@ -868,6 +871,55 @@ fn vendor_view(app: &mut App, ui: &mut Ui, id: &str) {
     }
 }
 
+/// A threshold's name in the editor and the warning.
+fn threshold_label(key: &str) -> String {
+    match key {
+        "nec" => "NEC nonemployee compensation".to_owned(),
+        other => MISC_BOXES
+            .iter()
+            .find(|b| b.0 == other)
+            .map_or(other.to_owned(), |b| format!("MISC {}", b.1)),
+    }
+}
+
+fn threshold_value(text: &str) -> Option<Decimal> {
+    amount_arg(text).parse().ok()
+}
+
+/// Warns about thresholds above the IRS amounts: forms could be missed.
+fn threshold_warning(ui: &mut Ui, r: &Value, year: i32) {
+    let published = r.at("published_thresholds");
+    // Of the year the amounts are for: an earlier one when this year's aren't known.
+    let of = r
+        .at("published_year")
+        .as_i64()
+        .map_or(i64::from(year), |p| p.min(i64::from(year)));
+    let lines: Vec<String> = r
+        .at("thresholds")
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let (used, irs) = (v.as_str()?, published.str(k));
+            (threshold_value(used)? > threshold_value(irs)?).then(|| {
+                format!(
+                    "The threshold for {} is {}; the IRS amount for {of} is {}. Check it below.",
+                    threshold_label(k),
+                    fmt::group(used),
+                    fmt::group(irs)
+                )
+            })
+        })
+        .collect();
+    if !lines.is_empty() {
+        ui.banner(Tone::Warning, |ui| {
+            for l in lines {
+                ui.label(l);
+            }
+        });
+    }
+}
+
 fn ten99_tab(app: &mut App, ui: &mut Ui) {
     if app.purchases.year.is_empty() {
         app.purchases.year = app.today().get(..4).unwrap_or("2026").to_owned();
@@ -903,6 +955,7 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
             });
         }
     });
+    threshold_warning(ui, &r, year);
     let cols = vec![
         Column {
             weight: 3,
@@ -969,7 +1022,10 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
             });
         }
     });
-    if app.purchases.thresholds_year != app.purchases.year {
+    if app.purchases.thresholds_year != app.purchases.year
+        || app.purchases.thresholds_from != *r.at("thresholds")
+    {
+        app.purchases.thresholds_from = r.at("thresholds").clone();
         app.purchases.thresholds_year = app.purchases.year.clone();
         app.purchases.thresholds = r
             .at("thresholds")
@@ -985,16 +1041,18 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
     let mut save = false;
     ui.card(&format!("Thresholds for {year}"), |ui| {
         for (k, v) in &mut app.purchases.thresholds {
-            let label = match k.as_str() {
-                "nec" => "NEC nonemployee compensation".to_owned(),
-                other => MISC_BOXES
-                    .iter()
-                    .find(|b| b.0 == other)
-                    .map_or(other.to_owned(), |b| format!("MISC {}", b.1)),
-            };
+            let label = threshold_label(k);
+            let irs = r.at("published_thresholds").str(k);
             ui.form(&label, |ui| {
                 ui.width(120).mono().align(Align::Right);
                 ui.field(&format!("Threshold {label}"), v);
+                if threshold_value(v) != threshold_value(irs) {
+                    ui.secondary(format!("IRS amount: {}", fmt::group(irs)));
+                    ui.named(format!("Use IRS amount for {label}"));
+                    if ui.button("Use IRS amount").clicked() {
+                        irs.clone_into(v);
+                    }
+                }
             });
         }
         if let Some(e) = &app.purchases.thresholds_error {
@@ -1016,13 +1074,23 @@ fn ten99_tab(app: &mut App, ui: &mut Ui) {
                     .and_then(|x| x.at("value").as_object().cloned())
             })
             .unwrap_or_default();
+        // Only what differs from what would apply without this year's own amounts.
+        let inherited = r.at("inherited_thresholds");
         let row: serde_json::Map<String, Value> = app
             .purchases
             .thresholds
             .iter()
+            .filter(|(k, v)| {
+                let entered = threshold_value(v);
+                entered.is_none() || entered != threshold_value(inherited.str(k))
+            })
             .map(|(k, v)| (k.clone(), json!(amount_arg(v))))
             .collect();
-        table.insert(year.to_string(), Value::Object(row));
+        if row.is_empty() {
+            table.remove(&year.to_string());
+        } else {
+            table.insert(year.to_string(), Value::Object(row));
+        }
         match app.run(
             "module.set_setting",
             json!({"key": "1099.thresholds", "value": Value::Object(table)}),

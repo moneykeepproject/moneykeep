@@ -8,7 +8,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use super::App;
-use super::ui::{Item, Kind, Ui};
+use super::ui::{Item, Kind, Tone, Ui};
 use super::util::{Json, array, display_name, png_picture, tile_color};
 use crate::base::about::{MAX_DESCRIPTION, MAX_TAGLINE};
 use crate::base::display::{DEFAULT_SIZE, clamp_size, larger_size, smaller_size};
@@ -481,14 +481,20 @@ fn messages(app: &mut App, ui: &mut Ui) {
 // ----- Features -------------------------------------------------------------------------
 
 fn features(app: &mut App, ui: &mut Ui) {
-    ui.secondary("Turning a feature off hides it. It never deletes data.");
+    ui.secondary("Turning a feature off hides it. It never deletes data. Features marked Planned are not available yet.");
     let modules = array(app.read("module.list", json!({})));
     for m in modules {
         let name = m.str("name").to_owned();
         let mut on = m.at("enabled").as_bool() == Some(true);
         let title = display_name(&name);
+        let planned = m.at("available").as_bool() == Some(false);
         ui.card("", |ui| {
             ui.row(|ui| {
+                if planned && !on {
+                    ui.enabled(false);
+                    ui.named(format!("{title}, planned, not available yet"));
+                }
+                ui.id(title.clone());
                 if ui.checkbox(&mut on, &title).clicked() {
                     let cmd = if on {
                         "module.enable"
@@ -504,9 +510,15 @@ fn features(app: &mut App, ui: &mut Ui) {
                         }
                     }
                 }
+                if planned {
+                    ui.badge("Planned", Tone::Secondary);
+                }
                 ui.next().grow();
                 ui.secondary(m.str("description"));
             });
+            if planned && on {
+                ui.secondary("Not available yet. You can turn this off.");
+            }
             if let Some((_, msg)) = app
                 .settings
                 .refusals
@@ -963,9 +975,9 @@ fn book(app: &mut App, ui: &mut Ui) {
         let typed = pdraft(app, "tagline").unwrap_or_else(|| tile.tagline.clone());
         let n = typed.chars().count();
         ui.next().tone(if n > MAX_TAGLINE {
-            super::ui::Tone::Error
+            Tone::Error
         } else {
-            super::ui::Tone::Secondary
+            Tone::Secondary
         });
         ui.caption(format!("{n} / {MAX_TAGLINE}"));
         if let Some(e) = error_of(app, "tagline") {

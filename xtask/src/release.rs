@@ -785,10 +785,10 @@ mod tests {
                 .join(format!("MoneyKeep-{}", env!("CARGO_PKG_VERSION")))
         );
         // release-prep.md §3.
-        assert!(p.folder.ends_with("MoneyKeep-0.1.11"), "{p:?}");
+        assert!(p.folder.ends_with("MoneyKeep-0.1.12"), "{p:?}");
         assert_eq!(
             setup_name(&p.version),
-            "moneykeep-0.1.11-windows-x64-setup.exe"
+            "moneykeep-0.1.12-windows-x64-setup.exe"
         );
         let names: Vec<&str> = p.files.iter().map(|(_, n)| n.as_str()).collect();
         for name in ["moneykeep-app", "moneykeep-server", "moneykeep", "keep-mcp"] {
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(setup_name("0.9.3"), "moneykeep-0.9.3-windows-x64-setup.exe");
         assert_eq!(
             setup_name(env!("CARGO_PKG_VERSION")),
-            "moneykeep-0.1.11-windows-x64-setup.exe"
+            "moneykeep-0.1.12-windows-x64-setup.exe"
         );
     }
 
@@ -872,11 +872,12 @@ mod tests {
     /// details; 0.1.9 (2026-12-29) makes the Accounts view and Edit account quick again;
     /// 0.1.10 (2026-12-29) makes History say what changed, with details;
     /// 0.1.11 (2026-12-30) adds the general ledger and the trial balance;
-    /// Windows' four numbers are 0.1.11.0.
+    /// 0.1.12 (2026-12-31) corrects the 1099 thresholds and adds the 2027 tax figures;
+    /// Windows' four numbers are 0.1.12.0.
     #[test]
     fn rp_version_is_the_first_release() {
-        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.11");
-        assert_eq!(version_quad(env!("CARGO_PKG_VERSION")).unwrap(), "0.1.11.0");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.12");
+        assert_eq!(version_quad(env!("CARGO_PKG_VERSION")).unwrap(), "0.1.12.0");
         assert_eq!(
             env!("CARGO_PKG_REPOSITORY"),
             "https://github.com/moneykeepproject/moneykeep"
@@ -1119,7 +1120,7 @@ mod tests {
     fn rp7_dry_run_lists_the_launcher_setup_name_and_the_checksums() {
         assert_eq!(
             installer_outputs(env!("CARGO_PKG_VERSION")),
-            ["moneykeep-0.1.11-windows-x64-setup.exe", "SHA256SUMS.txt"]
+            ["moneykeep-0.1.12-windows-x64-setup.exe", "SHA256SUMS.txt"]
         );
         // The launcher's asset name: <app>-<version>-<os>-<arch>-setup.exe, lower case.
         let name = setup_name("1.2.3-rc.4");

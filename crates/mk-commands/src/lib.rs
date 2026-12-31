@@ -39,6 +39,7 @@ mod opening;
 mod pdf;
 mod performance;
 pub mod processors;
+mod published;
 mod purchase_reports;
 mod purchases;
 mod sales;

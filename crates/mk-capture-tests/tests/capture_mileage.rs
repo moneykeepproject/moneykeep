@@ -251,6 +251,20 @@ fn m13_lists_hold_active_vehicles_and_saved_trips() {
             .iter()
             .any(|r| r.kind == "business" && r.from == "2026-07-01" && r.cents == "76")
     );
+    // release-0.1.12.md TF14: the built-in rates go to phones too.
+    for (kind, cents) in [
+        ("business", "76.5"),
+        ("medical", "22.5"),
+        ("moving", "22.5"),
+        ("charity", "14"),
+    ] {
+        assert!(
+            l.mileage_rates
+                .iter()
+                .any(|r| r.kind == kind && r.from == "2027-01-01" && r.cents == cents),
+            "{kind}"
+        );
+    }
     let kinds: Vec<&str> = l.purpose_kinds.iter().map(|k| k.kind.as_str()).collect();
     assert_eq!(kinds, ["business", "medical", "charity", "personal"]);
     // A phone that does not ask gets the lists without mileage.

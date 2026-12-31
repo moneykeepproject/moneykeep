@@ -250,6 +250,9 @@ pub(crate) fn validate(seed: &Seed) -> Result<(), String> {
             if crate::modules::find(m).is_none() {
                 return Err(format!("preset {} turns on unknown module {m:?}", p.id));
             }
+            if !crate::modules::find(m).is_some_and(|x| x.available) {
+                return Err(format!("preset {} turns on planned module {m:?}", p.id));
+            }
         }
     }
     for (m, pk) in &seed.module_packs {

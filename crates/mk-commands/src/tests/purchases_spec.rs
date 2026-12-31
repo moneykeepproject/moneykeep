@@ -485,7 +485,7 @@ fn at9_1099_nec_with_card_excluded() {
         csv["content"]
             .as_str()
             .unwrap()
-            .contains("J. Smith Design,1099-NEC,1,2400.00,400.00")
+            .contains("J. Smith Design,1099-NEC,1a,2400.00,400.00")
     );
 }
 
@@ -522,14 +522,15 @@ fn at10_misc_rents_below_threshold() {
     assert_eq!(land["box"], "1");
     assert_eq!(land["total"], "1800.00");
     assert_eq!(land["file"], false);
-    // An edited threshold applies to its year and later ones.
+    // An edited threshold applies to its year, and to later ones until MoneyKeep has a
+    // newly published amount (release-0.1.12.md).
     b.run(
         "module.set_setting",
         json!({"key": "1099.thresholds", "value": {"2026": {"rents": "1500"}}}),
     );
     let r = b.run("report.1099", json!({"year": 2027}));
-    assert_eq!(r["thresholds"]["rents"], "1500.00");
-    assert_eq!(r["thresholds"]["nec"], "2000.00");
+    assert_eq!(r["thresholds"]["rents"], "2100.00");
+    assert_eq!(r["thresholds"]["nec"], "2100.00");
     let r = b.run("report.1099", json!({"year": 2026}));
     assert_eq!(r["vendors"][0]["file"], true);
     // Leaving Rent out of the 1099 accounts drops it.

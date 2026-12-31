@@ -3,7 +3,7 @@
 - **Area / module:** module framework (`core`); `invoicing` (new), `estimates`, `items`, `sales-tax`
 - **Spec writer:** Claude session 2026-10-20 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-10-20
-- **Status:** draft
+- **Status:** implemented
 
 ## Sources
 
@@ -31,7 +31,8 @@ and when on, shows its own list of settings.
 - Commands: `module.settings` {`module`} → schema with current values;
   `module.set_setting` {`key`, `value`} (validated against the schema; audited,
   undoable). Turning a module off hides its settings and keeps their values.
-- `module.list` gains, per module, `has_settings` and `requires`.
+- `module.list` gains, per module, `has_settings` and `requires`, and since 0.1.12
+  `available` (revision 3).
 - The catalog gains module **`invoicing`** ("Customers, invoices and payments
   received"); `estimates`, `progress-invoicing`, `sales-orders`,
   `recurring-invoices` and `statements` now require it. `items` and `sales-tax`
@@ -303,6 +304,13 @@ Owner report: an invoice line for a fixed-amount discount item with Qty 3 and Ra
 - Test 9b: Consulting 3 × 80, Discount ×3 at 40, Consulting 4 × 50, Discount 4 × 15,
   and a Discount line without quantity give −120.00, −60.00 and −40.00; subtotal
   220.00.
+
+## Revision 3 (2026-12-31) — planned features (Part A)
+
+See `release-0.1.12.md` Part C. Each module in the catalog says whether it is available.
+`progress-invoicing`, `sales-orders`, `recurring-invoices`, `inventory` and `time` are not:
+Settings → Features marks them **Planned**, and `module.enable` refuses one that is off. One
+that is already on can be turned off.
 
 ## Clean-room check
 

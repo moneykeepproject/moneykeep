@@ -3,7 +3,7 @@
 - **Area / module:** reports (`core`)
 - **Spec writer:** Claude session 2026-12-30 (spec-writer role; no target or prior-art source read)
 - **Date:** 2026-12-30
-- **Status:** draft, awaiting owner review
+- **Status:** implemented (Parts A–D, in 0.1.11); Part E is not built and needs its own revision
 
 ## Sources
 
@@ -348,6 +348,21 @@ GL19. The speed rule of Part B holds for a generated book with 100,000 splits.
   balance, general ledger" line), `ROADMAP.md`, the release notes and `known-limits.md`.
 - The balance sheet, trial balance and general ledger must share one implementation of the
   year-end carry, so they can't disagree.
+
+## Revision 2 (2027-01-01) — owner approval
+
+The owner approved the implementer's readings of 2026-12-30:
+
+- `accounts` chooses which accounts show; payee and tags choose the splits. So Retained
+  Earnings shown alone still has its full balance, as Part D needs.
+- The trial balance CSV always has an "Account number" column.
+- Opening and Closing rows in the CSV have only a balance, so Debit and Credit add up to the
+  Total row.
+- Splits without a fund show "General".
+- The computed retained earnings line isn't shown when accounts are chosen.
+- Zero amounts on Profit and loss can't be pressed.
+- In a narrow window the ledger table scrolls sideways.
+- The release notes for this work are in 0.1.11.
 
 ## Clean-room check
 

@@ -440,6 +440,22 @@ impl WriteTx<'_> {
         read_audit(self.tx, limit)
     }
 
+    /// Run one step of a longer write: when `f` fails, what it wrote is taken back and
+    /// the transaction goes on as if the step had not been tried.
+    pub fn attempt<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        let run = |sql: &str| self.tx.execute_batch(sql).map_err(StoreError::from);
+        run("SAVEPOINT attempt")?;
+        let result = f();
+        if result.is_err() {
+            run("ROLLBACK TO attempt")?;
+        }
+        run("RELEASE attempt")?;
+        result
+    }
+
     /// A stamp that changes whenever the book changes: the newest audit sequence
     /// number and the number of transactions (caches of derived data compare it).
     pub fn change_stamp(&self) -> StoreResult<(i64, i64)> {

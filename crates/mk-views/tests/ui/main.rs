@@ -61,6 +61,7 @@ mod investments_cds;
 mod opening_balances;
 mod options_bonds_crypto;
 mod projects;
+mod recurring_invoices;
 mod release_0_1_12;
 mod release_packaging;
 mod retirement_accounts;

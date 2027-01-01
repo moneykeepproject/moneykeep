@@ -55,6 +55,7 @@ pub mod modules;
 mod profiles;
 mod projects;
 mod reconcile;
+mod recurring;
 mod register;
 mod reports;
 mod retirement;

@@ -9,6 +9,10 @@ use crate::fmt;
 
 /// Enter an occurrence now (an estimate opens the Scheduled screen's form).
 pub(crate) fn enter(app: &mut App, o: &Value) {
+    if o.str("creates") == "invoice" {
+        super::recurring::create_one(app, o.str("schedule"), o.str("nominal"));
+        return;
+    }
     if o.str("amount_kind") == "estimate" {
         super::scheduled::enter_estimate(app, o);
         return;

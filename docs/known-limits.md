@@ -1,7 +1,7 @@
 # Known limits
 
-What MoneyKeep 0.1.12 doesn't do yet, or doesn't do on purpose. This list is updated
-with each release. For what it does do, see the [release notes](release-notes/0.1.12.md).
+What MoneyKeep 0.1.13 doesn't do yet, or doesn't do on purpose. This list is updated
+with each release. For what it does do, see the [release notes](release-notes/0.1.13.md).
 
 ## Early software
 
@@ -55,8 +55,11 @@ with each release. For what it does do, see the [release notes](release-notes/0.
 - **Other currencies:** accounts and transactions in a currency other than the book's
   need the multi-currency feature, and exchange rates are not in yet.
 - **Not in yet:** memorised transactions, loans and amortisation schedules, sales
-  receipts, recurring invoices, progress invoicing, sales orders, inventory and time
-  tracking.
+  receipts, progress invoicing, sales orders, inventory and time tracking.
+- **Recurring invoices** are created when you open the book, not while it is closed or when
+  the date changes while it stays open. MoneyKeep doesn't send them to the customer. They
+  aren't in an account's projected balance. Don't change them in a version before 0.1.13:
+  it loses their details.
 - **Wash sales** are flagged, with the amounts for your tax forms, but the cost basis
   of the replacement shares is not adjusted automatically.
 - **Retirement accounts:** only brokerage accounts can be marked as retirement accounts,

@@ -2839,3 +2839,12 @@ All names and numbers are invented.
   clicking each heading call no command.
 - 264. Screenshots light and dark: `accounts-sorted-number`, `accounts-search`,
   `accounts-search-none`.
+
+## Revision 46 — Recurring invoices (2027-01-01, owner request)
+
+See `recurring-invoices.md`, "Screens". Sales gains a **Recurring** tab after Invoices, with
+its form; the invoice editor gains **Make recurring…** and a line naming the recurring
+invoice it came from; Scheduled and Home show these schedules with **Create**; and the
+message on opening a book says what was created and what was left to the user, with links to
+Invoices and Recurring. Screenshots light and dark: `ri-tab`, `ri-form`, `ri-create`,
+`ri-invoice`, `ri-scheduled`, `ri-opened`.

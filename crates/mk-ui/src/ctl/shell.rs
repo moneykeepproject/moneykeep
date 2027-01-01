@@ -333,6 +333,14 @@ pub(crate) fn banner(app: &mut App, ui: &mut Ui) {
                         app.navigate(view);
                     }
                 }
+                Some(MessageAction::Invoices { created, held }) => {
+                    if created && ui.link("Show").clicked() {
+                        super::sales::show_tab(app, "Invoices");
+                    }
+                    if held && ui.link("Open Recurring").clicked() {
+                        super::sales::show_tab(app, "Recurring");
+                    }
+                }
                 Some(MessageAction::Undo) if ui.link("Undo").clicked() => app.undo(),
                 Some(MessageAction::Undo) => {}
                 None => {}

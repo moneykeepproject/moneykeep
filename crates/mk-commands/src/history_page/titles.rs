@@ -66,7 +66,13 @@ fn noun(prefix: &str, e: &Entry) -> Option<&'static str> {
         "project" => "project",
         "budget" => "budget",
         "dashboard" => "dashboard",
-        "schedule" => "scheduled transaction",
+        "schedule" => {
+            if e.recurring_invoice() {
+                "recurring invoice"
+            } else {
+                "scheduled transaction"
+            }
+        }
         "rule" => "import rule",
         "security" => "security",
         _ => return None,
@@ -158,6 +164,8 @@ fn special(command: &str, e: &Entry) -> Option<String> {
         ),
         "bill.pay" => pick(count(result, "applied") > 1, "Paid bills", "Paid bill"),
         "bill.pay_many" => pick(count(args, "bills") == 1, "Paid bill", "Paid bills"),
+        "schedule.pause" if e.recurring_invoice() => Some("Paused recurring invoice".into()),
+        "schedule.resume" if e.recurring_invoice() => Some("Resumed recurring invoice".into()),
         "connect.link_account" => pick(
             s(args, "account").trim().is_empty(),
             "Ignored bank account",
@@ -270,6 +278,7 @@ fn fixed(command: &str) -> Option<&'static str> {
         "schedule.pause" => "Paused scheduled transaction",
         "schedule.resume" => "Resumed scheduled transaction",
         "schedule.from_txn" => "Added scheduled transaction",
+        "schedule.from_invoice" => "Added recurring invoice",
         "expense.post" => "Posted expense",
         "expense.mark_reported" => "Marked expenses as reported",
         "expense.record_reimbursement" => "Recorded reimbursement",

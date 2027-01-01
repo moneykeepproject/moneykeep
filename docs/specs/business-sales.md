@@ -312,6 +312,18 @@ See `release-0.1.12.md` Part C. Each module in the catalog says whether it is av
 Settings → Features marks them **Planned**, and `module.enable` refuses one that is off. One
 that is already on can be turned off.
 
+## Revision 4 (2027-01-01) — recurring invoices
+
+See `recurring-invoices.md`.
+
+- `recurring-invoices` is available. The other four features of revision 3 stay planned.
+- `invoice.create` takes `from_schedule`. `invoice.get` gives `schedule` and `occurrence`
+  for an invoice that came from a recurring invoice, and the invoice's `template`.
+- Deleting such an invoice makes its date pending again, or skipped when MoneyKeep creates
+  the invoices by itself.
+- A customer, item or tax rate that a recurring invoice uses can't be deleted. Nor can a
+  vendor or item that a schedule's bill uses.
+
 ## Clean-room check
 
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project

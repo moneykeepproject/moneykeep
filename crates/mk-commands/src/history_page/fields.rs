@@ -355,6 +355,7 @@ pub(crate) fn kind_label(what: What, v: &Value) -> &'static str {
         Kind::InvProfile => "Investment import profile",
         Kind::Rule => "Import rule",
         Kind::Reconciliation => "Reconciliation",
+        Kind::Schedule if s(v, "creates") == "invoice" => "Recurring invoice",
         Kind::Schedule => "Scheduled transaction",
         Kind::Budget => "Budget",
         Kind::Security => "Security",
@@ -1238,24 +1239,88 @@ pub(crate) fn schedule_amount(l: Look<'_, '_, '_>, v: &Value) -> Val {
     }
 }
 
+/// What a recurring invoice creates. Its template holds only the customer's name.
+fn recurring_invoice(l: Look<'_, '_, '_>, v: &Value, o: &mut View) {
+    o.add(
+        "Customer",
+        &["invoice", "template"],
+        Val::text(&l.name(Kind::Party, s(v, "customer"))),
+    );
+    let when = match s(v, "create_as") {
+        "remind" => Val::Text("Remind me".into()),
+        "draft" => Val::Text("Create a draft".into()),
+        "open" => Val::Text("Create and finalise".into()),
+        _ => Val::None,
+    };
+    o.add("When due", &["invoice"], when);
+    o.add("Memo", &["invoice"], Val::text(s(v, "memo")));
+    o.add("Message", &["invoice"], Val::text(s(v, "message")));
+    let rows: Vec<Value> = list(v, "lines")
+        .iter()
+        .map(|x| {
+            let mut x = x.clone();
+            let name = l.name(Kind::Item, s(&x, "item"));
+            if let Some(m) = x.as_object_mut()
+                && m.contains_key("item")
+            {
+                m.insert("item_name".into(), Value::String(name));
+            }
+            x
+        })
+        .collect();
+    let mut lines = doc_lines(l, &rows, "rate", &["invoice"]);
+    // The parts without a column: terms, tax, tags, template and the lines' own.
+    let mut rest = v.clone();
+    if let Some(m) = rest.as_object_mut() {
+        for k in ["customer", "create_as", "memo", "message"] {
+            m.remove(k);
+        }
+        for x in m
+            .get_mut("lines")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            for k in [
+                "item",
+                "account",
+                "description",
+                "quantity",
+                "rate",
+                "amount",
+            ] {
+                x.remove(k);
+            }
+        }
+    }
+    lines.rest = vec![serde_json::json!(["invoice", rest])];
+    o.lines = Some(lines);
+}
+
 fn schedule(r: &Read<'_, '_, '_, '_>, o: &mut View) {
     let (l, v) = (r.l, r.v);
     let template = v.get("template").cloned().unwrap_or_default();
+    let invoiced = s(v, "creates") == "invoice";
     o.add("Name", &["name"], r.text("name"));
-    o.add("Payee", &["template"], Val::text(s(&template, "payee")));
-    o.add(
-        "Amount",
-        &["template", "bill", "amount_kind"],
-        schedule_amount(l, v),
-    );
-    let mut accounts: Vec<String> = Vec::new();
-    for x in list(&template, "splits") {
-        let n = l.account(s(x, "account"));
-        if !accounts.contains(&n) {
-            accounts.push(n);
+    if invoiced {
+        recurring_invoice(l, v.get("invoice").unwrap_or(&Value::Null), o);
+    } else {
+        o.add("Payee", &["template"], Val::text(s(&template, "payee")));
+        o.add(
+            "Amount",
+            &["template", "bill", "amount_kind"],
+            schedule_amount(l, v),
+        );
+        let mut accounts: Vec<String> = Vec::new();
+        for x in list(&template, "splits") {
+            let n = l.account(s(x, "account"));
+            if !accounts.contains(&n) {
+                accounts.push(n);
+            }
         }
+        o.add("Accounts", &["template"], Val::text(&accounts.join(", ")));
     }
-    o.add("Accounts", &["template"], Val::text(&accounts.join(", ")));
     o.add(
         "Repeats",
         &["recurrence"],
@@ -1269,7 +1334,9 @@ fn schedule(r: &Read<'_, '_, '_, '_>, o: &mut View) {
         (on, _) => Val::date(on),
     };
     o.add("Ends", &["end"], ends);
-    o.add("Enter automatically", &["auto_enter"], r.flag("auto_enter"));
+    if !invoiced {
+        o.add("Enter automatically", &["auto_enter"], r.flag("auto_enter"));
+    }
     let remind = v
         .get("remind_days")
         .and_then(Value::as_u64)

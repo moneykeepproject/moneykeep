@@ -3,7 +3,7 @@
 - **Area / module:** `recurring-invoices` (requires `invoicing`); extends schedules (`core`)
 - **Spec writer:** Claude session 2027-01-01 (spec-writer role; no target or prior-art source read)
 - **Date:** 2027-01-01
-- **Status:** draft, awaiting owner review (choices R1–R5 below)
+- **Status:** reviewed — choices R1–R5 accepted as recommended by the owner, 2027-01-01
 
 ## Sources
 
@@ -198,7 +198,7 @@ which asks first and says the invoices already created stay.
 - **Invoice editor:** **Make recurring…** on a saved invoice opens the form filled in from
   it, with the first invoice one month after its date. An invoice made by a schedule shows
   "From recurring invoice Acme hosting, February 1, 2027", which opens it.
-- **Create**, in Recurring, Scheduled, Home or a register, opens the invoice editor filled in
+- **Create**, in Recurring, Scheduled or Home, opens the invoice editor filled in
   for that date, with placeholders replaced. Nothing is saved until **Save draft** or **Save
   and finalise**. It works the same for all three `create_as` values.
 - **Scheduled:** these rows have the badge **Invoice**; the button says **Create**; Edit

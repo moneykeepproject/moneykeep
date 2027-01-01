@@ -208,3 +208,18 @@ None. (The app may store per-user display preferences, not in the book.)
   amount, category) for display.
 - `schedule.run_due` writes one audit entry when it enters anything, and none when
   nothing was due.
+
+## Revision 3 (2027-01-01) — recurring invoices
+
+See `recurring-invoices.md`. A schedule may have `creates: "invoice"` with an `invoice` in
+place of splits.
+
+- `schedule.enter` creates the invoice, and takes `create_as`. `schedule.from_invoice` and
+  `schedule.invoice_args` are new. `schedule.list` takes `creates`.
+- `schedule.run_due` also creates due invoices of schedules set to `draft` or `open`, when
+  the invoice date is at most 31 days ago. Older ones are returned in `held`.
+- `schedule.forecast` leaves these schedules out.
+- `schedule.preview` takes `schedule`, to leave out the dates that schedule already entered
+  or skipped, and `texts`, returned with their placeholders replaced for the first date
+  listed. The form uses both.
+- Ordinary schedules and those that create a bill work as before.

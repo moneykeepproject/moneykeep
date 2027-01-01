@@ -127,6 +127,15 @@ impl Entry {
         !roles.is_empty() && roles.iter().all(|r| r.as_str() == Some("vendor"))
     }
 
+    /// The schedule of the entry is a recurring invoice.
+    pub fn recurring_invoice(&self) -> bool {
+        let creates = self
+            .of(Kind::Schedule)
+            .next()
+            .map(|r| s(r.latest(), "creates"));
+        creates.unwrap_or_else(|| s(&self.body.args, "creates")) == "invoice"
+    }
+
     pub fn recurring_bill(&self) -> bool {
         let kind = self
             .of(Kind::Subscription)

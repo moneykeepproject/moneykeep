@@ -15,8 +15,9 @@ use super::{App, AppEvent, MessageAction};
 use crate::fmt;
 
 /// (tab title, module that must be on; None: invoicing itself).
-const TABS: [(&str, Option<&str>); 6] = [
+const TABS: [(&str, Option<&str>); 7] = [
     ("Invoices", None),
+    ("Recurring", Some("recurring-invoices")),
     ("Payments", None),
     ("Estimates", Some("estimates")),
     ("Customers", None),
@@ -102,6 +103,16 @@ pub(crate) struct Editor {
     pub error: Option<String>,
     pub confirm: Option<&'static str>,
     pub tags: Tags,
+    /// The recurring invoice's occurrence (schedule, nominal date) a new invoice
+    /// enters when it is saved.
+    pub from_schedule: Option<(String, String)>,
+    /// The recurring invoice it came from: id, name and nominal date.
+    pub origin: Option<(String, String, String)>,
+    /// Terms or a document template the editor has no choice for, kept as they are.
+    pub kept_terms: Option<Value>,
+    pub template: Option<String>,
+    /// The lines of a recurring invoice: an empty rate is filled in later.
+    pub repeating: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -197,6 +208,7 @@ pub(crate) struct SalesState {
     pub customer_filter: String,
     pub overdue_only: bool,
     pub editor: Option<Editor>,
+    pub recurring: Option<super::recurring::Form>,
     pub payment: Option<PaymentForm>,
     pub deposit: Option<DepositForm>,
     pub customer: Option<String>,
@@ -209,7 +221,7 @@ pub(crate) struct SalesState {
 
 // ----- helpers --------------------------------------------------------------------------
 
-fn on(app: &mut App, module: &str) -> bool {
+pub(crate) fn on(app: &mut App, module: &str) -> bool {
     app.lists().modules.iter().any(|m| m == module)
 }
 
@@ -292,19 +304,24 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     }
     ui.toolbar(|ui| {
         for (i, t) in tabs.iter().enumerate() {
-            let selected = app.sales.tab == i && app.sales.editor.is_none();
+            let selected =
+                app.sales.tab == i && app.sales.editor.is_none() && app.sales.recurring.is_none();
             if ui.tab(*t, selected).clicked() {
                 app.sales.tab = i;
                 app.sales.editor = None;
+                app.sales.recurring = None;
                 app.sales.customer = None;
             }
         }
     });
     if app.sales.editor.is_some() {
         ui.scope("editor", |ui| editor(app, ui));
+    } else if app.sales.recurring.is_some() {
+        ui.scope("recurring-form", |ui| super::recurring::form(app, ui));
     } else {
         let tab = tabs.get(app.sales.tab).copied().unwrap_or("Invoices");
         ui.scope(tab, |ui| match tab {
+            "Recurring" => super::recurring::tab(app, ui),
             "Payments" => payments_tab(app, ui),
             "Estimates" => estimates_tab(app, ui),
             "Customers" => match app.sales.customer.clone() {
@@ -317,6 +334,20 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui) {
         });
     }
     dialogs(app, ui);
+}
+
+/// Go to one of the Sales tabs by its title.
+pub(crate) fn show_tab(app: &mut App, title: &str) {
+    let modules = app.lists().modules.clone();
+    let at = TABS
+        .iter()
+        .filter(|(_, m)| m.is_none_or(|m| modules.iter().any(|x| x == m)))
+        .position(|t| t.0 == title);
+    app.navigate(super::View::Sales);
+    app.sales.tab = at.unwrap_or(0);
+    app.sales.editor = None;
+    app.sales.recurring = None;
+    app.sales.customer = None;
 }
 
 pub(crate) fn new_editor(app: &mut App, kind: &'static str, customer: &str) {
@@ -335,6 +366,30 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
     let Some(d) = app.read(&cmd, json!({kind: id})) else {
         return;
     };
+    let mut e = filled(app, kind, &d);
+    e.id = Some(d.str("id").to_owned());
+    e.status = d.str("status").to_owned();
+    e.number = d.str("number").to_owned();
+    e.customer = d.str("customer_name").to_owned();
+    e.due_date = fmt::date(d.str("due_date"));
+    e.tags = Tags::from_names(d.at("tag_names"));
+    if d.at("tax_rate").is_null() {
+        e.tax = "-".into();
+    }
+    let from = d.at("schedule");
+    if !from.is_null() && on(app, "recurring-invoices") {
+        e.origin = Some((
+            from.str("id").to_owned(),
+            from.str("name").to_owned(),
+            d.str("occurrence").to_owned(),
+        ));
+    }
+    app.sales.editor = Some(e);
+}
+
+/// An editor with the contents of a document, or of the arguments that would create
+/// one: lines, terms, tax, texts and date. Ids are shown as names.
+pub(crate) fn filled(app: &mut App, kind: &'static str, d: &Value) -> Editor {
     let l = app.lists().clone();
     let lines = d
         .list("lines")
@@ -365,7 +420,7 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
                 rate: x.str("rate").to_owned(),
                 amount: x.str("amount").to_owned(),
                 taxable: x.at("taxable").as_bool(),
-                tags: Tags::from_names(x),
+                tags: Tags::from_ids(x, app),
                 billable_items: x
                     .list("billable_items")
                     .iter()
@@ -375,30 +430,36 @@ pub(crate) fn open_editor(app: &mut App, kind: &'static str, id: &str) {
         })
         .collect();
     let tax = match d.at("tax_rate").as_str() {
+        Some("") => "-".into(),
         Some(id) => l
             .rates
             .iter()
             .find(|r| r.str("id") == id)
             .map(|r| r.str("name").to_owned())
             .unwrap_or_default(),
-        None => "-".into(),
+        None => String::new(),
     };
-    app.sales.editor = Some(Editor {
+    let customer = d.str("customer");
+    let terms = terms_index(d.at("terms"));
+    Editor {
         kind,
-        id: Some(d.str("id").to_owned()),
-        status: d.str("status").to_owned(),
-        number: d.str("number").to_owned(),
-        customer: d.str("customer_name").to_owned(),
+        status: "draft".into(),
+        customer: l
+            .customers
+            .iter()
+            .find(|c| c.str("id") == customer)
+            .map_or_else(|| customer.to_owned(), |c| c.str("name").to_owned()),
         date: fmt::date(d.str("date")),
-        due_date: fmt::date(d.str("due_date")),
-        terms: terms_index(d.at("terms")),
+        terms,
+        kept_terms: (terms == 0 && !d.at("terms").is_null()).then(|| d.at("terms").clone()),
         tax,
         message: d.str("message").to_owned(),
         memo: d.str("memo").to_owned(),
         lines,
-        tags: Tags::from_names(d.at("tag_names")),
+        tags: Tags::from_ids(d, app),
+        template: d.at("template").as_str().map(str::to_owned),
         ..Editor::default()
-    });
+    }
 }
 
 // ----- lists ----------------------------------------------------------------------------
@@ -1072,7 +1133,7 @@ fn tax_tab(app: &mut App, ui: &mut Ui) {
 
 // ----- editor ---------------------------------------------------------------------------
 
-fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
+pub(crate) fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
     let tags_on = tags::options(app);
     let items_on = on(app, "items");
     let items = app.lists().items.clone();
@@ -1111,7 +1172,7 @@ fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
     put(&mut a, "date", &fmt::date_arg_lenient(&e.date));
     if e.kind == "invoice" {
         put(&mut a, "due_date", &fmt::date_arg_lenient(&e.due_date));
-        if let Some(t) = terms_value(e.terms) {
+        if let Some(t) = terms_value(e.terms).or_else(|| e.kept_terms.clone()) {
             set(&mut a, "terms", t);
         }
     } else {
@@ -1126,6 +1187,18 @@ fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
         set(&mut a, "message", json!(e.message));
         set(&mut a, "memo", json!(e.memo));
         put(&mut a, "number", &e.number);
+        if let (None, Some((schedule, nominal))) = (&e.id, &e.from_schedule) {
+            set(
+                &mut a,
+                "from_schedule",
+                json!({"schedule": schedule, "date": nominal}),
+            );
+        }
+        if e.id.is_none()
+            && let Some(t) = &e.template
+        {
+            set(&mut a, "template", json!(t));
+        }
         e.tags.apply(&mut a, &tags_on);
         if let Some(o) = a.as_object_mut() {
             o.remove("billable");
@@ -1134,7 +1207,7 @@ fn doc_args(app: &mut App, e: &Editor, for_preview: bool) -> Value {
     a
 }
 
-fn refresh_preview(app: &mut App, e: &mut Editor) {
+pub(crate) fn refresh_preview(app: &mut App, e: &mut Editor) {
     if e.customer.trim().is_empty() {
         e.preview = None;
         e.preview_error = None;
@@ -1186,6 +1259,16 @@ fn editor(app: &mut App, ui: &mut Ui) {
             chip(ui, &e.status);
         }
     });
+    let mut origin = None;
+    if let Some((id, name, nominal)) = &e.origin {
+        let text = format!("From recurring invoice {name}, {}", fmt::date(nominal));
+        ui.row(|ui| {
+            if ui.link(text).clicked() {
+                origin = Some(id.clone());
+            }
+        });
+    }
+    let recurring = e.kind == "invoice" && e.id.is_some() && on(app, "recurring-invoices");
     let customers = names(&app.lists().customers, true);
     let tax_on = on(app, "sales-tax");
     let rates = names(&app.lists().rates, true);
@@ -1211,10 +1294,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
             super::register::date_field(ui, "Date", &mut e.date)
         });
         if e.kind == "invoice" {
-            ui.form("Terms", |ui| {
-                let l: Vec<&str> = TERMS.iter().map(|t| t.0).collect();
-                choice(ui, "Terms", &mut e.terms, &l);
-            });
+            terms_row(ui, &mut e);
         } else {
             ui.form("Status", |ui| {
                 if e.id.is_some() && e.status != "converted" {
@@ -1257,23 +1337,7 @@ fn editor(app: &mut App, ui: &mut Ui) {
             }
         });
         if tax_on {
-            ui.form("Tax", |ui| {
-                let mut opts = vec!["Customer default".to_owned(), "No tax".to_owned()];
-                opts.extend(rates.iter().cloned());
-                let mut i = match e.tax.as_str() {
-                    "" => 0,
-                    "-" => 1,
-                    t => rates.iter().position(|r| r == t).map_or(0, |p| p + 2),
-                };
-                ui.width(220);
-                if ui.combo("Tax", &mut i, &opts).changed() {
-                    e.tax = match i {
-                        0 => String::new(),
-                        1 => "-".into(),
-                        n => rates.get(n - 2).cloned().unwrap_or_default(),
-                    };
-                }
-            });
+            tax_row(ui, &mut e, &rates);
         }
     });
     if let Some(s) = status_pick {
@@ -1300,22 +1364,25 @@ fn editor(app: &mut App, ui: &mut Ui) {
     super::projects::invoice_bar(app, ui, &e);
     lines_grid(app, ui, &mut e);
     totals(ui, &e);
-    ui.card("", |ui| {
-        ui.form("Message", |ui| {
-            ui.width(420);
-            ui.multiline("Message", &mut e.message);
-        });
-        ui.form("Memo", |ui| {
-            ui.width(420);
-            ui.field("Memo (not printed)", &mut e.memo);
-        });
-    });
+    message_card(ui, &mut e);
     if let Some(err) = e.error.as_ref().or(e.preview_error.as_ref()) {
         ui.error_text(err.clone());
     }
-    let action = buttons(ui, &e);
+    let action = buttons(ui, &e, recurring);
     if close {
         return;
+    }
+    if let Some(s) = origin.and_then(|id| app.read("schedule.get", json!({"schedule": id}))) {
+        super::recurring::edit(app, &s);
+        return;
+    }
+    if action == Some("recurring")
+        && let Some(id) = &e.id
+    {
+        match super::recurring::from_invoice(app, id) {
+            Ok(()) => return,
+            Err(err) => e.error = Some(err),
+        }
     }
     if let Some(a) = action {
         act(app, &mut e, a);
@@ -1325,7 +1392,59 @@ fn editor(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
+/// The terms choice. Terms it has no entry for stay until another is chosen.
+pub(crate) fn terms_row(ui: &mut Ui, e: &mut Editor) {
+    let kept = e.kept_terms.as_ref().map(|t| match t.at("days").as_i64() {
+        Some(d) => format!("Net {d}"),
+        None => "Kept terms".to_owned(),
+    });
+    ui.form("Terms", |ui| {
+        let mut l: Vec<&str> = TERMS.iter().map(|t| t.0).collect();
+        if let (Some(k), Some(first)) = (&kept, l.first_mut()) {
+            *first = k;
+        }
+        if choice(ui, "Terms", &mut e.terms, &l) {
+            e.kept_terms = None;
+        }
+    });
+}
+
+pub(crate) fn tax_row(ui: &mut Ui, e: &mut Editor, rates: &[String]) {
+    ui.form("Tax", |ui| {
+        let mut opts = vec!["Customer default".to_owned(), "No tax".to_owned()];
+        opts.extend(rates.iter().cloned());
+        let mut i = match e.tax.as_str() {
+            "" => 0,
+            "-" => 1,
+            t => rates.iter().position(|r| r == t).map_or(0, |p| p + 2),
+        };
+        ui.width(220);
+        if ui.combo("Tax", &mut i, &opts).changed() {
+            e.tax = match i {
+                0 => String::new(),
+                1 => "-".into(),
+                n => rates.get(n - 2).cloned().unwrap_or_default(),
+            };
+        }
+    });
+}
+
+pub(crate) fn message_card(ui: &mut Ui, e: &mut Editor) {
+    // The recurring form's wider captions leave a little less room.
+    let w = if e.repeating { 400 } else { 420 };
+    ui.card("", |ui| {
+        ui.form("Message", |ui| {
+            ui.width(w);
+            ui.multiline("Message", &mut e.message);
+        });
+        ui.form("Memo", |ui| {
+            ui.width(w);
+            ui.field("Memo (not printed)", &mut e.memo);
+        });
+    });
+}
+
+pub(crate) fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
     let items_on = on(app, "items");
     let options: Vec<String> = if items_on {
         names(&app.lists().items, true)
@@ -1393,6 +1512,9 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
                     ui.hint("1").align(Align::Right).mono();
                     ui.field(&format!("Line {k} quantity"), &mut l.quantity);
                     ui.hint(c.str("rate")).align(Align::Right).mono();
+                    if e.repeating && l.rate.trim().is_empty() {
+                        ui.tip("Current price when created");
+                    }
                     ui.field(&format!("Line {k} rate"), &mut l.rate);
                     ui.hint(fmt::group(c.str("amount")))
                         .align(Align::Right)
@@ -1449,7 +1571,7 @@ fn lines_grid(app: &mut App, ui: &mut Ui, e: &mut Editor) {
     });
 }
 
-fn totals(ui: &mut Ui, e: &Editor) {
+pub(crate) fn totals(ui: &mut Ui, e: &Editor) {
     let Some(p) = &e.preview else {
         return;
     };
@@ -1486,7 +1608,7 @@ fn totals(ui: &mut Ui, e: &Editor) {
 }
 
 /// The editor's buttons; returns the one clicked.
-fn buttons(ui: &mut Ui, e: &Editor) -> Option<&'static str> {
+fn buttons(ui: &mut Ui, e: &Editor, recurring: bool) -> Option<&'static str> {
     let mut out = None;
     let saved = e.id.is_some();
     let ok = e.preview.is_some();
@@ -1519,6 +1641,9 @@ fn buttons(ui: &mut Ui, e: &Editor) -> Option<&'static str> {
                 }
                 if ui.button("Duplicate").clicked() {
                     out = Some("duplicate");
+                }
+                if recurring && ui.button("Make recurring…").clicked() {
+                    out = Some("recurring");
                 }
                 if !draft && !void && ui.button("Void…").clicked() {
                     out = Some("confirm_void");
@@ -1746,6 +1871,7 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     rate_dialog(app, ui);
     pay_tax_dialog(app, ui);
     refund_dialog(app, ui);
+    super::recurring::delete_dialog(app, ui);
     super::statements::dialogs(app, ui);
     super::projects::add_costs_dialog(app, ui);
 }
@@ -2086,8 +2212,13 @@ fn customer_dialog(app: &mut App, ui: &mut Ui) {
         match app.run(cmd, a) {
             Ok(v) => {
                 app.notify_with(format!("{} saved", v.str("name")), MessageAction::Undo);
+                let editor = match (&mut app.sales.editor, &mut app.sales.recurring) {
+                    (Some(e), _) => Some(e),
+                    (None, Some(r)) => Some(&mut r.invoice),
+                    (None, None) => None,
+                };
                 if f.for_editor
-                    && let Some(e) = app.sales.editor.as_mut()
+                    && let Some(e) = editor
                 {
                     e.customer = v.str("name").to_owned();
                 }

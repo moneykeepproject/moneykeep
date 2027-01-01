@@ -56,7 +56,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Estimates | estimates | done (Phase 4a: statuses, expiry, conversion to invoices) |
 | Progress invoicing | progress-invoicing | — |
 | Invoices, sales receipts, credit memos, refunds | business | wip (Phase 4a: invoices, credit memos, refunds; sales receipts not started) |
-| Recurring invoices | recurring-invoices | — |
+| Recurring invoices | recurring-invoices | done (2027-01-01, `recurring-invoices.md`: schedules that create invoices as a reminder, a draft or finalised, with current prices and tax, month placeholders, a 31-day limit on what opening a book creates, and Make recurring… on an invoice; no sending by email) |
 | Customer payments and application to invoices | business | done (Phase 4a: auto-apply oldest first, customer credit) |
 | Undeposited funds and bank deposits | business | done (Phase 4a: Payments to Deposit and grouped deposits) |
 | Bills, vendor credits, bill payments | bills | done (Phase 4b: bills to Accounts Payable, check numbering per bank, pay-bills run, prepayments, voided checks, vendor credits, refunds received) |

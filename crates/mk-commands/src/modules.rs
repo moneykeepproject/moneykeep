@@ -52,7 +52,7 @@ pub const CATALOG: &[ModuleSpec] = &[
         "Vendors, bills, bill payments and vendor credits (accounts payable)",
         &[],
     ),
-    planned(
+    m(
         "recurring-invoices",
         "Invoices generated on a schedule",
         &["invoicing"],

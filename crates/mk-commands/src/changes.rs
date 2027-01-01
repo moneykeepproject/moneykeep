@@ -196,7 +196,7 @@ struct Change {
 }
 
 /// Changes made by one command, in first-touched order.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ChangeLog {
     order: Vec<Key>,
     changes: BTreeMap<Key, Change>,
@@ -266,6 +266,19 @@ pub(crate) fn setting_id(module: &str, key: &str) -> String {
 impl Ctx<'_> {
     fn log(&self, key: Key, before: Option<Value>, after: Option<Value>) {
         self.changes.borrow_mut().record(key, before, after);
+    }
+
+    /// Run one step that may fail without failing the command: a failed step leaves
+    /// neither a change in the book nor one in the audit entry.
+    pub(crate) fn attempt<T>(&self, f: impl FnOnce() -> CommandResult<T>) -> CommandResult<T> {
+        let log = self.changes.borrow().clone();
+        let syncing = self.syncing.get();
+        let result = self.tx.attempt(f);
+        if result.is_err() {
+            self.changes.replace(log);
+            self.syncing.set(syncing);
+        }
+        result
     }
 
     /// Insert or replace an account. `old` is its current state (None if new).

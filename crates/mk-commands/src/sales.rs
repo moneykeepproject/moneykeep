@@ -1027,7 +1027,8 @@ pub(crate) fn party_used(ctx: &Ctx<'_>, id: &str) -> CommandResult<bool> {
             .iter()
             .any(|p| p.get("customer").and_then(Value::as_str) == Some(id))
         || bills.iter().any(vendor_of)
-        || bill_pays.iter().any(vendor_of))
+        || bill_pays.iter().any(vendor_of)
+        || crate::schedules::uses_party(ctx, id)?)
 }
 
 fn party_delete(ctx: &Ctx<'_>, a: PartyRef) -> CommandResult<Value> {
@@ -1331,7 +1332,8 @@ fn item_delete(ctx: &Ctx<'_>, a: ItemRef) -> CommandResult<Value> {
         d.lines
             .iter()
             .any(|l| l.item.as_deref() == Some(it.id.as_str()))
-    }) {
+    }) || crate::schedules::uses_item(ctx, &it.id, &it.name)?
+    {
         return Err(rejected(format!(
             "{} is used on documents; make it inactive instead",
             it.name
@@ -1566,7 +1568,8 @@ fn tax_delete(ctx: &Ctx<'_>, a: TaxRef) -> CommandResult<Value> {
     let docs: Vec<SalesDoc> = load(ctx, DocTable::SalesDoc, None)?;
     let used = docs.iter().any(|d| {
         d.tax_rate.as_deref() == Some(t.id.as_str()) || d.totals.tax.iter().any(|x| x.rate == t.id)
-    }) || tax_rates(ctx)?.iter().any(|g| g.members.contains(&t.id));
+    }) || tax_rates(ctx)?.iter().any(|g| g.members.contains(&t.id))
+        || crate::schedules::uses_tax(ctx, &t.id)?;
     if used {
         return Err(rejected(format!(
             "{} is used; make it inactive instead",
@@ -2080,6 +2083,7 @@ pub(crate) fn doc_json(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
         "due_date": d.due_date, "expires": d.expires,
         "lines": d.lines, "tax_rate": d.tax_rate,
         "memo": d.memo, "message": d.message, "txn": d.txn, "linked": d.linked,
+        "template": d.template,
         "totals": totals_json(&chart, &d.totals),
         "exempt": d.exempt, "exemption_note": d.exemption_note,
         "tag_names": crate::dimensions::tag_names(ctx, &d.tags)?,
@@ -2113,6 +2117,10 @@ pub(crate) fn doc_json(ctx: &Ctx<'_>, d: &SalesDoc) -> CommandResult<Value> {
                         && d.due_date.is_some_and(|x| today > x)
                 ),
             );
+            if let Some((id, name, nominal)) = crate::schedules::invoice_link(ctx, &d.id)? {
+                o.insert("schedule".into(), json!({"id": id, "name": name}));
+                o.insert("occurrence".into(), json!(nominal));
+            }
         }
         "estimate" => {
             o.insert(
@@ -2173,6 +2181,10 @@ pub(crate) struct DocArgs {
     /// The template to print with (id or name; "" for the default).
     #[serde(default)]
     pub template: Option<String>,
+    /// `invoice.create`: the recurring invoice's occurrence this invoice enters
+    /// (`{schedule, date}`; date default the earliest pending).
+    #[serde(default)]
+    pub from_schedule: Option<crate::purchases::FromSchedule>,
 }
 
 /// The number for a new document: typed (must be unique) or the next in sequence.
@@ -2223,16 +2235,49 @@ fn resolve_tax(
     if !module_on(ctx, SALES_TAX)? {
         return Ok(None);
     }
+    let choice = tax_choice(ctx, given, Some(customer))?;
+    match given {
+        Some(_) => choice.map(|r| Ok(find_tax(ctx, &r)?.id)).transpose(),
+        None => Ok(choice),
+    }
+}
+
+/// The rate or group a document asks for: its own ("" is none), else the customer's,
+/// else the default.
+pub(crate) fn tax_choice(
+    ctx: &Ctx<'_>,
+    given: Option<&str>,
+    customer: Option<&Party>,
+) -> CommandResult<Option<String>> {
     match given {
         Some(r) if r.trim().is_empty() => Ok(None),
-        Some(r) => Ok(Some(find_tax(ctx, r)?.id)),
-        None => Ok(match &customer.tax_rate {
-            Some(t) => Some(t.clone()),
+        Some(r) => Ok(Some(r.to_owned())),
+        None => Ok(match customer.and_then(|c| c.tax_rate.clone()) {
+            Some(t) => Some(t),
             None => ms::get(ctx, "sales-tax.default_rate")?
                 .as_str()
                 .map(str::to_owned),
         }),
     }
+}
+
+/// The tax rate, the customer's exemption and the totals of a document's lines.
+pub(crate) fn doc_totals(
+    ctx: &Ctx<'_>,
+    customer: &Party,
+    lines: &[LineArg],
+    tax_given: Option<&str>,
+) -> CommandResult<(Option<String>, bool, Totals)> {
+    let tax_rate = resolve_tax(ctx, tax_given, customer)?;
+    // Exemption is taken from the customer when the document is (re)saved.
+    let exempt = customer.tax_exempt;
+    let totals = compute(ctx, lines, tax_rate.as_deref(), exempt)?;
+    Ok((tax_rate, exempt, totals))
+}
+
+/// An invoice as `invoice.preview` builds it: nothing is saved and no number is used.
+pub(crate) fn preview_invoice(ctx: &Ctx<'_>, a: DocArgs) -> CommandResult<SalesDoc> {
+    build(ctx, "invoice", a, None, false)
 }
 
 /// Build (or rebuild) a document from arguments.
@@ -2252,6 +2297,9 @@ fn build(
     base: Option<SalesDoc>,
     advance: bool,
 ) -> CommandResult<SalesDoc> {
+    if a.from_schedule.is_some() {
+        return Err(invalid("from_schedule is for invoice.create"));
+    }
     let customer_ref = a
         .customer
         .clone()
@@ -2274,10 +2322,7 @@ fn build(
         base.as_ref()
             .map(|b| b.tax_rate.clone().unwrap_or_default())
     });
-    let tax_rate = resolve_tax(ctx, tax_given.as_deref(), &customer)?;
-    // Exemption is taken from the customer when the document is (re)saved.
-    let exempt = customer.tax_exempt;
-    let totals = compute(ctx, &lines, tax_rate.as_deref(), exempt)?;
+    let (tax_rate, exempt, totals) = doc_totals(ctx, &customer, &lines, tax_given.as_deref())?;
     let terms = match (&a.terms, &base) {
         (Some(t), _) => Some(check_terms(t)?),
         (None, Some(b)) if b.terms.is_some() => b.terms.clone(),
@@ -2471,17 +2516,34 @@ pub(crate) fn require_open_period(ctx: &Ctx<'_>, date: Date) -> CommandResult<()
 
 // ----- invoices -----------------------------------------------------------------------
 
-fn invoice_create(ctx: &Ctx<'_>, a: DocArgs) -> CommandResult<Value> {
+pub(crate) fn invoice_create(ctx: &Ctx<'_>, mut a: DocArgs) -> CommandResult<Value> {
+    let occurrence = match a.from_schedule.take() {
+        Some(f) => Some(crate::schedules::pending_invoice_occurrence(
+            ctx,
+            &f.schedule,
+            f.date,
+        )?),
+        None => None,
+    };
     let status = a.status.clone().unwrap_or_else(|| "open".into());
     if !matches!(status.as_str(), "draft" | "open") {
         return Err(invalid("status is draft or open"));
     }
     let mut d = build_doc(ctx, "invoice", a, None)?;
+    if occurrence.is_some() {
+        let customer = find_party(ctx, &d.customer)?;
+        if !customer.active {
+            return Err(rejected(format!("{} is inactive.", customer.name)));
+        }
+    }
     d.status = status;
     if d.status == "open" {
         post_doc(ctx, &mut d)?;
     }
     save_doc(ctx, &d)?;
+    if let Some((schedule, nominal, due)) = occurrence {
+        crate::schedules::mark_invoice_entered(ctx, &schedule, nominal, due, &d.id)?;
+    }
     doc_json(ctx, &d)
 }
 
@@ -2572,6 +2634,7 @@ fn invoice_delete(ctx: &Ctx<'_>, a: InvoiceRef) -> CommandResult<Value> {
     }
     remove_txn(ctx, d.txn)?;
     ctx.save_doc(DocTable::SalesDoc, &d.id, None)?;
+    crate::schedules::invoice_deleted(ctx, &d.id)?;
     if let Some(e) = &d.linked
         && let Ok(mut est) = find_doc(ctx, "estimate", e)
     {
@@ -2663,11 +2726,10 @@ struct DuplicateArgs {
     date: Option<Date>,
 }
 
-fn duplicate(ctx: &Ctx<'_>, kind: &str, a: DuplicateArgs) -> CommandResult<Value> {
-    let src = find_doc(ctx, kind, &a.invoice)?;
-    let args = DocArgs {
+/// What a copy of a document takes from it (not its number or dates).
+pub(crate) fn copy_args(src: &SalesDoc) -> DocArgs {
+    let mut args = DocArgs {
         customer: Some(src.customer.clone()),
-        date: Some(a.date.unwrap_or(src.date)),
         terms: src.terms.clone(),
         lines: Some(src.lines.clone()),
         tax_rate: Some(src.tax_rate.clone().unwrap_or_default()),
@@ -2680,12 +2742,20 @@ fn duplicate(ctx: &Ctx<'_>, kind: &str, a: DuplicateArgs) -> CommandResult<Value
         ..DocArgs::default()
     };
     // A copy does not bill the same costs again.
-    let mut args = args;
     if let Some(lines) = args.lines.as_mut() {
         for l in lines {
             l.billable_items.clear();
         }
     }
+    args
+}
+
+fn duplicate(ctx: &Ctx<'_>, kind: &str, a: DuplicateArgs) -> CommandResult<Value> {
+    let src = find_doc(ctx, kind, &a.invoice)?;
+    let args = DocArgs {
+        date: Some(a.date.unwrap_or(src.date)),
+        ..copy_args(&src)
+    };
     let d = build_doc(ctx, kind, args, None)?;
     save_doc(ctx, &d)?;
     doc_json(ctx, &d)
@@ -2717,6 +2787,8 @@ fn invoice_preview(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         .map(|r| find_doc(ctx, &kind, r))
         .transpose()?;
     let mut args = a.rest;
+    // Totals don't depend on the occurrence; saving checks it.
+    args.from_schedule = None;
     if base.is_some() {
         args.number = None;
     }
@@ -2728,6 +2800,28 @@ fn invoice_preview(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         "tax_rate": d.tax_rate,
         "totals": totals_json(&chart, &d.totals),
     }))
+}
+
+/// The Accounts Receivable account invoices post to, if there is one yet.
+pub(crate) fn receivable_id(ctx: &Ctx<'_>) -> CommandResult<Option<AccountId>> {
+    let chart = Chart::load(ctx)?;
+    if let Some(id) = ms::get(ctx, "invoicing.receivable_account")?.as_str()
+        && let Ok(a) = chart.resolve(id)
+    {
+        return Ok(Some(a.id));
+    }
+    if let Some(a) = crate::chart::roles::holder(&chart, crate::chart::roles::RECEIVABLE) {
+        return Ok(Some(a.id));
+    }
+    Ok(chart
+        .accounts
+        .iter()
+        .find(|a| {
+            a.parent.is_none()
+                && a.subtype == AccountSubtype::Receivable
+                && a.name.eq_ignore_ascii_case("Accounts Receivable")
+        })
+        .map(|a| a.id))
 }
 
 /// The book's business name and address lines for PDFs.

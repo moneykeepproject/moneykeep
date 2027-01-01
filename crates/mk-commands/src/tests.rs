@@ -41,6 +41,7 @@ mod projects_spec;
 mod props;
 mod purchases_spec;
 mod reconcile_spec;
+mod recurring_invoices_spec;
 mod register_spec;
 mod release_0_1_12_spec;
 mod release_prep_spec;

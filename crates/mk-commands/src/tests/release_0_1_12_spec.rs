@@ -16,13 +16,8 @@ const KEYS: [&str; 6] = [
 /// The book format of 0.1.11, which 0.1.12 must not change.
 const SCHEMA_0_1_11: i64 = 21;
 
-const PLANNED: [&str; 5] = [
-    "progress-invoicing",
-    "sales-orders",
-    "recurring-invoices",
-    "inventory",
-    "time",
-];
+/// Planned in 0.1.12, less the recurring invoices 0.1.13 built.
+const PLANNED: [&str; 4] = ["progress-invoicing", "sales-orders", "inventory", "time"];
 
 fn vendors() -> Book {
     let mut b = Book::new();
@@ -433,7 +428,6 @@ fn tf15_planned_modules_cannot_be_turned_on() {
     for (m, text) in [
         ("progress-invoicing", "Progress invoicing is"),
         ("sales-orders", "Sales orders are"),
-        ("recurring-invoices", "Recurring invoices are"),
         ("inventory", "Inventory is"),
         ("time", "Time is"),
     ] {

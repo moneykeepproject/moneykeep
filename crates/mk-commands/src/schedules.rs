@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use mk_core::currency::{format_amount, minor_units};
-use mk_core::schedule::{AmountKind, EndRule, Recurrence, WeekendRule};
+use mk_core::schedule::{AmountKind, EndRule, Frequency, MonthDay, Recurrence, WeekendRule};
 use mk_core::{AccountId, Basis, CommodityCode, Date, Decimal, TransactionId};
 use mk_ledger::schedule::{Nominal, due_date, one_period_after, summary, validate_recurrence};
 use mk_store::{Doc, DocTable, now_rfc3339, today_utc};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accounts::Chart;
+use crate::recurring::{self, CreateAs, InvoiceTemplate};
 use crate::txns::{SplitInput, TxnInput, check_template, create_txn};
 use crate::{CommandError, CommandResult, Ctx, Registry};
 
@@ -52,6 +53,20 @@ pub(crate) fn register(r: &mut Registry) {
         true,
         from_txn,
     );
+    r.add_in(
+        recurring::MODULE,
+        "schedule.from_invoice",
+        "Create a recurring invoice from an existing invoice",
+        true,
+        from_invoice,
+    );
+    r.add_in(
+        recurring::MODULE,
+        "schedule.invoice_args",
+        "The arguments of invoice.create for one occurrence of a recurring invoice, placeholders replaced (for the invoice editor)",
+        false,
+        invoice_args,
+    );
     r.add(
         "schedule.upcoming",
         "Occurrences not yet entered or skipped, by due date (overdue ones always included)",
@@ -60,7 +75,7 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add(
         "schedule.enter",
-        "Enter one occurrence of a schedule as a transaction",
+        "Enter one occurrence of a schedule as a transaction (or as the bill or invoice it creates)",
         true,
         enter,
     );
@@ -72,7 +87,7 @@ pub(crate) fn register(r: &mut Registry) {
     );
     r.add(
         "schedule.run_due",
-        "Enter every due occurrence of active auto-enter schedules (actor `schedule`)",
+        "Enter every due occurrence of active auto-enter schedules, and create due recurring invoices set to draft or open (actor `schedule`)",
         true,
         run_due,
     );
@@ -106,7 +121,7 @@ pub(crate) struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<CommodityCode>,
     /// Splits as for `txn.create` (2 or more, summing to zero); none when the
-    /// schedule creates a bill.
+    /// schedule creates a bill or an invoice.
     #[serde(default)]
     pub splits: Vec<SplitInput>,
 }
@@ -127,8 +142,9 @@ pub(crate) struct BillTemplate {
     pub memo: Option<String>,
 }
 
-/// The only value of `creates` this version knows.
+/// The values of `creates` this version knows.
 pub(crate) const CREATES_BILL: &str = "bill";
+pub(crate) const CREATES_INVOICE: &str = "invoice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -163,14 +179,23 @@ pub(crate) struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub investment: Option<Value>,
     /// `"bill"`: entering opens a bill (created through `bill.create`) instead of
-    /// posting a transaction (subscriptions.md revision 2).
+    /// posting a transaction (subscriptions.md revision 2). `"invoice"`: a recurring
+    /// invoice (recurring-invoices.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creates: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bill: Option<BillTemplate>,
+    /// A recurring invoice. Versions before 0.1.13 drop it when they change the
+    /// schedule, so it can be missing where `creates` is `"invoice"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice: Option<InvoiceTemplate>,
 }
 
 impl Schedule {
+    pub(crate) fn creates_invoice(&self) -> bool {
+        self.creates.as_deref() == Some(CREATES_INVOICE)
+    }
+
     pub(crate) fn creates_bill(&self) -> bool {
         self.creates.as_deref() == Some(CREATES_BILL)
     }
@@ -194,6 +219,9 @@ struct Occurrence {
     /// The bill a bill schedule's occurrence created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bill: Option<String>,
+    /// The invoice a recurring invoice's occurrence created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invoice: Option<String>,
 }
 
 fn occurrence_id(schedule: &str, nominal: Date) -> String {
@@ -220,15 +248,33 @@ fn load_all(ctx: &Ctx<'_>) -> CommandResult<Vec<Schedule>> {
     Ok(out)
 }
 
+/// The schedules the book shows: recurring invoices only while the feature is on.
+fn load_shown(ctx: &Ctx<'_>) -> CommandResult<Vec<Schedule>> {
+    let mut all = load_all(ctx)?;
+    if all.iter().any(Schedule::creates_invoice) && !recurring::is_on(ctx)? {
+        all.retain(|s| !s.creates_invoice());
+    }
+    Ok(all)
+}
+
+/// A schedule by id or name. A recurring invoice is refused while the feature is off.
 fn find(ctx: &Ctx<'_>, reference: &str) -> CommandResult<Schedule> {
     if let Some(d) = ctx.tx.get_doc(DocTable::Schedule, reference.trim())? {
-        return serde_json::from_value(d.json).map_err(bad);
+        let s: Schedule = serde_json::from_value(d.json).map_err(bad)?;
+        if s.creates_invoice() {
+            recurring::require_on(ctx)?;
+        }
+        return Ok(s);
     }
     let lower = reference.trim().to_lowercase();
-    load_all(ctx)?
-        .into_iter()
-        .find(|s| s.name.to_lowercase() == lower)
-        .ok_or_else(|| CommandError::NotFound(format!("no schedule {reference:?}")))
+    let named = |s: &Schedule| s.name.to_lowercase() == lower;
+    if let Some(s) = load_shown(ctx)?.into_iter().find(named) {
+        return Ok(s);
+    }
+    if load_all(ctx)?.iter().any(named) {
+        recurring::require_on(ctx)?;
+    }
+    Err(CommandError::NotFound(format!("no schedule {reference:?}")))
 }
 
 fn save(ctx: &Ctx<'_>, s: &Schedule) -> CommandResult<()> {
@@ -274,11 +320,111 @@ fn save_occurrence(ctx: &Ctx<'_>, o: &Occurrence) -> CommandResult<()> {
 pub(crate) fn link_of(ctx: &Ctx<'_>, txn: TransactionId) -> CommandResult<Option<(String, Date)>> {
     for d in ctx.tx.docs(DocTable::ScheduleOccurrence, None)? {
         let o: Occurrence = serde_json::from_value(d.json).map_err(bad)?;
-        if o.txn == Some(txn) {
+        let invoiced = || -> CommandResult<bool> {
+            let Some(id) = &o.invoice else {
+                return Ok(false);
+            };
+            Ok(crate::sales::find_doc(ctx, "invoice", id).is_ok_and(|d| d.txn == Some(txn)))
+        };
+        if o.txn == Some(txn) || invoiced()? {
             return Ok(Some((o.schedule, o.nominal)));
         }
     }
     Ok(None)
+}
+
+/// The occurrence record an invoice came from, with the record's id.
+fn occurrence_of_invoice(
+    ctx: &Ctx<'_>,
+    invoice: &str,
+) -> CommandResult<Option<(String, Occurrence)>> {
+    for d in ctx.tx.docs(DocTable::ScheduleOccurrence, None)? {
+        let o: Occurrence = serde_json::from_value(d.json).map_err(bad)?;
+        if o.invoice.as_deref() == Some(invoice) {
+            return Ok(Some((d.id, o)));
+        }
+    }
+    Ok(None)
+}
+
+/// An invoice is deleted: its occurrence is pending again on `remind`, and skipped
+/// otherwise, so the next run doesn't create it again.
+pub(crate) fn invoice_deleted(ctx: &Ctx<'_>, invoice: &str) -> CommandResult<()> {
+    let Some((id, o)) = occurrence_of_invoice(ctx, invoice)? else {
+        return Ok(());
+    };
+    let reminds = by_id(ctx, &o.schedule)?
+        .and_then(|s| s.invoice)
+        .is_some_and(|t| t.create_as == CreateAs::Remind);
+    if reminds {
+        ctx.save_doc(DocTable::ScheduleOccurrence, &id, None)
+    } else {
+        save_occurrence(
+            ctx,
+            &Occurrence {
+                state: State::Skipped,
+                invoice: None,
+                ..o
+            },
+        )
+    }
+}
+
+/// Whether a schedule's invoice or bill is for this party.
+pub(crate) fn uses_party(ctx: &Ctx<'_>, id: &str) -> CommandResult<bool> {
+    Ok(load_all(ctx)?.iter().any(|s| {
+        s.invoice.as_ref().is_some_and(|t| t.customer == id)
+            || s.bill.as_ref().is_some_and(|b| b.vendor == id)
+    }))
+}
+
+/// Whether a schedule's invoice or bill has a line of this item. (A bill's lines keep
+/// the item as it was typed: its id or its name.)
+pub(crate) fn uses_item(ctx: &Ctx<'_>, id: &str, name: &str) -> CommandResult<bool> {
+    let is = |r: &Option<String>| {
+        r.as_deref()
+            .is_some_and(|r| r.trim() == id || r.trim().eq_ignore_ascii_case(name))
+    };
+    Ok(load_all(ctx)?.iter().any(|s| {
+        s.invoice
+            .as_ref()
+            .is_some_and(|t| t.lines.iter().any(|l| is(&l.item)))
+            || s.bill
+                .as_ref()
+                .is_some_and(|b| b.lines.iter().any(|l| is(&l.item)))
+    }))
+}
+
+/// Whether a recurring invoice would be taxed with this rate or group: its own, or the
+/// one it gets from its customer.
+pub(crate) fn uses_tax(ctx: &Ctx<'_>, id: &str) -> CommandResult<bool> {
+    for t in load_all(ctx)?.into_iter().filter_map(|s| s.invoice) {
+        let customer = crate::sales::find_party(ctx, &t.customer).ok();
+        if crate::sales::tax_choice(ctx, t.tax_rate.as_deref(), customer.as_ref())?.as_deref()
+            == Some(id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn by_id(ctx: &Ctx<'_>, id: &str) -> CommandResult<Option<Schedule>> {
+    ctx.tx
+        .get_doc(DocTable::Schedule, id)?
+        .map(|d| serde_json::from_value(d.json).map_err(bad))
+        .transpose()
+}
+
+/// The recurring invoice an invoice came from: schedule id, its name, nominal date.
+pub(crate) fn invoice_link(
+    ctx: &Ctx<'_>,
+    invoice: &str,
+) -> CommandResult<Option<(String, String, Date)>> {
+    let Some((_, o)) = occurrence_of_invoice(ctx, invoice)? else {
+        return Ok(None);
+    };
+    Ok(by_id(ctx, &o.schedule)?.map(|s| (s.id, s.name, o.nominal)))
 }
 
 /// A deleted transaction's occurrence becomes pending again.
@@ -449,6 +595,10 @@ fn schedule_json(ctx: &Ctx<'_>, chart: &Chart, s: &Schedule) -> CommandResult<Va
     } else {
         (account, amount)
     };
+    let invoice = s
+        .creates_invoice()
+        .then(|| recurring::view(ctx, chart, s))
+        .transpose()?;
     let mut v = serde_json::to_value(s)?;
     if let Some(o) = v.as_object_mut() {
         o.insert("template".into(), template_json(chart, &s.template)?);
@@ -481,6 +631,12 @@ fn schedule_json(ctx: &Ctx<'_>, chart: &Chart, s: &Schedule) -> CommandResult<Va
             );
         }
         o.insert("amount".into(), json!(format_amount(amount, Some(dp))));
+        if let Some(view) = &invoice {
+            o.insert("account".into(), view.account_json(chart));
+            o.insert("amount".into(), json!(view.total_text()));
+            o.insert("money".into(), view.money_json(chart));
+            view.extend(s, o);
+        }
         o.insert(
             "entered".into(),
             json!(
@@ -515,7 +671,7 @@ struct CreateArgs {
     /// 1–100 characters; defaults to the template payee.
     #[serde(default)]
     name: Option<String>,
-    /// The transaction to enter; leave out (or give no splits) with `creates: "bill"`.
+    /// The transaction to enter; leave out (or give no splits) with `creates`.
     #[serde(default)]
     template: Template,
     recurrence: Recurrence,
@@ -528,19 +684,24 @@ struct CreateArgs {
     #[serde(default)]
     amount_kind: AmountKind,
     #[serde(default)]
-    auto_enter: bool,
+    #[schemars(with = "bool")]
+    auto_enter: Option<bool>,
     /// 0–60 days; default 7.
     #[serde(default = "default_remind")]
     remind_days: u32,
     #[serde(default)]
     status: Status,
     /// `"bill"`: the schedule creates a bill when entered (needs the bills module;
-    /// `auto_enter` stays off).
+    /// `auto_enter` stays off). `"invoice"`: a recurring invoice (needs the
+    /// recurring-invoices module; no `auto_enter`).
     #[serde(default)]
     creates: Option<String>,
     /// With `creates: "bill"`: vendor, terms and bill lines.
     #[serde(default)]
     bill: Option<BillTemplate>,
+    /// With `creates: "invoice"`: customer, lines and the rest of the invoice.
+    #[serde(default)]
+    invoice: Option<InvoiceTemplate>,
 }
 
 /// Validate a bill schedule's vendor, terms and lines; accounts become ids and
@@ -606,12 +767,21 @@ fn check(ctx: &Ctx<'_>, s: &mut Schedule) -> CommandResult<()> {
                 ));
             }
         }
-        Some(CREATES_BILL) => {}
+        Some(CREATES_BILL | CREATES_INVOICE) => {}
         Some(other) => {
             return Err(CommandError::InvalidArgs(format!(
-                "creates is \"bill\" (not {other:?})"
+                "creates is \"bill\" or \"invoice\" (not {other:?})"
             )));
         }
+    }
+    if s.invoice.is_some() && !s.creates_invoice() {
+        return Err(CommandError::InvalidArgs(
+            "an invoice needs creates: \"invoice\"".into(),
+        ));
+    }
+    if s.creates_invoice() {
+        recurring::check(ctx, s)?;
+        return finish_check(s);
     }
     if s.creates_bill() {
         check_bill(ctx, s)?;
@@ -683,7 +853,16 @@ fn finish_check(s: &mut Schedule) -> CommandResult<()> {
     Ok(())
 }
 
+/// A recurring invoice has `create_as` in place of `auto_enter`: giving it is refused.
+fn refuse_auto_enter(s: &Schedule, given: Option<bool>) -> CommandResult<()> {
+    if s.creates_invoice() && given.is_some() {
+        return Err(CommandError::InvalidArgs("Use create_as.".into()));
+    }
+    Ok(())
+}
+
 fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
+    let auto_enter = a.auto_enter;
     let mut s = Schedule {
         id: format!("sch_{}", mk_core::Id::<()>::new()),
         name: a.name.unwrap_or_default(),
@@ -693,14 +872,16 @@ fn create(ctx: &Ctx<'_>, a: CreateArgs) -> CommandResult<Value> {
         end: a.end,
         weekend: a.weekend,
         amount_kind: a.amount_kind,
-        auto_enter: a.auto_enter,
+        auto_enter: a.auto_enter.unwrap_or(false),
         remind_days: a.remind_days,
         status: a.status,
         created_at: now_rfc3339()?,
         investment: None,
         creates: a.creates,
         bill: a.bill,
+        invoice: a.invoice,
     };
+    refuse_auto_enter(&s, auto_enter)?;
     check(ctx, &mut s)?;
     save(ctx, &s)?;
     schedule_json(ctx, &Chart::load(ctx)?, &s)
@@ -728,13 +909,14 @@ pub(crate) fn create_investment(
         end: a.end,
         weekend: a.weekend,
         amount_kind: a.amount_kind,
-        auto_enter: a.auto_enter,
+        auto_enter: a.auto_enter.unwrap_or(false),
         remind_days: a.remind_days,
         status: a.status,
         created_at: now_rfc3339()?,
         investment: Some(investment),
         creates: None,
         bill: None,
+        invoice: None,
     };
     check(ctx, &mut s)?;
     save(ctx, &s)?;
@@ -769,10 +951,22 @@ struct UpdateArgs {
     /// A bill schedule's vendor, terms and lines.
     #[serde(default)]
     bill: Option<BillTemplate>,
+    /// What the schedule creates can't be changed: only its own value is accepted.
+    #[serde(default)]
+    creates: Option<String>,
+    /// A recurring invoice's customer, lines and the rest (replaces the whole invoice).
+    #[serde(default)]
+    invoice: Option<InvoiceTemplate>,
 }
 
 fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     let old = find(ctx, &a.schedule)?;
+    if a.creates.is_some() && a.creates != old.creates {
+        return Err(CommandError::InvalidArgs(
+            "what a schedule creates can't be changed".into(),
+        ));
+    }
+    refuse_auto_enter(&old, a.auto_enter)?;
     let mut s = old.clone();
     if let Some(v) = a.name {
         s.name = v;
@@ -806,6 +1000,19 @@ fn update(ctx: &Ctx<'_>, a: UpdateArgs) -> CommandResult<Value> {
     }
     if let Some(v) = a.bill {
         s.bill = Some(v);
+    }
+    if let Some(mut v) = a.invoice {
+        // A template deleted since is not a reason to refuse other changes.
+        if old
+            .invoice
+            .as_ref()
+            .is_some_and(|o| o.template == v.template)
+        {
+            recurring::drop_deleted_template(ctx, &mut v)?;
+        }
+        s.invoice = Some(v);
+    } else if let Some(v) = s.invoice.as_mut() {
+        recurring::drop_deleted_template(ctx, v)?;
     }
     check(ctx, &mut s)?;
     if s != old {
@@ -868,6 +1075,23 @@ struct ListArgs {
     account: Option<String>,
     #[serde(default)]
     status: Option<Status>,
+    /// Only schedules that create this: `"transaction"`, `"bill"` or `"invoice"`.
+    #[serde(default)]
+    creates: Option<String>,
+}
+
+/// Whether a schedule is seen from one of `accounts`: a split there, or for a recurring
+/// invoice, Accounts Receivable.
+fn seen_from(
+    ctx: &Ctx<'_>,
+    chart: &Chart,
+    s: &Schedule,
+    accounts: &[AccountId],
+) -> CommandResult<bool> {
+    if s.creates_invoice() {
+        return Ok(crate::sales::receivable_id(ctx)?.is_some_and(|a| accounts.contains(&a)));
+    }
+    Ok(touches(chart, s, accounts))
 }
 
 fn touches(chart: &Chart, s: &Schedule, accounts: &[AccountId]) -> bool {
@@ -884,12 +1108,26 @@ fn list(ctx: &Ctx<'_>, a: ListArgs) -> CommandResult<Value> {
         Some(r) => Some(chart.subtree(chart.resolve(r)?.id)),
         None => None,
     };
+    if let Some(c) = a.creates.as_deref()
+        && !matches!(c, "transaction" | CREATES_BILL | CREATES_INVOICE)
+    {
+        return Err(CommandError::InvalidArgs(format!(
+            "creates is \"transaction\", \"bill\" or \"invoice\" (not {c:?})"
+        )));
+    }
     let mut out = Vec::new();
-    for s in load_all(ctx)? {
+    for s in load_shown(ctx)? {
         if a.status.is_some_and(|st| st != s.status) {
             continue;
         }
-        if filter.as_ref().is_some_and(|f| !touches(&chart, &s, f)) {
+        if let Some(c) = a.creates.as_deref()
+            && c != s.creates.as_deref().unwrap_or("transaction")
+        {
+            continue;
+        }
+        if let Some(f) = &filter
+            && !seen_from(ctx, &chart, &s, f)?
+        {
             continue;
         }
         out.push(schedule_json(ctx, &chart, &s)?);
@@ -963,11 +1201,75 @@ fn from_txn(ctx: &Ctx<'_>, a: FromTxnArgs) -> CommandResult<Value> {
             end: a.end,
             weekend: a.weekend,
             amount_kind: a.amount_kind,
-            auto_enter: a.auto_enter,
+            auto_enter: Some(a.auto_enter),
             remind_days: a.remind_days,
             status: Status::Active,
             creates: None,
             bill: None,
+            invoice: None,
+        },
+    )
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FromInvoiceArgs {
+    /// Invoice id or number to repeat.
+    invoice: String,
+    recurrence: Recurrence,
+    #[serde(default)]
+    name: Option<String>,
+    /// First nominal date; defaults to the invoice's date plus one period.
+    #[serde(default)]
+    start: Option<Date>,
+    #[serde(default)]
+    end: EndRule,
+    #[serde(default)]
+    weekend: WeekendRule,
+    #[serde(default = "default_remind")]
+    remind_days: u32,
+    /// When an invoice is due: `remind` (default), `draft` or `open`.
+    #[serde(default)]
+    create_as: CreateAs,
+}
+
+fn from_invoice(ctx: &Ctx<'_>, a: FromInvoiceArgs) -> CommandResult<Value> {
+    let d = crate::sales::find_doc(ctx, "invoice", &a.invoice)?;
+    validate_recurrence(&a.recurrence)?;
+    let mut recurrence = a.recurrence;
+    let start = match a.start {
+        Some(s) => s,
+        None => {
+            // An invoice of the 31st repeats on the 31st, not on the day a shorter
+            // month gives the first one (the no-drift rule).
+            if matches!(recurrence.frequency, Frequency::Monthly | Frequency::Yearly)
+                && recurrence.day.is_none()
+                && recurrence.weekday.is_none()
+                && d.date.day() > 28
+            {
+                recurrence.day = Some(MonthDay::Day(d.date.day()));
+            }
+            one_period_after(&recurrence, d.date).ok_or_else(|| {
+                CommandError::InvalidArgs("no date one period after the invoice".into())
+            })?
+        }
+    };
+    create(
+        ctx,
+        CreateArgs {
+            name: a.name,
+            template: Template::default(),
+            recurrence,
+            start,
+            end: a.end,
+            weekend: a.weekend,
+            amount_kind: AmountKind::Fixed,
+            auto_enter: None,
+            remind_days: a.remind_days,
+            status: Status::Active,
+            creates: Some(CREATES_INVOICE.into()),
+            bill: None,
+            invoice: Some(InvoiceTemplate::copy_of(&d, a.create_as)),
         },
     )
 }
@@ -1022,17 +1324,19 @@ fn upcoming(ctx: &Ctx<'_>, a: UpcomingArgs) -> CommandResult<Value> {
         None => None,
     };
     let mut rows: Vec<(Date, String, Value)> = Vec::new();
-    for s in load_all(ctx)? {
+    for s in load_shown(ctx)? {
         if s.status == Status::Paused && !a.include_paused {
             continue;
         }
-        if account.is_some_and(|acc| !touches(&chart, &s, &[acc])) {
+        if let Some(acc) = account
+            && !seen_from(ctx, &chart, &s, &[acc])?
+        {
             continue;
         }
         let handled = states(ctx, &s.id)?;
         let currency = template_currency(ctx, &s.template)?;
         let dp = minor_units(currency.as_str());
-        let (seen_from, amount) = amount_for(&chart, &s.template, account);
+        let (from_account, amount) = amount_for(&chart, &s.template, account);
         let bill = bill_view(ctx, &chart, &s, dp)?;
         let (amount, money) = if s.creates_bill() {
             (
@@ -1042,6 +1346,10 @@ fn upcoming(ctx: &Ctx<'_>, a: UpcomingArgs) -> CommandResult<Value> {
         } else {
             (amount, money_view(&chart, &s.template, dp))
         };
+        let invoice = s
+            .creates_invoice()
+            .then(|| recurring::view(ctx, &chart, &s))
+            .transpose()?;
         let soon = shift(today, i32::try_from(s.remind_days).unwrap_or(60))?;
         // A weekend move shifts a due date by at most two days.
         for (nominal, due) in pending(&s, &handled, Some(shift(to, 2)?)) {
@@ -1055,27 +1363,32 @@ fn upcoming(ctx: &Ctx<'_>, a: UpcomingArgs) -> CommandResult<Value> {
             } else {
                 "later"
             };
-            rows.push((
-                due,
-                s.name.to_lowercase(),
-                json!({
-                    "schedule": s.id,
-                    "name": s.name,
-                    "nominal": nominal,
-                    "due": due,
-                    "payee": s.template.payee,
-                    "amount": format_amount(amount, Some(dp)),
-                    "account": seen_from.map(|a| json!({"id": a, "full_name": chart.full_name(a)})),
-                    "amount_kind": s.amount_kind,
-                    "when": when,
-                    "before_from": due < from,
-                    "remind_days": s.remind_days,
-                    "summary": summary(&s.recurrence, s.start, s.end),
-                    "category": other_side(&chart, &s.template, seen_from),
-                    "money": money,
-                    "creates": s.creates,
-                }),
-            ));
+            let mut row = json!({
+                "schedule": s.id,
+                "name": s.name,
+                "nominal": nominal,
+                "due": due,
+                "payee": s.template.payee,
+                "amount": format_amount(amount, Some(dp)),
+                "account": from_account.map(|a| json!({"id": a, "full_name": chart.full_name(a)})),
+                "amount_kind": s.amount_kind,
+                "when": when,
+                "before_from": due < from,
+                "remind_days": s.remind_days,
+                "summary": summary(&s.recurrence, s.start, s.end),
+                "category": other_side(&chart, &s.template, from_account),
+                "money": money,
+                "creates": s.creates,
+            });
+            if let (Some(view), Some(o)) = (&invoice, row.as_object_mut()) {
+                o.insert("payee".into(), json!(view.customer_name));
+                o.insert("amount".into(), json!(view.total_text()));
+                o.insert("account".into(), view.account_json(&chart));
+                o.insert("category".into(), json!(view.category));
+                o.insert("money".into(), view.money_json(&chart));
+                view.extend(&s, o);
+            }
+            rows.push((due, s.name.to_lowercase(), row));
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1149,6 +1462,9 @@ struct EnterArgs {
     /// A full replacement split list (e.g. the actual amount of an estimated bill).
     #[serde(default)]
     splits: Option<Vec<SplitInput>>,
+    /// Recurring invoices: `draft` or `open` this once, whatever the schedule says.
+    #[serde(default)]
+    create_as: Option<CreateAs>,
 }
 
 /// The occurrence to act on: the given nominal date (checked) or the earliest pending.
@@ -1243,14 +1559,127 @@ pub(crate) fn mark_bill_entered(
             state: State::Entered,
             txn,
             bill: Some(bill.to_owned()),
+            invoice: None,
         },
     )
 }
 
+/// `invoice.create` with `from_schedule`: the occurrence must be pending; returns the
+/// schedule id, nominal and due (invoice) dates.
+pub(crate) fn pending_invoice_occurrence(
+    ctx: &Ctx<'_>,
+    schedule: &str,
+    date: Option<Date>,
+) -> CommandResult<(String, Date, Date)> {
+    let s = invoice_schedule(ctx, schedule)?;
+    let handled = states(ctx, &s.id)?;
+    let nominal = pick(&s, &handled, date)?;
+    Ok((s.id, nominal, due_date(nominal, s.weekend)))
+}
+
+/// A recurring invoice that still has its invoice details.
+fn invoice_schedule(ctx: &Ctx<'_>, reference: &str) -> CommandResult<Schedule> {
+    recurring::require_on(ctx)?;
+    let s = find(ctx, reference)?;
+    if !s.creates_invoice() {
+        return Err(CommandError::InvalidArgs(format!(
+            "schedule {:?} does not create an invoice",
+            s.name
+        )));
+    }
+    if s.invoice.is_none() {
+        return Err(CommandError::Rejected(recurring::MISSING.into()));
+    }
+    Ok(s)
+}
+
+/// Record a recurring invoice's occurrence as entered by the invoice it created.
+pub(crate) fn mark_invoice_entered(
+    ctx: &Ctx<'_>,
+    schedule: &str,
+    nominal: Date,
+    due: Date,
+    invoice: &str,
+) -> CommandResult<()> {
+    save_occurrence(
+        ctx,
+        &Occurrence {
+            schedule: schedule.to_owned(),
+            nominal,
+            due,
+            state: State::Entered,
+            // A draft has none yet; the invoice knows its own transaction.
+            txn: None,
+            bill: None,
+            invoice: Some(invoice.to_owned()),
+        },
+    )
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InvoiceArgsArgs {
+    /// Schedule id or name.
+    schedule: String,
+    /// Nominal date of the occurrence; default the earliest pending one.
+    #[serde(default)]
+    date: Option<Date>,
+}
+
+fn invoice_args(ctx: &Ctx<'_>, a: InvoiceArgsArgs) -> CommandResult<Value> {
+    let s = invoice_schedule(ctx, &a.schedule)?;
+    let handled = states(ctx, &s.id)?;
+    let nominal = pick(&s, &handled, a.date)?;
+    recurring::create_args(ctx, &s, nominal, due_date(nominal, s.weekend))
+}
+
+/// Create a recurring invoice's invoice through `invoice.create`.
+fn enter_invoice(
+    ctx: &Ctx<'_>,
+    s: &Schedule,
+    nominal: Date,
+    due: Date,
+    a: EnterArgs,
+) -> CommandResult<Value> {
+    if a.splits.is_some() || a.payee.is_some() || a.number.is_some() {
+        return Err(CommandError::InvalidArgs(
+            "a recurring invoice takes no splits, payee or number; use invoice.create with from_schedule to change the invoice".into(),
+        ));
+    }
+    let status = match a.create_as {
+        None => None,
+        Some(CreateAs::Draft) => Some("draft"),
+        Some(CreateAs::Open) => Some("open"),
+        Some(CreateAs::Remind) => {
+            return Err(CommandError::InvalidArgs(
+                "create_as is draft or open here".into(),
+            ));
+        }
+    };
+    let mut args = recurring::create_args(ctx, s, nominal, a.entry_date.unwrap_or(due))?;
+    if let Some(o) = args.as_object_mut() {
+        if let Some(status) = status {
+            o.insert("status".into(), json!(status));
+        }
+        if let Some(memo) = a.memo {
+            o.insert("memo".into(), json!(memo));
+        }
+    }
+    crate::sales::invoice_create(ctx, crate::parse_args(args)?)
+}
+
 fn enter_one(ctx: &Ctx<'_>, s: &Schedule, a: EnterArgs) -> CommandResult<Value> {
+    if a.create_as.is_some() && !s.creates_invoice() {
+        return Err(CommandError::InvalidArgs(
+            "create_as is for recurring invoices".into(),
+        ));
+    }
     let handled = states(ctx, &s.id)?;
     let nominal = pick(s, &handled, a.date)?;
     let due = due_date(nominal, s.weekend);
+    if s.creates_invoice() {
+        return enter_invoice(ctx, s, nominal, due, a);
+    }
     if s.creates_bill() {
         // Front ends open the bill editor (`bill_args` from `schedule.get`); entering
         // directly creates the bill as scheduled.
@@ -1308,6 +1737,7 @@ fn enter_one(ctx: &Ctx<'_>, s: &Schedule, a: EnterArgs) -> CommandResult<Value> 
             state: State::Entered,
             txn: Some(t.id),
             bill: None,
+            invoice: None,
         },
     )?;
     let chart = Chart::load(ctx)?;
@@ -1347,10 +1777,15 @@ fn skip(ctx: &Ctx<'_>, a: SkipArgs) -> CommandResult<Value> {
             state: State::Skipped,
             txn: None,
             bill: None,
+            invoice: None,
         },
     )?;
     Ok(json!({"schedule": s.id, "name": s.name, "skipped": nominal}))
 }
+
+/// `schedule.run_due` creates recurring invoices dated at most this many days ago;
+/// older ones wait for the user.
+const INVOICE_DAYS: i32 = 31;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1365,8 +1800,37 @@ fn run_due(ctx: &Ctx<'_>, a: RunDueArgs) -> CommandResult<Value> {
     ctx.actor_as.replace(Some(SCHEDULE_ACTOR.to_owned()));
     ctx.quiet_noop.set(true);
     let mut due_list: Vec<(Date, String, Schedule, Date)> = Vec::new();
-    for s in load_all(ctx)? {
-        if s.status != Status::Active || !s.auto_enter || s.creates_bill() {
+    let mut held: Vec<(Date, String, Value)> = Vec::new();
+    let oldest = shift(today, -INVOICE_DAYS)?;
+    for s in load_shown(ctx)? {
+        if s.status != Status::Active {
+            continue;
+        }
+        if s.creates_invoice() {
+            if !s
+                .invoice
+                .as_ref()
+                .is_some_and(|t| t.create_as != CreateAs::Remind)
+            {
+                continue;
+            }
+            let handled = states(ctx, &s.id)?;
+            for (nominal, due) in pending(&s, &handled, Some(shift(today, 2)?)) {
+                if due > today {
+                    continue;
+                }
+                let name = s.name.to_lowercase();
+                if due < oldest {
+                    let row =
+                        json!({"schedule": s.id, "name": s.name, "nominal": nominal, "due": due});
+                    held.push((due, name, row));
+                } else {
+                    due_list.push((due, name, s.clone(), nominal));
+                }
+            }
+            continue;
+        }
+        if !s.auto_enter || s.creates_bill() {
             continue;
         }
         let handled = states(ctx, &s.id)?;
@@ -1381,20 +1845,30 @@ fn run_due(ctx: &Ctx<'_>, a: RunDueArgs) -> CommandResult<Value> {
     let mut failed = Vec::new();
     for (due, _, s, nominal) in due_list {
         let base = json!({"schedule": s.id, "name": s.name, "nominal": nominal, "due": due});
-        let result = enter_one(
-            ctx,
-            &s,
-            EnterArgs {
-                schedule: s.id.clone(),
-                date: Some(nominal),
-                ..EnterArgs::default()
-            },
-        );
+        let args = EnterArgs {
+            schedule: s.id.clone(),
+            date: Some(nominal),
+            ..EnterArgs::default()
+        };
+        let result = if s.creates_invoice() {
+            // An invoice takes a number (and perhaps makes an account) before it can
+            // fail: nothing of a failed one stays.
+            ctx.attempt(|| enter_one(ctx, &s, args))
+        } else {
+            enter_one(ctx, &s, args)
+        };
         let mut row = base;
         match result {
             Ok(t) => {
+                let of = |key: &str| t.get(key).cloned().unwrap_or(Value::Null);
                 if let Some(o) = row.as_object_mut() {
-                    o.insert("txn".into(), t.get("id").cloned().unwrap_or(Value::Null));
+                    if s.creates_invoice() {
+                        o.insert("invoice".into(), of("id"));
+                        o.insert("number".into(), of("number"));
+                        o.insert("status".into(), of("status"));
+                    } else {
+                        o.insert("txn".into(), of("id"));
+                    }
                 }
                 entered.push(row);
             }
@@ -1409,7 +1883,9 @@ fn run_due(ctx: &Ctx<'_>, a: RunDueArgs) -> CommandResult<Value> {
             }
         }
     }
-    Ok(json!({"today": today, "entered": entered, "failed": failed}))
+    held.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let held: Vec<Value> = held.into_iter().map(|h| h.2).collect();
+    Ok(json!({"today": today, "entered": entered, "failed": failed, "held": held}))
 }
 
 // ----- forecast --------------------------------------------------------------------
@@ -1523,9 +1999,16 @@ struct PreviewArgs {
     /// How many upcoming dates to list (default 3, at most 24).
     #[serde(default = "three")]
     count: usize,
+    /// Leave out the dates this schedule (id or name) already entered or skipped.
+    #[serde(default)]
+    schedule: Option<String>,
+    /// Recurring invoices: texts to return with their placeholders replaced for the
+    /// first date listed.
+    #[serde(default)]
+    texts: Vec<String>,
 }
 
-fn preview(_ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
+fn preview(ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
     validate_recurrence(&a.recurrence)?;
     let start = match (a.start, a.after) {
         (Some(s), _) => s,
@@ -1556,15 +2039,30 @@ fn preview(_ctx: &Ctx<'_>, a: PreviewArgs) -> CommandResult<Value> {
         investment: None,
         creates: None,
         bill: None,
+        invoice: None,
     };
-    let none = BTreeMap::new();
-    let next: Vec<Value> = pending(&s, &none, None)
-        .take(a.count.min(24))
+    let handled = match &a.schedule {
+        Some(r) => states(ctx, &find(ctx, r)?.id)?,
+        None => BTreeMap::new(),
+    };
+    let dates: Vec<(Date, Date)> = pending(&s, &handled, None).take(a.count.min(24)).collect();
+    let next: Vec<Value> = dates
+        .iter()
         .map(|(n, d)| json!({"nominal": n, "due": d}))
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "start": start,
         "summary": summary(&s.recurrence, s.start, s.end),
         "next": next,
-    }))
+    });
+    if !a.texts.is_empty()
+        && let Some(o) = out.as_object_mut()
+    {
+        let texts: Vec<String> = match dates.first() {
+            Some((n, d)) => a.texts.iter().map(|t| recurring::fill(t, *n, *d)).collect(),
+            None => a.texts,
+        };
+        o.insert("texts".into(), json!(texts));
+    }
+    Ok(out)
 }

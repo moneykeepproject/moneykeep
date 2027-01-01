@@ -1124,8 +1124,9 @@ fn scheduled_rows(app: &mut App, ui: &mut Ui, data: &Value) {
                 if overdue { ", overdue" } else { "" }
             );
             let r = ui.table_row(&label, false, true, |ui| {
-                ui.named(format!("Enter {payee} due {due}"));
-                if ui.button("Enter").clicked() {
+                let word = super::scheduled::enter_word(o);
+                ui.named(format!("{word} {payee} due {due}"));
+                if ui.button(word).clicked() {
                     enter = Some(i);
                 }
                 let when = if overdue {

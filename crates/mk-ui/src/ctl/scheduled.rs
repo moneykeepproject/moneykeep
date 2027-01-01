@@ -146,6 +146,41 @@ pub(crate) fn upcoming_rows(app: &mut App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// What a schedule's row says it makes: the badge and its tip.
+fn creates_badge(o: &Value) -> Option<(&'static str, &'static str)> {
+    match o.str("creates") {
+        "bill" => Some((
+            "Bill",
+            "Entering it opens the bill editor; the bill posts when you save it",
+        )),
+        "invoice" => Some((
+            "Invoice",
+            "Creating it opens the invoice editor; nothing is saved until you save it",
+        )),
+        _ => None,
+    }
+}
+
+/// The button that enters an occurrence.
+pub(crate) fn enter_word(o: &Value) -> &'static str {
+    if o.str("creates") == "invoice" {
+        "Create"
+    } else {
+        "Enter"
+    }
+}
+
+/// An amount cell; a recurring invoice whose total can't be worked out says why.
+fn amount_cell(ui: &mut Ui, o: &Value, amount: String) {
+    let problem = o.str("problem");
+    if problem.is_empty() {
+        ui.amount(amount);
+    } else {
+        ui.tip(problem);
+        ui.label(problem);
+    }
+}
+
 pub(crate) fn amount_text(o: &Value) -> String {
     let amount = fmt::group(o.at("money").str("amount"));
     let amount = if amount.is_empty() {
@@ -253,15 +288,16 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
     let due = fmt::date(o.str("due"));
     let label = format!("Scheduled {payee} due {due}, {amount}, {}", o.str("when"));
     let (mut enter_it, mut skip_it, mut edit_it) = (false, false, false);
-    let is_bill = o.str("creates") == "bill";
+    let badge = creates_badge(o);
+    let word = enter_word(o);
     ui.table_row(&label, false, false, |ui| {
         ui.label(due.clone());
-        if is_bill {
+        if let Some((badge, tip)) = badge {
             ui.row(|ui| {
                 ui.tip(payee.clone()).named(label.clone()).grow();
                 ui.label(payee.clone());
-                ui.tip("Entering it opens the bill editor; the bill posts when you save it");
-                ui.badge("Bill", Tone::Accent);
+                ui.tip(tip);
+                ui.badge(badge, Tone::Accent);
             });
         } else {
             ui.tip(payee.clone()).named(label.clone());
@@ -271,12 +307,12 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
         ui.label(money.at("account").str("full_name"));
         ui.tip(money.str("category"));
         ui.label(money.str("category"));
-        ui.amount(amount.clone());
+        amount_cell(ui, o, amount.clone());
         ui.tip(o.str("summary"));
         ui.label(o.str("summary"));
         ui.row(|ui| {
-            ui.named(format!("Enter {payee} due {due}"));
-            enter_it = ui.button("Enter").clicked();
+            ui.named(format!("{word} {payee} due {due}"));
+            enter_it = ui.button(word).clicked();
             ui.named(format!("Skip {payee} due {due}"));
             skip_it = ui.button("Skip").clicked();
             ui.named(format!("Edit {payee} due {due}"));
@@ -295,10 +331,14 @@ fn upcoming_row(app: &mut App, ui: &mut Ui, o: &Value) {
 }
 
 /// Enter an occurrence: directly for a fixed amount, through the amount form for
-/// an estimate, through the bill editor for a schedule that creates a bill.
+/// an estimate, through the bill or invoice editor for a schedule that creates one.
 pub(crate) fn enter(app: &mut App, o: &Value) {
     if o.str("creates") == "bill" {
         enter_bill(app, o.str("schedule"), o.str("nominal"), o.str("due"));
+        return;
+    }
+    if o.str("creates") == "invoice" {
+        super::recurring::create_one(app, o.str("schedule"), o.str("nominal"));
         return;
     }
     if o.str("amount_kind") == "estimate" {
@@ -438,21 +478,19 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
             let name = s.str("name").to_owned();
             let id = s.str("id").to_owned();
             let paused = s.str("status") == "paused";
-            let is_bill = s.str("creates") == "bill";
+            let badge = creates_badge(s);
             ui.table_row(&format!("schedule:{id}"), false, false, |ui| {
                 ui.row(|ui| {
                     ui.tip(name.clone()).grow();
                     ui.label(name.clone());
-                    if is_bill {
-                        ui.tip(
-                            "Entering it opens the bill editor; the bill posts when you save it",
-                        );
-                        ui.badge("Bill", Tone::Accent);
+                    if let Some((badge, tip)) = badge {
+                        ui.tip(tip);
+                        ui.badge(badge, Tone::Accent);
                     }
                 });
                 ui.tip(s.at("account").str("full_name"));
                 ui.label(s.at("account").str("full_name"));
-                ui.amount(fmt::group(s.str("amount")));
+                amount_cell(ui, s, fmt::group(s.str("amount")));
                 ui.tip(s.str("summary"));
                 ui.label(s.str("summary"));
                 let next = s.at("next_due").str("due");
@@ -500,7 +538,7 @@ fn all_schedules(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn new_form(app: &App) -> ScheduleForm {
+pub(crate) fn new_form(app: &App) -> ScheduleForm {
     ScheduleForm {
         out: true,
         repeats: 4,
@@ -517,30 +555,19 @@ pub(crate) fn edit(app: &mut App, id: &str) {
     let Some(s) = app.read("schedule.get", json!({"schedule": id})) else {
         return;
     };
+    if s.str("creates") == "invoice" {
+        super::recurring::edit(app, &s);
+        return;
+    }
     let mut f = new_form(app);
     f.editing = Some(id.to_owned());
     f.name = s.str("name").to_owned();
     f.start = fmt::date(s.str("start"));
     fill_template(app, &mut f, s.at("template"));
     fill_recurrence(&mut f, s.at("recurrence"));
-    match s.at("end") {
-        Value::Object(o) if o.contains_key("after") => {
-            f.end_kind = 1;
-            f.end_after = s.at("end").at("after").to_string();
-        }
-        Value::Object(o) if o.contains_key("on") => {
-            f.end_kind = 2;
-            f.end_on = fmt::date(s.at("end").str("on"));
-        }
-        _ => f.end_kind = 0,
-    }
-    f.weekend = WEEKEND
-        .iter()
-        .position(|(k, _)| *k == s.str("weekend"))
-        .unwrap_or(0);
+    fill_end(&mut f, &s);
     f.estimate = s.str("amount_kind") == "estimate";
     f.auto = s.at("auto_enter").as_bool() == Some(true);
-    f.remind = s.at("remind_days").to_string();
     app.scheduled.form = Some(f);
 }
 
@@ -623,7 +650,27 @@ fn fill_template(app: &mut App, f: &mut ScheduleForm, t: &Value) {
     }
 }
 
-fn fill_recurrence(f: &mut ScheduleForm, r: &Value) {
+/// The end, weekend rule and reminder days of a stored schedule.
+pub(crate) fn fill_end(f: &mut ScheduleForm, s: &Value) {
+    match s.at("end") {
+        Value::Object(o) if o.contains_key("after") => {
+            f.end_kind = 1;
+            f.end_after = s.at("end").at("after").to_string();
+        }
+        Value::Object(o) if o.contains_key("on") => {
+            f.end_kind = 2;
+            f.end_on = fmt::date(s.at("end").str("on"));
+        }
+        _ => f.end_kind = 0,
+    }
+    f.weekend = WEEKEND
+        .iter()
+        .position(|(k, _)| *k == s.str("weekend"))
+        .unwrap_or(0);
+    f.remind = s.at("remind_days").to_string();
+}
+
+pub(crate) fn fill_recurrence(f: &mut ScheduleForm, r: &Value) {
     let freq = r.str("frequency");
     let interval = r.at("interval").as_u64().unwrap_or(1);
     let plain = r.at("day").is_null() && r.at("weekday").is_null() && r.at("month").is_null();
@@ -672,7 +719,7 @@ fn day_value(s: &str) -> Value {
     }
 }
 
-fn recurrence(f: &ScheduleForm) -> Value {
+pub(crate) fn recurrence(f: &ScheduleForm) -> Value {
     match f.repeats {
         0 => json!({"frequency": "once"}),
         1 => json!({"frequency": "weekly"}),
@@ -719,7 +766,7 @@ fn recurrence(f: &ScheduleForm) -> Value {
     }
 }
 
-fn end_value(f: &ScheduleForm) -> Value {
+pub(crate) fn end_value(f: &ScheduleForm) -> Value {
     match f.end_kind {
         1 => json!({"after": f.end_after.trim().parse::<u64>().unwrap_or(0)}),
         2 => json!({"on": fmt::date_arg_lenient(&f.end_on)}),
@@ -727,7 +774,7 @@ fn end_value(f: &ScheduleForm) -> Value {
     }
 }
 
-fn weekend_value(f: &ScheduleForm) -> &'static str {
+pub(crate) fn weekend_value(f: &ScheduleForm) -> &'static str {
     WEEKEND.get(f.weekend).map_or("none", |x| x.0)
 }
 
@@ -804,6 +851,87 @@ fn refresh_preview(app: &mut App, f: &mut ScheduleForm) {
 
 fn strs(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// How often it repeats: shared with the recurring invoice form.
+pub(crate) fn recurrence_rows(ui: &mut Ui, f: &mut ScheduleForm) {
+    ui.form("Repeats", |ui| {
+        ui.width(220);
+        ui.combo("Repeats", &mut f.repeats, &strs(&REPEATS));
+    });
+    if f.repeats == 7 {
+        let names: Vec<String> = FREQUENCIES.iter().map(|x| x.1.to_owned()).collect();
+        ui.form("Frequency", |ui| {
+            ui.width(220);
+            ui.combo("Frequency", &mut f.frequency, &names);
+        });
+        let freq = FREQUENCIES.get(f.frequency).map_or("monthly", |x| x.0);
+        if freq != "semi_monthly" {
+            ui.form("Every", |ui| {
+                ui.width(64);
+                ui.field("Interval", &mut f.interval);
+            });
+        }
+        match freq {
+            "semi_monthly" => {
+                ui.form("Days", |ui| {
+                    ui.width(64);
+                    ui.field("First day", &mut f.day);
+                    ui.width(64);
+                    ui.field("Second day", &mut f.day2);
+                });
+            }
+            "monthly" => {
+                ui.form("On", |ui| {
+                    ui.radio(&mut f.by_weekday, false, "Day of month");
+                    ui.radio(&mut f.by_weekday, true, "Weekday");
+                });
+                if f.by_weekday {
+                    ui.form("Week", |ui| {
+                        ui.width(100);
+                        ui.combo("Week of month", &mut f.week, &strs(&WEEKS));
+                        ui.width(140);
+                        ui.combo("Weekday", &mut f.weekday, &strs(&WEEKDAYS));
+                    });
+                } else {
+                    ui.form("Day", |ui| {
+                        ui.width(64);
+                        ui.field("Day of month", &mut f.day);
+                    });
+                }
+            }
+            "yearly" => {
+                ui.form("Day", |ui| {
+                    ui.width(64);
+                    ui.field("Day of month", &mut f.day);
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// When it ends and what a weekend does: shared with the recurring invoice form.
+pub(crate) fn end_rows(ui: &mut Ui, f: &mut ScheduleForm) {
+    ui.form("Ends", |ui| {
+        ui.width(160);
+        ui.combo("Ends", &mut f.end_kind, &strs(&ENDS));
+        match f.end_kind {
+            1 => {
+                ui.width(64);
+                ui.field("End after times", &mut f.end_after);
+            }
+            2 => {
+                super::register::date_field(ui, "End date", &mut f.end_on);
+            }
+            _ => {}
+        }
+    });
+    let names: Vec<String> = WEEKEND.iter().map(|x| x.1.to_owned()).collect();
+    ui.form("If it falls on a weekend", |ui| {
+        ui.width(180);
+        ui.combo("If it falls on a weekend", &mut f.weekend, &names);
+    });
 }
 
 fn form_dialog(app: &mut App, ui: &mut Ui) {
@@ -909,82 +1037,11 @@ fn form_dialog(app: &mut App, ui: &mut Ui) {
             if f.multi.is_none() {
                 super::tags::rows(ui, &tags_on, &mut f.tags, "Schedule");
             }
-            ui.form("Repeats", |ui| {
-                ui.width(220);
-                ui.combo("Repeats", &mut f.repeats, &strs(&REPEATS));
-            });
-            if f.repeats == 7 {
-                let names: Vec<String> = FREQUENCIES.iter().map(|x| x.1.to_owned()).collect();
-                ui.form("Frequency", |ui| {
-                    ui.width(220);
-                    ui.combo("Frequency", &mut f.frequency, &names);
-                });
-                let freq = FREQUENCIES.get(f.frequency).map_or("monthly", |x| x.0);
-                if freq != "semi_monthly" {
-                    ui.form("Every", |ui| {
-                        ui.width(64);
-                        ui.field("Interval", &mut f.interval);
-                    });
-                }
-                match freq {
-                    "semi_monthly" => {
-                        ui.form("Days", |ui| {
-                            ui.width(64);
-                            ui.field("First day", &mut f.day);
-                            ui.width(64);
-                            ui.field("Second day", &mut f.day2);
-                        });
-                    }
-                    "monthly" => {
-                        ui.form("On", |ui| {
-                            ui.radio(&mut f.by_weekday, false, "Day of month");
-                            ui.radio(&mut f.by_weekday, true, "Weekday");
-                        });
-                        if f.by_weekday {
-                            ui.form("Week", |ui| {
-                                ui.width(100);
-                                ui.combo("Week of month", &mut f.week, &strs(&WEEKS));
-                                ui.width(140);
-                                ui.combo("Weekday", &mut f.weekday, &strs(&WEEKDAYS));
-                            });
-                        } else {
-                            ui.form("Day", |ui| {
-                                ui.width(64);
-                                ui.field("Day of month", &mut f.day);
-                            });
-                        }
-                    }
-                    "yearly" => {
-                        ui.form("Day", |ui| {
-                            ui.width(64);
-                            ui.field("Day of month", &mut f.day);
-                        });
-                    }
-                    _ => {}
-                }
-            }
+            recurrence_rows(ui, &mut f);
             ui.form("Start date", |ui| {
                 super::register::date_field(ui, "Start date", &mut f.start);
             });
-            ui.form("Ends", |ui| {
-                ui.width(160);
-                ui.combo("Ends", &mut f.end_kind, &strs(&ENDS));
-                match f.end_kind {
-                    1 => {
-                        ui.width(64);
-                        ui.field("End after times", &mut f.end_after);
-                    }
-                    2 => {
-                        super::register::date_field(ui, "End date", &mut f.end_on);
-                    }
-                    _ => {}
-                }
-            });
-            let names: Vec<String> = WEEKEND.iter().map(|x| x.1.to_owned()).collect();
-            ui.form("If it falls on a weekend", |ui| {
-                ui.width(180);
-                ui.combo("If it falls on a weekend", &mut f.weekend, &names);
-            });
+            end_rows(ui, &mut f);
             ui.form("", |ui| {
                 ui.checkbox(&mut f.estimate, "Amount changes each time");
             });

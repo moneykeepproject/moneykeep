@@ -237,15 +237,9 @@ fn tf16_planned_features() {
         &h,
         "Features marked Planned are not available yet."
     ));
-    assert_eq!(h.query_all_by_label("Planned").count(), 5);
+    assert_eq!(h.query_all_by_label("Planned").count(), 4);
     let before = cmd(&mut h, "module.list", json!({}));
-    for title in [
-        "Progress invoicing",
-        "Sales orders",
-        "Recurring invoices",
-        "Inventory",
-        "Time",
-    ] {
+    for title in ["Progress invoicing", "Sales orders", "Inventory", "Time"] {
         let name = format!("{title}, planned, not available yet");
         assert!(disabled(&h, &name), "{name}");
         let at = h.get_by_label(&name).rect().center();

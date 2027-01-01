@@ -467,6 +467,7 @@ fn is_mutating(command: &str) -> bool {
             | "schedule.upcoming"
             | "schedule.forecast"
             | "schedule.preview"
+            | "schedule.invoice_args"
             | "budget.list"
             | "budget.get"
             | "budget.suggest"
@@ -631,7 +632,7 @@ pub(crate) fn describe_command(command: &str) -> Option<&'static str> {
         "schedule.resume" => "schedule resume",
         "schedule.enter" => "scheduled transaction",
         "schedule.skip" => "skip",
-        "schedule.from_txn" => "new schedule",
+        "schedule.from_txn" | "schedule.from_invoice" => "new schedule",
         "schedule.run_due" => "scheduled transactions",
         "budget.create" => "new budget",
         "budget.set_line" => "budget change",

@@ -232,11 +232,15 @@ fn special(l: Look<'_, '_, '_>) -> Option<Vec<Part>> {
         }
         "schedule.enter" => {
             let mut parts = vec![Part::text(&schedule_name(l))];
-            let made = [Kind::BillDoc, Kind::Transaction]
+            let made = [Kind::SalesDoc, Kind::BillDoc, Kind::Transaction]
                 .into_iter()
                 .find_map(|k| e.of(k).find_map(|r| r.after.as_ref()));
             if let Some(v) = made {
-                let total = match decimal(v.get("total")) {
+                let invoice = v.get("totals").and_then(|t| decimal(t.get("total")));
+                if invoice.is_some() {
+                    parts.push(Part::text(s(v, "number")));
+                }
+                let total = match invoice.or_else(|| decimal(v.get("total"))) {
                     Some(d) => amount(d, "", l.currency()),
                     None => amount(fields::debits(v), s(v, "currency"), l.currency()),
                 };
@@ -245,6 +249,7 @@ fn special(l: Look<'_, '_, '_>) -> Option<Vec<Part>> {
             }
             parts
         }
+        "schedule.run_due" if e.of(Kind::SalesDoc).next().is_some() => run_invoices(l),
         "schedule.skip" => vec![
             Part::text(&schedule_name(l)),
             Part::Value(Val::date(s(result, "skipped"))),
@@ -486,6 +491,38 @@ fn reconcile(l: Look<'_, '_, '_>) -> Option<Vec<Part>> {
         }
     }
     Some(parts)
+}
+
+/// A run that created recurring invoices: their numbers, and what else it entered.
+fn run_invoices(l: Look<'_, '_, '_>) -> Vec<Part> {
+    const NAMED: usize = 5;
+    let made: Vec<&Rec> = l.entry.of(Kind::SalesDoc).collect();
+    let numbers: Vec<&str> = made.iter().map(|r| s(r.latest(), "number")).collect();
+    let mut named = numbers
+        .iter()
+        .take(NAMED)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if numbers.len() > NAMED {
+        named.push_str(&format!(" and {} more", numbers.len() - NAMED));
+    }
+    let mut parts = vec![
+        Part::say(counted(numbers.len(), "invoice", "invoices")),
+        Part::text(&named),
+    ];
+    let posted: Vec<&str> = made.iter().map(|r| s(r.latest(), "txn")).collect();
+    let others: Vec<&Rec> = l
+        .entry
+        .of(Kind::Transaction)
+        .filter(|r| !posted.contains(&r.id.as_str()))
+        .collect();
+    match others.as_slice() {
+        [] => {}
+        [one] => parts.extend(record(l, one)),
+        many => parts.extend(several(l, many)),
+    }
+    parts
 }
 
 fn schedule_name(l: Look<'_, '_, '_>) -> String {
@@ -1047,7 +1084,14 @@ fn identity(l: Look<'_, '_, '_>, what: What, id: &str, v: &Value) -> Vec<Part> {
             }
         }
         Kind::Schedule => {
-            parts.push(Part::Value(schedule_amount(l, v)));
+            // A recurring invoice keeps no total (it follows prices): its command says
+            // what it was.
+            let total = match s(v, "creates") {
+                "invoice" => decimal(l.entry.body.result.get("total"))
+                    .map_or(Val::None, |d| amount(d, "", l.currency())),
+                _ => schedule_amount(l, v),
+            };
+            parts.push(Part::Value(total));
             parts.push(date("start"));
         }
         Kind::Subscription => {

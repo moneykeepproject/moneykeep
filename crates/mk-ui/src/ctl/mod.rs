@@ -49,6 +49,7 @@ mod purchases;
 mod rail;
 mod receipts;
 mod reconcile;
+mod recurring;
 mod register;
 mod reports;
 mod sales;
@@ -141,6 +142,11 @@ pub(crate) enum MessageAction {
     /// The same as Show, worded "Review" (staged feed rows).
     Review(View),
     Undo,
+    /// A run created recurring invoices, or left old ones to the user.
+    Invoices {
+        created: bool,
+        held: bool,
+    },
 }
 
 /// The whole UI state. The app crate owns one inside `mk-views`' window.
@@ -987,6 +993,7 @@ impl App {
     fn after_open(&mut self) {
         capture::reset(self);
         self.accounts.search = None;
+        self.sales.recurring = None;
         self.history = history::HistoryState::default();
         self.reports.ledger = ledger::LedgerState::default();
         self.report_places.clear();
@@ -1009,7 +1016,11 @@ impl App {
         else {
             return;
         };
-        let n = r.list("entered").len();
+        let entered = r.list("entered");
+        let of = |status: &str| entered.iter().filter(|e| e.str("status") == status).count();
+        let (drafts, opened) = (of("draft"), of("open"));
+        let n = entered.len() - drafts - opened;
+        let held = r.list("held").len();
         for f in r.list("failed") {
             self.schedule_failures.push(format!(
                 "Couldn't enter {} due {}: {}",
@@ -1018,15 +1029,46 @@ impl App {
                 f.at("error").str("message")
             ));
         }
-        if n > 0 {
+        if !entered.is_empty() {
             self.generation += 1;
-            let text = if n == 1 {
-                "Entered 1 scheduled transaction".to_owned()
-            } else {
-                format!("Entered {n} scheduled transactions")
-            };
-            self.notify_with(text, MessageAction::Show(View::History));
         }
+        let some = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        let mut text: Vec<String> = Vec::new();
+        text.extend(
+            some(n, "scheduled transaction", "scheduled transactions")
+                .map(|t| format!("Entered {t}")),
+        );
+        let made: Vec<String> = [
+            some(drafts, "invoice draft", "invoice drafts"),
+            some(opened, "invoice", "invoices"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !made.is_empty() {
+            text.push(format!("Created {}", made.join(" and ")));
+        }
+        text.extend(some(
+            held,
+            "recurring invoice is more than 31 days old and was not created",
+            "recurring invoices are more than 31 days old and were not created",
+        ));
+        if text.is_empty() {
+            return;
+        }
+        let action = if made.is_empty() && held == 0 {
+            MessageAction::Show(View::History)
+        } else {
+            MessageAction::Invoices {
+                created: !made.is_empty(),
+                held: held > 0,
+            }
+        };
+        self.notify_with(text.join(". "), action);
     }
 
     /// The watch loop reported files; refresh what depends on staged batches.

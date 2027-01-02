@@ -515,7 +515,8 @@ fn delete(ctx: &Ctx<'_>, dim: &str, a: RefArgs) -> CommandResult<Value> {
                     .docs(*t, None)?
                     .iter()
                     .any(|d| d.json.to_string().contains(&format!("\"{}\"", r.id))))
-        })?;
+        })?
+        || crate::saved_txns::uses_tag(ctx, &r.id)? > 0;
     if used {
         return Err(rejected(format!(
             "{} is in use; make it inactive instead",

@@ -14,6 +14,8 @@ use crate::fmt;
 #[derive(Debug, Default)]
 pub(crate) struct ScheduledState {
     pub all: bool,
+    /// The Saved tab (saved-transactions.md).
+    pub saved: bool,
     pub form: Option<ScheduleForm>,
     pub estimate: Option<EstimateForm>,
     pub confirm_delete: Option<(String, String)>,
@@ -108,20 +110,31 @@ pub(crate) struct EstimateForm {
 pub(crate) fn view(app: &mut App, ui: &mut Ui) {
     ui.title("Scheduled");
     ui.toolbar(|ui| {
-        for (label, all) in [("Upcoming", false), ("All schedules", true)] {
-            let selected = app.scheduled.all == all;
+        for (label, all, saved) in [
+            ("Upcoming", false, false),
+            ("All schedules", true, false),
+            ("Saved", false, true),
+        ] {
+            let selected = (app.scheduled.all, app.scheduled.saved) == (all, saved);
             if ui.tab(label, selected).clicked() {
                 app.scheduled.all = all;
+                app.scheduled.saved = saved;
             }
         }
-        if ui.primary("New schedule…").clicked() {
+        if app.scheduled.saved {
+            if ui.primary("New saved transaction…").clicked() {
+                super::saved::open_new(app);
+            }
+        } else if ui.primary("New schedule…").clicked() {
             app.scheduled.form = Some(new_form(app));
         }
     });
     if let Some(e) = app.scheduled.error.clone() {
         ui.error_text(e);
     }
-    if app.scheduled.all {
+    if app.scheduled.saved {
+        super::saved::tab(app, ui);
+    } else if app.scheduled.all {
         all_schedules(app, ui);
     } else {
         upcoming(app, ui);
@@ -1251,4 +1264,5 @@ pub(crate) fn dialogs(app: &mut App, ui: &mut Ui) {
     form_dialog(app, ui);
     estimate_dialog(app, ui);
     delete_dialog(app, ui);
+    super::saved::dialogs(app, ui);
 }

@@ -3,7 +3,7 @@
 - **Area / module:** ledger and register (`core`)
 - **Spec writer:** Claude session 2027-01-01 (spec-writer role; no target or prior-art source read)
 - **Date:** 2027-01-01
-- **Status:** draft, awaiting owner review (choices S1–S5 below)
+- **Status:** reviewed — choices S1–S5 accepted as recommended by the owner, 2027-01-01
 
 This is the "memorised transactions" line of `parity-checklist.md`. MoneyKeep calls them
 **saved transactions**, like the saved trips of `mileage.md`.

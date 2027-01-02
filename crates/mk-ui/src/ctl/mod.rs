@@ -53,6 +53,7 @@ mod recurring;
 mod register;
 mod reports;
 mod sales;
+mod saved;
 mod scheduled;
 mod scheduled_hooks;
 mod security;
@@ -218,6 +219,7 @@ pub struct App {
     pub(crate) import: import::ImportState,
     pub(crate) accounts: accounts::AccountsState,
     pub(crate) scheduled: scheduled::ScheduledState,
+    pub(crate) saved: saved::SavedState,
     pub(crate) reports: reports::ReportsState,
     /// The reports opened from a figure on another one ([`View::ReportFrom`]).
     pub(crate) report_places: Vec<reports::ReportsState>,
@@ -338,6 +340,7 @@ impl App {
             import: import::ImportState::default(),
             accounts: accounts::AccountsState::default(),
             scheduled: scheduled::ScheduledState::default(),
+            saved: saved::SavedState::default(),
             reports: reports::ReportsState::default(),
             report_places: Vec::new(),
             dash: dashboard::DashState::default(),
@@ -994,6 +997,7 @@ impl App {
         capture::reset(self);
         self.accounts.search = None;
         self.sales.recurring = None;
+        self.saved = saved::SavedState::default();
         self.history = history::HistoryState::default();
         self.reports.ledger = ledger::LedgerState::default();
         self.report_places.clear();

@@ -207,6 +207,9 @@ struct PayeeArgs {
     /// Default 10, max 50.
     #[serde(default = "default_suggest")]
     limit: usize,
+    /// Offer matching saved transactions first, at most 3 (saved-transactions.md).
+    #[serde(default)]
+    saved: bool,
 }
 
 fn payee_matches(normalised: &str, prefix: &str) -> bool {
@@ -232,7 +235,13 @@ fn payee_suggest(ctx: &Ctx<'_>, a: PayeeArgs) -> CommandResult<Value> {
         .transpose()?;
     let prefix = normalise_payee(&a.prefix);
     let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
+    let mut out = if a.saved {
+        crate::saved_txns::suggestions(ctx, filter, a.limit, |text| {
+            payee_matches(&normalise_payee(text), &prefix)
+        })?
+    } else {
+        Vec::new()
+    };
     // With `account`: its own payees first, then payees from other accounts fill the
     // rest (a payee used only on a card is still suggested in checking).
     let mut passes = vec![filter];

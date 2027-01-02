@@ -65,6 +65,7 @@ mod recurring_invoices;
 mod release_0_1_12;
 mod release_packaging;
 mod retirement_accounts;
+mod saved_transactions;
 mod security_review_b;
 mod subscriptions;
 mod table_columns;

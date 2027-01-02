@@ -286,7 +286,7 @@ pub(crate) fn txn_json(chart: &Chart, t: &Transaction) -> CommandResult<Value> {
     Ok(v)
 }
 
-fn respond(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<Value> {
+pub(crate) fn respond(ctx: &Ctx<'_>, t: &Transaction) -> CommandResult<Value> {
     let mut v = txn_json(&Chart::load(ctx)?, t)?;
     if let Some(splits) = v.get_mut("splits").and_then(Value::as_array_mut) {
         for (s, orig) in splits.iter_mut().zip(&t.splits) {
@@ -314,7 +314,8 @@ fn create(ctx: &Ctx<'_>, input: TxnInput) -> CommandResult<Value> {
     respond(ctx, &t)
 }
 
-/// Build, validate and save a new transaction (shared with `schedule.enter`).
+/// Build, validate and save a new transaction (shared with
+/// `schedule.enter` and `saved_txn.enter`).
 pub(crate) fn create_txn(ctx: &Ctx<'_>, input: TxnInput) -> CommandResult<Transaction> {
     let chart = Chart::load(ctx)?;
     let t = build(ctx, &chart, input, TransactionId::new(), now_rfc3339()?)?;

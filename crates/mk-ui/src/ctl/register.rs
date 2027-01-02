@@ -20,6 +20,8 @@ const FILTER_LIMIT: usize = 5000;
 /// Rows built around the first visible one.
 const WINDOW_BEFORE: usize = 20;
 const WINDOW_AFTER: usize = 60;
+/// Below this window width the header line has no room to spare.
+const NARROW: i32 = 1200;
 /// Register row height in pixels.
 pub(crate) const ROW_HEIGHT: i32 = 36;
 
@@ -57,6 +59,8 @@ pub(crate) struct RegisterState {
     /// transaction changed by hand, investments-options-bonds-crypto.md revision 2).
     pub pending_splits: bool,
     pub pending_new: bool,
+    /// Open New transaction filled in from a saved one: (account id, saved id).
+    pub pending_use: Option<(String, String)>,
     vendor_gen: u64,
     vendor_on: bool,
     vendors: Vec<String>,
@@ -495,6 +499,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     if std::mem::take(&mut app.register.pending_new) {
         popup::open_new(app);
     }
+    if let Some((to, saved)) = app.register.pending_use.take()
+        && app.register.header.at("account").str("id") == to
+    {
+        let header = app.register.header.clone();
+        popup::open_saved(app, &header, &saved);
+    }
     load_scheduled(app, account);
     load_vendors(app);
     let header = app.register.header.clone();
@@ -505,8 +515,15 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
     let mut opening_for: Option<String> = None;
     let projects_on = app.module_on("projects");
     let mut set_project = false;
+    let saved_any = super::saved::any(app);
+    // In a narrow window the Filter field makes the room that Saved… takes.
+    let filter_width = if saved_any && app.window_width < NARROW {
+        94
+    } else {
+        180
+    };
     ui.toolbar(|ui| {
-        ui.hint("Filter").width(180);
+        ui.hint("Filter").width(filter_width);
         if app.register.focus_filter {
             ui.focus();
             app.register.focus_filter = false;
@@ -548,6 +565,12 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
                 } else {
                     opening_for = Some(id.clone());
                 }
+            }
+        }
+        if saved_any {
+            ui.tip("Fill in a new transaction from a saved one");
+            if ui.button("Saved…").clicked() {
+                app.saved.picker = Some(String::new());
             }
         }
         ui.tip("Add a transaction (Ctrl+N)");
@@ -653,6 +676,18 @@ pub(crate) fn view(app: &mut App, ui: &mut Ui, account: &str) {
         .min(count);
     let last = (app.register.first_visible + WINDOW_AFTER).min(count);
     let scroll = app.register.scroll;
+    let shown: Vec<Value> = (first..last)
+        .filter_map(|i| {
+            if newest_first {
+                i.checked_sub(m)
+            } else {
+                Some(i)
+            }
+        })
+        .filter(|i| *i < n)
+        .filter_map(|i| row(app, i))
+        .collect();
+    super::saved::can_save(app, header.at("account").str("id"), &shown);
     ui.table("Transactions", columns.clone(), |ui| {
         ui.window(count, first, scroll, ROW_HEIGHT);
         if let Some(f) = ui.scrolled("Transactions") {
@@ -879,7 +914,6 @@ fn vendor_cell(app: &mut App, ui: &mut Ui, i: usize, r: &Value) {
 }
 
 fn row_menu_entries(app: &App, r: &Value) -> Vec<&'static str> {
-    let _ = app;
     let voided = r.str("status") == "voided";
     let mut v = vec!["Edit"];
     if r.at("release_for").is_string() {
@@ -892,7 +926,11 @@ fn row_menu_entries(app: &App, r: &Value) -> Vec<&'static str> {
         "Mark uncleared"
     });
     v.push(if voided { "Unvoid" } else { "Void" });
-    v.extend(["Repeat this…", "Reverse…", "Delete", "Copy as text"]);
+    v.push("Repeat this…");
+    if super::saved::can_save_row(app, r.str("txn")) {
+        v.push("Save for reuse…");
+    }
+    v.extend(["Reverse…", "Delete", "Copy as text"]);
     if r.at("other").str("kind") == "account" {
         v.push("Open other account");
     }
@@ -945,6 +983,7 @@ pub(crate) fn row_menu(app: &mut App, i: usize, r: &Value, entry: &str) {
             }
         }
         "Repeat this…" => super::scheduled_hooks::repeat_txn(app, &txn),
+        "Save for reuse…" => super::saved::from_txn(app, &txn),
         "Reverse…" => {
             app.register.reverse = Some((txn, fmt::date(&app.today())));
         }
@@ -1233,6 +1272,7 @@ pub(crate) fn load_entry(
                     category: s.str("account_name").to_owned(),
                     memo: s.str("memo").to_owned(),
                     amount: line.to_string(),
+                    ..popup::SplitLine::default()
                 }
             })
             .collect();

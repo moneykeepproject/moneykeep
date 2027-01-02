@@ -969,6 +969,7 @@ fn who(l: Look<'_, '_, '_>, what: What, id: &str, v: &Value) -> Vec<Part> {
     let k = match what {
         What::Book => return Vec::new(),
         What::Dashboard => return vec![Part::text(&dashboard_name(v))],
+        What::SavedTxn => return vec![Part::text(s(v, "name"))],
         What::Of(k) => k,
     };
     match k {

@@ -26,7 +26,7 @@ Status: `—` not started · `spec` spec written · `wip` in progress · `done` 
 | Account registers with running balance | core | done (Phase 2c: `account.register`, register view) |
 | Display customisation: saved text size (90–200 %), interface and number fonts from installed system fonts, Settings sections | core | done (Phase 2e) |
 | Payees and categories | core | — |
-| Categorisation rules and memorised transactions | core | wip (Phase 2a: categorisation rules done; memorised transactions not started) |
+| Categorisation rules and memorised transactions | core | done (Phase 2a: categorisation rules; 2027-01-01, `saved-transactions.md`: saved transactions with fixed amounts or a total divided by percent, line tags, offered in the payee list, Save for reuse… on a transaction, a Saved tab and a Saved… list in each register; not read from QIF) |
 | File import: OFX/QFX/QBO, QIF, CSV profiles | core | done (Phase 2a; OFX 1.x/2.x, QFX, QBO bank and card statements) |
 | Watched-folder auto-import | core | done (Phase 2a) |
 | Shareable definition files (`.mkdef`: import layouts, rules, categories, securities) with review, provenance, update and uninstall | core | done (Phase 3d) |

@@ -1,7 +1,7 @@
 # Known limits
 
-What MoneyKeep 0.1.13 doesn't do yet, or doesn't do on purpose. This list is updated
-with each release. For what it does do, see the [release notes](release-notes/0.1.13.md).
+What MoneyKeep 0.1.14 doesn't do yet, or doesn't do on purpose. This list is updated
+with each release. For what it does do, see the [release notes](release-notes/0.1.14.md).
 
 ## Early software
 
@@ -54,8 +54,11 @@ with each release. For what it does do, see the [release notes](release-notes/0.
   open their entries.
 - **Other currencies:** accounts and transactions in a currency other than the book's
   need the multi-currency feature, and exchange rates are not in yet.
-- **Not in yet:** memorised transactions, loans and amortisation schedules, sales
-  receipts, progress invoicing, sales orders, inventory and time tracking.
+- **Not in yet:** loans and amortisation schedules, sales receipts, progress invoicing,
+  sales orders, inventory and time tracking.
+- **Saved transactions** are for ordinary transactions: not for invoices, bills, expenses,
+  investment actions or other currencies. They aren't read from `.qif` files and aren't on
+  the phone. Versions before 0.1.14 keep them but don't show them.
 - **Recurring invoices** are created when you open the book, not while it is closed or when
   the date changes while it stays open. MoneyKeep doesn't send them to the customer. They
   aren't in an account's projected balance. Don't change them in a version before 0.1.13:

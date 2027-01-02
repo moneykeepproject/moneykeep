@@ -44,6 +44,7 @@ mod purchase_reports;
 mod purchases;
 mod sales;
 mod sales_reports;
+mod saved_txns;
 pub mod snap_conn;
 pub use import::auto_committable;
 mod budgets;
@@ -410,6 +411,7 @@ impl Registry {
         reconcile::register(&mut r);
         register::register(&mut r);
         schedules::register(&mut r);
+        saved_txns::register(&mut r);
         budgets::register(&mut r);
         reports::register(&mut r);
         investments::register(&mut r);

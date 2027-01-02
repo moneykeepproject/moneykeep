@@ -345,6 +345,7 @@ pub(crate) fn kind_label(what: What, v: &Value) -> &'static str {
     let k = match what {
         What::Book => return "Book",
         What::Dashboard => return "Dashboard",
+        What::SavedTxn => return "Saved transaction",
         What::Of(k) => k,
     };
     match k {
@@ -411,6 +412,7 @@ pub(crate) fn heading(l: Look<'_, '_, '_>, what: What, id: &str, v: &Value) -> S
     let k = match what {
         What::Book => return s(v, "name").to_owned(),
         What::Dashboard => return dashboard_name(v),
+        What::SavedTxn => return s(v, "name").to_owned(),
         What::Of(k) => k,
     };
     match k {
@@ -436,7 +438,7 @@ pub(crate) fn rank(what: What) -> u8 {
             Kind::Price => 5,
             _ => 3,
         },
-        What::Dashboard => 3,
+        What::Dashboard | What::SavedTxn => 3,
         What::Book => 6,
     }
 }
@@ -536,6 +538,10 @@ fn view(l: Look<'_, '_, '_>, what: What, id: &str, v: &Value) -> Option<View> {
         }
         What::Dashboard => {
             o.add("Name", &["name"], Val::text(&dashboard_name(v)));
+            return Some(o);
+        }
+        What::SavedTxn => {
+            saved_txn(&r, &mut o);
             return Some(o);
         }
         What::Of(k) => k,
@@ -1343,6 +1349,70 @@ fn schedule(r: &Read<'_, '_, '_, '_>, o: &mut View) {
         .map_or(Val::None, |n| Val::Number(n.to_string()));
     o.add("Remind days before", &["remind_days"], remind);
     o.add("Status", &["status"], r.code("status"));
+}
+
+/// A saved transaction: the book's own copy of what a new transaction is filled in with.
+fn saved_txn(r: &Read<'_, '_, '_, '_>, o: &mut View) {
+    let (l, v) = (r.l, r.v);
+    let percents = s(v, "amounts") == "percent";
+    o.add("Name", &["name"], r.text("name"));
+    o.add("Payee", &["payee"], r.text("payee"));
+    let account = match s(v, "account") {
+        "" => "Any account".to_owned(),
+        id => l.account_full(id),
+    };
+    o.add("Account", &["account"], Val::text(&account));
+    let way = if s(v, "direction") == "in" {
+        "Money in"
+    } else {
+        "Money out"
+    };
+    o.add("Direction", &["direction"], Val::Text(way.into()));
+    let kind = if percents {
+        "Type the total, then divide it"
+    } else {
+        "The same each time"
+    };
+    o.add("Amounts", &["amounts"], Val::Text(kind.into()));
+    o.add("Usual total", &["total"], r.money("total"));
+    o.add("Memo", &["memo"], r.text("memo"));
+    o.add("Offer for its payee", &["suggest"], r.flag("suggest"));
+    let lines = list(v, "lines");
+    let used: Vec<_> = TAGS
+        .iter()
+        .filter(|(_, key, _)| lines.iter().any(|x| !s(x, key).is_empty()))
+        .collect();
+    let mut out = Lines {
+        columns: vec![
+            "Account",
+            "Memo",
+            if percents { "Percent" } else { "Amount" },
+        ],
+        keys: &["lines"],
+        ..Lines::default()
+    };
+    out.columns.extend(used.iter().map(|(label, ..)| *label));
+    for x in lines {
+        let mut row = vec![
+            Val::text(&l.account_full(s(x, "account"))),
+            Val::text(s(x, "memo")),
+            if percents {
+                percent(x.get("percent"))
+            } else {
+                money(l, x.get("amount"))
+            },
+        ];
+        for (_, key, kind) in &used {
+            row.push(Val::text(&l.name(*kind, s(x, key))));
+        }
+        out.rows.push(row);
+        out.rest.push(serde_json::json!([
+            s(x, "account"),
+            null,
+            flag(x, "billable")
+        ]));
+    }
+    o.lines = Some(out);
 }
 
 /// "Every month on day 15", "Every 2 weeks".

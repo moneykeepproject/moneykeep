@@ -2848,3 +2848,12 @@ invoice it came from; Scheduled and Home show these schedules with **Create**; a
 message on opening a book says what was created and what was left to the user, with links to
 Invoices and Recurring. Screenshots light and dark: `ri-tab`, `ri-form`, `ri-create`,
 `ri-invoice`, `ri-scheduled`, `ri-opened`.
+
+## Revision 47 — Saved transactions (2027-01-01, owner request)
+
+See `saved-transactions.md`, "Screens". Scheduled gains a **Saved** tab, with its form and
+**Use**; a register's row menu gains **Save for reuse…**, and its header line **Saved…** while
+the book has any; the New transaction pop-up's payee list offers saved transactions first, and
+the split editor shows the tags a saved line brought. In a window narrower than 1200 pixels the
+register's Filter field is narrower while **Saved…** shows. Screenshots light and dark:
+`st-tab`, `st-form`, `st-list`, `st-suggest`, `st-popup`, `st-split`.

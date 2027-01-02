@@ -468,6 +468,10 @@ fn is_mutating(command: &str) -> bool {
             | "schedule.forecast"
             | "schedule.preview"
             | "schedule.invoice_args"
+            | "saved_txn.list"
+            | "saved_txn.get"
+            | "saved_txn.fill"
+            | "saved_txn.can_save"
             | "budget.list"
             | "budget.get"
             | "budget.suggest"
@@ -722,6 +726,10 @@ pub(crate) fn describe_command(command: &str) -> Option<&'static str> {
         "trip.update" => "trip edit",
         "trip.delete" => "trip delete",
         "trip.post" => "trip posting",
+        "saved_txn.create" | "saved_txn.from_txn" => "new saved transaction",
+        "saved_txn.update" => "saved transaction edit",
+        "saved_txn.delete" => "saved transaction delete",
+        "saved_txn.enter" => "new transaction",
         "saved_trip.create" => "new saved trip",
         "saved_trip.update" => "saved trip edit",
         "saved_trip.delete" => "saved trip delete",

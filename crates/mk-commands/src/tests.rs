@@ -49,6 +49,7 @@ mod reports_spec;
 mod retirement_spec;
 mod rules_spec;
 mod sales_spec;
+mod saved_txns_spec;
 mod schedules_spec;
 mod security_review_spec;
 mod statements_spec;

@@ -633,6 +633,7 @@ fn usage(ctx: &Ctx<'_>, id: &str) -> CommandResult<(usize, usize)> {
             .filter(|d| d.json.to_string().contains(&needle))
             .count();
     }
+    docs += crate::saved_txns::uses_tag(ctx, id)?;
     Ok((splits, docs))
 }
 

@@ -67,12 +67,40 @@ pub(crate) struct SplitLine {
     pub category: String,
     pub memo: String,
     pub amount: String,
+    /// The tags a saved transaction gave this line (`txn.create`'s fields), and how
+    /// they read. Another category drops them.
+    pub tags: Value,
+    pub tag_text: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SplitEditor {
     pub lines: Vec<SplitLine>,
     pub error: Option<String>,
+    /// A line was changed here: they no longer follow a saved transaction's total.
+    touched: bool,
+}
+
+/// A saved transaction whose percent lines follow the total being typed.
+#[derive(Debug, Clone, Default)]
+struct Follow {
+    saved: String,
+    /// The total the lines were last worked out for.
+    total: Option<Decimal>,
+}
+
+/// What picking a saved transaction left in the pop-up besides its fields
+/// (saved-transactions.md).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FromSaved {
+    on: bool,
+    /// The error shown is why one couldn't be used.
+    refused: bool,
+    follow: Option<Follow>,
+    /// Tags that had to be left out, shown under the title.
+    warnings: Vec<String>,
+    /// The memo of a single line, with the category it belongs to.
+    line_memo: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,6 +148,7 @@ pub(crate) struct Popup {
     pub tags_on: super::tags::TagsOn,
     /// A suggestion was just taken (the Enter that follows moves on, not saves).
     accepted: bool,
+    pub saved: FromSaved,
 }
 
 impl Popup {
@@ -274,10 +303,14 @@ fn start_split(p: &mut Popup) {
             } else {
                 e.decrease.clone()
             },
+            ..SplitLine::default()
         };
         vec![first, SplitLine::default()]
     });
-    p.split = Some(SplitEditor { lines, error: None });
+    p.split = Some(SplitEditor {
+        lines,
+        ..SplitEditor::default()
+    });
 }
 
 fn first_amount_field(header: &Value) -> Field {
@@ -332,6 +365,190 @@ fn accept_payee(e: &mut Entry, s: &Value) {
     e.cat_sugg.clear();
 }
 
+// ----- saved transactions -----------------------------------------------------------------
+
+/// A total to learn a saved transaction's lines with while none is typed yet; their
+/// amounts stay empty.
+const NO_TOTAL_YET: &str = "1000000";
+
+fn saved_lines(f: &Value, blank: bool) -> Vec<SplitLine> {
+    f.list("lines")
+        .iter()
+        .map(|l| {
+            let mut tags = json!({});
+            for key in ["class", "location", "fund", "project", "billable"] {
+                if !l.at(key).is_null() {
+                    super::form::set(&mut tags, key, l.at(key).clone());
+                }
+            }
+            let names = l.at("tag_names");
+            let words: Vec<&str> = ["class", "location", "fund", "project"]
+                .iter()
+                .map(|k| names.str(k))
+                .filter(|t| !t.is_empty())
+                .collect();
+            SplitLine {
+                category: l.str("account_name").to_owned(),
+                memo: l.str("memo").to_owned(),
+                amount: if blank {
+                    String::new()
+                } else {
+                    l.str("amount").to_owned()
+                },
+                tags,
+                tag_text: words.join(", "),
+            }
+        })
+        .collect()
+}
+
+/// `saved_txn.fill` for this register: its answer, and whether it still needs a total.
+fn fill_saved(
+    app: &mut App,
+    header: &Value,
+    id: &str,
+    total: Option<Decimal>,
+) -> Result<(Value, bool), crate::UiError> {
+    let mut args = json!({"saved_txn": id, "account": header.at("account").str("id")});
+    if let Some(t) = total {
+        super::form::set(&mut args, "amount", json!(t.to_string()));
+    }
+    match app.backend.invoke("saved_txn.fill", args.clone()) {
+        Err(e) if e.code == "needs_total" => {
+            super::form::set(&mut args, "amount", json!(NO_TOTAL_YET));
+            Ok((app.backend.invoke("saved_txn.fill", args)?, true))
+        }
+        other => other.map(|f| (f, false)),
+    }
+}
+
+/// Fill in the pop-up from a saved transaction. One that can't be used says why and
+/// changes no field.
+fn use_saved(app: &mut App, header: &Value, p: &mut Popup, id: &str) {
+    let typed = entry_amount(&p.entry).ok().flatten().map(|d| d.abs());
+    let filled = match fill_saved(app, header, id, None) {
+        // Without a usual total, one typed before the payee is used.
+        Ok((_, true)) if typed.is_some_and(|t| !t.is_zero()) => fill_saved(app, header, id, typed),
+        other => other,
+    };
+    let (f, blank) = match filled {
+        Ok(x) => x,
+        Err(e) => {
+            p.entry.error = Some(e.display());
+            p.entry.error_field = None;
+            p.saved.refused = true;
+            return;
+        }
+    };
+    let args = f.at("args");
+    let mut lines = saved_lines(&f, blank);
+    let single = f.at("saved_lines").as_u64() == Some(1);
+    p.saved = FromSaved {
+        on: true,
+        warnings: f
+            .list("warnings")
+            .iter()
+            .filter_map(|w| w.as_str().map(str::to_owned))
+            .collect(),
+        ..FromSaved::default()
+    };
+    let e = &mut p.entry;
+    e.payee = args.str("payee").to_owned();
+    if e.memo.trim().is_empty() {
+        e.memo = args.str("memo").to_owned();
+    }
+    e.category.clear();
+    e.payee_sugg.clear();
+    e.cat_sugg.clear();
+    e.error = None;
+    e.error_field = None;
+    // The money account's own split says which column the amount goes in.
+    let value = args
+        .list("splits")
+        .first()
+        .and_then(|s| s.str("value").parse::<Decimal>().ok())
+        .unwrap_or_default();
+    let shown = to_raw(header, value);
+    let amount = if blank {
+        String::new()
+    } else {
+        shown.abs().to_string()
+    };
+    let field = if shown.is_sign_negative() {
+        e.decrease = amount;
+        e.increase.clear();
+        Field::Decrease
+    } else {
+        e.increase = amount;
+        e.decrease.clear();
+        Field::Increase
+    };
+    p.tags = super::tags::Tags::default();
+    p.lines = None;
+    if single && let Some(l) = lines.pop() {
+        p.entry.category.clone_from(&l.category);
+        if let Some(x) = f.list("lines").first() {
+            p.tags = super::tags::Tags::from_names(x.at("tag_names"));
+        }
+        if !l.memo.is_empty() {
+            p.saved.line_memo = Some((l.category, l.memo));
+        }
+    } else {
+        if f.str("amounts") == "percent" {
+            p.saved.follow = Some(Follow {
+                saved: id.to_owned(),
+                total: entry_amount(&p.entry).ok().flatten().map(|d| d.abs()),
+            });
+        }
+        p.lines = Some(lines);
+    }
+    app.request_focus(&field.id());
+    app.request_select(&field.id());
+}
+
+/// Percent lines follow the total while it is typed: `saved_txn.fill` works them out
+/// again. Lines changed in the split editor are left alone.
+fn follow_total(app: &mut App, header: &Value, p: &mut Popup) {
+    let Some(mut follow) = p.saved.follow.take() else {
+        return;
+    };
+    let total = entry_amount(&p.entry)
+        .ok()
+        .flatten()
+        .map(|d| d.abs())
+        .filter(|d| !d.is_zero());
+    if total != follow.total {
+        follow.total = total;
+        // A total that can't be used (too many decimals) leaves the amounts empty.
+        let filled = match fill_saved(app, header, &follow.saved, total) {
+            Err(_) => fill_saved(app, header, &follow.saved, None),
+            ok => ok,
+        };
+        if let Ok((f, blank)) = filled {
+            let usual = total.is_none() || f.str("total").parse::<Decimal>().ok() != total;
+            let lines = saved_lines(&f, blank || usual);
+            if let Some(ed) = p.split.as_mut().filter(|ed| !ed.touched) {
+                ed.lines.clone_from(&lines);
+            }
+            p.lines = Some(lines);
+        }
+    }
+    p.saved.follow = Some(follow);
+}
+
+/// The register's Use and Saved…: New transaction, filled in from a saved one.
+pub(crate) fn open_saved(app: &mut App, header: &Value, id: &str) {
+    open_new(app);
+    if let Some(mut p) = app.register.popup.take() {
+        p.focus = None;
+        use_saved(app, header, &mut p, id);
+        if !p.saved.on {
+            p.focus = Some(Field::Date);
+        }
+        app.register.popup = Some(p);
+    }
+}
+
 pub(crate) type FieldError = (String, Option<Field>);
 
 fn txn_args(
@@ -363,7 +580,11 @@ fn txn_args(
                     Ok(None) => Decimal::ZERO,
                     Err(m) => return Err((m, None)),
                 };
-                splits.push(json!({"account": l.category.trim(), "value": (-to_raw(header, amt * sign)).to_string(), "memo": l.memo}));
+                let mut split = json!({"account": l.category.trim(), "value": (-to_raw(header, amt * sign)).to_string(), "memo": l.memo});
+                for (tag, v) in l.tags.as_object().into_iter().flatten() {
+                    super::form::set(&mut split, tag, v.clone());
+                }
+                splits.push(split);
             }
         }
         None => {
@@ -432,6 +653,9 @@ fn date_step(prev: &str, typed: &str) -> Option<String> {
 /// The suggestion lists after the payee or category changed.
 fn refresh_suggestions(app: &mut App, e: &mut Entry, f: Field) {
     let account = app.register.account.clone();
+    // Saved transactions are offered for a new transaction in a money account.
+    let kind = app.register.header.at("account").str("type");
+    let saved = e.editing.is_none() && matches!(kind, "asset" | "liability");
     match f {
         Field::Payee => {
             e.payee_sugg = if e.payee.trim().is_empty() {
@@ -439,7 +663,7 @@ fn refresh_suggestions(app: &mut App, e: &mut Entry, f: Field) {
             } else {
                 array(app.read(
                     "payee.suggest",
-                    json!({"prefix": e.payee, "account": account, "limit": 8}),
+                    json!({"prefix": e.payee, "account": account, "limit": 8, "saved": saved}),
                 ))
             };
         }
@@ -507,6 +731,10 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
             if p.voided {
                 ui.label("This transaction is void. Unvoid it to change it.");
             }
+            for w in &p.saved.warnings {
+                ui.tone(Tone::Warning);
+                ui.label(w.clone());
+            }
             let rows: [(Field, &str); 7] = [
                 (Field::Date, "Date"),
                 (Field::Number, "No."),
@@ -557,7 +785,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                                 .entry
                                 .payee_sugg
                                 .iter()
-                                .map(|s| s.str("payee").to_owned())
+                                .map(|s| super::saved::suggestion_text(s, &p.entry.payee_sugg))
                                 .collect();
                             let r = ui.suggest(&name, &mut p.entry.payee, opts);
                             if let Some(it) = ui.last() {
@@ -621,8 +849,21 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
                         match f {
                             Field::Payee => {
                                 if let Some(s) = p.entry.payee_sugg.get(i).cloned() {
-                                    accept_payee(&mut p.entry, &s);
                                     p.accepted = true;
+                                    if !s.at("saved").is_null() {
+                                        use_saved(app, header, &mut p, s.at("saved").str("id"));
+                                        return;
+                                    }
+                                    if std::mem::take(&mut p.saved.refused) {
+                                        p.entry.error = None;
+                                    }
+                                    if p.saved.on {
+                                        // It replaces what the saved one filled in.
+                                        p.saved = FromSaved::default();
+                                        p.lines = None;
+                                        p.tags = super::tags::Tags::default();
+                                    }
+                                    accept_payee(&mut p.entry, &s);
                                     app.request_focus(&Field::Category.id());
                                 }
                             }
@@ -787,6 +1028,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, header: &Value) {
         act.cancel = true;
     }
     split_editor(ui, header, &mut p, &mut act);
+    follow_total(app, header, &mut p);
     if add_receipt {
         app.emit(AppEvent::ChooseReceiptFiles {
             target: crate::ReceiptTarget::TransactionPopup,
@@ -839,19 +1081,36 @@ fn split_editor(ui: &mut Ui, header: &Value, p: &mut Popup, act: &mut Actions) {
                 ui.width(110).mono();
                 ui.field(second_title, b);
             });
+            let tagged = ed.lines.iter().any(|l| !l.tag_text.is_empty());
             for (i, l) in ed.lines.iter_mut().enumerate() {
+                let mut changed = false;
                 ui.row(|ui| {
                     ui.hint("Category").grow();
-                    ui.field(&format!("Line {} category", i + 1), &mut l.category);
+                    let category = ui.field(&format!("Line {} category", i + 1), &mut l.category);
+                    if category.changed {
+                        l.tags = Value::Null;
+                        l.tag_text.clear();
+                    }
+                    changed |= category.changed;
                     ui.hint("Memo").width(160);
-                    ui.field(&format!("Line {} memo", i + 1), &mut l.memo);
+                    changed |= ui
+                        .field(&format!("Line {} memo", i + 1), &mut l.memo)
+                        .changed;
                     ui.hint("Amount").width(110).mono();
-                    ui.field(&format!("Line {} amount", i + 1), &mut l.amount);
+                    changed |= ui
+                        .field(&format!("Line {} amount", i + 1), &mut l.amount)
+                        .changed;
+                    if tagged {
+                        ui.width(120).tone(Tone::Secondary).tip(l.tag_text.clone());
+                        ui.one_line(l.tag_text.clone());
+                    }
                 });
+                ed.touched |= changed;
             }
             ui.row(|ui| {
                 if ui.button("Add line").clicked() {
                     ed.lines.push(SplitLine::default());
+                    ed.touched = true;
                 }
             });
         });
@@ -1005,6 +1264,13 @@ fn save(
         if let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1)) {
             p.tags.apply(split, &p.tags_on);
         }
+    }
+    if lines.is_none()
+        && let Some((category, memo)) = &p.saved.line_memo
+        && *category == p.entry.category
+        && let Some(split) = args.get_mut("splits").and_then(|s| s.get_mut(1))
+    {
+        super::form::set(split, "memo", json!(memo));
     }
     let out = run_value(app, cmd, args)?;
     let id = p

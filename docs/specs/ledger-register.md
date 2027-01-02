@@ -115,6 +115,12 @@ Read-only.
    Online` if the former is an exact name match.
 9. `include_children` on a parent whose children hold USD and VTI is rejected.
 
+## Revision 3 (2027-01-01) — saved transactions in `payee.suggest`
+
+See `saved-transactions.md`, "In the payee list". `payee.suggest` takes `saved` (default false).
+With it, at most 3 matching saved transactions come first, inside `limit`, each with `saved`:
+{`id`, `name`, `lines`, `total`, `amounts`, `direction`}. Without it the answer is unchanged.
+
 ## Clean-room check
 
 - [x] No code, pseudo-code from source, or internal identifiers from any target or prior-art project

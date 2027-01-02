@@ -10,12 +10,13 @@ use crate::changes::Kind;
 
 /// What a record is on the History page. The book's own properties are kept in several
 /// places (a table row and settings) and are shown as one record; a dashboard is stored
-/// as a setting and is shown as a dashboard.
+/// as a setting and is shown as a dashboard, and so is a saved transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum What {
     Of(Kind),
     Book,
     Dashboard,
+    SavedTxn,
 }
 
 /// A record the entry changed: what it held before and after.
@@ -184,6 +185,8 @@ pub(crate) fn record(copy: Value) -> Option<(What, String, Value)> {
                 (What::Book, "book".into(), one(name, value))
             } else if key.starts_with("dashboard.") && value.is_object() {
                 (What::Dashboard, id, value)
+            } else if key.starts_with(crate::saved_txns::PREFIX) && value.is_object() {
+                (What::SavedTxn, id, value)
             } else {
                 (What::Of(Kind::Setting), id, one("value", value))
             }

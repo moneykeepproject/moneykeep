@@ -55,6 +55,7 @@ fn noun(prefix: &str, e: &Entry) -> Option<&'static str> {
         "vehicle" => "vehicle",
         "trip" => "trip",
         "saved_trip" => "saved trip",
+        "saved_txn" => "saved transaction",
         "mileage_rate" => "mileage rate",
         "subscription" => {
             if e.recurring_bill() {
@@ -272,6 +273,8 @@ fn fixed(command: &str) -> Option<&'static str> {
         | "budget.set_month"
         | "budget.remove_line"
         | "budget.apply_suggestion" => "Changed budget",
+        "saved_txn.enter" => "Added transaction",
+        "saved_txn.from_txn" => "Added saved transaction",
         "schedule.enter" => "Entered scheduled transaction",
         "schedule.run_due" => "Entered scheduled transactions",
         "schedule.skip" => "Skipped scheduled transaction",

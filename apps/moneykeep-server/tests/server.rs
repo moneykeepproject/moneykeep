@@ -376,6 +376,7 @@ fn at56_refused_access_tokens_are_explained() {
 
     let mut other = t.claims();
     other["aud"] = json!(["0123abcd-other-application"]);
+    let before = t.clock.now();
     let (s, body) = t.phone(
         "GET",
         "/lists",
@@ -393,7 +394,9 @@ fn at56_refused_access_tokens_are_explained() {
     assert!(t.log_text().contains(&line), "{}", t.log_text());
     let p = status(&t)["access_problem"].clone();
     assert_eq!(p["reason"], line.as_str());
-    assert_eq!(p["at"], t.clock.now());
+    // The clock runs on: the refusal is from some second between the request and now.
+    let at = p["at"].as_i64().unwrap();
+    assert!((before..=t.clock.now()).contains(&at), "{at}");
 
     // No token at all on a phone route.
     let (s, body) = t.phone("GET", "/lists", None, Some(&token), None, None);
